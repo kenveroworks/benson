@@ -568,11 +568,14 @@ public final class JarvisAppDelegate: NSObject, NSApplicationDelegate, NSPopover
         closePopover()
         let menu = NSMenu()
 
-        let barItem = NSMenuItem(title: "Notch Command Bar (Option + Space)", action: #selector(menuNotchBar), keyEquivalent: "")
+        // Shortcuts live in the standard key-equivalent column (HIG "Menus"), not in titles.
+        let barItem = NSMenuItem(title: "Notch Command Bar", action: #selector(menuNotchBar), keyEquivalent: " ")
+        barItem.keyEquivalentModifierMask = [.option]
         barItem.target = self
         menu.addItem(barItem)
 
-        let stopItem = NSMenuItem(title: "Stop (Option + Esc / Esc×2)", action: #selector(menuEmergencyStop), keyEquivalent: "")
+        let stopItem = NSMenuItem(title: "Stop (or press Esc twice)", action: #selector(menuEmergencyStop), keyEquivalent: "\u{1B}")
+        stopItem.keyEquivalentModifierMask = [.option]
         stopItem.target = self
         menu.addItem(stopItem)
 
@@ -599,11 +602,24 @@ public final class JarvisAppDelegate: NSObject, NSApplicationDelegate, NSPopover
 
         menu.addItem(.separator())
 
+        let settingsItem = NSMenuItem(title: "Settings…", action: #selector(menuOpenSettings), keyEquivalent: ",")
+        settingsItem.target = self
+        menu.addItem(settingsItem)
+
         let quitItem = NSMenuItem(title: "Quit Benson", action: #selector(menuQuit), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
 
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.height + 5), in: button)
+    }
+
+    /// Opens the standard SwiftUI Settings window (the `Settings` scene in `JarvisApp`),
+    /// per the macOS convention of a real settings window distinct from the quick-status popover.
+    @objc private func menuOpenSettings() {
+        NSApp.activate(ignoringOtherApps: true)
+        if !NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil) {
+            NSApp.sendAction(Selector(("showPreferencesWindow:")), to: nil, from: nil)
+        }
     }
 
     @objc private func menuNotchBar() {

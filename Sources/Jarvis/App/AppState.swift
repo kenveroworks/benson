@@ -7,6 +7,7 @@ import os
 public enum LLMProviderChoice: String, CaseIterable, Identifiable, Codable, Sendable {
     case auto = "auto"
     case anthropic = "anthropic"
+    case vercelGateway = "vercel_gateway"
     case openAI = "openai"
     case custom = "custom"
 
@@ -16,9 +17,49 @@ public enum LLMProviderChoice: String, CaseIterable, Identifiable, Codable, Send
         switch self {
         case .auto: return "Auto"
         case .anthropic: return "Anthropic"
+        case .vercelGateway: return "AI Gateway"
         case .openAI: return "OpenAI"
         case .custom: return "Custom"
         }
+    }
+}
+
+/// Curated first-class models routed through Vercel AI Gateway (`https://ai-gateway.vercel.sh`).
+/// Anthropic models use the native `/v1/messages` API (preserving 90% prompt caching & effort control);
+/// non-Anthropic models (e.g. DeepSeek V4.1 Ultrafast) use `/v1/chat/completions`.
+public enum VercelGatewayModel: String, CaseIterable, Identifiable, Codable, Sendable {
+    case claudeHaiku55 = "anthropic/claude-haiku-5.5"
+    case deepSeekV41Ultrafast = "deepseek/deepseek-v4.1-flash-1017-ultrafast"
+    case deepSeekV41Fast = "deepseek/deepseek-v4.1-flash-1214-fast"
+    case claudeSonnet55 = "anthropic/claude-sonnet-5.5"
+
+    public static let defaultBaseURL = "https://ai-gateway.vercel.sh"
+    public static let anthropicMessagesURL = "https://ai-gateway.vercel.sh/v1/messages"
+    public static let openAICompatBaseURL = "https://ai-gateway.vercel.sh/v1"
+    public static let deepEscalationModelID = "anthropic/claude-sonnet-5.5"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .claudeHaiku55: return "Claude Haiku 5.5"
+        case .deepSeekV41Ultrafast: return "DeepSeek V4.1 Ultrafast (1k/s)"
+        case .deepSeekV41Fast: return "DeepSeek V4.1 Fast (1214)"
+        case .claudeSonnet55: return "Claude Sonnet 5.5"
+        }
+    }
+
+    public var detailNote: String {
+        switch self {
+        case .claudeHaiku55: return "Recommended · Native Anthropic /v1/messages with 90% prompt caching."
+        case .deepSeekV41Ultrafast: return "Experimental · ~1,000 tok/s vision + tools via Vercel AI Gateway."
+        case .deepSeekV41Fast: return "Experimental · Latest Dec 14 fast DeepSeek V4.1 vision checkpoint."
+        case .claudeSonnet55: return "Deep reasoning · Native Anthropic /v1/messages with 90% prompt caching."
+        }
+    }
+
+    public static func usesNativeAnthropicMessages(modelID: String) -> Bool {
+        modelID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("anthropic/")
     }
 }
 
@@ -673,10 +714,15 @@ public final class AppState: ObservableObject {
     // Keychain presence flags (actual secrets stay strictly in Keychain)
     @Published public var hasOpenAIKey: Bool = false
     @Published public var hasAnthropicKey: Bool = false
+    @Published public var hasVercelGatewayKey: Bool = false
     @Published public var hasCustomKey: Bool = false
     @Published public var hasJevKey: Bool = false
     @Published public var hasGeminiDecisionKey: Bool = false
     @Published public var hasGroqKey: Bool = false
+
+    @Published public var vercelGatewayModelID: String {
+        didSet { UserDefaults.standard.set(vercelGatewayModelID, forKey: "jarvis.vercelGateway.modelID") }
+    }
 
     private var replyHideTask: Task<Void, Never>?
     private var drawingFadeTask: Task<Void, Never>?
@@ -738,6 +784,7 @@ public final class AppState: ObservableObject {
         self.openAIDeepModel = "gpt-6-luna"
         self.anthropicFastModel = "claude-haiku-5-5"
         self.anthropicDeepModel = "claude-haiku-5-5"
+        self.vercelGatewayModelID = defaults.string(forKey: "jarvis.vercelGateway.modelID") ?? VercelGatewayModel.claudeHaiku55.rawValue
         self.customBaseURL = defaults.string(forKey: "jarvis.custom.baseURL") ?? "https://openrouter.ai/api/v1"
         self.customModelID = defaults.string(forKey: "jarvis.custom.modelID") ?? "anthropic/claude-haiku-5-5"
         self.customCoordinateSpace = ModelCoordinateSpace(rawValue: defaults.string(forKey: "jarvis.custom.coordinateSpace") ?? "") ?? .auto
@@ -802,6 +849,7 @@ public final class AppState: ObservableObject {
     public func refreshKeychainStatus() {
         hasOpenAIKey = KeychainStore.exists(.openAI)
         hasAnthropicKey = KeychainStore.exists(.anthropic)
+        hasVercelGatewayKey = KeychainStore.exists(.vercelGateway)
         hasCustomKey = KeychainStore.exists(.custom)
         hasJevKey = KeychainStore.exists(.jev)
         hasGeminiDecisionKey = KeychainStore.exists(.geminiDecision)

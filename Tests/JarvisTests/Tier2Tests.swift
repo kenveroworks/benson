@@ -191,6 +191,58 @@ final class Tier2Tests: XCTestCase {
         )
     }
 
+    func testVercelAIGatewayRoutingAndEndpointResolution() throws {
+        // Default nil/blank resolves to api.anthropic.com
+        XCTAssertEqual(
+            AnthropicClient.resolvedEndpointURL(from: nil)?.absoluteString,
+            "https://api.anthropic.com/v1/messages"
+        )
+        XCTAssertEqual(
+            AnthropicClient.resolvedEndpointURL(from: "   ")?.absoluteString,
+            "https://api.anthropic.com/v1/messages"
+        )
+        // Vercel AI Gateway /v1 and full /v1/messages normalize cleanly; HTTP is rejected
+        XCTAssertEqual(
+            AnthropicClient.resolvedEndpointURL(from: "https://ai-gateway.vercel.sh/v1/")?.absoluteString,
+            "https://ai-gateway.vercel.sh/v1/messages"
+        )
+        XCTAssertEqual(
+            AnthropicClient.resolvedEndpointURL(from: "https://ai-gateway.vercel.sh/v1/messages")?.absoluteString,
+            "https://ai-gateway.vercel.sh/v1/messages"
+        )
+        XCTAssertNil(AnthropicClient.resolvedEndpointURL(from: "http://ai-gateway.vercel.sh/v1/messages"))
+
+        // Native Anthropic routing vs OpenAI-compat routing
+        XCTAssertTrue(VercelGatewayModel.usesNativeAnthropicMessages(modelID: "anthropic/claude-haiku-5.5"))
+        XCTAssertTrue(VercelGatewayModel.usesNativeAnthropicMessages(modelID: "anthropic/claude-sonnet-5.5"))
+        XCTAssertFalse(VercelGatewayModel.usesNativeAnthropicMessages(modelID: "deepseek/deepseek-v4.1-flash-1017-ultrafast"))
+        XCTAssertFalse(VercelGatewayModel.usesNativeAnthropicMessages(modelID: "deepseek/deepseek-v4.1-flash-1214-fast"))
+
+        // needsSetup recognizes Vercel AI Gateway key as configured provider
+        XCTAssertFalse(JarvisAppDelegate.needsSetup(
+            providerChoice: .vercelGateway,
+            hasAnthropicKey: false,
+            hasVercelGatewayKey: true,
+            hasOpenAIKey: false,
+            hasCustomKey: false,
+            customBaseURL: "",
+            customModelID: "",
+            hasAccessibility: true,
+            hasScreenRecording: true
+        ))
+        XCTAssertTrue(JarvisAppDelegate.needsSetup(
+            providerChoice: .vercelGateway,
+            hasAnthropicKey: false,
+            hasVercelGatewayKey: false,
+            hasOpenAIKey: false,
+            hasCustomKey: false,
+            customBaseURL: "",
+            customModelID: "",
+            hasAccessibility: true,
+            hasScreenRecording: true
+        ))
+    }
+
     func testOnboardingVoicePackAndAutoPresentRules() {
         XCTAssertTrue(OnboardingWindowController.needsVoicePack(sttMode: .earlybird, isParakeetInstalled: false, isSileroVADInstalled: true))
         XCTAssertTrue(OnboardingWindowController.needsVoicePack(sttMode: .earlybird, isParakeetInstalled: true, isSileroVADInstalled: false))

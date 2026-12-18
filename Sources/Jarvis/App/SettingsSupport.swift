@@ -267,9 +267,11 @@ public enum DiagnosticsReport {
     public static func providerReadinessSummary(
         providerChoice: LLMProviderChoice,
         hasAnthropicKey: Bool,
+        hasVercelGatewayKey: Bool = false,
         hasOpenAIKey: Bool,
         hasOpenRouterKey: Bool,
         hasCustomKey: Bool,
+        vercelGatewayModelID: String = VercelGatewayModel.claudeHaiku55.rawValue,
         openRouterModelID: String,
         customBaseURL: String,
         customModelID: String
@@ -277,6 +279,10 @@ public enum DiagnosticsReport {
         switch providerChoice {
         case .anthropic, .auto:
             return hasAnthropicKey ? "ready" : "missing key"
+        case .vercelGateway:
+            if !hasVercelGatewayKey { return "missing key" }
+            let model = vercelGatewayModelID.trimmingCharacters(in: .whitespacesAndNewlines)
+            return model.isEmpty ? "missing model" : "ready (\(model))"
         case .openAI:
             return hasOpenAIKey ? "ready" : "missing key"
         case .openRouter:
@@ -306,9 +312,11 @@ public enum DiagnosticsReport {
         let providerSetup = providerReadinessSummary(
             providerChoice: state.providerChoice,
             hasAnthropicKey: state.hasAnthropicKey,
+            hasVercelGatewayKey: state.hasVercelGatewayKey,
             hasOpenAIKey: state.hasOpenAIKey,
             hasOpenRouterKey: state.hasOpenRouterKey,
             hasCustomKey: state.hasCustomKey,
+            vercelGatewayModelID: state.vercelGatewayModelID,
             openRouterModelID: state.openRouterModelID,
             customBaseURL: state.customBaseURL,
             customModelID: state.customModelID

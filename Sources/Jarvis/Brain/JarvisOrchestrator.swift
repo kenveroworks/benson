@@ -7980,10 +7980,12 @@ public final class JarvisOrchestrator {
     private func resolveProviderRoute() -> ProviderRoute? {
         let state = AppState.shared
         let usingRouter = state.providerChoice == .openRouter
-        let oaKey = usingRouter ? nil : KeychainStore.load(.openAI)
-        let anKey = usingRouter ? nil : KeychainStore.load(.anthropic)
+        let usingVercelGateway = state.providerChoice == .vercelGateway
+        let oaKey = (usingRouter || usingVercelGateway) ? nil : KeychainStore.load(.openAI)
+        let anKey = (usingRouter || usingVercelGateway) ? nil : KeychainStore.load(.anthropic)
+        let vgKey = usingRouter ? nil : KeychainStore.load(.vercelGateway)
         let openRouterKey = usingRouter ? KeychainStore.load(.openRouter) : nil
-        let customKey = usingRouter ? nil : KeychainStore.load(.custom)
+        let customKey = (usingRouter || usingVercelGateway) ? nil : KeychainStore.load(.custom)
 
         let anthropicRoute: ProviderRoute? = anKey.map {
             ProviderRoute(
@@ -7996,6 +7998,24 @@ public final class JarvisOrchestrator {
                 deepModel: state.useDeepEscalation ? "claude-sonnet-5-5" : "claude-haiku-5-5",
                 coordinateSpace: .pixels,
                 usesAnthropicClient: true
+            )
+        }
+        let vercelGatewayRoute: ProviderRoute? = vgKey.flatMap { key -> ProviderRoute? in
+            guard !key.isEmpty else { return nil }
+            let rawModel = state.vercelGatewayModelID.trimmingCharacters(in: .whitespacesAndNewlines)
+            let selectedModel = rawModel.isEmpty ? VercelGatewayModel.claudeHaiku55.rawValue : rawModel
+            let usesAnthropic = VercelGatewayModel.usesNativeAnthropicMessages(modelID: selectedModel)
+            let baseURL = usesAnthropic ? VercelGatewayModel.anthropicMessagesURL : VercelGatewayModel.openAICompatBaseURL
+            return ProviderRoute(
+                label: usesAnthropic ? "Vercel AI Gateway (Anthropic)" : "Vercel AI Gateway",
+                apiKey: key,
+                customBaseURL: baseURL,
+                client: usesAnthropic ? AnthropicClient.shared : CustomOpenAIClient.shared,
+                fastModel: selectedModel,
+                visionModel: selectedModel,
+                deepModel: state.useDeepEscalation ? VercelGatewayModel.deepEscalationModelID : selectedModel,
+                coordinateSpace: usesAnthropic ? .pixels : ModelCoordinateSpace.auto.resolved(modelID: selectedModel, baseURL: baseURL),
+                usesAnthropicClient: usesAnthropic
             )
         }
         let openAIRoute: ProviderRoute? = oaKey.map {
@@ -8075,10 +8095,11 @@ public final class JarvisOrchestrator {
         let ordered: [ProviderRoute?]
         switch state.providerChoice {
         case .openRouter: ordered = [openRouterRoute]
-        case .anthropic: ordered = [anthropicRoute, openAIRoute, customRoute]
-        case .openAI: ordered = [openAIRoute, anthropicRoute, customRoute]
-        case .custom: ordered = [customRoute, anthropicRoute, openAIRoute]
-        case .auto: ordered = [anthropicRoute, openAIRoute, customRoute]
+        case .vercelGateway: ordered = [vercelGatewayRoute]
+        case .anthropic: ordered = [anthropicRoute, vercelGatewayRoute, openAIRoute, customRoute]
+        case .openAI: ordered = [openAIRoute, vercelGatewayRoute, anthropicRoute, customRoute]
+        case .custom: ordered = [customRoute, vercelGatewayRoute, anthropicRoute, openAIRoute]
+        case .auto: ordered = [anthropicRoute, vercelGatewayRoute, openAIRoute, customRoute]
         }
         let configured = ordered.compactMap { $0 }
         guard let primary = configured.first else { return nil }

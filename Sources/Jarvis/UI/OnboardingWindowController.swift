@@ -168,6 +168,7 @@ private struct OnboardingPalette {
 
 private enum OnboardingProvider: String, CaseIterable, Identifiable {
     case anthropic = "Anthropic"
+    case vercelGateway = "AI Gateway"
     case openAI = "OpenAI"
     case openRouter = "OpenRouter"
     case local = "Local"
@@ -303,6 +304,7 @@ private struct OnboardingRootView: View {
         self._step = State(initialValue: initialStep)
         let initialProv: OnboardingProvider = {
             switch appState.providerChoice {
+            case .vercelGateway: return .vercelGateway
             case .openAI: return .openAI
             case .openRouter: return .openRouter
             case .custom: return .local
@@ -326,6 +328,7 @@ private struct OnboardingRootView: View {
     private var selectedKeySaved: Bool {
         switch provider {
         case .anthropic: return appState.hasAnthropicKey
+        case .vercelGateway: return appState.hasVercelGatewayKey
         case .openAI: return appState.hasOpenAIKey
         case .openRouter: return appState.hasOpenRouterKey
         case .local:
@@ -753,6 +756,7 @@ private struct OnboardingRootView: View {
     private var cloudKeyDetails: (String, String) {
         switch provider {
         case .anthropic: return ("sk-ant-api03-...", "Recommended. Benson is tuned for Claude Haiku 5.5.")
+        case .vercelGateway: return ("vck_...", "Routes Claude Haiku 5.5 natively via Vercel AI Gateway (90% prompt caching), or switch to DeepSeek V4.1 in Settings.")
         case .openAI: return ("sk-proj-...", "Uses GPT-6 Luna. Benson is tuned best for Claude Haiku 5.5.")
         case .openRouter: return ("sk-or-v1-...", "Uses \(appState.openRouterModelID). Change models from the Benson menu.")
         case .local: return ("", "")
@@ -762,6 +766,19 @@ private struct OnboardingRootView: View {
     private func commitProviderAndContinue() {
         keyError = nil
         switch provider {
+        case .vercelGateway:
+            let trimmed = apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                let status = KeychainStore.saveWithStatus(trimmed, for: .vercelGateway)
+                guard status == errSecSuccess else {
+                    keyError = KeychainStore.describeError(status)
+                    return
+                }
+                apiKeyInput = ""
+                appState.refreshKeychainStatus()
+            }
+            appState.providerChoice = .vercelGateway
+            go(to: 2)
         case .anthropic, .openAI, .openRouter:
             let account: KeychainStore.Account
             let choice: LLMProviderChoice
@@ -779,10 +796,9 @@ private struct OnboardingRootView: View {
                 account = .openRouter
                 choice = .openRouter
                 validatorProvider = .openRouter
-            case .local:
+            case .vercelGateway, .local:
                 return
             }
-
             let trimmed = apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
             appState.providerChoice = choice
             guard !trimmed.isEmpty else {

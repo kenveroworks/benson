@@ -50,6 +50,7 @@ public enum ErrorPresenter {
     private static func providerName(_ provider: LLMProviderChoice) -> String {
         switch provider {
         case .anthropic, .auto: return "Anthropic"
+        case .vercelGateway: return "Vercel AI Gateway"
         case .openAI: return "OpenAI"
         case .openRouter: return "OpenRouter"
         case .custom: return "custom endpoint"
@@ -59,6 +60,7 @@ public enum ErrorPresenter {
     private static func billingURL(_ provider: LLMProviderChoice) -> String? {
         switch provider {
         case .anthropic, .auto: return "https://console.anthropic.com/settings/billing"
+        case .vercelGateway: return "https://vercel.com/~/ai-gateway"
         case .openAI: return "https://platform.openai.com/settings/organization/billing/overview"
         case .openRouter: return "https://openrouter.ai/credits"
         case .custom: return nil

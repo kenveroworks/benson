@@ -334,6 +334,32 @@ public final class JarvisAppDelegate: NSObject, NSApplicationDelegate, NSPopover
                 AppState.shared.availableUpdateTag = latest
             }
         }
+
+        // macOS window restoration re-opens the SwiftUI `Settings` scene window at launch whenever
+        // the app was last terminated with it visible (the saved state is keyed by bundle ID, so it
+        // survives rebuilds and reinstalls, and force-quits preserve it indefinitely). Benson's
+        // settings window is on-demand only (⌘, / quick menu), so dismiss any restored instance —
+        // restoration can complete slightly after didFinishLaunching, hence the second sweep.
+        Task { @MainActor [weak self] in
+            guard self != nil else { return }
+            Self.dismissRestoredSettingsWindow()
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            guard !Task.isCancelled else { return }
+            Self.dismissRestoredSettingsWindow()
+        }
+    }
+
+    /// Closes the SwiftUI Settings-scene window if macOS window restoration re-opened it at launch.
+    /// The system tags every `Settings` scene window with this identifier (and the same
+    /// frame-autosave name — visible as the `NSWindow Frame com_apple_SwiftUI_Settings_window`
+    /// prefs key), so either match identifies it.
+    static func dismissRestoredSettingsWindow() {
+        let settingsWindowID = "com_apple_SwiftUI_Settings_window"
+        for window in NSApp.windows
+        where window.identifier?.rawValue == settingsWindowID || window.frameAutosaveName == settingsWindowID {
+            window.isRestorable = false
+            window.close()
+        }
     }
 
     private func currentPopoverCGFrame() -> CGRect? {

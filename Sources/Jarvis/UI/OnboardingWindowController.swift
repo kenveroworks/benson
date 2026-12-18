@@ -139,6 +139,7 @@ private struct OnboardingPalette {
 
 private enum OnboardingProvider: String, CaseIterable, Identifiable {
     case anthropic = "Anthropic"
+    case vercelGateway = "AI Gateway"
     case openAI = "OpenAI"
     case local = "Local"
     var id: String { rawValue }
@@ -266,6 +267,7 @@ private struct OnboardingRootView: View {
         self._step = State(initialValue: initialStep)
         let initialProv: OnboardingProvider = {
             switch appState.providerChoice {
+            case .vercelGateway: return .vercelGateway
             case .openAI: return .openAI
             case .custom: return .local
             case .anthropic, .auto: return .anthropic
@@ -288,6 +290,7 @@ private struct OnboardingRootView: View {
     private var selectedKeySaved: Bool {
         switch provider {
         case .anthropic: return appState.hasAnthropicKey
+        case .vercelGateway: return appState.hasVercelGatewayKey
         case .openAI: return appState.hasOpenAIKey
         case .local:
             let modelOK = !localModelInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -595,10 +598,26 @@ private struct OnboardingRootView: View {
                 }
                 .padding(.top, 20)
             } else {
-                let placeholder = provider == .anthropic ? "sk-ant-api03-..." : "sk-proj-..."
-                let modelHint = provider == .anthropic
-                    ? "Recommended. Benson is tuned for Claude Haiku 5.5."
-                    : "Experimental. Uses GPT-6 Luna; Benson is tuned for Claude Haiku 5.5 and may miss more clicks on OpenAI."
+                let placeholder: String = {
+                    switch provider {
+                    case .anthropic: return "sk-ant-api03-..."
+                    case .vercelGateway: return "vck_..."
+                    case .openAI: return "sk-proj-..."
+                    case .local: return ""
+                    }
+                }()
+                let modelHint: String = {
+                    switch provider {
+                    case .anthropic:
+                        return "Recommended. Benson is tuned for Claude Haiku 5.5."
+                    case .vercelGateway:
+                        return "Routes Claude Haiku 5.5 natively via Vercel AI Gateway (90% prompt caching), or switch to DeepSeek V4.1 Ultrafast in Settings."
+                    case .openAI:
+                        return "Experimental. Uses GPT-6 Luna; Benson is tuned for Claude Haiku 5.5 and may miss more clicks on OpenAI."
+                    case .local:
+                        return ""
+                    }
+                }()
                 VStack(alignment: .leading, spacing: 8) {
                     Text("\(provider.rawValue) API key")
                         .font(.system(size: 12, weight: .medium))
@@ -695,6 +714,18 @@ private struct OnboardingRootView: View {
                 appState.refreshKeychainStatus()
             }
             appState.providerChoice = .anthropic
+        case .vercelGateway:
+            let trimmed = apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                let status = KeychainStore.saveWithStatus(trimmed, for: .vercelGateway)
+                guard status == errSecSuccess else {
+                    keyError = KeychainStore.describeError(status)
+                    return
+                }
+                apiKeyInput = ""
+                appState.refreshKeychainStatus()
+            }
+            appState.providerChoice = .vercelGateway
         case .openAI:
             let trimmed = apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty {

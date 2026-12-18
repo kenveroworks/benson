@@ -402,6 +402,8 @@ public final class JarvisOrchestrator {
         guard let route = resolveProviderRoute() else { return }
         switch route.label {
         case "Anthropic": AnthropicClient.shared.prewarmConnection()
+        case "Vercel AI Gateway (Anthropic)":
+            AnthropicClient.shared.prewarmConnection(rawBaseURL: route.customBaseURL)
         case "OpenAI":
             OpenAIClient.shared.prewarmConnection()
             if OpenAIClient.shared.useWebSocketMode {
@@ -415,7 +417,8 @@ public final class JarvisOrchestrator {
                     )
                 }
             }
-        case "Custom": CustomOpenAIClient.shared.prewarmConnection(rawBaseURL: route.customBaseURL)
+        case "Custom", "Vercel AI Gateway":
+            CustomOpenAIClient.shared.prewarmConnection(rawBaseURL: route.customBaseURL)
         default: break
         }
     }
@@ -5815,7 +5818,7 @@ public final class JarvisOrchestrator {
 
         var cacheTTLSeconds: TimeInterval {
             switch label {
-            case "Anthropic": return AnthropicClient.messageCacheTTLSeconds
+            case "Anthropic", "Vercel AI Gateway (Anthropic)": return AnthropicClient.messageCacheTTLSeconds
             case "OpenAI": return 600
             default: return 300
             }
@@ -5824,7 +5827,7 @@ public final class JarvisOrchestrator {
         func resolvedEffortToken(for tier: ModelTier, effort: ReasoningEffortLevel) -> String {
             let model = modelID(for: tier)
             switch label {
-            case "Anthropic":
+            case "Anthropic", "Vercel AI Gateway (Anthropic)":
                 return effort.anthropicValue(modelID: model, tier: tier)
             case "OpenAI":
                 return effort.openAIValue(modelID: model, tier: tier)
@@ -5840,6 +5843,7 @@ public final class JarvisOrchestrator {
         let state = AppState.shared
         let oaKey = KeychainStore.load(.openAI)
         let anKey = KeychainStore.load(.anthropic)
+        let vgKey = KeychainStore.load(.vercelGateway)
         let customKey = KeychainStore.load(.custom)
 
         let anthropicRoute: ProviderRoute? = anKey.map {
@@ -5851,6 +5855,21 @@ public final class JarvisOrchestrator {
                 fastModel: "claude-haiku-5-5",
                 visionModel: "claude-haiku-5-5",
                 deepModel: state.useDeepEscalation ? "claude-sonnet-5-5" : "claude-haiku-5-5"
+            )
+        }
+        let vercelGatewayRoute: ProviderRoute? = vgKey.flatMap { key -> ProviderRoute? in
+            guard !key.isEmpty else { return nil }
+            let rawModel = state.vercelGatewayModelID.trimmingCharacters(in: .whitespacesAndNewlines)
+            let selectedModel = rawModel.isEmpty ? VercelGatewayModel.claudeHaiku55.rawValue : rawModel
+            let usesAnthropic = VercelGatewayModel.usesNativeAnthropicMessages(modelID: selectedModel)
+            return ProviderRoute(
+                label: usesAnthropic ? "Vercel AI Gateway (Anthropic)" : "Vercel AI Gateway",
+                apiKey: key,
+                customBaseURL: usesAnthropic ? VercelGatewayModel.anthropicMessagesURL : VercelGatewayModel.openAICompatBaseURL,
+                client: usesAnthropic ? AnthropicClient.shared : CustomOpenAIClient.shared,
+                fastModel: selectedModel,
+                visionModel: selectedModel,
+                deepModel: state.useDeepEscalation ? VercelGatewayModel.deepEscalationModelID : selectedModel
             )
         }
         let openAIRoute: ProviderRoute? = oaKey.map {
@@ -5886,10 +5905,11 @@ public final class JarvisOrchestrator {
         }()
 
         switch state.providerChoice {
-        case .anthropic: return anthropicRoute ?? openAIRoute ?? customRoute
-        case .openAI: return openAIRoute ?? anthropicRoute ?? customRoute
-        case .custom: return customRoute ?? anthropicRoute ?? openAIRoute
-        case .auto: return anthropicRoute ?? openAIRoute ?? customRoute
+        case .anthropic: return anthropicRoute ?? vercelGatewayRoute ?? openAIRoute ?? customRoute
+        case .vercelGateway: return vercelGatewayRoute ?? anthropicRoute ?? openAIRoute ?? customRoute
+        case .openAI: return openAIRoute ?? vercelGatewayRoute ?? anthropicRoute ?? customRoute
+        case .custom: return customRoute ?? vercelGatewayRoute ?? anthropicRoute ?? openAIRoute
+        case .auto: return anthropicRoute ?? vercelGatewayRoute ?? openAIRoute ?? customRoute
         }
     }
 

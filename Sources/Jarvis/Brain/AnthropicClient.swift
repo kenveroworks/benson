@@ -11,13 +11,44 @@ public final class AnthropicClient: JarvisLLMClient, @unchecked Sendable {
     /// Standard Anthropic ephemeral message-breakpoint prompt cache TTL (5 minutes).
     public nonisolated static let messageCacheTTLSeconds: TimeInterval = 300
 
-    private static let endpointURL = URL(string: "https://api.anthropic.com/v1/messages")!
+    public static let defaultEndpointURL = URL(string: "https://api.anthropic.com/v1/messages")!
     private let session: URLSession = LLMNetworking.makeHardenedSession(requestTimeout: 30, resourceTimeout: 60)
 
     private init() {}
 
-    public func prewarmConnection() {
-        LLMNetworking.prewarmStream(url: Self.endpointURL)
+    /// Resolves an optional custom Anthropic Messages base URL (e.g. `https://ai-gateway.vercel.sh`)
+    /// to its `/v1/messages` endpoint, defaulting to `https://api.anthropic.com/v1/messages`.
+    public static func resolvedEndpointURL(from rawBaseURL: String?) -> URL? {
+        let trimmed = (rawBaseURL ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if trimmed.isEmpty {
+            return defaultEndpointURL
+        }
+        if trimmed.hasSuffix("/v1/messages") || trimmed.hasSuffix("/messages") {
+            return URL(string: trimmed)
+        }
+        if trimmed.hasSuffix("/v1") {
+            return URL(string: "\(trimmed)/messages")
+        }
+        return URL(string: "\(trimmed)/v1/messages")
+    }
+
+    public static func validateEndpointSecurity(_ url: URL) throws {
+        guard let scheme = url.scheme?.lowercased(),
+              let host = url.host?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !host.isEmpty else {
+            throw LLMClientError.invalidEndpoint(url.absoluteString)
+        }
+        if scheme == "https" { return }
+        if scheme == "http" && CustomOpenAIClient.isLocalEndpoint(url) { return }
+        throw LLMClientError.invalidEndpoint("HTTPS is required for non-local Anthropic endpoints to protect your API key")
+    }
+
+    public func prewarmConnection(rawBaseURL: String? = nil) {
+        guard let url = Self.resolvedEndpointURL(from: rawBaseURL),
+              url.scheme?.lowercased() == "https" else { return }
+        LLMNetworking.prewarmStream(url: url)
     }
 
     public func executePlan(_ payload: LLMRequestPayload) async throws -> LLMResponseResult {
@@ -103,12 +134,17 @@ public final class AnthropicClient: JarvisLLMClient, @unchecked Sendable {
         onActionReady: @escaping @Sendable (ActionStep) -> Void,
         onSayDelta: @escaping @Sendable (String) -> Void
     ) async throws -> LLMResponseResult {
+        guard let endpointURL = Self.resolvedEndpointURL(from: payload.customBaseURL) else {
+            throw LLMClientError.invalidEndpoint(payload.customBaseURL ?? "(empty)")
+        }
+        try Self.validateEndpointSecurity(endpointURL)
+
         var body = buildRequestBody(payload, effortOverride: effortOverride)
         body["stream"] = true
 
-        var req = URLRequest(url: Self.endpointURL)
+        var req = URLRequest(url: endpointURL)
         req.httpMethod = "POST"
-        req.assumesHTTP3Capable = true
+        req.assumesHTTP3Capable = (endpointURL.scheme?.lowercased() == "https")
         req.setValue(payload.apiKey, forHTTPHeaderField: "x-api-key")
         req.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -249,10 +285,15 @@ public final class AnthropicClient: JarvisLLMClient, @unchecked Sendable {
         payload: LLMRequestPayload,
         effortOverride: String? = nil
     ) async throws -> (data: Data, status: Int) {
+        guard let endpointURL = Self.resolvedEndpointURL(from: payload.customBaseURL) else {
+            throw LLMClientError.invalidEndpoint(payload.customBaseURL ?? "(empty)")
+        }
+        try Self.validateEndpointSecurity(endpointURL)
+
         let body = buildRequestBody(payload, effortOverride: effortOverride)
-        var req = URLRequest(url: Self.endpointURL)
+        var req = URLRequest(url: endpointURL)
         req.httpMethod = "POST"
-        req.assumesHTTP3Capable = true
+        req.assumesHTTP3Capable = (endpointURL.scheme?.lowercased() == "https")
         req.setValue(payload.apiKey, forHTTPHeaderField: "x-api-key")
         req.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")

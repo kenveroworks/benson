@@ -12,13 +12,14 @@ public struct SettingsView: View {
     private let onQuit: (() -> Void)?
 
     private enum FocusField: Hashable {
-        case anthropicKey, openAIKey, customBaseURL, customModelID, customKey, jevKey, geminiDecisionKey, groqKey
+        case anthropicKey, vercelGatewayKey, openAIKey, customBaseURL, customModelID, customKey, jevKey, geminiDecisionKey, groqKey
         case wakeWord, manualCommand, newBlockedApp, cdpPort
     }
 
     @FocusState private var focusedField: FocusField?
     @State private var openAIInput: String = ""
     @State private var anthropicInput: String = ""
+    @State private var vercelGatewayInput: String = ""
     @State private var customKeyInput: String = ""
     @State private var jevKeyInput: String = ""
     @State private var geminiDecisionKeyInput: String = ""
@@ -57,6 +58,7 @@ public struct SettingsView: View {
         JarvisAppDelegate.needsSetup(
             providerChoice: appState.providerChoice,
             hasAnthropicKey: appState.hasAnthropicKey,
+            hasVercelGatewayKey: appState.hasVercelGatewayKey,
             hasOpenAIKey: appState.hasOpenAIKey,
             hasCustomKey: appState.hasCustomKey,
             customBaseURL: appState.customBaseURL,
@@ -116,6 +118,7 @@ public struct SettingsView: View {
         .onReceive(NotificationCenter.default.publisher(for: .bensonSettingsPopoverClosed)) { _ in
             openAIInput = ""
             anthropicInput = ""
+            vercelGatewayInput = ""
             customKeyInput = ""
             jevKeyInput = ""
             geminiDecisionKeyInput = ""
@@ -396,8 +399,9 @@ public struct SettingsView: View {
                 }
             } else {
                 Picker("Provider", selection: $appState.providerChoice) {
-                    Text("Anthropic (Recommended)").tag(LLMProviderChoice.anthropic)
-                    Text("OpenAI (Experimental)").tag(LLMProviderChoice.openAI)
+                    Text("Anthropic").tag(LLMProviderChoice.anthropic)
+                    Text("AI Gateway").tag(LLMProviderChoice.vercelGateway)
+                    Text("OpenAI").tag(LLMProviderChoice.openAI)
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
@@ -405,7 +409,67 @@ public struct SettingsView: View {
                     dismissFocus()
                 }
 
-                if appState.providerChoice == .openAI {
+                if appState.providerChoice == .vercelGateway {
+                    let usesNativeAnthropic = VercelGatewayModel.usesNativeAnthropicMessages(modelID: appState.vercelGatewayModelID)
+                    HStack(spacing: 8) {
+                        Text("Model")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .frame(width: 44, alignment: .leading)
+                        Picker("Gateway Model", selection: $appState.vercelGatewayModelID) {
+                            ForEach(VercelGatewayModel.allCases) { preset in
+                                Text(preset.displayName).tag(preset.rawValue)
+                            }
+                        }
+                        .labelsHidden()
+                        .controlSize(.small)
+                    }
+                    HStack(spacing: 6) {
+                        Text(usesNativeAnthropic ? "Native /v1/messages · 90% cache" : "OpenAI-compat · /v1/chat/completions")
+                            .font(.caption2.weight(.medium))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(
+                                (usesNativeAnthropic ? Color.accentColor : Color.orange).opacity(0.14),
+                                in: Capsule()
+                            )
+                        if let matched = VercelGatewayModel(rawValue: appState.vercelGatewayModelID) {
+                            Text(matched == .claudeHaiku55 ? "Recommended" : (matched == .claudeSonnet55 ? "Deep" : "Fast"))
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(matched == .claudeHaiku55 ? Color.secondary : Color.orange)
+                        }
+                        Spacer()
+                    }
+                    if let matched = VercelGatewayModel(rawValue: appState.vercelGatewayModelID) {
+                        Text(matched.detailNote)
+                            .font(.caption2)
+                            .foregroundStyle(usesNativeAnthropic ? Color.secondary : Color.orange)
+                    }
+                    keyRow(
+                        label: "AI Gateway",
+                        placeholder: "vck_...",
+                        field: .vercelGatewayKey,
+                        isSaved: appState.hasVercelGatewayKey,
+                        input: $vercelGatewayInput,
+                        onSave: {
+                            let status = KeychainStore.saveWithStatus(vercelGatewayInput, for: .vercelGateway)
+                            if status == errSecSuccess {
+                                vercelGatewayInput = ""
+                                appState.refreshKeychainStatus()
+                                keyStatusNote = "Vercel AI Gateway key saved."
+                                dismissFocus()
+                            } else {
+                                keyStatusNote = "Could not save key: \(KeychainStore.describeError(status))"
+                            }
+                        },
+                        onClear: {
+                            KeychainStore.delete(.vercelGateway)
+                            appState.refreshKeychainStatus()
+                            keyStatusNote = "Vercel AI Gateway key removed."
+                            dismissFocus()
+                        }
+                    )
+                } else if appState.providerChoice == .openAI {
                     HStack(spacing: 6) {
                         Text("Model")
                             .font(.caption)

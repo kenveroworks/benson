@@ -117,6 +117,7 @@ public final class JarvisAppDelegate: NSObject, NSApplicationDelegate, NSPopover
             let needsSetup = Self.needsSetup(
                 providerChoice: state.providerChoice,
                 hasAnthropicKey: state.hasAnthropicKey,
+                hasVercelGatewayKey: state.hasVercelGatewayKey,
                 hasOpenAIKey: state.hasOpenAIKey,
                 hasCustomKey: state.hasCustomKey,
                 customBaseURL: state.customBaseURL,
@@ -367,6 +368,7 @@ public final class JarvisAppDelegate: NSObject, NSApplicationDelegate, NSPopover
     public nonisolated static func needsSetup(
         providerChoice: LLMProviderChoice,
         hasAnthropicKey: Bool,
+        hasVercelGatewayKey: Bool = false,
         hasOpenAIKey: Bool,
         hasCustomKey: Bool,
         customBaseURL: String,
@@ -382,7 +384,7 @@ public final class JarvisAppDelegate: NSObject, NSApplicationDelegate, NSPopover
             }
             return CustomOpenAIClient.isLocalEndpoint(endpoint)
         }()
-        let hasConfiguredProvider = hasAnthropicKey || hasOpenAIKey || hasCustomKey || hasLocalCustomEndpoint
+        let hasConfiguredProvider = hasAnthropicKey || hasVercelGatewayKey || hasOpenAIKey || hasCustomKey || hasLocalCustomEndpoint
         return !hasConfiguredProvider || !hasAccessibility || !hasScreenRecording
     }
 

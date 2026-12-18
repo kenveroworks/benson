@@ -24,6 +24,7 @@ public enum KeychainStore {
     public enum Account: String, CaseIterable, Sendable {
         case openAI = "openai_api_key"
         case anthropic = "anthropic_api_key"
+        case vercelGateway = "vercel_gateway_api_key"
         case custom = "custom_api_key"
         case jev = "jev_api_key"
         case geminiDecision = "gemini_decision_api_key"

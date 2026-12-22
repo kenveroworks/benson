@@ -4,7 +4,7 @@ dist/
 DerivedData/
 .DS_Store
 .swiftpm/
-*.xcuserdata
+xcuserdata/
 *.xcworkspace/xcuserdata/
 *.xcarchive
 *.dmg

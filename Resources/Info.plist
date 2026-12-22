@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>en</string>
+  <key>CFBundleExecutable</key>
+  <string>Benson</string>
+  <key>CFBundleIconFile</key>
+  <string>AppIcon</string>
+  <key>CFBundleIdentifier</key>
+  <string>com.kenveroworks.benson</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleName</key>
+  <string>Benson</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>$(MARKETING_VERSION)</string>
+  <key>CFBundleVersion</key>
+  <string>$(CURRENT_PROJECT_VERSION)</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>14.0</string>
+  <key>LSUIElement</key>
+  <true/>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Benson listens for your wake word and voice commands.</string>
+  <key>NSSpeechRecognitionUsageDescription</key>
+  <string>Benson uses on-device speech recognition for wake word and command transcription.</string>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>Benson uses AppleScript to control macOS apps and reuse browser tabs quickly without clicking.</string>
+  <key>NSScreenCaptureUsageDescription</key>
+  <string>Benson captures screen frames only when needed to see visual UIs and perform on-device OCR.</string>
+  <key>NSAudioCaptureUsageDescription</key>
+  <string>Benson optionally listens to laptop speaker output only to cancel media echo from your microphone.</string>
+</dict>
+</plist>

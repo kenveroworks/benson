@@ -177,7 +177,7 @@ public sealed record PrivacyAppList
             "kwalletmanager", "kwalletmanager5", "org.kde.kwalletmanager", "com.bitwarden.desktop", "ledger-live",
             "trezor-suite", "bitcoin core", "bitcoin-qt", "org.bitcoincore.bitcoin-qt",
             "org.bitcoinfoundation.bitcoin-qt", "sparrow wallet", "com.sparrowwallet.sparrow", "wasabi wallet",
-            "wassabee", "atomic wallet", "monero-wallet-gui"
+            "wassabee", "atomic wallet", "monero-wallet-gui", "nault", "cc.nault" // Nault: Nano (XNO)
         ],
         Platforms = new Dictionary<string, PlatformSection>(StringComparer.Ordinal)
         {

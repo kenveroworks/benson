@@ -295,6 +295,7 @@ public sealed class PrivacyAppListTests
     [TestCase("Electrum", "electrum-4.5.8.exe")]
     [TestCase("Bitcoin Core", "bitcoin-qt.exe")]
     [TestCase("Sparrow Wallet", "Sparrow.exe")]
+    [TestCase("Nault", "Nault.exe")]
     public void CryptoWallets_AreHidden(string appName, string process)
     {
         var excluded = PrivacyAppPolicy.ParseExcludedAppNames(AppSettings.DefaultExcludedApps);

@@ -44,6 +44,7 @@ public sealed class PrivacyListTests
     [TestCase("exodus", "exodus", "Exodus", "Exodus")]
     [TestCase("python3.12", "electrum", "Electrum", "Electrum")]
     [TestCase("bitcoin-qt", "bitcoin-qt", "Bitcoin-qt", "Bitcoin Core")]
+    [TestCase("nault", "nault", "Nault", "Nault")]
     public void WalletsAreNamedAndHidden(string process, string instance, string cls, string expected)
     {
         string friendly = AppIdentity.FriendlyName(instance, cls, process, []);

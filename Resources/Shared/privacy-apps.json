@@ -160,7 +160,9 @@
     "wasabi wallet",
     "wassabee",
     "atomic wallet",
-    "monero-wallet-gui"
+    "monero-wallet-gui",
+    "nault",
+    "cc.nault"
   ],
   "sensitiveSites" : [
     "1password.com",

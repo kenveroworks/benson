@@ -106,7 +106,7 @@ final class PrivacyAppListTests: XCTestCase {
     }
 
     func testCryptoWalletsAreHidden() {
-        for name in ["Ledger Live", "Trezor Suite", "Exodus", "Electrum", "Phantom", "Sparrow Wallet", "Bitcoin-Qt"] {
+        for name in ["Ledger Live", "Trezor Suite", "Exodus", "Electrum", "Phantom", "Sparrow Wallet", "Bitcoin-Qt", "Nault"] {
             XCTAssertTrue(PrivacyAppPolicy.isPrivacyBlocked(appName: name, bundleID: "", userExcludedApps: []), name)
             XCTAssertEqual(
                 SafetyGate.evaluateRisk(for: step(op: "click"), targetAppName: name, excludedAppNames: [])?.hardBlocked,
@@ -119,7 +119,7 @@ final class PrivacyAppListTests: XCTestCase {
                 "opening \(name) must be hard-blocked"
             )
         }
-        for bundleID in ["com.ledger.live", "io.trezor.trezorsuite", "com.exodus.wallet", "org.electrum.electrum"] {
+        for bundleID in ["com.ledger.live", "io.trezor.trezorsuite", "com.exodus.wallet", "org.electrum.electrum", "cc.nault"] {
             XCTAssertTrue(PrivacyAppPolicy.isPrivacyBlocked(appName: "", bundleID: bundleID, userExcludedApps: []), bundleID)
         }
         // Ordinary apps stay visible.

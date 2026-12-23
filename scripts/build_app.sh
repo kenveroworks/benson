@@ -30,7 +30,7 @@ if [[ -z "${RAW_VERSION}" && "${GITHUB_REF_NAME:-}" == v[0-9]* ]]; then
   RAW_VERSION="${GITHUB_REF_NAME#v}"
 fi
 BUNDLE_SHORT_VERSION="${RAW_VERSION#v}"
-BUNDLE_SHORT_VERSION="${BUNDLE_SHORT_VERSION:-0.8.0}"
+BUNDLE_SHORT_VERSION="${BUNDLE_SHORT_VERSION:-0.8.1}"
 # Updates compare CFBundleVersion, so it is the version itself: a build number could rank an older release above a
 # newer one.
 BUNDLE_VERSION="${BUNDLE_SHORT_VERSION%%[-+]*}"
@@ -183,7 +183,7 @@ if [[ -n "${UPDATE_PUBLIC_KEY}" ]]; then
   <key>SUAutomaticallyUpdate</key>
   <false/>
   <key>SUScheduledCheckInterval</key>
-  <integer>86400</integer>
+  <integer>3600</integer>
   <key>SUEnableSystemProfiling</key>
   <false/>"
 else

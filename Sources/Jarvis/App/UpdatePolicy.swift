@@ -132,12 +132,12 @@ public enum UpdateText {
     }
 
     public static func statusDetail(_ status: UpdateStatus, automatic: Bool) -> String {
-        guard automatic else { return "Benson looks for a newer release once a day and tells you here. It installs nothing." }
+        guard automatic else { return "Benson looks for a newer release every hour and tells you here. It installs nothing." }
         switch status {
         case .ready: return "It installs when you quit, or when Benson has been idle for a while."
         case .refused: return "The last update did not pass its signature check, so Benson did not install it."
         case .manual: return "This copy of Benson cannot update itself. New releases are shown here with a link."
-        case .idle: return "Benson looks for a newer release once a day."
+        case .idle: return "Benson looks for a newer release every hour."
         }
     }
 }

@@ -98,7 +98,7 @@ API keys are stored only in the macOS Keychain, Windows Credential Manager or th
 
 ## Updates
 
-Benson asks once whether it may keep itself up to date. If you say yes, it looks for a new release on GitHub once a day, downloads it in the background and installs it when you quit, or when Benson has been idle for ten minutes. It installs only what carries Benson's signature. Change your answer with **Update automatically** in Settings.
+Benson asks once whether it may keep itself up to date. If you say yes, it looks for a new release on GitHub every hour, downloads it in the background and installs it when you quit, or when Benson has been idle for ten minutes. It installs only what carries Benson's signature. Change your answer with **Update automatically** in Settings.
 
 If you say no, Benson only tells you when a new version is out. Download the new archive and replace the app (on Linux, run `./install.sh` from the new folder). v0.5.12 and earlier always work that way.
 

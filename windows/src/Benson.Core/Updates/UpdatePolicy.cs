@@ -96,14 +96,14 @@ public static class UpdateText
     public static string Describe(UpdateStatus status, bool automatic, string? availableTag, bool installsWhenIdle)
     {
         if (!string.IsNullOrWhiteSpace(availableTag)) return $"Update available: {availableTag}. Download it from GitHub Releases.";
-        if (!automatic) return "Benson looks for a newer release once a day and tells you here. It installs nothing.";
+        if (!automatic) return "Benson looks for a newer release every hour and tells you here. It installs nothing.";
         return status.State switch
         {
             UpdateState.Ready when installsWhenIdle => $"Benson {status.Version} is ready. It installs when you quit, or when Benson has been idle for a while.",
             UpdateState.Ready => $"Benson {status.Version} is ready. It installs when you quit.",
             UpdateState.Refused => "The last update did not pass its signature check, so Benson did not install it.",
             UpdateState.Manual => "This copy of Benson cannot update itself. New releases are shown here with a link.",
-            _ => "Benson looks for a newer release once a day."
+            _ => "Benson looks for a newer release every hour."
         };
     }
 }

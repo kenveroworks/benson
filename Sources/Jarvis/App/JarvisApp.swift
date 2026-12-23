@@ -358,7 +358,7 @@ public final class JarvisAppDelegate: NSObject, NSApplicationDelegate, NSPopover
             .store(in: &cancellables)
 
         // Someone who said yes gets new releases installed (`AppUpdater`). Everyone else gets a passive check shortly
-        // after launch and then once a day, which only shows a link. Neither sends anything about the user.
+        // after launch and then once an hour, which only shows a link. Neither sends anything about the user.
         state.$phase
             .combineLatest(state.$isSessionAwake)
             .sink { _, _ in AppUpdater.shared.noteActivity() }

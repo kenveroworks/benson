@@ -841,7 +841,7 @@ public class AutoUpdaterTests
     }
 
     [Test]
-    public async Task TriesAgainAfterAnHourWithoutANetworkAndThenDaily()
+    public async Task TriesAgainAfterAnHourWithoutANetworkAndThenHourly()
     {
         _activity = _activity with { IsWindowOpen = true };
         using var updater = NewUpdater();
@@ -851,14 +851,14 @@ public class AutoUpdaterTests
         await Run(updater, TimeSpan.FromMinutes(45));
         Assert.That(_state.UpdateStatus.State, Is.EqualTo(UpdateState.Ready));
         int before = _requests.Count;
-        await Run(updater, TimeSpan.FromHours(23));
+        await Run(updater, TimeSpan.FromMinutes(30));
         Assert.That(_requests, Has.Count.EqualTo(before));
-        await Run(updater, TimeSpan.FromHours(2));
+        await Run(updater, TimeSpan.FromMinutes(45));
         Assert.That(_requests, Has.Count.EqualTo(before + 1));
 
         // A newer release replaces the one that waits.
         Publish("0.6.1");
-        await Run(updater, TimeSpan.FromHours(25));
+        await Run(updater, TimeSpan.FromMinutes(65));
         Assert.That(_state.UpdateStatus.Version, Is.EqualTo("0.6.1"));
     }
 

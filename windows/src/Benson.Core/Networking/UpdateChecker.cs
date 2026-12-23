@@ -8,7 +8,7 @@ namespace Benson.Core.Networking;
 
 /// <summary>
 /// Passive, read-only check for a newer stable GitHub release, run shortly after launch and then
-/// once a day while Benson stays running. Sends no app version, telemetry, or cookies, and only ever
+/// once an hour while Benson stays running. Sends no app version, telemetry, or cookies, and only ever
 /// shows a link. It runs unless "Update automatically" is on and this copy can update itself;
 /// <see cref="Updates.AutoUpdater"/> downloads and installs updates otherwise.
 /// </summary>
@@ -19,9 +19,9 @@ public static class UpdateChecker
     private const int MaxResponseBytes = 262_144;
 
     /// <summary>
-    /// Daily cadence for long-running tray sessions.
+    /// Hourly cadence for long-running tray sessions.
     /// </summary>
-    public static readonly TimeSpan CheckInterval = TimeSpan.FromHours(24);
+    public static readonly TimeSpan CheckInterval = TimeSpan.FromHours(1);
 
     private static readonly object StateSync = new();
 

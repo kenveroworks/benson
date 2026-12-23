@@ -4,7 +4,7 @@ import Sparkle
 /// Installs new releases by itself, with Sparkle and no windows of its own.
 ///
 /// Only after the user has said yes (`UpdateQuestion`): before that, and with the switch off, Sparkle is not even
-/// started. Then, once a day, it reads the signed feed attached to the latest GitHub release, downloads a newer version
+/// started. Then, once an hour, it reads the signed feed attached to the latest GitHub release, downloads a newer version
 /// in the background and checks it. The update installs when Benson quits, or after Benson has been idle for
 /// `UpdateInstallPolicy.quietSeconds`.
 ///
@@ -48,7 +48,7 @@ public final class AppUpdater: NSObject {
         didSet { if status != oldValue { host?.statusChanged(status) } }
     }
 
-    /// True while Sparkle looks after updates, so the plain daily check has nothing to do.
+    /// True while Sparkle looks after updates, so the plain hourly check has nothing to do.
     public var isHandlingUpdates: Bool { updater != nil && isAutomatic && status != .manual }
 
     private var host: Host?
@@ -206,7 +206,7 @@ public final class AppUpdater: NSObject {
     }
 
     /// Offline, most likely (a Mac that has just started has no network yet): try again in an hour, a few times, then
-    /// leave it to the next daily check.
+    /// leave it to the next hourly check.
     private func retryLater() {
         guard retriesLeft > 0 else {
             retriesLeft = Self.maxRetries

@@ -456,4 +456,61 @@ final class BrowserPageActionTests: XCTestCase {
         XCTAssertTrue(BrowserControlPermission.isUnanswered(-1744))
         for status: OSStatus in [noErr, -1743, -600] { XCTAssertFalse(BrowserControlPermission.isUnanswered(status)) }
     }
+    /// macOS once left "may Benson control Brave?" open for good, and every command after it waited behind it.
+    func testAQuestionMacOSNeverAnswersHoldsNothingUp() {
+        let never = DispatchSemaphore(value: 0)
+        defer { for _ in 0..<4 { never.signal() } }
+        let process = Tally(), asked = Tally()
+        let gate = BrowserControlGate(
+            patience: 0.05,
+            ask: { _, _ in
+                if asked.add() <= 2 { never.wait() }
+                return noErr
+            },
+            runningProcess: { _ in pid_t(process.value) }
+        )
+        let start = Date()
+        XCTAssertFalse(gate.mayControl("com.brave.Browser"))
+        XCTAssertFalse(gate.mayControl("com.brave.Browser"), "still open, so not asked again")
+        XCTAssertEqual(asked.value, 1)
+        process.add()
+        XCTAssertFalse(gate.mayControl("com.brave.Browser"), "a browser that was opened again is asked about again")
+        XCTAssertEqual(asked.value, 2)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 2)
+        process.add()
+        XCTAssertTrue(gate.mayControl("com.brave.Browser"))
+        XCTAssertTrue(gate.mayControl("com.brave.Browser"), "an answered question can be asked again")
+    }
+
+    func testTheUserIsAskedOnceForControl() {
+        let prompted = expectation(description: "asked"), prompts = Tally()
+        let gate = BrowserControlGate(ask: { _, promptingUser in
+            if promptingUser {
+                prompts.add()
+                prompted.fulfill()
+            }
+            return -1744
+        }, runningProcess: { _ in 1 })
+        XCTAssertFalse(gate.mayControl("com.apple.Safari"))
+        XCTAssertFalse(gate.mayControl("com.apple.Safari"))
+        wait(for: [prompted], timeout: 5)
+        XCTAssertEqual(prompts.value, 1)
+    }
+
+    func testAnAnswerThatNeverComesFallsBack() async {
+        let silent = await Answer.within(0.05, else: "fallback") { _ in }
+        XCTAssertEqual(silent, "fallback")
+        let quick = await Answer.within(5, else: "fallback") { answer in
+            answer.resume(returning: "answer")
+            answer.resume(returning: "a second answer")
+        }
+        XCTAssertEqual(quick, "answer")
+    }
+
+    private final class Tally: @unchecked Sendable {
+        private let lock = NSLock()
+        private var count = 0
+        var value: Int { lock.withLock { count } }
+        @discardableResult func add() -> Int { lock.withLock { count += 1; return count } }
+    }
 }

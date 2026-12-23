@@ -579,12 +579,12 @@ public sealed class AgentCoreResilienceTests
     }
 
     [Test]
-    public void UpdateCheckerDailyCadenceAndMcpHelpers()
+    public void UpdateCheckerHourlyCadenceAndMcpHelpers()
     {
         var now = new DateTimeOffset(2026, 6, 15, 12, 0, 0, TimeSpan.Zero);
         Assert.That(UpdateChecker.ShouldCheck(now, null), Is.True);
-        Assert.That(UpdateChecker.ShouldCheck(now, now.AddHours(-23)), Is.False);
-        Assert.That(UpdateChecker.ShouldCheck(now, now.AddHours(-24)), Is.True);
+        Assert.That(UpdateChecker.ShouldCheck(now, now.AddMinutes(-59)), Is.False);
+        Assert.That(UpdateChecker.ShouldCheck(now, now.AddHours(-1)), Is.True);
         Assert.That(UpdateChecker.ShouldCheck(now, now.AddHours(2)), Is.True, "Clock moving backwards must not suppress update checks");
 
         Assert.That(JarvisMcpServer.ResolveServerVersion("0.5.8+abc123"), Is.EqualTo("0.5.8"));

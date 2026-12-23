@@ -45,7 +45,7 @@ public sealed record AutoUpdaterOptions
 /// <summary>
 /// Automatic updates for the Windows and Linux apps (the Mac app uses Sparkle with the same key).
 ///
-/// Only after the user has said yes: once a day it reads the signed manifest attached to the latest GitHub release,
+/// Only after the user has said yes: once an hour it reads the signed manifest attached to the latest GitHub release,
 /// downloads a newer version in the background and checks it. The update installs when Benson quits, or after Benson has
 /// been idle for a while. Before a yes, with the switch off, or in a folder that Benson cannot write to, it downloads
 /// nothing: it only looks for a newer release and shows the link.

@@ -137,16 +137,16 @@ final class AppLifecyclePolicyTests: XCTestCase {
 
     // MARK: - Updates
 
-    func testUpdateCheckRunsDailyNotOncePerLaunch() {
+    func testUpdateCheckRunsHourlyNotOncePerLaunch() {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         XCTAssertTrue(UpdateChecker.shouldCheck(now: now, lastCheckedAt: nil))
-        XCTAssertFalse(UpdateChecker.shouldCheck(now: now, lastCheckedAt: now.addingTimeInterval(-3_600)))
-        XCTAssertFalse(UpdateChecker.shouldCheck(now: now, lastCheckedAt: now.addingTimeInterval(-23 * 3_600)))
-        XCTAssertTrue(UpdateChecker.shouldCheck(now: now, lastCheckedAt: now.addingTimeInterval(-24 * 3_600)))
+        XCTAssertFalse(UpdateChecker.shouldCheck(now: now, lastCheckedAt: now.addingTimeInterval(-60)))
+        XCTAssertFalse(UpdateChecker.shouldCheck(now: now, lastCheckedAt: now.addingTimeInterval(-59 * 60)))
+        XCTAssertTrue(UpdateChecker.shouldCheck(now: now, lastCheckedAt: now.addingTimeInterval(-3_600)))
         XCTAssertTrue(UpdateChecker.shouldCheck(now: now, lastCheckedAt: now.addingTimeInterval(-72 * 3_600)))
         // A timestamp from the future (clock change) must not suppress checks.
         XCTAssertTrue(UpdateChecker.shouldCheck(now: now, lastCheckedAt: now.addingTimeInterval(3_600)))
-        XCTAssertEqual(UpdateChecker.checkInterval, 86_400)
+        XCTAssertEqual(UpdateChecker.checkInterval, 3_600)
     }
 
     func testMenuBarTooltipSurfacesWhatUsedToBeInvisible() {

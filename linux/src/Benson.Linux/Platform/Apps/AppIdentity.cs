@@ -64,6 +64,7 @@ public static class AppIdentity
         ["electrum"] = "Electrum",
         ["bitcoin-qt"] = "Bitcoin Core",
         ["monero-wallet-gui"] = "Monero GUI Wallet",
+        ["nault"] = "Nault", // Nano (XNO) wallet
         ["gnome-control-center"] = "Settings",
         ["systemsettings"] = "System Settings",
         ["gnome-calculator"] = "Calculator",

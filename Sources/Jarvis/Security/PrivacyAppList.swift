@@ -161,7 +161,8 @@ public struct PrivacyAppList: Codable, Equatable, Sendable {
             "seahorse", "org.gnome.seahorse", "kwalletmanager", "kwalletmanager5", "org.kde.kwalletmanager",
             "com.bitwarden.desktop", "ledger-live", "trezor-suite", "bitcoin core", "bitcoin-qt",
             "org.bitcoincore.bitcoin-qt", "org.bitcoinfoundation.bitcoin-qt", "sparrow wallet",
-            "com.sparrowwallet.sparrow", "wasabi wallet", "wassabee", "atomic wallet", "monero-wallet-gui"
+            "com.sparrowwallet.sparrow", "wasabi wallet", "wassabee", "atomic wallet", "monero-wallet-gui",
+            "nault", "cc.nault"  // Nault, the Nano (XNO) wallet
         ],
         platforms: [
             "mac": Platform(

@@ -61,6 +61,7 @@ public static class ErrorPresenter
         LLMProviderChoice.Anthropic or LLMProviderChoice.Auto => "Anthropic",
         LLMProviderChoice.OpenAI => "OpenAI",
         LLMProviderChoice.OpenRouter => "OpenRouter",
+        LLMProviderChoice.DeepSeek => "DeepSeek",
         LLMProviderChoice.Custom => "custom endpoint",
         _ => "model provider"
     };
@@ -70,6 +71,7 @@ public static class ErrorPresenter
         LLMProviderChoice.Anthropic or LLMProviderChoice.Auto => "https://console.anthropic.com/settings/billing",
         LLMProviderChoice.OpenAI => "https://platform.openai.com/settings/organization/billing/overview",
         LLMProviderChoice.OpenRouter => "https://openrouter.ai/credits",
+        LLMProviderChoice.DeepSeek => DeepSeekCatalog.BillingUrl,
         LLMProviderChoice.Custom => null,
         _ => null
     };
@@ -413,6 +415,7 @@ public sealed record ApiKeyValidationTarget(LLMProviderChoice Provider, string? 
     public static ApiKeyValidationTarget Anthropic { get; } = new(LLMProviderChoice.Anthropic);
     public static ApiKeyValidationTarget OpenAI { get; } = new(LLMProviderChoice.OpenAI);
     public static ApiKeyValidationTarget OpenRouter { get; } = new(LLMProviderChoice.OpenRouter);
+    public static ApiKeyValidationTarget DeepSeek { get; } = new(LLMProviderChoice.DeepSeek);
     public static ApiKeyValidationTarget Custom(string baseUrl) => new(LLMProviderChoice.Custom, baseUrl);
 }
 
@@ -425,6 +428,7 @@ public static class ApiKeyValidator
     private const string AnthropicModelsUrl = "https://api.anthropic.com/v1/models";
     private const string OpenAIModelsUrl = "https://api.openai.com/v1/models";
     private const string OpenRouterKeyUrl = "https://openrouter.ai/api/v1/key";
+    private const string DeepSeekModelsUrl = DeepSeekCatalog.BaseUrl + "/models";
 
     /// <summary>
     /// Builds the read-only validation GET request, or <see langword="null"/> if the key or endpoint is invalid.
@@ -455,6 +459,11 @@ public static class ApiKeyValidator
                 req.Headers.TryAddWithoutValidation("Authorization", $"Bearer {trimmedKey}");
                 req.Headers.TryAddWithoutValidation("X-Title", OpenRouterCatalog.AppTitle);
                 req.Headers.TryAddWithoutValidation("HTTP-Referer", OpenRouterCatalog.AppReferer);
+                break;
+
+            case LLMProviderChoice.DeepSeek:
+                req = new HttpRequestMessage(HttpMethod.Get, DeepSeekModelsUrl);
+                req.Headers.TryAddWithoutValidation("Authorization", $"Bearer {trimmedKey}");
                 break;
 
             case LLMProviderChoice.Custom:

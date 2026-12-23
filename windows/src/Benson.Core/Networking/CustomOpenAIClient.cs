@@ -451,7 +451,8 @@ public sealed class CustomOpenAIClient : IJarvisLLMClient
         bool acceptSse = false)
     {
         HttpContent body = LlmNetworking.CreateSortedJsonContent(BuildRequestNode(
-            payload, forceToolChoice, includeReasoningEffort, isLocal, stream: acceptSse, includeThinkingToggle: includeThinkingToggle));
+            payload, forceToolChoice, includeReasoningEffort, isLocal, stream: acceptSse, includeThinkingToggle: includeThinkingToggle,
+            disableThinking: DeepSeekCatalog.IsDeepSeekEndpoint(endpointUri)));
         return CreateRequest(endpointUri, payload.ApiKey, body, acceptSse);
     }
 
@@ -464,9 +465,10 @@ public sealed class CustomOpenAIClient : IJarvisLLMClient
         bool includeReasoningEffort = true,
         bool isLocal = false,
         bool stream = false,
-        bool includeThinkingToggle = true) =>
+        bool includeThinkingToggle = true,
+        bool disableThinking = false) =>
         LlmNetworking.SerializeSortedJson(BuildRequestNode(
-            payload, forceToolChoice, includeReasoningEffort, isLocal, stream, includeThinkingToggle));
+            payload, forceToolChoice, includeReasoningEffort, isLocal, stream, includeThinkingToggle, disableThinking));
 
     private static JsonObject BuildRequestNode(
         LLMRequestPayload payload,
@@ -474,7 +476,8 @@ public sealed class CustomOpenAIClient : IJarvisLLMClient
         bool includeReasoningEffort,
         bool isLocal,
         bool stream,
-        bool includeThinkingToggle)
+        bool includeThinkingToggle,
+        bool disableThinking = false)
     {
         var apiMessages = new JsonArray
         {
@@ -563,6 +566,11 @@ public sealed class CustomOpenAIClient : IJarvisLLMClient
         {
             root["chat_template_kwargs"] = new JsonObject { ["enable_thinking"] = false };
         }
+
+        // DeepSeek's thinking mode requires every earlier turn's reasoning_content to be echoed back and rejects
+        // a forced tool_choice. Benson replays plain-text history, so it always runs DeepSeek in non-thinking mode.
+        if (disableThinking)
+            root["thinking"] = new JsonObject { ["type"] = "disabled" };
 
         if (stream)
             root["stream"] = true;

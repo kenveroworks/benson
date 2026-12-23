@@ -10,7 +10,7 @@ internal static class ProcessRunner
     public static readonly string[] PrivateVariables =
     [
         "BENSON_API_KEY", "BENSON_PROVIDER", "BENSON_MODEL", "BENSON_BASE_URL",
-        "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY", "GROQ_API_KEY", "GEMINI_API_KEY"
+        "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY", "DEEPSEEK_API_KEY", "GROQ_API_KEY", "GEMINI_API_KEY"
     ];
 
     public static string? Find(params string[] candidates) => candidates.FirstOrDefault(File.Exists);

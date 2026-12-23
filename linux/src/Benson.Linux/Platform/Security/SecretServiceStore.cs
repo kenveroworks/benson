@@ -467,6 +467,7 @@ internal sealed class LinuxSecretStore : ISecretStore
         {
             LLMProviderChoice.OpenAI => SecretAccount.OpenAI,
             LLMProviderChoice.OpenRouter => SecretAccount.OpenRouter,
+            LLMProviderChoice.DeepSeek => SecretAccount.DeepSeek,
             LLMProviderChoice.Custom => SecretAccount.Custom,
             _ => SecretAccount.Anthropic
         };

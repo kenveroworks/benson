@@ -103,6 +103,9 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
     private readonly WpfControls.StackPanel _openRouterPanel;
     private readonly KeyRowControls _openRouterKeyRow;
     private readonly OpenRouterModelPickerControl _openRouterPicker;
+    private readonly WpfControls.StackPanel _deepSeekPanel;
+    private readonly KeyRowControls _deepSeekKeyRow;
+    private readonly Dictionary<string, WpfControls.Button> _deepSeekModelButtons = [];
     private readonly WpfControls.StackPanel _customKeyCardPanel;
     private readonly KeyRowControls _customKeyCardRow;
     private readonly WpfControls.Border _providerReadinessBanner;
@@ -327,6 +330,7 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
             out _modelBadge, out _modelBadgeText,
             out _anthropicKeyRow, out _openAIKeyRow,
             out _openRouterPanel, out _openRouterKeyRow, out _openRouterPicker,
+            out _deepSeekPanel, out _deepSeekKeyRow,
             out _customKeyCardPanel, out _customKeyCardRow,
             out _providerReadinessBanner, out _providerReadinessText,
             out _providerCompatNote, out _keyStatusNote, out _effortNoteText);
@@ -535,6 +539,7 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
         _anthropicKeyRow.Box.Clear();
         _openAIKeyRow.Box.Clear();
         _openRouterKeyRow.Box.Clear();
+        _deepSeekKeyRow.Box.Clear();
         _customKeyCardRow.Box.Clear();
         _customKeyAdvRow.Box.Clear();
         _geminiKeyRow.Box.Clear();
@@ -626,7 +631,7 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
             _clearDrawingsBtn.Visibility = _appState.Drawings.Count > 0 ? Wpf.Visibility.Visible : Wpf.Visibility.Collapsed;
             _newSessionBtn.Background = hasHistory ? WpfHelpers.AccentBlueBrush : WpfHelpers.HexBrush("#1CFFFFFF");
 
-            // Provider selector (3 main options: Anthropic | OpenAI | OpenRouter; Custom lives in Advanced)
+            // Provider selector (4 main options: Anthropic | OpenAI | OpenRouter | DeepSeek; Custom lives in Advanced)
             var provider = _appState.ProviderChoice == LLMProviderChoice.Auto ? LLMProviderChoice.Anthropic : _appState.ProviderChoice;
             foreach (var (choice, btn) in _providerButtons)
                 ApplySegmentStyle(btn, choice == provider);
@@ -634,7 +639,11 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
             _anthropicKeyRow.Row.Visibility = provider == LLMProviderChoice.Anthropic ? Wpf.Visibility.Visible : Wpf.Visibility.Collapsed;
             _openAIKeyRow.Row.Visibility = provider == LLMProviderChoice.OpenAI ? Wpf.Visibility.Visible : Wpf.Visibility.Collapsed;
             _openRouterPanel.Visibility = provider == LLMProviderChoice.OpenRouter ? Wpf.Visibility.Visible : Wpf.Visibility.Collapsed;
+            _deepSeekPanel.Visibility = provider == LLMProviderChoice.DeepSeek ? Wpf.Visibility.Visible : Wpf.Visibility.Collapsed;
             _customKeyCardPanel.Visibility = provider == LLMProviderChoice.Custom ? Wpf.Visibility.Visible : Wpf.Visibility.Collapsed;
+
+            foreach (var (modelId, modelBtn) in _deepSeekModelButtons)
+                ApplySegmentStyle(modelBtn, string.Equals(modelId, _appState.DeepSeekModelId, StringComparison.OrdinalIgnoreCase));
 
             if (provider == LLMProviderChoice.OpenRouter)
             {
@@ -676,6 +685,17 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
                     _providerCompatNote.Visibility = Wpf.Visibility.Visible;
                 }
             }
+            else if (provider == LLMProviderChoice.DeepSeek)
+            {
+                string dsModel = _appState.DeepSeekModelId;
+                _modelBadgeText.Text = dsModel;
+                _modelBadge.Background = WpfHelpers.HexBrush("#18FFFFFF");
+                _providerCompatNote.Foreground = WpfHelpers.TextMutedBrush;
+                _providerCompatNote.Text = DeepSeekCatalog.AcceptsImages(dsModel)
+                    ? "Experimental \u00B7 Tuned best for Claude Haiku 5.5."
+                    : "Experimental \u00B7 V4 Pro is text-only, so Flash reads your screen and V4 Pro plans.";
+                _providerCompatNote.Visibility = Wpf.Visibility.Visible;
+            }
             else
             {
                 _providerCompatNote.Foreground = WpfHelpers.AccentAmberBrush;
@@ -712,7 +732,9 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
                 _appState.CustomBaseUrl,
                 _appState.CustomModelId,
                 _appState.AnthropicFastModel,
-                _appState.OpenAIFastModel);
+                _appState.OpenAIFastModel,
+                _appState.HasDeepSeekKey,
+                _appState.DeepSeekModelId);
             if (!providerDiag.IsReady && !string.IsNullOrWhiteSpace(providerDiag.ProblemMessage))
             {
                 _providerReadinessText.Text = providerDiag.ProblemMessage;
@@ -726,6 +748,7 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
             UpdateKeyRow(_anthropicKeyRow, _appState.HasAnthropicKey, "sk-ant-...");
             UpdateKeyRow(_openAIKeyRow, _appState.HasOpenAIKey, "sk-...");
             UpdateKeyRow(_openRouterKeyRow, _appState.HasOpenRouterKey, "sk-or-v1-...");
+            UpdateKeyRow(_deepSeekKeyRow, _appState.HasDeepSeekKey, "sk-...");
             UpdateKeyRow(_customKeyCardRow, _appState.HasCustomKey, "Optional for localhost Ollama");
             UpdateKeyRow(_customKeyAdvRow, _appState.HasCustomKey, "Optional for localhost Ollama");
             UpdateKeyRow(_geminiKeyRow, _appState.HasGeminiDecisionKey, "Optional Google AI Studio key");
@@ -740,6 +763,7 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
                 LLMProviderChoice.OpenRouter => OpenRouterCatalog.UsesAnthropicMessagesApi(_appState.OpenRouterModelId)
                     ? "Routes via OpenRouter Anthropic Messages API. Lowest and Low both use low; Medium is the first step up."
                     : "On OpenRouter, Lowest omits extra reasoning. Low to High send it; Max sends High.",
+                LLMProviderChoice.DeepSeek => "DeepSeek runs without extended thinking, so the effort setting has no effect.",
                 LLMProviderChoice.Custom => "Lowest omits the reasoning setting. Low to High send it; Max sends High.",
                 _ => "On Anthropic, Lowest and Low are the same (both use low). Medium is the first step up."
             };
@@ -1193,6 +1217,8 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
         out WpfControls.StackPanel openRouterPanel,
         out KeyRowControls openRouterRow,
         out OpenRouterModelPickerControl openRouterPicker,
+        out WpfControls.StackPanel deepSeekPanel,
+        out KeyRowControls deepSeekRow,
         out WpfControls.StackPanel customPanel,
         out KeyRowControls customRow,
         out WpfControls.Border providerReadinessBanner,
@@ -1203,14 +1229,15 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
     {
         var stack = new WpfControls.StackPanel { Orientation = WpfControls.Orientation.Vertical };
 
-        // Provider segmented selector (3 main options: Anthropic | OpenAI | OpenRouter; Custom lives in Advanced)
+        // Provider segmented selector (4 main options: Anthropic | OpenAI | OpenRouter | DeepSeek; Custom lives in Advanced)
         var segWrap = MakeSegmentedContainer();
         var segGrid = (WpfControls.Grid)segWrap.Child;
         var providers = new[]
         {
             (LLMProviderChoice.Anthropic, "Anthropic"),
             (LLMProviderChoice.OpenAI, "OpenAI"),
-            (LLMProviderChoice.OpenRouter, "OpenRouter")
+            (LLMProviderChoice.OpenRouter, "OpenRouter"),
+            (LLMProviderChoice.DeepSeek, "DeepSeek")
         };
         for (int i = 0; i < providers.Length; i++)
         {
@@ -1282,6 +1309,7 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
         anthropicRow = BuildKeyRow("Anthropic", SecretAccount.Anthropic, "Anthropic");
         openAIRow = BuildKeyRow("OpenAI", SecretAccount.OpenAI, "OpenAI");
         openRouterRow = BuildKeyRow("OpenRouter", SecretAccount.OpenRouter, "OpenRouter");
+        deepSeekRow = BuildKeyRow("DeepSeek", SecretAccount.DeepSeek, "DeepSeek");
         customRow = BuildKeyRow("Custom", SecretAccount.Custom, "Custom");
 
         openRouterPanel = new WpfControls.StackPanel { Orientation = WpfControls.Orientation.Vertical };
@@ -1321,6 +1349,44 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
         };
         openRouterPanel.Children.Add(openRouterPicker);
 
+        deepSeekPanel = new WpfControls.StackPanel { Orientation = WpfControls.Orientation.Vertical };
+        deepSeekPanel.Children.Add(deepSeekRow.Row);
+
+        var deepSeekLinkRow = new WpfControls.StackPanel
+        {
+            Orientation = WpfControls.Orientation.Horizontal,
+            Margin = new Wpf.Thickness(78, 3, 0, 7)
+        };
+        deepSeekLinkRow.Children.Add(WpfHelpers.MakeModernButton(
+            content: "Get a DeepSeek key \u2197",
+            onClick: () => OpenExternalUrl(DeepSeekCatalog.KeyUrl),
+            cornerRadius: 5,
+            padding: new Wpf.Thickness(4, 1, 4, 1),
+            background: WpfHelpers.TransparentBrush,
+            hoverBackground: WpfHelpers.HexBrush("#16FFFFFF"),
+            pressedBackground: WpfHelpers.HexBrush("#24FFFFFF"),
+            foreground: WpfHelpers.AccentBlueBrush,
+            borderBrush: WpfHelpers.TransparentBrush,
+            borderThickness: 0,
+            fontSize: 10.5,
+            fontWeight: Wpf.FontWeights.Medium,
+            toolTip: "Open DeepSeek API keys page in your browser"));
+        deepSeekPanel.Children.Add(deepSeekLinkRow);
+
+        var deepSeekModelWrap = MakeSegmentedContainer();
+        var deepSeekModelGrid = (WpfControls.Grid)deepSeekModelWrap.Child;
+        for (int i = 0; i < DeepSeekCatalog.SuggestedModels.Count; i++)
+        {
+            string modelId = DeepSeekCatalog.SuggestedModels[i];
+            deepSeekModelGrid.ColumnDefinitions.Add(new WpfControls.ColumnDefinition { Width = new Wpf.GridLength(1, Wpf.GridUnitType.Star) });
+            var modelBtn = MakeSegmentButton(modelId, () => _appState.DeepSeekModelId = modelId);
+            WpfControls.Grid.SetColumn(modelBtn, i);
+            deepSeekModelGrid.Children.Add(modelBtn);
+            _deepSeekModelButtons[modelId] = modelBtn;
+        }
+        deepSeekModelWrap.Margin = new Wpf.Thickness(0, 0, 0, 2);
+        deepSeekPanel.Children.Add(deepSeekModelWrap);
+
         customPanel = new WpfControls.StackPanel { Orientation = WpfControls.Orientation.Vertical };
         customPanel.Children.Add(customRow.Row);
         customPanel.Children.Add(new WpfControls.TextBlock
@@ -1335,6 +1401,7 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
         stack.Children.Add(anthropicRow.Row);
         stack.Children.Add(openAIRow.Row);
         stack.Children.Add(openRouterPanel);
+        stack.Children.Add(deepSeekPanel);
         stack.Children.Add(customPanel);
 
         providerReadinessText = new WpfControls.TextBlock
@@ -2729,6 +2796,7 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
             SecretAccount.Anthropic => ApiKeyValidationTarget.Anthropic,
             SecretAccount.OpenAI => ApiKeyValidationTarget.OpenAI,
             SecretAccount.OpenRouter => ApiKeyValidationTarget.OpenRouter,
+            SecretAccount.DeepSeek => ApiKeyValidationTarget.DeepSeek,
             SecretAccount.Custom => ApiKeyValidationTarget.Custom(_appState.CustomBaseUrl),
             _ => null
         };
@@ -2868,7 +2936,9 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
             _appState.CustomBaseUrl,
             _appState.CustomModelId,
             _appState.AnthropicFastModel,
-            _appState.OpenAIFastModel);
+            _appState.OpenAIFastModel,
+            _appState.HasDeepSeekKey,
+            _appState.DeepSeekModelId);
 
         var perms = _appState.Permissions;
         var build = Assembly.GetExecutingAssembly().GetName().Version?.ToString() ?? "0.5.8";
@@ -2876,6 +2946,7 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
         {
             LLMProviderChoice.OpenAI => _appState.OpenAIFastModel,
             LLMProviderChoice.OpenRouter => _appState.OpenRouterModelId,
+            LLMProviderChoice.DeepSeek => _appState.DeepSeekModelId,
             LLMProviderChoice.Custom => string.IsNullOrWhiteSpace(_appState.CustomModelId) ? "(unset)" : _appState.CustomModelId,
             _ => _appState.AnthropicFastModel
         };

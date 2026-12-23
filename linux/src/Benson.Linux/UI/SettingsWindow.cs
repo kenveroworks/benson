@@ -138,6 +138,7 @@ internal sealed class SettingsWindow : Window
             (LLMProviderChoice.Anthropic, "Anthropic (recommended)"),
             (LLMProviderChoice.OpenAI, "OpenAI"),
             (LLMProviderChoice.OpenRouter, "OpenRouter"),
+            (LLMProviderChoice.DeepSeek, "DeepSeek"),
             (LLMProviderChoice.Custom, "Custom / local (advanced)")
         };
         var providerCombo = UiKit.Combo(providers, _state.ProviderChoice == LLMProviderChoice.Auto ? LLMProviderChoice.Anthropic : _state.ProviderChoice, v =>
@@ -150,6 +151,7 @@ internal sealed class SettingsWindow : Window
         {
             LLMProviderChoice.OpenAI => SecretAccount.OpenAI,
             LLMProviderChoice.OpenRouter => SecretAccount.OpenRouter,
+            LLMProviderChoice.DeepSeek => SecretAccount.DeepSeek,
             LLMProviderChoice.Custom => SecretAccount.Custom,
             _ => SecretAccount.Anthropic
         };
@@ -168,6 +170,7 @@ internal sealed class SettingsWindow : Window
         {
             LLMProviderChoice.OpenAI => TextField(_state.OpenAIFastModel, v => { _state.OpenAIFastModel = v; _state.OpenAIVisionModel = v; }),
             LLMProviderChoice.OpenRouter => TextField(_state.OpenRouterModelId, v => _state.OpenRouterModelId = v),
+            LLMProviderChoice.DeepSeek => TextField(_state.DeepSeekModelId, v => _state.DeepSeekModelId = v),
             LLMProviderChoice.Custom => TextField(_state.CustomModelId, v => _state.CustomModelId = v),
             _ => TextField(_state.AnthropicFastModel, v => _state.AnthropicFastModel = v)
         };
@@ -245,6 +248,7 @@ internal sealed class SettingsWindow : Window
         {
             SecretAccount.OpenAI => ApiKeyValidationTarget.OpenAI,
             SecretAccount.OpenRouter => ApiKeyValidationTarget.OpenRouter,
+            SecretAccount.DeepSeek => ApiKeyValidationTarget.DeepSeek,
             SecretAccount.Custom => ApiKeyValidationTarget.Custom(_state.CustomBaseUrl),
             _ => ApiKeyValidationTarget.Anthropic
         };

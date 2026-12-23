@@ -1338,9 +1338,12 @@ public sealed class JarvisOrchestrator : IDisposable
         if (route is null)
         {
             run.Outcome = TaskRunOutcome.NoProvider;
-            var missingKeyMsg = _state.ProviderChoice == LLMProviderChoice.OpenRouter
-                ? "Add an OpenRouter API key in Settings before Benson can act."
-                : "Add an Anthropic, OpenAI, OpenRouter, or Custom API key in Settings first.";
+            var missingKeyMsg = _state.ProviderChoice switch
+            {
+                LLMProviderChoice.OpenRouter => "Add an OpenRouter API key in Settings before Benson can act.",
+                LLMProviderChoice.DeepSeek => "Add a DeepSeek API key in Settings before Benson can act.",
+                _ => "Add an Anthropic, OpenAI, OpenRouter, DeepSeek, or Custom API key in Settings first."
+            };
             _state.ErrorPillLabel = "No API key";
             _state.Phase = JarvisPhase.Error;
             _overlay.SyncStatusPillNow();
@@ -4414,7 +4417,7 @@ public sealed class JarvisOrchestrator : IDisposable
     {
         if (string.IsNullOrEmpty(message)) return string.Empty;
         var cleaned = message;
-        SecretAccount[] accounts = [SecretAccount.Anthropic, SecretAccount.OpenAI, SecretAccount.OpenRouter, SecretAccount.Custom, SecretAccount.Jev, SecretAccount.GeminiDecision, SecretAccount.Groq];
+        SecretAccount[] accounts = [SecretAccount.Anthropic, SecretAccount.OpenAI, SecretAccount.OpenRouter, SecretAccount.DeepSeek, SecretAccount.Custom, SecretAccount.Jev, SecretAccount.GeminiDecision, SecretAccount.Groq];
         foreach (var acct in accounts)
         {
             try
@@ -4734,6 +4737,7 @@ public sealed class JarvisOrchestrator : IDisposable
         var antKey = _secrets.Load(SecretAccount.Anthropic);
         var oaiKey = _secrets.Load(SecretAccount.OpenAI);
         var orKey = _secrets.Load(SecretAccount.OpenRouter);
+        var dsKey = _secrets.Load(SecretAccount.DeepSeek);
         var cusKey = _secrets.Load(SecretAccount.Custom);
 
         bool isLocalCustom = CustomOpenAIClient.ResolvedEndpointUrl(_state.CustomBaseUrl) is { } cu &&
@@ -4769,6 +4773,26 @@ public sealed class JarvisOrchestrator : IDisposable
                 IsLocal: false,
                 CoordSpace: coordSpace,
                 Choice: LLMProviderChoice.OpenRouter,
+                IsDirectAnthropic: false);
+        }
+
+        ProviderRoute? DeepSeekRoute()
+        {
+            if (string.IsNullOrEmpty(dsKey)) return null;
+            var model = _state.DeepSeekModelId;
+            var resilient = new ResilientLlmClient(CustomOpenAIClient.Shared, "DeepSeek", fallback: null, onNotice: _state.AppendLog);
+            return new ProviderRoute(
+                Client: resilient,
+                PrimaryClient: CustomOpenAIClient.Shared,
+                ApiKey: dsKey,
+                ModelId: model,
+                VisionModelId: DeepSeekCatalog.ResolveVisionModelId(model),
+                DeepModelId: model,
+                Label: "DeepSeek",
+                CustomBaseUrl: DeepSeekCatalog.BaseUrl,
+                IsLocal: false,
+                CoordSpace: ModelCoordinateSpace.Auto.Resolve(model, DeepSeekCatalog.BaseUrl),
+                Choice: LLMProviderChoice.DeepSeek,
                 IsDirectAnthropic: false);
         }
 
@@ -4839,6 +4863,7 @@ public sealed class JarvisOrchestrator : IDisposable
         return _state.ProviderChoice switch
         {
             LLMProviderChoice.OpenRouter => OpenRouterRoute(),
+            LLMProviderChoice.DeepSeek => DeepSeekRoute(),
             LLMProviderChoice.OpenAI => OpenAiRoute() ?? AnthropicRoute() ?? CustomRoute(),
             LLMProviderChoice.Custom => CustomRoute() ?? AnthropicRoute() ?? OpenAiRoute(),
             _ => AnthropicRoute() ?? OpenAiRoute() ?? CustomRoute()

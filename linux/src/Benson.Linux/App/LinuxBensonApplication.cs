@@ -390,7 +390,7 @@ internal sealed class LinuxBensonApplication : IOverlayHost, IOwnWindowsProvider
                 ("Privacy Shield", _state.EnablePrivacyShield ? "on" : "off"),
                 ("Listening", _state.IsWakeListeningEnabled ? "on" : "off")
             ],
-            Models: [("Anthropic", _state.AnthropicFastModel), ("OpenAI", _state.OpenAIFastModel), ("OpenRouter", _state.OpenRouterModelId)],
+            Models: [("Anthropic", _state.AnthropicFastModel), ("OpenAI", _state.OpenAIFastModel), ("OpenRouter", _state.OpenRouterModelId), ("DeepSeek", _state.DeepSeekModelId)],
             Permissions: Capabilities().Concat([("Microphone", perms.Microphone ? "ok" : "unavailable")]).ToList(),
             Timings: [],
             LastError: _state.LastErrorMessage,

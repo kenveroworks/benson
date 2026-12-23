@@ -297,6 +297,9 @@ public static class HeadlessTaskRunner
                 case LLMProviderChoice.OpenRouter:
                     state.OpenRouterModelId = model;
                     break;
+                case LLMProviderChoice.DeepSeek:
+                    state.DeepSeekModelId = model;
+                    break;
                 case LLMProviderChoice.Custom:
                     state.CustomModelId = model;
                     break;
@@ -310,6 +313,7 @@ public static class HeadlessTaskRunner
     {
         LLMProviderChoice.OpenAI => state.OpenAIFastModel,
         LLMProviderChoice.OpenRouter => state.OpenRouterModelId,
+        LLMProviderChoice.DeepSeek => state.DeepSeekModelId,
         LLMProviderChoice.Custom => state.CustomModelId,
         _ => state.AnthropicFastModel
     };

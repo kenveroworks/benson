@@ -9,7 +9,8 @@ public enum LLMProviderChoice
     Anthropic,
     OpenAI,
     Custom,
-    OpenRouter
+    OpenRouter,
+    DeepSeek
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter))]
@@ -145,7 +146,8 @@ public enum SecretAccount
     Jev,
     GeminiDecision,
     Groq,
-    OpenRouter
+    OpenRouter,
+    DeepSeek
 }
 
 public enum ScrollDirection
@@ -172,6 +174,7 @@ public static class CoreEnumExtensions
         LLMProviderChoice.Anthropic => "Anthropic",
         LLMProviderChoice.OpenAI => "OpenAI",
         LLMProviderChoice.OpenRouter => "OpenRouter",
+        LLMProviderChoice.DeepSeek => "DeepSeek",
         LLMProviderChoice.Custom => "Custom",
         _ => choice.ToString()
     };
@@ -182,6 +185,7 @@ public static class CoreEnumExtensions
         LLMProviderChoice.Anthropic => "anthropic",
         LLMProviderChoice.OpenAI => "openai",
         LLMProviderChoice.OpenRouter => "openrouter",
+        LLMProviderChoice.DeepSeek => "deepseek",
         LLMProviderChoice.Custom => "custom",
         _ => choice.ToString().ToLowerInvariant()
     };
@@ -193,6 +197,7 @@ public static class CoreEnumExtensions
             "anthropic" => LLMProviderChoice.Anthropic,
             "openai" => LLMProviderChoice.OpenAI,
             "openrouter" => LLMProviderChoice.OpenRouter,
+            "deepseek" => LLMProviderChoice.DeepSeek,
             "custom" => LLMProviderChoice.Custom,
             _ => null
         };
@@ -430,6 +435,7 @@ public static class CoreEnumExtensions
         SecretAccount.Anthropic => "anthropic_api_key",
         SecretAccount.Custom => "custom_api_key",
         SecretAccount.OpenRouter => "openrouter_api_key",
+        SecretAccount.DeepSeek => "deepseek_api_key",
         SecretAccount.Jev => "jev_api_key",
         SecretAccount.GeminiDecision => "gemini_decision_api_key",
         SecretAccount.Groq => "groq_api_key",

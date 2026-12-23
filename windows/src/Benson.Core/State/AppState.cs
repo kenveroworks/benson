@@ -457,21 +457,37 @@ public sealed class AppState : INotifyPropertyChanged
             }
         }
     }
+    private bool _hasDeepSeekKey;
+    public bool HasDeepSeekKey
+    {
+        get => _hasDeepSeekKey;
+        set
+        {
+            if (SetField(ref _hasDeepSeekKey, value))
+            {
+                OnPropertyChanged(nameof(HasAnyPrimaryKey));
+                OnPropertyChanged(nameof(HasUsablePrimaryProvider));
+            }
+        }
+    }
     private bool _hasCustomKey; public bool HasCustomKey { get => _hasCustomKey; private set => SetField(ref _hasCustomKey, value); }
     private bool _hasJevKey; public bool HasJevKey { get => _hasJevKey; private set => SetField(ref _hasJevKey, value); }
     private bool _hasGeminiDecisionKey; public bool HasGeminiDecisionKey { get => _hasGeminiDecisionKey; private set => SetField(ref _hasGeminiDecisionKey, value); }
     private bool _hasGroqKey; public bool HasGroqKey { get => _hasGroqKey; private set => SetField(ref _hasGroqKey, value); }
 
-    public bool HasAnyPrimaryKey => HasAnthropicKey || HasOpenAIKey || HasOpenRouterKey || HasCustomKey;
+    public bool HasAnyPrimaryKey => HasAnthropicKey || HasOpenAIKey || HasOpenRouterKey || HasDeepSeekKey || HasCustomKey;
 
     public bool HasKeylessLocalCustomEndpoint =>
         !string.IsNullOrWhiteSpace(CustomModelId) &&
         CustomOpenAIClient.ResolvedEndpointUrl(CustomBaseUrl) is { } uri &&
         CustomOpenAIClient.IsLocalEndpoint(uri);
 
-    public bool HasUsablePrimaryProvider => ProviderChoice == LLMProviderChoice.OpenRouter
-        ? HasOpenRouterKey
-        : (HasAnthropicKey || HasOpenAIKey || HasCustomKey || HasKeylessLocalCustomEndpoint);
+    public bool HasUsablePrimaryProvider => ProviderChoice switch
+    {
+        LLMProviderChoice.OpenRouter => HasOpenRouterKey,
+        LLMProviderChoice.DeepSeek => HasDeepSeekKey,
+        _ => HasAnthropicKey || HasOpenAIKey || HasCustomKey || HasKeylessLocalCustomEndpoint
+    };
 
     /// <summary>
     /// Returns true when required default voice-pack models are still missing for the chosen STT mode.
@@ -526,6 +542,7 @@ public sealed class AppState : INotifyPropertyChanged
         HasOpenAIKey = _secrets.Exists(SecretAccount.OpenAI);
         HasAnthropicKey = _secrets.Exists(SecretAccount.Anthropic);
         HasOpenRouterKey = _secrets.Exists(SecretAccount.OpenRouter);
+        HasDeepSeekKey = _secrets.Exists(SecretAccount.DeepSeek);
         HasCustomKey = _secrets.Exists(SecretAccount.Custom);
         HasJevKey = _secrets.Exists(SecretAccount.Jev);
         HasGeminiDecisionKey = _secrets.Exists(SecretAccount.GeminiDecision);
@@ -667,6 +684,15 @@ public sealed class AppState : INotifyPropertyChanged
         {
             var v = string.IsNullOrWhiteSpace(value) ? OpenRouterCatalog.DefaultModel : value.Trim();
             if (_settings.OpenRouterModelId != v) { _settings.OpenRouterModelId = v; Persist(); OnPropertyChanged(); }
+        }
+    }
+    public string DeepSeekModelId
+    {
+        get => string.IsNullOrWhiteSpace(_settings.DeepSeekModelId) ? DeepSeekCatalog.DefaultModel : _settings.DeepSeekModelId;
+        set
+        {
+            var v = string.IsNullOrWhiteSpace(value) ? DeepSeekCatalog.DefaultModel : value.Trim();
+            if (_settings.DeepSeekModelId != v) { _settings.DeepSeekModelId = v; Persist(); OnPropertyChanged(); }
         }
     }
     public bool HighResScreenshots { get => _settings.HighResScreenshots; set { if (_settings.HighResScreenshots != value) { _settings.HighResScreenshots = value; Persist(); OnPropertyChanged(); } } }

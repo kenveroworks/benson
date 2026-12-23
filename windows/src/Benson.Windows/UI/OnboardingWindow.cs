@@ -111,7 +111,7 @@ internal sealed class OnboardingWindow : Wpf.Window
         _dots = new WpfShapes.Ellipse[_dottedSteps.Length];
         _step = _initialStep;
 
-        _provider = _state.ProviderChoice is LLMProviderChoice.OpenAI or LLMProviderChoice.OpenRouter or LLMProviderChoice.Custom
+        _provider = _state.ProviderChoice is LLMProviderChoice.OpenAI or LLMProviderChoice.OpenRouter or LLMProviderChoice.DeepSeek or LLMProviderChoice.Custom
             ? _state.ProviderChoice
             : LLMProviderChoice.Anthropic;
         bool isLocal = CustomOpenAIClient.ResolvedEndpointUrl(_state.CustomBaseUrl) is { } uri &&
@@ -238,6 +238,7 @@ internal sealed class OnboardingWindow : Wpf.Window
             or nameof(AppState.IsSileroVadDownloading)
             or nameof(AppState.HasOpenAIKey)
             or nameof(AppState.HasOpenRouterKey)
+            or nameof(AppState.HasDeepSeekKey)
             or nameof(AppState.HasGroqKey)
             or nameof(AppState.HasAnthropicKey)
             or nameof(AppState.Permissions)))
@@ -419,19 +420,18 @@ internal sealed class OnboardingWindow : Wpf.Window
             "Connect a model",
             "Tuned best for Claude Haiku 5.5. Local models are experimental."));
 
-        // Segmented control (Anthropic | OpenAI | OpenRouter | Local)
+        // Segmented control (Anthropic | OpenAI | OpenRouter | DeepSeek | Local)
         var segGrid = new WpfControls.Grid();
-        segGrid.ColumnDefinitions.Add(new WpfControls.ColumnDefinition { Width = new Wpf.GridLength(1, Wpf.GridUnitType.Star) });
-        segGrid.ColumnDefinitions.Add(new WpfControls.ColumnDefinition { Width = new Wpf.GridLength(1, Wpf.GridUnitType.Star) });
-        segGrid.ColumnDefinitions.Add(new WpfControls.ColumnDefinition { Width = new Wpf.GridLength(1, Wpf.GridUnitType.Star) });
-        segGrid.ColumnDefinitions.Add(new WpfControls.ColumnDefinition { Width = new Wpf.GridLength(1, Wpf.GridUnitType.Star) });
         var options = new[]
         {
             (Choice: LLMProviderChoice.Anthropic, Label: "Anthropic"),
             (Choice: LLMProviderChoice.OpenAI, Label: "OpenAI"),
             (Choice: LLMProviderChoice.OpenRouter, Label: "OpenRouter"),
+            (Choice: LLMProviderChoice.DeepSeek, Label: "DeepSeek"),
             (Choice: LLMProviderChoice.Custom, Label: "Local")
         };
+        for (int col = 0; col < options.Length; col++)
+            segGrid.ColumnDefinitions.Add(new WpfControls.ColumnDefinition { Width = new Wpf.GridLength(1, Wpf.GridUnitType.Star) });
         for (int i = 0; i < options.Length; i++)
         {
             var opt = options[i];
@@ -497,6 +497,7 @@ internal sealed class OnboardingWindow : Wpf.Window
                 LLMProviderChoice.Anthropic => "Anthropic",
                 LLMProviderChoice.OpenAI => "OpenAI",
                 LLMProviderChoice.OpenRouter => "OpenRouter",
+                LLMProviderChoice.DeepSeek => "DeepSeek",
                 _ => "Provider"
             };
             string ph = _provider switch
@@ -504,6 +505,7 @@ internal sealed class OnboardingWindow : Wpf.Window
                 LLMProviderChoice.Anthropic => "sk-ant-api03-...",
                 LLMProviderChoice.OpenAI => "sk-proj-...",
                 LLMProviderChoice.OpenRouter => "sk-or-v1-...",
+                LLMProviderChoice.DeepSeek => "sk-...",
                 _ => "API key"
             };
             string hint = _provider switch
@@ -511,6 +513,7 @@ internal sealed class OnboardingWindow : Wpf.Window
                 LLMProviderChoice.Anthropic => "Recommended. Benson is tuned for Claude Haiku 5.5.",
                 LLMProviderChoice.OpenAI => "Uses GPT-6 Luna. Benson is tuned best for Claude Haiku 5.5.",
                 LLMProviderChoice.OpenRouter => "Defaults to anthropic/claude-haiku-5.5. Change models anytime in Settings.",
+                LLMProviderChoice.DeepSeek => "Uses DeepSeek Flash, which can read your screen. Experimental: Benson is tuned best for Claude Haiku 5.5.",
                 _ => string.Empty
             };
 
@@ -650,6 +653,7 @@ internal sealed class OnboardingWindow : Wpf.Window
             LLMProviderChoice.Anthropic => _state.HasAnthropicKey,
             LLMProviderChoice.OpenAI => _state.HasOpenAIKey,
             LLMProviderChoice.OpenRouter => _state.HasOpenRouterKey,
+            LLMProviderChoice.DeepSeek => _state.HasDeepSeekKey,
             LLMProviderChoice.Custom =>
                 !string.IsNullOrWhiteSpace(_localModel) &&
                 CustomOpenAIClient.ResolvedEndpointUrl(_localUrl) is { } uri &&
@@ -662,7 +666,7 @@ internal sealed class OnboardingWindow : Wpf.Window
     {
         if (_isValidatingKey) return;
 
-        if (_provider is LLMProviderChoice.Anthropic or LLMProviderChoice.OpenAI or LLMProviderChoice.OpenRouter)
+        if (_provider is LLMProviderChoice.Anthropic or LLMProviderChoice.OpenAI or LLMProviderChoice.OpenRouter or LLMProviderChoice.DeepSeek)
         {
             string trimmed = (_providerKeyBox?.Password ?? _pendingApiKey).Trim();
             if (trimmed.Length == 0)
@@ -711,6 +715,7 @@ internal sealed class OnboardingWindow : Wpf.Window
             LLMProviderChoice.Anthropic => ApiKeyValidationTarget.Anthropic,
             LLMProviderChoice.OpenAI => ApiKeyValidationTarget.OpenAI,
             LLMProviderChoice.OpenRouter => ApiKeyValidationTarget.OpenRouter,
+            LLMProviderChoice.DeepSeek => ApiKeyValidationTarget.DeepSeek,
             _ => ApiKeyValidationTarget.Anthropic
         };
 
@@ -770,6 +775,7 @@ internal sealed class OnboardingWindow : Wpf.Window
             LLMProviderChoice.Anthropic => SecretAccount.Anthropic,
             LLMProviderChoice.OpenAI => SecretAccount.OpenAI,
             LLMProviderChoice.OpenRouter => SecretAccount.OpenRouter,
+            LLMProviderChoice.DeepSeek => SecretAccount.DeepSeek,
             _ => SecretAccount.Anthropic
         };
 

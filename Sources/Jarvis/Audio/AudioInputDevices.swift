@@ -189,6 +189,17 @@ public enum AudioInputDevices {
         defaultDevice(kAudioHardwarePropertyDefaultInputDevice)
     }
 
+    /// Calls `handler` on the main queue whenever another microphone becomes the default, or the first one is
+    /// connected. For as long as the app runs.
+    static func onDefaultInputChange(_ handler: @escaping @Sendable () -> Void) {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultInputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, .main) { _, _ in handler() }
+    }
+
     public static func isDefaultOutputBluetooth() -> Bool {
         guard let id = defaultDevice(kAudioHardwarePropertyDefaultOutputDevice) else { return false }
         let transport = transportType(id)

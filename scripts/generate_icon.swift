@@ -134,18 +134,27 @@ func png(size: Int, macMargin: Bool) -> Data {
 
 func bytes<T: FixedWidthInteger>(_ value: T) -> Data { withUnsafeBytes(of: value) { Data($0) } }
 
-/// A Mac icon file: one PNG per size, 16 to 1024 px.
-func icns() -> Data {
-    let images: [(String, Int)] = [
-        ("icp4", 16), ("icp5", 32), ("icp6", 64), ("ic07", 128), ("ic08", 256), ("ic09", 512),
-        ("ic10", 1024), ("ic11", 32), ("ic12", 64), ("ic13", 256), ("ic14", 512)
-    ]
-    var body = Data()
-    for (type, size) in images {
-        let image = png(size: size, macMargin: true)
-        body += Data(type.utf8) + bytes(UInt32(image.count + 8).bigEndian) + image
+/// A Mac icon file, written by Apple's own tool. It has no 16 and 32 px pictures for screens that are not Retina: macOS
+/// makes those from the larger ones. Given its own, it draws a PNG as coloured noise and puts a grey plate behind the rest.
+func icns() throws -> Data {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("benson-\(UUID().uuidString)")
+    let iconset = folder.appendingPathComponent("AppIcon.iconset")
+    try FileManager.default.createDirectory(at: iconset, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    for points in [16, 32, 128, 256, 512] {
+        if points > 32 {
+            try png(size: points, macMargin: true).write(to: iconset.appendingPathComponent("icon_\(points)x\(points).png"))
+        }
+        try png(size: points * 2, macMargin: true).write(to: iconset.appendingPathComponent("icon_\(points)x\(points)@2x.png"))
     }
-    return Data("icns".utf8) + bytes(UInt32(body.count + 8).bigEndian) + body
+    let result = folder.appendingPathComponent("AppIcon.icns")
+    let tool = Process()
+    tool.executableURL = URL(fileURLWithPath: "/usr/bin/iconutil")
+    tool.arguments = ["-c", "icns", iconset.path, "-o", result.path]
+    try tool.run()
+    tool.waitUntilExit()
+    precondition(tool.terminationStatus == 0, "iconutil could not write the Mac icon")
+    return try Data(contentsOf: result)
 }
 
 /// A Windows icon file: one PNG per size.
@@ -164,7 +173,7 @@ func ico() -> Data {
 }
 
 let files: [(path: String, data: Data)] = [
-    ("Resources/AppIcon.icns", icns()),
+    ("Resources/AppIcon.icns", try icns()),
     ("docs/icon.png", png(size: 512, macMargin: true)),
     ("windows/resources/AppIcon.ico", ico()),
     ("windows/docs/icon.png", png(size: 512, macMargin: false)),

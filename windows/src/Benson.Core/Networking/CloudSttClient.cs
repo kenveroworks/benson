@@ -152,7 +152,7 @@ public static class CloudSttClient
 
         // Otherwise strip a direct-address occurrence embedded after brief chatter ("... hey Benson, open Chrome"),
         // without wiping a command whose only mention is a non-address reference or trailing sign-off.
-        var afterDirect = WakeWordMatcher.ExtractAfterWakeWord(text, wake, requireDirectAddress: true);
+        var afterDirect = VoiceTurnPolicy.ExtractAfterWakeWord(text, wake, requireDirectAddress: true, wholeUtterance: true);
         if (afterDirect is not null &&
             (afterDirect.Length > 0 || text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length <= 2))
         {

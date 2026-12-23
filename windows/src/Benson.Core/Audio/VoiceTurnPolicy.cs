@@ -437,10 +437,12 @@ public static class VoiceTurnPolicy
     /// Where the name is said to Benson: the last address with words after it, else the last address. Null when the
     /// name is missing, or only mentioned ("the Benson folder").
     /// </summary>
+    /// <param name="wholeUtterance">One utterance, not a rolling buffer: a name inside its command stays part of it.</param>
     public static (int Start, int End)? DirectAddressWakeRange(
         string transcript,
         string wakeWord,
-        VoiceLexicon.Resolved? lexicon = null)
+        VoiceLexicon.Resolved? lexicon = null,
+        bool wholeUtterance = false)
     {
         if (string.IsNullOrEmpty(transcript)) return null;
         var lex = lexicon ?? VoiceLexicon.Active;
@@ -464,21 +466,51 @@ public static class VoiceTurnPolicy
         for (int i = ordered.Count - 1; i >= 0; i--)
         {
             if (IsPrecededDirectlyByNonAddress(ordered[i].Start)) continue;
+            if (wholeUtterance && IsNamedInsideCommand(transcript, ordered[i], lex)) continue;
             if (TrimWhitespaceAndPunctuation(transcript[ordered[i].End..]).Length > 0) return ordered[i];
             lastDirect ??= ordered[i];
         }
         return lastDirect;
     }
 
+    private static readonly HashSet<string> WordsBeforeACommand = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "um", "uh", "oh", "so", "ok", "okay", "hey", "and", "then", "now", "just"
+    };
+
+    /// <summary>
+    /// True when the name belongs to a command that has already begun ("send Sam a message saying, um, Benson's working
+    /// again"): nothing before it is side talk. A new sentence, or a command right after the name, still addresses Benson.
+    /// </summary>
+    internal static bool IsNamedInsideCommand(string utterance, (int Start, int End) name, VoiceLexicon.Resolved? lexicon = null)
+    {
+        var lex = lexicon ?? VoiceLexicon.Active;
+        bool BeginsCommand(string said, bool skipFillers)
+        {
+            var words = TokenizeWithRanges(said).Select(t => t.Text.ToLowerInvariant());
+            var rest = (skipFillers ? words.SkipWhile(WordsBeforeACommand.Contains) : words).Take(2).ToArray();
+            return rest.Length > 0 && (lex.CoreActionVerbs.Contains(rest[0])
+                || (rest.Length > 1 && lex.PoliteModalStarters.Contains(rest[0]) && rest[1] == "you"));
+        }
+
+        string before = utterance[..name.Start], after = utterance[name.End..];
+        if (!before.Split('.', '!', '?').Any(s => BeginsCommand(s, skipFillers: true))) return false;
+        bool isPossessive = new[] { "'s", "\u2019s" }.Any(s =>
+            utterance[name.Start..name.End].EndsWith(s, StringComparison.OrdinalIgnoreCase) || after.StartsWith(s, StringComparison.OrdinalIgnoreCase));
+        bool endsSentence = before.TrimEnd() is { Length: > 0 } said && said[^1] is '.' or '!' or '?';
+        return isPossessive || (!endsSentence && !BeginsCommand(after, skipFillers: false));
+    }
+
     public static string? ExtractAfterWakeWord(
         string transcript,
         string wakeWord,
         bool requireDirectAddress = false,
-        VoiceLexicon.Resolved? lexicon = null)
+        VoiceLexicon.Resolved? lexicon = null,
+        bool wholeUtterance = false)
     {
         if (string.IsNullOrEmpty(transcript)) return null;
         var lex = lexicon ?? VoiceLexicon.Active;
-        var chosen = DirectAddressWakeRange(transcript, wakeWord, lex);
+        var chosen = DirectAddressWakeRange(transcript, wakeWord, lex, wholeUtterance);
         if (chosen is null)
         {
             if (requireDirectAddress) return null;

@@ -1440,6 +1440,10 @@ public final class WakeAndSTTManager {
     private var latestEarlybirdUpdate: EarlybirdUpdate?
     private var activeInputFormat: AVAudioFormat?
     private var configObserver: NSObjectProtocol?
+    private var watchesForMicrophone = false
+    /// The engine's input has been used. Asked for while no microphone is connected, it stays deaf to one that is
+    /// connected later, so nothing touches it before.
+    private var hasOpenedMicrophone = false
     private var routeChangeTask: Task<Void, Never>?
 
     public private(set) var isRunning = false
@@ -1993,7 +1997,46 @@ public final class WakeAndSTTManager {
         beginRecognitionSession()
     }
 
+    private func removeMicrophoneTap() {
+        guard hasOpenedMicrophone else { return }
+        audioEngine.inputNode.removeTap(onBus: 0)
+    }
+
+    /// A Mac mini, Mac Studio or Mac Pro has no microphone of its own. The engine reports nothing before it has run
+    /// once, so Core Audio says when one is connected.
+    private func watchForMicrophone() {
+        guard !watchesForMicrophone else { return }
+        watchesForMicrophone = true
+        AudioInputDevices.onDefaultInputChange {
+            Task { @MainActor in WakeAndSTTManager.shared.microphoneMayHaveBeenConnected() }
+        }
+    }
+
+    private func microphoneMayHaveBeenConnected() {
+        let state = AppState.shared
+        guard hasReportedMicFailure, !isRunning, state.isWakeListeningEnabled, !state.isListeningPausedForLock,
+              state.permissions.microphone, AudioInputDevices.defaultInputDeviceID() != nil else { return }
+        retryMicrophone()
+    }
+
+    /// The format to listen in, or nil when there is nothing to listen with. The node names a plausible format even
+    /// without a microphone (2 channels at 44.1 kHz), and macOS ends the app when that is used: only the device's own
+    /// format says whether there is one.
+    nonisolated static func listeningFormat(
+        node: (sampleRate: Double, channels: UInt32),
+        device: (sampleRate: Double, channels: UInt32)
+    ) -> ListeningFormat? {
+        guard device.sampleRate > 0, device.channels > 0 else { return nil }
+        return node.sampleRate > 0 && node.channels > 0 ? .node : .device
+    }
+
+    enum ListeningFormat: Equatable, Sendable {
+        case node, device
+    }
+
     private func installAudioEngineTapAndStart() -> AVAudioFormat? {
+        guard AudioInputDevices.defaultInputDeviceID() != nil else { return nil }
+        hasOpenedMicrophone = true
         if !audioEngine.isRunning {
             audioEngine.reset()
         }
@@ -2002,13 +2045,15 @@ public final class WakeAndSTTManager {
             updateVoiceProcessingDucking(active: isCommandActive || isTTSBargeInActive)
         }
         let inputNode = audioEngine.inputNode
-        var format = inputNode.outputFormat(forBus: 0)
-        if format.sampleRate <= 0 || format.channelCount == 0 {
-            format = inputNode.inputFormat(forBus: 0)
-        }
-        guard format.sampleRate > 0, format.channelCount > 0 else {
+        let nodeFormat = inputNode.outputFormat(forBus: 0)
+        let deviceFormat = inputNode.inputFormat(forBus: 0)
+        guard let choice = Self.listeningFormat(
+            node: (nodeFormat.sampleRate, nodeFormat.channelCount),
+            device: (deviceFormat.sampleRate, deviceFormat.channelCount)
+        ) else {
             return nil
         }
+        let format = choice == .node ? nodeFormat : deviceFormat
 
         activeInputFormat = format
         requestBox.configureInputFormat(format)
@@ -2076,7 +2121,7 @@ public final class WakeAndSTTManager {
                 deferredForReply = false
 
                 // Rebuild audio graph & converter cleanly without unloading Earlybird weights from RAM
-                self.audioEngine.inputNode.removeTap(onBus: 0)
+                self.removeMicrophoneTap()
                 self.audioEngine.stop()
                 self.audioEngine.reset()
                 if self.voiceProcessingEnabled {
@@ -2120,7 +2165,9 @@ public final class WakeAndSTTManager {
             }
             self.isRunning = false
             AppState.shared.appendLog("Audio route change recovery failed; waiting for next audio change")
-            self.reportMicFailure("The microphone could not start. Another app may be holding it, or no input device is connected.")
+            self.reportMicFailure(AudioInputDevices.defaultInputDeviceID() == nil
+                ? "No microphone is connected. You can still type to Benson, and it starts listening when you connect one."
+                : "The microphone could not start. Another app may be holding it.")
         }
     }
 
@@ -2144,6 +2191,7 @@ public final class WakeAndSTTManager {
             }
         }
 
+        watchForMicrophone()
         guard let format = installAudioEngineTapAndStart() else {
             isRunning = false
             LiveCaptionState.shared.clear()
@@ -2351,7 +2399,7 @@ public final class WakeAndSTTManager {
         requestBox.set(nil)
         recognitionRequest?.endAudio()
         recognitionRequest = nil
-        audioEngine.inputNode.removeTap(onBus: 0)
+        removeMicrophoneTap()
         audioEngine.stop()
         if voiceProcessingEnabled || ttsGraphConnected {
             isReconfiguringForAEC = true
@@ -2543,7 +2591,7 @@ public final class WakeAndSTTManager {
             lastSelfReconfigureAt = CFAbsoluteTimeGetCurrent()
         }
         updateVoiceProcessingDucking(active: false)
-        audioEngine.inputNode.removeTap(onBus: 0)
+        removeMicrophoneTap()
         audioEngine.stop()
         detachSharedTTSPlayerIfNeeded()
         if audioEngine.inputNode.isVoiceProcessingEnabled {
@@ -5577,7 +5625,9 @@ public final class WakeAndSTTManager {
                 languageCode: languageCode
             )
             guard !Task.isCancelled else { return }
-            let joined = final.isSilence || final.text.isEmpty ? fallback : final.text
+            // Both halves are one command: a pass that lost the first one is not it.
+            let isWhole = !final.isSilence && !final.text.isEmpty && !CommandTranscriber.losesWords(final.text, comparedWith: fallback)
+            let joined = isWhole ? final.text : fallback
             JarvisOrchestrator.shared.noteScrolledWhileSpeaking(scrolls, stillMoving: scrolls > 0)
             // The whole sentence is judged again: its second half can change who it was said to.
             self.lastCommittedAddress = previous.address
@@ -6810,14 +6860,37 @@ public final class WakeAndSTTManager {
             return lead
         }
         if leadingOnly { return nil }
-        return directAddressWakeRange(in: transcript, wakeWord: wakeWord, requireNonEmptyRemainder: true)
+        return directAddressWakeRange(in: transcript, wakeWord: wakeWord, requireNonEmptyRemainder: true, wholeUtterance: true)
+    }
+
+    /// True when the name at `range` belongs to a command that has already begun ("send Sam a message saying, um,
+    /// Benson's working again"): nothing before it is side talk. A new sentence, or a command right after the name,
+    /// still addresses Benson.
+    nonisolated static func isNamedInsideCommand(_ range: Range<String.Index>, of utterance: String) -> Bool {
+        let lexicon = VoiceLexicon.active
+        func words(_ s: Substring) -> [String] {
+            s.lowercased().split { !$0.isLetter && $0 != "'" && $0 != "\u{2019}" }.map(String.init)
+        }
+        func beginsCommand(_ said: ArraySlice<String>) -> Bool {
+            guard let first = said.first else { return false }
+            return lexicon.coreActionVerbs.contains(first)
+                || (lexicon.politeModalStarters.contains(first) && said.dropFirst().first == "you")
+        }
+        let name = utterance[range], after = utterance[range.upperBound...]
+        let isPossessive = ["'s", "\u{2019}s"].contains { name.lowercased().hasSuffix($0) || after.lowercased().hasPrefix($0) }
+        let sentences = utterance[..<range.lowerBound].split(whereSeparator: ".!?".contains)
+        let endsSentence = utterance[..<range.lowerBound].last { !$0.isWhitespace }.map(".!?".contains) ?? false
+        let fillers: Set<String> = ["um", "uh", "oh", "so", "ok", "okay", "hey", "and", "then", "now", "just"]
+        guard sentences.contains(where: { beginsCommand(words($0).drop(while: fillers.contains)) }) else { return false }
+        return isPossessive || (!endsSentence && !beginsCommand(words(after)[...]))
     }
 
     /// The match `extractAfterWakeWord(requireDirectAddress: true)` cuts after.
     nonisolated static func directAddressWakeRange(
         in transcript: String,
         wakeWord: String,
-        requireNonEmptyRemainder: Bool = false
+        requireNonEmptyRemainder: Bool = false,
+        wholeUtterance: Bool = false
     ) -> Range<String.Index>? {
         let ordered = findWakeMatchRanges(in: transcript, wakeWord: wakeWord)
         guard !ordered.isEmpty else { return nil }
@@ -6833,7 +6906,9 @@ public final class WakeAndSTTManager {
             let prevWord = String(wordChars.reversed()).lowercased().replacingOccurrences(of: "’", with: "'")
             return nonAddressPrecedingWords.contains(prevWord)
         }
-        let direct = ordered.filter { !isPrecededDirectlyByNonAddress($0) }
+        let direct = ordered.filter {
+            !isPrecededDirectlyByNonAddress($0) && !(wholeUtterance && isNamedInsideCommand($0, of: transcript))
+        }
         if let lastNonEmpty = direct.last(where: { !transcript[$0.upperBound...].trimmingCharacters(in: trimChars).isEmpty }) {
             return lastNonEmpty
         }
@@ -6843,10 +6918,12 @@ public final class WakeAndSTTManager {
     /// Picks the **last** wake-word address in `transcript` so stale earlier wake words in a rolling buffer
     /// never trap newer commands, while still preserving noun-modifier references like `"Jarvis, open the Jarvis folder"`.
     /// Supports exact, curated, and universal phonetic fuzzy matching for ANY custom wake word!
+    /// `wholeUtterance`: `transcript` is one utterance, not a rolling buffer, so a name inside its command stays.
     public nonisolated static func extractAfterWakeWord(
         in transcript: String,
         wakeWord: String,
-        requireDirectAddress: Bool = false
+        requireDirectAddress: Bool = false,
+        wholeUtterance: Bool = false
     ) -> String? {
         let ordered = findWakeMatchRanges(in: transcript, wakeWord: wakeWord)
         guard !ordered.isEmpty else { return nil }
@@ -6869,7 +6946,9 @@ public final class WakeAndSTTManager {
             String(transcript[range.upperBound...]).trimmingCharacters(in: trimChars)
         }
 
-        let directMatches = ordered.filter { !isPrecededDirectlyByNonAddress($0) }
+        let directMatches = ordered.filter {
+            !isPrecededDirectlyByNonAddress($0) && !(wholeUtterance && isNamedInsideCommand($0, of: transcript))
+        }
         let chosen: Range<String.Index>
         if let lastNonEmpty = directMatches.last(where: { !trimmedRemainder(after: $0).isEmpty }) {
             chosen = lastNonEmpty

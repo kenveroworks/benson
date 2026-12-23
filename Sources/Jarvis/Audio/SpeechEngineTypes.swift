@@ -123,7 +123,8 @@ public enum TranscriptHelpers {
             } else if let afterWake = WakeAndSTTManager.extractAfterWakeWord(
                 in: out,
                 wakeWord: wakeWord,
-                requireDirectAddress: true
+                requireDirectAddress: true,
+                wholeUtterance: true
             ), (!afterWake.isEmpty || out.split(whereSeparator: { $0.isWhitespace }).count <= 2) {
                 out = afterWake
             } else {
@@ -139,7 +140,7 @@ public enum TranscriptHelpers {
                 }
             }
         } else if !WakeAndSTTManager.looksLikeThirdPersonOrHypothetical(out),
-                  let afterWake = WakeAndSTTManager.extractAfterWakeWord(in: out, wakeWord: wakeWord, requireDirectAddress: true),
+                  let afterWake = WakeAndSTTManager.extractAfterWakeWord(in: out, wakeWord: wakeWord, requireDirectAddress: true, wholeUtterance: true),
                   !afterWake.isEmpty {
             // Open-session phone-call / room chatter trim: strip leading chatter right before a direct "Jarvis, ..." address!
             out = afterWake

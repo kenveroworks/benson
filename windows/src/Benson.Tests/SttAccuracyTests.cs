@@ -521,4 +521,18 @@ public sealed class SttAccuracyTests
         Assert.That(OrchestratorHelpers.RecommendedScreenshotMaxWidth("pick a date on the calendar", "Brave", false, false, false), Is.EqualTo(1280));
         Assert.That(OrchestratorHelpers.RecommendedScreenshotMaxWidth("scroll down", "Calendar", false, false, false), Is.EqualTo(1280));
     }
+
+    /// <summary>Benson's own name in the middle of a command used to throw away everything before it.</summary>
+    [TestCase("Can you please open WhatsApp and send Wilfred a message saying that um Benson's working again, but the update comes tomorrow", "Can you please open WhatsApp and send Wilfred a message saying that um Benson's working again, but the update comes tomorrow")]
+    [TestCase("Send Maria a note that says, um, Benson works on Windows too", "Send Maria a note that says, um, Benson works on Windows too")]
+    [TestCase("Okay, write to Tom that uh. Benson\u2019s new version is out", "Okay, write to Tom that uh. Benson\u2019s new version is out")]
+    [TestCase("I was telling her about it yesterday. Benson, open Safari", "open Safari")]
+    [TestCase("yeah it was fun, Benson, open the calendar", "open the calendar")]
+    [TestCase("Open the door for me. Benson, what's the weather", "what's the weather")]
+    [TestCase("Open Chrome, no, Benson, open Safari", "open Safari")]
+    public void TheNameInsideACommandDropsNothing(string heard, string command)
+    {
+        foreach (bool viaWakeWord in new[] { false, true })
+            Assert.That(WakeAndSttController.CleanRefinedTranscript(heard, "Benson", viaWakeWord), Is.EqualTo(command));
+    }
 }

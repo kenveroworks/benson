@@ -107,13 +107,41 @@ final class OpenMicMediaTests: XCTestCase {
         XCTAssertNotNil(WakeAndSTTManager.openMicAddress(in: "see you Benson open mail", wakeWord: "benson", isHeldForMedia: false))
     }
 
+    /// Benson's own name in the middle of a command used to throw away everything before it.
+    func testTheNameInsideACommandDropsNothing() {
+        let cases = [
+            ("Can you please open WhatsApp and send Wilfred a message saying that um Benson's working again, but the update comes tomorrow", "Can you please open WhatsApp and send Wilfred a message saying that um Benson's working again, but the update comes tomorrow"),
+            ("Send Maria a note that says, um, Benson works on Windows too", "Send Maria a note that says, um, Benson works on Windows too"),
+            ("Okay, write to Tom that uh. Benson\u{2019}s new version is out", "Okay, write to Tom that uh. Benson\u{2019}s new version is out"),
+            ("I was telling her about it yesterday. Benson, open Safari", "open Safari"),
+            ("yeah it was fun, Benson, open the calendar", "open the calendar"),
+            ("Open the door for me. Benson, what's the weather", "what's the weather"),
+            ("Open Chrome, no, Benson, open Safari", "open Safari")
+        ]
+        for (heard, command) in cases {
+            for viaWakeWord in [false, true] {
+                XCTAssertEqual(
+                    TranscriptHelpers.cleanRefinedTranscript(heard, wakeWord: "Benson", capturedViaWakeWord: viaWakeWord), command
+                )
+            }
+            XCTAssertEqual(
+                WakeAndSTTManager.addressingWakeRange(in: heard, wakeWord: "Benson") == nil, heard == command, heard
+            )
+        }
+    }
+
     @MainActor
     func testThePassWithTheNameStandsWhenTheOneWithoutItLosesTheWords() {
+        XCTAssertTrue(CommandTranscriber.losesWords("working again, but it comes tomorrow", comparedWith: "open WhatsApp and send Wilfred a message saying that working again but it comes tomorrow"))
         XCTAssertTrue(CommandTranscriber.losesWords("", comparedWith: "send a message to Priya"))
         XCTAssertTrue(CommandTranscriber.losesWords("Yeah.", comparedWith: "turn the volume up to 80%"))
         XCTAssertFalse(CommandTranscriber.losesWords("switch to Slack", comparedWith: "switched to Slack"))
         XCTAssertFalse(CommandTranscriber.losesWords("Go to YouTube", comparedWith: "go to you tube"))
         XCTAssertFalse(CommandTranscriber.losesWords("", comparedWith: ""))
+        XCTAssertTrue(CommandTranscriber.losesWords("Is this?", comparedWith: "what is this"))
+        XCTAssertTrue(CommandTranscriber.losesWords("You summarize this page.", comparedWith: "can you summarize this page"))
+        XCTAssertFalse(CommandTranscriber.losesWords("Can you humorize this page?", comparedWith: "can you sumerize this page"))
+        XCTAssertFalse(CommandTranscriber.losesWords("Copy the link and paste it", comparedWith: "copied the link and pasted"))
     }
 
     /// Hiding a reply that is not being spoken must not touch the microphone: the audio before it holds the wake word.

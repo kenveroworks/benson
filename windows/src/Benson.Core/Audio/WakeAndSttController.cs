@@ -2886,7 +2886,7 @@ public sealed class WakeAndSttController : IDisposable
             {
                 output = afterLeading;
             }
-            else if (VoiceTurnPolicy.ExtractAfterWakeWord(output, wakeWord, requireDirectAddress: true) is { } afterWake &&
+            else if (VoiceTurnPolicy.ExtractAfterWakeWord(output, wakeWord, requireDirectAddress: true, wholeUtterance: true) is { } afterWake &&
                      (afterWake.Length > 0 || output.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length <= 2))
             {
                 output = afterWake;
@@ -2919,7 +2919,7 @@ public sealed class WakeAndSttController : IDisposable
         }
         else if (!WakeWordMatcher.LooksLikeThirdPersonOrHypothetical(output))
         {
-            var afterDirect = VoiceTurnPolicy.ExtractAfterWakeWord(output, wakeWord, requireDirectAddress: true);
+            var afterDirect = VoiceTurnPolicy.ExtractAfterWakeWord(output, wakeWord, requireDirectAddress: true, wholeUtterance: true);
             if (!string.IsNullOrEmpty(afterDirect))
             {
                 output = afterDirect;

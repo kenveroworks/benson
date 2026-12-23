@@ -553,11 +553,23 @@ public enum CommandTranscriber {
         !text.lowercased().trimmingCharacters(in: CharacterSet.punctuationCharacters.union(.whitespaces)).isEmpty
     }
 
-    /// True when a pass without the wake word has under six tenths of the words the pass with it had.
+    /// True when a pass without the wake word has under six tenths of the words the pass with it had, or starts at a
+    /// later word of it: starting right on a word, the voice pack now and then leaves that word out ("Is this?" for
+    /// "what is this").
     nonisolated static func losesWords(_ text: String, comparedWith whole: String) -> Bool {
-        let count = text.split(whereSeparator: \.isWhitespace).count
-        let expected = whole.split(whereSeparator: \.isWhitespace).count
-        return expected >= 1 && Double(count) < Double(expected) * 0.6
+        func words(_ s: String) -> [String] {
+            s.lowercased().split(whereSeparator: \.isWhitespace)
+                .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: ".,!?:;\"")) }
+                .filter { !$0.isEmpty }
+        }
+        let heard = words(text), expected = words(whole)
+        guard !expected.isEmpty else { return false }
+        if Double(heard.count) < Double(expected.count) * 0.6 { return true }
+        guard let first = heard.first, first != expected[0] else { return false }
+        return (1...2).contains { missing in
+            guard missing < expected.count, first == expected[missing] else { return false }
+            return heard.count == 1 || missing + 1 == expected.count || heard[1] == expected[missing + 1]
+        }
     }
 
     /// This Mac's pass over the command window. With the wake word in it, the voice pack first finds where the wake

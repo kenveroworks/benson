@@ -434,7 +434,7 @@ class MacLab:
         (ROOT / "public-key.txt").write_text(self.feeds("public-key", self.secret))
 
     def feeds(self, command, secret, *arguments):
-        return run("swift", REPO / "scripts/update_feeds.swift", command, *arguments, cwd=REPO, env={**os.environ, "BENSON_UPDATE_PRIVATE_KEY": secret})
+        return run("node", REPO / "scripts/update_feeds.mjs", command, *arguments, cwd=REPO, env={**os.environ, "BENSON_UPDATE_PRIVATE_KEY": secret})
 
     def build(self, version):
         print(f"  building {version}", flush=True)
@@ -460,7 +460,7 @@ class MacLab:
         key.write_text(self.feeds("public-key", secret))
         folder = ROOT / "archives" / version
         self.feeds("make", secret, "--version", version, "--archives", folder, "--download-url", self.feed.url, "--out", ROOT / "feeds",
-                   "--sign-update", REPO / ".build/artifacts/sparkle/Sparkle/bin/sign_update", "--public-key-file", key, "--bundle-id", MAC_TEST_ID,
+                   "--public-key-file", key, "--bundle-id", MAC_TEST_ID,
                    # The script itself refuses to sign for an app that has another key. Here the app has to notice.
                    *(["--dry-run"] if secret != self.secret else []))
         name = f"Benson-v{version}-macos-arm64.zip"

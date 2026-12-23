@@ -52,6 +52,27 @@ jobs:
           echo "$RESP"
           printf '%s' "$RESP" | grep -q '"protocolVersion"'
 
+      # For the next release, which takes it from here instead of building it again.
+      - name: Look for the built llama-server
+        if: github.event_name == 'push'
+        id: llama
+        uses: actions/cache/restore@v4
+        with:
+          path: Vendor/llama.cpp
+          key: llama-server-${{ runner.arch }}-${{ hashFiles('scripts/build_llama_server.sh') }}
+          lookup-only: true
+
+      - name: Build llama-server
+        if: github.event_name == 'push' && steps.llama.outputs.cache-hit != 'true'
+        run: zsh scripts/build_llama_server.sh
+
+      - name: Keep the built llama-server
+        if: github.event_name == 'push' && steps.llama.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: Vendor/llama.cpp
+          key: llama-server-${{ runner.arch }}-${{ hashFiles('scripts/build_llama_server.sh') }}
+
   # Optimized build plus the spoken half of the voice regression harness: the wake corpus is
   # read aloud by the system voice and run through the bundled recognizer (no mic, no network).
   # The transcript half is a hard gate inside `swift test` above. This half depends on the

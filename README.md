@@ -62,7 +62,7 @@ https://github.com/user-attachments/assets/a097c641-787c-4eeb-92fe-eb5b4cdb278a
 
 ## Five things to try
 
-1. **"Benson, open YouTube and search for lo-fi beats"**
+1. **"Benson, open my calendar and show me what's on tomorrow"**
 2. **"What is this?"** while pointing at something
 3. **"Reply to the last email and say thanks"**
 4. **"Tell me when this build finishes"**

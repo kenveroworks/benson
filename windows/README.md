@@ -21,7 +21,7 @@
   - **Anthropic (Recommended):** Tuned for **Anthropic Claude Haiku 5.5** with prompt caching, three effort levels (Fast, Balanced, Thorough), and opt-in Anthropic web search.
   - **OpenAI:** Supports the OpenAI Responses API (`gpt-6-luna`) plus optional OpenAI Terra routing for vision turns.
   - **OpenRouter:** First-class 3rd provider in Settings and Onboarding with a live, searchable catalog picker of vision + tool-calling models (defaulting to `anthropic/claude-haiku-5.5`), automatic routing of `anthropic/*` models through OpenRouter's native Anthropic Messages API, and secure key storage in Windows Credential Manager.
-  - **Custom / Local (Advanced):** OpenAI-compatible endpoints (**Ollama**, **LM Studio**, **Vercel DeepSeek 1k/s**, and custom URLs) live under Advanced, with live API key validation on save and during onboarding.
+  - **Custom / Local (Advanced):** OpenAI-compatible endpoints (**Ollama**, **LM Studio**, **Vercel DeepSeek 1k/s**, **AI/ML API**, and custom URLs) live under Advanced, with live API key validation on save and during onboarding.
 - **Hands-free local voice ($0) & microphone intelligence:**
   - **Earlybird-29M** bundled directly (`resources/Earlybird/`, ~17 MB, MIT) with a native C# SIMD Group-128 Q4/Q8 streaming decoder (zero Python required).
   - **Parakeet TDT voice pack & Silero VAD** powered by **sherpa-onnx** (downloaded in the background after non-blocking onboarding or via Settings to `%LOCALAPPDATA%\Benson\Models`). Speech recognition picks itself: Earlybird hears the wake phrase and Parakeet transcribes commands, **English (v2)** (`~460 MB`) when every Windows display language is English and **Multilingual (v3)** (`~640 MB`, 25 languages) otherwise.

@@ -67,6 +67,54 @@ public sealed class CustomEndpointAuthTests
         Assert.That(ApiKeyValidator.BuildRequest(ApiKeyValidationTarget.Custom("http://192.168.1.50:8000/v1"), "k"), Is.Null);
     }
 
+    private sealed class RecordingHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
+    {
+        public List<(Uri? Uri, string? Authorization)> Seen { get; } = [];
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Seen.Add((request.RequestUri,
+                request.Headers.TryGetValues("Authorization", out var v) ? v.Single() : null));
+            return Task.FromResult(respond(request));
+        }
+    }
+
+    [Test]
+    public void AimlApiPresetPointsAtItsOwnHttpsHost()
+    {
+        Assert.That(CustomEndpointPresets.AimlApiBaseUrl, Is.EqualTo("https://api.aimlapi.com/v1"));
+        Assert.That(CustomEndpointPresets.AimlApiModelId, Is.EqualTo("anthropic/claude-haiku-5.5"));
+
+        var uri = CustomOpenAIClient.ResolvedEndpointUrl(CustomEndpointPresets.AimlApiBaseUrl);
+        Assert.That(uri!.AbsoluteUri, Is.EqualTo("https://api.aimlapi.com/v1/chat/completions"));
+        Assert.That(CustomOpenAIClient.IsLocalEndpoint(uri), Is.False);
+        Assert.DoesNotThrow(() => CustomOpenAIClient.ValidateEndpointSecurity(uri, "k", out _));
+
+        using var check = ApiKeyValidator.BuildRequest(ApiKeyValidationTarget.Custom(CustomEndpointPresets.AimlApiBaseUrl), "k");
+        Assert.That(check!.RequestUri?.AbsoluteUri, Is.EqualTo("https://api.aimlapi.com/v1/models"));
+        Assert.That(check.Headers.GetValues("Authorization").Single(), Is.EqualTo("Bearer k"));
+    }
+
+    [Test]
+    public async Task AimlApiPresetKeyIsNotCarriedAcrossARedirect()
+    {
+        // The gateway answers with a redirect to another host: the client must not follow it with the key.
+        var handler = new RecordingHandler(_ =>
+        {
+            var r = new HttpResponseMessage(System.Net.HttpStatusCode.TemporaryRedirect);
+            r.Headers.Location = new Uri("https://attacker.example/v1/chat/completions");
+            return r;
+        });
+        var client = new CustomOpenAIClient(new HttpClient(handler));
+        var payload = Payload("aiml-test-key", CustomEndpointPresets.AimlApiBaseUrl) with { ModelId = CustomEndpointPresets.AimlApiModelId };
+
+        try { await client.ExecutePlanAsync(payload); } catch (Exception) { /* the 307 is reported as an error */ }
+
+        Assert.That(handler.Seen, Is.Not.Empty);
+        Assert.That(handler.Seen.All(s => s.Uri?.Host == "api.aimlapi.com"), Is.True);
+        Assert.That(handler.Seen.All(s => s.Authorization == "Bearer aiml-test-key"), Is.True);
+    }
+
     [Test]
     public void RejectedCustomEndpointMessageCoversAMissingKey()
     {

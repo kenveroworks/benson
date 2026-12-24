@@ -132,7 +132,7 @@ public enum SettingsIndex {
 
     // MARK: Permissions
     public static let micPermission = entry("permissions.microphone", "Microphone access", .permissions, ["permission", "mic", "privacy", "allow"])
-    public static let accessibilityPermission = entry("permissions.accessibility", "Accessibility access", .permissions, ["permission", "click", "type", "control", "allow"])
+    public static let accessibilityPermission = entry("permissions.accessibility", "Accessibility access", .permissions, ["permission", "click", "type", "control", "allow", "override", "protection"])
     public static let screenRecordingPermission = entry("permissions.screenRecording", "Screen Recording access", .permissions, ["permission", "screen capture", "see the screen", "allow"])
     public static let speechPermission = entry("permissions.speech", "Speech Recognition access", .permissions, ["permission", "apple speech", "dictation", "language", "allow"])
     public static let inputMonitoringPermission = entry("permissions.inputMonitoring", "Keyboard shortcuts access", .permissions, ["input monitoring", "esc twice", "push to talk", "event tap", "allow"])

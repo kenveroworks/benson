@@ -315,7 +315,7 @@ public struct MenuBarPanelView: View {
         VStack(alignment: .leading, spacing: 0) {
             PanelSectionHeader(title: "Finish Setting Up")
             setupStep(.setupModel, symbol: "cpu", title: "Connect a model", action: "Add Key", done: setup.hasModel)
-            setupStep(.setupAccessibility, symbol: "accessibility", title: "Accessibility", action: "Allow", done: setup.hasAccessibility)
+            setupStep(.setupAccessibility, symbol: "accessibility", title: ControlPermission.thisMac.title, action: "Allow", done: setup.hasAccessibility)
             setupStep(.setupScreenRecording, symbol: "rectangle.dashed.badge.record", title: "Screen Recording", action: "Allow", done: setup.hasScreenRecording)
             PanelActionRow(
                 row: .continueSetup,

@@ -291,6 +291,7 @@ struct OnboardingRootView: View {
     @State private var goingForward: Bool = true
     /// The question about automatic updates is a step only while it is still open.
     private let asksAboutUpdates: Bool
+    private let control: ControlPermission
 
     // Step 0 preview
     @State private var previewStage: OnboardingPreviewStage = .idle
@@ -321,9 +322,11 @@ struct OnboardingRootView: View {
         initialStep: Int,
         openingStep: Int? = nil,
         asksAboutUpdates: Bool = UpdateQuestion.isOpen,
+        control: ControlPermission = .thisMac,
         onClose: @escaping () -> Void
     ) {
         self.appState = appState
+        self.control = control
         self.asksAboutUpdates = asksAboutUpdates
         self.initialStep = initialStep
         self.onClose = onClose
@@ -947,15 +950,16 @@ struct OnboardingRootView: View {
                 )
                 permissionRow(
                     icon: "hand.point.up.left.fill",
-                    title: "Accessibility",
-                    detail: "Click, type, scroll, and read UI labels for you",
+                    title: control.title,
+                    detail: control.detail(usual: "Click, type, scroll, and read UI labels for you"),
+                    detailLines: control.isOverride ? 5 : 2,
                     granted: appState.permissions.accessibility,
                     onAllow: { requestAccessibilityPermission() }
                 )
                 permissionRow(
                     icon: "macwindow",
                     title: "Screen Recording",
-                    detail: "View your screen only when a task needs it",
+                    detail: "View your screen only when a task needs it." + ScreenVisionEngine.asksTwiceNote,
                     granted: appState.permissions.screenRecording,
                     onAllow: { requestScreenPermission() }
                 )
@@ -1020,6 +1024,7 @@ struct OnboardingRootView: View {
         appState.permissions.speechRecognition = SFSpeechRecognizer.authorizationStatus() == .authorized
         appState.permissions.accessibility = AccessibilityEngine.shared.isTrusted(prompt: false)
         appState.permissions.screenRecording = ScreenVisionEngine.shared.hasScreenRecordingPermission()
+        ScreenVisionEngine.shared.bringUpSecondScreenQuestion()
         if appState.permissions.accessibility {
             InputInjector.shared.startHardwareMonitor()
         }
@@ -1518,7 +1523,7 @@ struct OnboardingRootView: View {
         }
     }
 
-    private func permissionRow(icon: String, title: String, detail: String, granted: Bool, onAllow: @escaping () -> Void) -> some View {
+    private func permissionRow(icon: String, title: String, detail: String, detailLines: Int = 2, granted: Bool, onAllow: @escaping () -> Void) -> some View {
         HStack(spacing: 13) {
             ZStack {
                 RoundedRectangle(cornerRadius: 9, style: .continuous)
@@ -1535,7 +1540,8 @@ struct OnboardingRootView: View {
                 Text(detail)
                     .font(.system(size: 11.5))
                     .foregroundStyle(p.textSecondary)
-                    .lineLimit(2)
+                    .lineLimit(detailLines)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 8)
             if granted {

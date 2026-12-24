@@ -1740,6 +1740,12 @@ public final class WakeAndSTTManager {
     private var lastAcousticSilenceMs: Int = 0
     /// Set once per mic-failure episode so the user is told once, not on every retry.
     private var hasReportedMicFailure = false
+    /// Runs while Benson waits to see whether a microphone turns up.
+    private var microphoneSearch: Task<Void, Never>?
+    /// Whether this Mac has a microphone at all. Tests replace it.
+    var hasMicrophone: () -> Bool = { AudioInputDevices.defaultInputDeviceID() != nil }
+    private static let noMicrophoneNote =
+        "No microphone is connected. You can still type to Benson, and it starts listening when you connect one."
     /// When Benson itself last rebuilt the audio graph (voice processing on or off).
     private var lastSelfReconfigureAt: CFAbsoluteTime = 0
     /// True once the capture engine has been pinned to a non-default input device.
@@ -2060,8 +2066,27 @@ public final class WakeAndSTTManager {
     private func microphoneMayHaveBeenConnected() {
         let state = AppState.shared
         guard hasReportedMicFailure, !isRunning, state.isWakeListeningEnabled, !state.isListeningPausedForLock,
-              state.permissions.microphone, AudioInputDevices.defaultInputDeviceID() != nil else { return }
+              state.permissions.microphone, hasMicrophone() else { return }
         retryMicrophone()
+    }
+
+    /// Setup and Settings ask to listen again and again while they are open, so one search runs to its end and
+    /// says there is no microphone. Connecting one later starts listening.
+    private func searchForMicrophone() {
+        guard !hasReportedMicFailure, microphoneSearch == nil else { return }
+        AppState.shared.appendLog("No microphone is connected yet")
+        microphoneSearch = Task { @MainActor [weak self] in
+            // After login a microphone can turn up a few seconds late.
+            try? await Task.sleep(for: .milliseconds(4_500))
+            guard !Task.isCancelled, let self else { return }
+            self.microphoneSearch = nil
+            guard !self.isRunning, AppState.shared.isWakeListeningEnabled else { return }
+            if self.hasMicrophone() {
+                self.startListening()
+            } else {
+                self.reportMicFailure(Self.noMicrophoneNote)
+            }
+        }
     }
 
     /// The format to listen in, or nil when there is nothing to listen with. The node names a plausible format even
@@ -2080,7 +2105,7 @@ public final class WakeAndSTTManager {
     }
 
     private func installAudioEngineTapAndStart() -> AVAudioFormat? {
-        guard AudioInputDevices.defaultInputDeviceID() != nil else { return nil }
+        guard hasMicrophone() else { return nil }
         hasOpenedMicrophone = true
         if !audioEngine.isRunning {
             audioEngine.reset()
@@ -2127,7 +2152,7 @@ public final class WakeAndSTTManager {
     /// FaceTime/Zoom/Discord call and switching 48 kHz A2DP -> 8 kHz / 16 kHz HFP) with debounced retries so
     /// Jarvis NEVER goes permanently deaf mid-call!
     private func handleAudioConfigurationChange() {
-        guard AppState.shared.isWakeListeningEnabled else { return }
+        guard AppState.shared.isWakeListeningEnabled, isRunning || hasMicrophone() else { return }
         // The notification is delivered asynchronously, after the voice-processing toggle that
         // caused it has finished, so a boolean "reconfiguring" flag is already false by then.
         // A timestamp recognises it as our own echo.
@@ -2210,9 +2235,9 @@ public final class WakeAndSTTManager {
             }
             self.isRunning = false
             AppState.shared.appendLog("Audio route change recovery failed; waiting for next audio change")
-            self.reportMicFailure(AudioInputDevices.defaultInputDeviceID() == nil
-                ? "No microphone is connected. You can still type to Benson, and it starts listening when you connect one."
-                : "The microphone could not start. Another app may be holding it.")
+            self.reportMicFailure(self.hasMicrophone()
+                ? "The microphone could not start. Another app may be holding it."
+                : Self.noMicrophoneNote)
         }
     }
 
@@ -2237,6 +2262,12 @@ public final class WakeAndSTTManager {
         }
 
         watchForMicrophone()
+        guard hasMicrophone() else {
+            isRunning = false
+            LiveCaptionState.shared.clear()
+            searchForMicrophone()
+            return
+        }
         guard let format = installAudioEngineTapAndStart() else {
             isRunning = false
             LiveCaptionState.shared.clear()
@@ -2373,6 +2404,8 @@ public final class WakeAndSTTManager {
     public func stopListening() {
         routeChangeTask?.cancel()
         routeChangeTask = nil
+        microphoneSearch?.cancel()
+        microphoneSearch = nil
         isRunning = false
         MediaPlaybackMonitor.shared.setActive(false)
         heldWakeTask?.cancel()

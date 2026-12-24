@@ -187,6 +187,8 @@ public final class JarvisAppDelegate: NSObject, NSApplicationDelegate, NSPopover
                 // and starts listening once required audio permissions are granted.
                 _ = await WakeAndSTTManager.shared.requestPermissions()
             }
+            // Turning on Screen Recording restarts Benson, so the rest of that permission comes up here.
+            ScreenVisionEngine.shared.bringUpSecondScreenQuestion()
             if let startStep {
                 try? await Task.sleep(nanoseconds: 250_000_000)
                 OnboardingWindowController.shared.show(startStep: startStep)

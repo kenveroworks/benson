@@ -28,8 +28,8 @@ struct PermissionsSettingsPage: View {
                     SettingsActions.requestMicrophone(appState)
                 }
                 permissionRow(
-                    title: "Accessibility",
-                    detail: "Clicks, types, scrolls and reads labels for you.",
+                    title: ControlPermission.thisMac.title,
+                    detail: ControlPermission.thisMac.detail(usual: "Clicks, types, scrolls and reads labels for you."),
                     symbol: "hand.point.up.left.fill",
                     granted: appState.permissions.accessibility,
                     actionTitle: "Allow…",
@@ -40,7 +40,7 @@ struct PermissionsSettingsPage: View {
                 }
                 permissionRow(
                     title: "Screen Recording",
-                    detail: "Sees your screen, only when a task needs it.",
+                    detail: "Sees your screen, only when a task needs it." + ScreenVisionEngine.asksTwiceNote,
                     symbol: "macwindow",
                     granted: appState.permissions.screenRecording,
                     actionTitle: "Allow…",
@@ -61,7 +61,7 @@ struct PermissionsSettingsPage: View {
                     title: "Keyboard shortcuts",
                     detail: appState.permissions.inputMonitoring
                         ? "Esc twice and push to talk are working."
-                        : "Esc twice and push to talk need Input Monitoring (or Accessibility). The Stop button still works.",
+                        : "Esc twice and push to talk need Input Monitoring (or \(ControlPermission.thisMac.title)). The Stop button still works.",
                     detailTint: appState.permissions.inputMonitoring ? nil : .orange,
                     symbol: "keyboard",
                     granted: appState.permissions.inputMonitoring,

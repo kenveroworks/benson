@@ -22,6 +22,8 @@ Needs an Apple Silicon Mac on macOS 14 or later.
 2. **Drag `Benson.app` into Applications** and open it. Benson is signed with an Apple Developer ID and notarized by Apple, so it opens like any other app.
 3. Benson appears in the menu bar and walks you through setup: an API key, three permissions (Microphone, Accessibility, Screen Recording), and your voice.
 
+On macOS 27.3 and later, Accessibility is called **System & App Protection Override**, and macOS shows five strong warnings before you can turn it on. Every app that clicks and types in other apps gets the same ones. To let Benson work in all your apps, choose **Override System Protections**.
+
 Setup finishes right away. A more accurate voice pack (about 632 MB) downloads in the background while you start using Benson, and you can skip it.
 
 ### Windows

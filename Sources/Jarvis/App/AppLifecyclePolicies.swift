@@ -109,7 +109,7 @@ public enum PermissionRepair {
 
         public var title: String {
             switch self {
-            case .accessibility: return "Accessibility"
+            case .accessibility: return ControlPermission.thisMac.systemName
             case .screenRecording: return "Screen Recording"
             }
         }

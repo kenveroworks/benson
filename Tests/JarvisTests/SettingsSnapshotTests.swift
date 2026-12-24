@@ -143,6 +143,16 @@ final class SettingsSnapshotTests: XCTestCase {
             hosting.sizingOptions = []
             try render(hosting, size: NSSize(width: 460, height: 536), appearance: appearance,
                        to: folder.appendingPathComponent("update-question-setup-\(mode).png"))
+            for (name, major, minor) in [("26", 26, 0), ("27.3", 27, 3)] {
+                let version = OperatingSystemVersion(majorVersion: major, minorVersion: minor, patchVersion: 0)
+                let permissions = NSHostingView(rootView: OnboardingRootView(
+                    appState: AppState.shared, initialStep: 0, openingStep: 2, asksAboutUpdates: false,
+                    control: ControlPermission(version: version), onClose: {}
+                ))
+                permissions.sizingOptions = []
+                try render(permissions, size: NSSize(width: 460, height: 536), appearance: appearance,
+                           to: folder.appendingPathComponent("setup-permissions-macos-\(name)-\(mode).png"))
+            }
             let voice = NSHostingView(rootView: OnboardingRootView(
                 appState: AppState.shared, initialStep: 0, openingStep: OnboardingStep.voicePack, asksAboutUpdates: false, onClose: {}
             ))

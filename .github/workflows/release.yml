@@ -545,7 +545,7 @@ jobs:
             *-dryrun)
               # The archives of a dry run keep the version in the project files.
               VERSION="$(unzip -p "release/Benson-${RELEASE_TAG}-macos-arm64.zip" Benson.app/Contents/Info.plist \
-                | python3 -c 'import plistlib, sys; print(plistlib.load(sys.stdin.buffer)["CFBundleShortVersionString"])')"
+                | python3 -c 'import plistlib, sys; print(plistlib.loads(sys.stdin.buffer.read())["CFBundleShortVersionString"])')"
               for archive in release/Benson-*; do
                 mv "${archive}" "${archive/${RELEASE_TAG}/v${VERSION}}"
               done

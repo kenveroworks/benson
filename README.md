@@ -82,7 +82,7 @@ To talk without saying "Benson", press **Option + Space** (Mac), **Alt + Space**
 | | Benson | Skydive |
 |---|---|---|
 | **Cost** | Your own API key. Most tasks cost under a cent | ChatGPT Pro or Business Premium, with a weekly limit |
-| **Runs on** | macOS 14+, Windows 10 and 11, Linux | macOS 26 |
+| **Runs on** | macOS 14+, Windows 10 and 11, Linux | macOS 26+, Windows |
 | **Where** | Anywhere your API key works | Not on Pro in the EU, the UK or Switzerland |
 | **Your voice** | Recognized on your computer by default | Sent to the cloud |
 | **Your screen** | Screenshots, only when needed | Live video stream |

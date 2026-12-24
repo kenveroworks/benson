@@ -1,8 +1,12 @@
 import SwiftUI
 
-/// The local or custom OpenAI-compatible endpoint (Ollama, LM Studio, MLX, oMLX, vLLM, Vercel AI Gateway),
+/// The local or custom OpenAI-compatible endpoint (Ollama, LM Studio, MLX, oMLX, vLLM, Vercel AI Gateway, AI/ML API),
 /// shown while "Local or custom" is the provider. Its click scale is under Show advanced.
 struct CustomEndpointSection: View {
+    /// AI/ML API (aimlapi.com), a hosted OpenAI-compatible gateway, with Claude Haiku 5.5 (vision, tools, streaming).
+    static let aimlapiBaseURL = "https://api.aimlapi.com/v1"
+    static let aimlapiModelID = "anthropic/claude-haiku-5.5"
+
     @ObservedObject var appState: AppState
     var focusedField: FocusState<ModelKeysSettingsPage.Field?>.Binding
     @Binding var customKeyInput: String
@@ -66,6 +70,8 @@ struct CustomEndpointSection: View {
                                 model: "deepseek/deepseek-v4.1-flash-1017-ultrafast"
                             )
                             .help("Vercel AI Gateway: deepseek-v4.1-flash-1017-ultrafast (~1,000 tok/s, needs a Vercel AI Gateway API key)")
+                            presetChip("AI/ML API", url: Self.aimlapiBaseURL, model: Self.aimlapiModelID)
+                                .help("AI/ML API (aimlapi.com): Claude Haiku 5.5 and other vision + tools models through one OpenAI-compatible key from aimlapi.com/app/keys")
                         }
                     }
                 } label: {

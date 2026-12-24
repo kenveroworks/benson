@@ -63,6 +63,31 @@ final class CustomEndpointAuthTests: XCTestCase {
         XCTAssertFalse(CustomOpenAIClient.modelDetectionTarget(configuredBaseURL: "https://notopenrouter.ai/v1").isFallback)
     }
 
+    func testAIMLAPIPresetSendsTheKeyOnlyToItsOwnHost() throws {
+        let base = CustomEndpointSection.aimlapiBaseURL
+        XCTAssertEqual(base, "https://api.aimlapi.com/v1")
+        XCTAssertTrue(CustomEndpointSection.aimlapiModelID.contains("haiku-5.5"), "the preset keeps the tuned model, so no Experimental warning")
+
+        let endpoint = try XCTUnwrap(CustomOpenAIClient.resolvedEndpointURL(from: base))
+        XCTAssertEqual(endpoint.absoluteString, "https://api.aimlapi.com/v1/chat/completions")
+        XCTAssertEqual(endpoint.host, "api.aimlapi.com")
+        XCTAssertNoThrow(try CustomOpenAIClient.validateEndpointSecurity(endpoint))
+        XCTAssertFalse(CustomOpenAIClient.isLocalEndpoint(endpoint))
+
+        let check = try XCTUnwrap(APIKeyValidator.makeRequest(provider: .custom(baseURL: base), key: "k"))
+        XCTAssertEqual(check.url?.absoluteString, "https://api.aimlapi.com/v1/models")
+        XCTAssertEqual(check.value(forHTTPHeaderField: "Authorization"), "Bearer k")
+
+        // Detect Models probes the preset itself, never the Ollama fallback.
+        XCTAssertEqual(CustomOpenAIClient.modelDetectionTarget(configuredBaseURL: base).baseURL, base)
+        XCTAssertFalse(CustomOpenAIClient.modelDetectionTarget(configuredBaseURL: base).isFallback)
+    }
+
+    func testAIMLAPIPresetIsFoundBySettingsSearch() {
+        XCTAssertTrue(SettingsIndex.matches(SettingsIndex.customEndpoint, query: "aimlapi"))
+        XCTAssertTrue(SettingsIndex.matches(SettingsIndex.customEndpoint, query: "AI/ML API"))
+    }
+
     func testAuthHintIsOnlyAddedForLocalServers() {
         // A cloud provider's own error body is left alone: its key may live on another Settings tab.
         XCTAssertNil(CustomOpenAIClient.authenticationFailureHint(status: 401, isLocal: false))

@@ -181,6 +181,7 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
     private readonly WpfControls.Button _presetOllamaBtn;
     private readonly WpfControls.Button _presetLmStudioBtn;
     private readonly WpfControls.Button _presetVllmBtn;
+    private readonly WpfControls.Button _presetAimlApiBtn;
     private readonly Dictionary<ModelCoordinateSpace, WpfControls.Button> _customCoordButtons = [];
     private readonly WpfControls.TextBlock _customCoordNoteText;
     private readonly WpfControls.Button _detectOllamaBtn;
@@ -331,7 +332,7 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
             out _browserCdpToggle, out _cdpPortContainer, out _cdpPortBox,
             out _openAITerraVisionRow, out _openAITerraVisionToggle, out _anthropicWebSearchRow, out _anthropicWebSearchToggle,
             out _useCustomEndpointToggle, out _customEndpointPanel,
-            out _presetVercelBtn, out _presetOllamaBtn, out _presetLmStudioBtn, out _presetVllmBtn,
+            out _presetVercelBtn, out _presetOllamaBtn, out _presetLmStudioBtn, out _presetVllmBtn, out _presetAimlApiBtn,
             out _detectOllamaBtn, out _ollamaModelsWrap, out _ollamaStatusText,
             out _customBaseUrlBox, out _customModelIdBox, out _customCoordNoteText,
             out _geminiKeyRow, out _geminiNoteText, out _jevKeyRow, out _jevNoteText, out _copyMcpBtn,
@@ -780,6 +781,7 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
             ApplyPresetStyle(_presetOllamaBtn, curUrl == OllamaBaseUrl);
             ApplyPresetStyle(_presetLmStudioBtn, curUrl == "http://localhost:1234/v1");
             ApplyPresetStyle(_presetVllmBtn, curUrl == "http://localhost:8000/v1");
+            ApplyPresetStyle(_presetAimlApiBtn, curUrl == CustomEndpointPresets.AimlApiBaseUrl);
             if (!_customBaseUrlBox.IsKeyboardFocusWithin && _customBaseUrlBox.Text != _appState.CustomBaseUrl)
                 _customBaseUrlBox.Text = _appState.CustomBaseUrl;
             if (!_customModelIdBox.IsKeyboardFocusWithin && _customModelIdBox.Text != _appState.CustomModelId)
@@ -1231,7 +1233,7 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
         customPanel.Children.Add(customRow.Row);
         customPanel.Children.Add(new WpfControls.TextBlock
         {
-            Text = "Set the base URL, model ID and local presets (Vercel, Ollama, LM Studio, vLLM) under More Settings > Show advanced.",
+            Text = "Set the base URL, model ID and local presets (Vercel, Ollama, LM Studio, vLLM, AI/ML API) under More Settings > Show advanced.",
             FontSize = 10,
             Foreground = WpfHelpers.TextMutedBrush,
             TextWrapping = Wpf.TextWrapping.Wrap,
@@ -1680,6 +1682,7 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
         out WpfControls.Button presetOllama,
         out WpfControls.Button presetLmStudio,
         out WpfControls.Button presetVllm,
+        out WpfControls.Button presetAimlApi,
         out WpfControls.Button detectOllamaBtn,
         out WpfControls.WrapPanel ollamaWrap,
         out WpfControls.TextBlock ollamaStatus,
@@ -1942,12 +1945,15 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
         presetLmStudio = MakePresetChip("LM Studio", "http://localhost:1234/v1", "local-model");
         presetVllm = MakePresetChip("vLLM", "http://localhost:8000/v1", "Qwen/Qwen3.8-27B");
         presetVllm.ToolTip = "Local or SSH-tunneled vLLM / SGLang server (e.g. Qwen/Qwen3.8-27B or Hcompany/Holo3.1-35B-A3B)";
+        presetAimlApi = MakePresetChip("AI/ML API", CustomEndpointPresets.AimlApiBaseUrl, CustomEndpointPresets.AimlApiModelId);
+        presetAimlApi.ToolTip = "AI/ML API (aimlapi.com): Claude Haiku 5.5 and other vision + tools models through one OpenAI-compatible key from aimlapi.com/app/keys";
         detectOllamaBtn = WpfHelpers.MakeModernButton("Detect Ollama", DetectOllamaModels, cornerRadius: 6, padding: new Wpf.Thickness(8, 2.5, 8, 2.5), fontSize: 10.5);
         detectOllamaBtn.Margin = new Wpf.Thickness(0, 0, 4, 4);
         presetsWrap.Children.Add(presetVercel);
         presetsWrap.Children.Add(presetOllama);
         presetsWrap.Children.Add(presetLmStudio);
         presetsWrap.Children.Add(presetVllm);
+        presetsWrap.Children.Add(presetAimlApi);
         presetsWrap.Children.Add(detectOllamaBtn);
         customPanel.Children.Add(presetsWrap);
 

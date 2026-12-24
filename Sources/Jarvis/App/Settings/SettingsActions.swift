@@ -161,20 +161,23 @@ enum SettingsActions {
     }
 
     static func requestAccessibility(_ appState: AppState) {
-        _ = AccessibilityEngine.shared.isTrusted(prompt: true)
-        openSystemSettings(.accessibility)
+        PermissionQuestion.ask(orOpen: PrivacyPane.accessibility.url) {
+            _ = AccessibilityEngine.shared.isTrusted(prompt: true)
+        }
         refreshPermissions(appState)
     }
 
     static func requestScreenRecording(_ appState: AppState) {
-        _ = ScreenVisionEngine.shared.requestScreenRecordingPermission()
-        openSystemSettings(.screenRecording)
+        PermissionQuestion.ask(orOpen: PrivacyPane.screenRecording.url) {
+            _ = ScreenVisionEngine.shared.requestScreenRecordingPermission()
+        }
         refreshPermissions(appState)
     }
 
     static func requestInputMonitoring(_ appState: AppState) {
-        InputInjector.requestInputMonitoringAccess()
-        openSystemSettings(.inputMonitoring)
+        PermissionQuestion.ask(orOpen: PrivacyPane.inputMonitoring.url) {
+            InputInjector.requestInputMonitoringAccess()
+        }
         InputInjector.shared.startHardwareMonitor()
         refreshPermissions(appState)
     }
@@ -182,14 +185,13 @@ enum SettingsActions {
     /// Resets Benson's stale TCC entry, asks again and opens the list. Returns the note to show.
     static func repairPermission(_ kind: PermissionRepair.Kind, appState: AppState) -> String {
         let cleared = PermissionRepair.resetOwnEntry(kind: kind)
-        switch kind {
-        case .accessibility:
-            _ = AccessibilityEngine.shared.isTrusted(prompt: true)
-        case .screenRecording:
-            _ = ScreenVisionEngine.shared.requestScreenRecordingPermission()
-        }
-        if let url = URL(string: kind.settingsURL) {
-            NSWorkspace.shared.open(url)
+        PermissionQuestion.ask(orOpen: URL(string: kind.settingsURL)) {
+            switch kind {
+            case .accessibility:
+                _ = AccessibilityEngine.shared.isTrusted(prompt: true)
+            case .screenRecording:
+                _ = ScreenVisionEngine.shared.requestScreenRecordingPermission()
+            }
         }
         refreshPermissions(appState)
         return cleared

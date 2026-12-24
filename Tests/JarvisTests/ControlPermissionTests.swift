@@ -19,15 +19,15 @@ final class ControlPermissionTests: XCTestCase {
         }
     }
 
-    func testTheSecondScreenQuestionComesUpOnceAfterAllow() throws {
-        let name = "ControlPermissionTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
-        defer { defaults.removePersistentDomain(forName: name) }
-        // Someone who allowed it long ago is left alone.
-        XCTAssertFalse(ScreenVisionEngine.takeSecondQuestion(from: defaults, isAllowed: true))
-        defaults.set(true, forKey: "jarvis.screenQuestionPending")
-        XCTAssertFalse(ScreenVisionEngine.takeSecondQuestion(from: defaults, isAllowed: false), "not allowed yet")
-        XCTAssertTrue(ScreenVisionEngine.takeSecondQuestion(from: defaults, isAllowed: true))
-        XCTAssertFalse(ScreenVisionEngine.takeSecondQuestion(from: defaults, isAllowed: true), "only once")
+    /// System Settings on top of macOS's own question hid it, and people met it after setup.
+    @MainActor
+    func testSystemSettingsStaysClosedWhileMacOSAsks() async {
+        var looks = 0
+        let late = await PermissionQuestion.appears(after: [7], now: { looks += 1; return looks < 4 ? [7] : [7, 45] }, pause: {})
+        XCTAssertTrue(late, "a new question, a moment later")
+        let old = await PermissionQuestion.appears(after: [7], now: { [7] }, pause: {})
+        XCTAssertFalse(old, "a question that was already open is not the answer to this one")
+        let none = await PermissionQuestion.appears(after: [], now: { [] }, pause: {})
+        XCTAssertFalse(none, "macOS asks once: after that, System Settings opens")
     }
 }

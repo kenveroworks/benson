@@ -690,41 +690,7 @@ public final class ScreenVisionEngine: @unchecked Sendable {
     }
 
     public func requestScreenRecordingPermission() -> Bool {
-        UserDefaults.standard.set(true, forKey: Self.secondQuestionKey)
-        return CGRequestScreenCaptureAccess()
-    }
-
-    private static let secondQuestionKey = "jarvis.screenQuestionPending"
-
-    /// macOS asks a second time ("directly access your screen and audio") when an app first really looks at the
-    /// screen. Benson looks once, at a few pixels it throws away, as soon as Screen Recording is allowed: the
-    /// question then belongs to setup and does not interrupt the first command.
-    public func bringUpSecondScreenQuestion() {
-        guard Self.takeSecondQuestion(from: .standard, isAllowed: hasScreenRecordingPermission()) else { return }
-        Task.detached(priority: .userInitiated) {
-            guard let display = try? await SCShareableContent.current.displays.first else { return }
-            let config = SCStreamConfiguration()
-            config.sourceRect = CGRect(x: 0, y: 0, width: 2, height: 2)
-            config.width = 2
-            config.height = 2
-            config.showsCursor = false
-            _ = try? await SCScreenshotManager.captureImage(
-                contentFilter: SCContentFilter(display: display, excludingWindows: []), configuration: config
-            )
-        }
-    }
-
-    /// True once after someone pressed Allow, when Screen Recording is on.
-    static func takeSecondQuestion(from defaults: UserDefaults, isAllowed: Bool) -> Bool {
-        guard isAllowed, defaults.bool(forKey: secondQuestionKey) else { return false }
-        defaults.removeObject(forKey: secondQuestionKey)
-        return true
-    }
-
-    /// What setup and Settings add to the Screen Recording row, so the second question is expected.
-    static var asksTwiceNote: String {
-        if #available(macOS 15.0, *) { return " macOS asks about this twice." }
-        return ""
+        CGRequestScreenCaptureAccess()
     }
 
     // MARK: - Persistent 3 FPS SCStream Ring Buffer (~8 MB RAM while awake -> ~1 ms grab!)

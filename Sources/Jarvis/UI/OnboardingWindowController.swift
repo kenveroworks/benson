@@ -959,7 +959,7 @@ struct OnboardingRootView: View {
                 permissionRow(
                     icon: "macwindow",
                     title: "Screen Recording",
-                    detail: "View your screen only when a task needs it." + ScreenVisionEngine.asksTwiceNote,
+                    detail: "View your screen only when a task needs it",
                     granted: appState.permissions.screenRecording,
                     onAllow: { requestScreenPermission() }
                 )
@@ -1004,17 +1004,15 @@ struct OnboardingRootView: View {
     }
 
     private func requestAccessibilityPermission() {
-        _ = AccessibilityEngine.shared.isTrusted(prompt: true)
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
-            NSWorkspace.shared.open(url)
+        PermissionQuestion.ask(orOpen: SettingsActions.PrivacyPane.accessibility.url) {
+            _ = AccessibilityEngine.shared.isTrusted(prompt: true)
         }
         refreshPermissions()
     }
 
     private func requestScreenPermission() {
-        _ = ScreenVisionEngine.shared.requestScreenRecordingPermission()
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
-            NSWorkspace.shared.open(url)
+        PermissionQuestion.ask(orOpen: SettingsActions.PrivacyPane.screenRecording.url) {
+            _ = ScreenVisionEngine.shared.requestScreenRecordingPermission()
         }
         refreshPermissions()
     }
@@ -1024,7 +1022,6 @@ struct OnboardingRootView: View {
         appState.permissions.speechRecognition = SFSpeechRecognizer.authorizationStatus() == .authorized
         appState.permissions.accessibility = AccessibilityEngine.shared.isTrusted(prompt: false)
         appState.permissions.screenRecording = ScreenVisionEngine.shared.hasScreenRecordingPermission()
-        ScreenVisionEngine.shared.bringUpSecondScreenQuestion()
         if appState.permissions.accessibility {
             InputInjector.shared.startHardwareMonitor()
         }

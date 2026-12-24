@@ -40,7 +40,7 @@ struct PermissionsSettingsPage: View {
                 }
                 permissionRow(
                     title: "Screen Recording",
-                    detail: "Sees your screen, only when a task needs it." + ScreenVisionEngine.asksTwiceNote,
+                    detail: "Sees your screen, only when a task needs it.",
                     symbol: "macwindow",
                     granted: appState.permissions.screenRecording,
                     actionTitle: "Allow…",

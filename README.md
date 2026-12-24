@@ -45,6 +45,11 @@ https://github.com/user-attachments/assets/a097c641-787c-4eeb-92fe-eb5b4cdb278a
 
 <sub>The video shows an earlier version.</sub>
 
+<p align="center">
+  <strong>"I just had Benson post 68 videos with descriptions, titles, and thumbnails to both tiktok AND instagram. It cost me $0.07"</strong><br/>
+  <sub><a href="https://x.com/TideTrends/status/2136005078721110095">@TideTrends</a> on X</sub>
+</p>
+
 ## What it can do
 
 - **Starts before you finish:** say "open Calendar and..." and it can open while you're still talking

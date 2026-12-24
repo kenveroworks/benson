@@ -7,7 +7,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <RootNamespace>Benson.Core</RootNamespace>
     <AssemblyName>Benson.Core</AssemblyName>
-    <Version>0.8.2</Version>
+    <Version>0.9.0</Version>
     <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
     <Deterministic>true</Deterministic>
   </PropertyGroup>
@@ -21,7 +21,9 @@
 
   <ItemGroup>
     <EmbeddedResource Include="$(BensonUpdatePublicKeyFile)" LogicalName="update-public-key.txt" />
+    <EmbeddedResource Include="$(MSBuildThisFileDirectory)../../../Resources/Shared/talk-over.json" LogicalName="Benson.Shared.talk-over.json" />
     <AssemblyMetadata Include="BensonUpdateManifestUrl" Value="$(BensonUpdateManifestUrl)" />
+    <InternalsVisibleTo Include="Benson.Tests" />
     <!-- Ed25519 signatures; .NET has none of its own. -->
     <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />
   </ItemGroup>

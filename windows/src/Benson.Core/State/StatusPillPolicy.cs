@@ -44,7 +44,7 @@ public static class StatusPillPolicy
     /// </summary>
     public static readonly HashSet<string> AllowedActingLabels = new(StringComparer.Ordinal)
     {
-        "Opening", "Clicking", "Typing", "Scrolling", "Searching", "Reading", "Waiting", "Working", "Noted",
+        "Opening", "Closing", "Clicking", "Typing", "Scrolling", "Searching", "Reading", "Waiting", "Working", "Noted",
         PausePolicy.PausedStatusLabel
     };
 

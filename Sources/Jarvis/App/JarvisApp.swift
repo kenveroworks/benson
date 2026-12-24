@@ -133,6 +133,7 @@ public final class JarvisAppDelegate: NSObject, NSApplicationDelegate, NSPopover
             let appState = AppState.shared
             appState.isSpeakerModelInstalled = verifier.isModelInstalled
             appState.isSpeakerEnrolled = verifier.isEnrolled
+            appState.voiceIDRecordings = verifier.recordingCount(deviceID: SpeakerVerifierController.currentDefaultInputDeviceUID())
             appState.isSpeakerDownloading = verifier.isDownloading
             appState.speakerStatusNote = verifier.statusNote
         }
@@ -342,18 +343,21 @@ public final class JarvisAppDelegate: NSObject, NSApplicationDelegate, NSPopover
 
         // Auto-clear HUD annotations when the user switches away from or quits the annotated app.
         let wsCenter = NSWorkspace.shared.notificationCenter
+        PreviousApp.shared.cameToFront(NSWorkspace.shared.frontmostApplication)
         wsCenter.publisher(for: NSWorkspace.didActivateApplicationNotification)
             .receive(on: RunLoop.main)
             .sink { note in
-                let pid = (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier
-                AppState.shared.handleWorkspaceAppChanged(activePID: pid)
+                let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+                PreviousApp.shared.cameToFront(app)
+                AppState.shared.handleWorkspaceAppChanged(activePID: app?.processIdentifier)
             }
             .store(in: &cancellables)
         wsCenter.publisher(for: NSWorkspace.didTerminateApplicationNotification)
             .receive(on: RunLoop.main)
             .sink { note in
-                let pid = (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier
-                AppState.shared.handleWorkspaceAppChanged(terminatedPID: pid)
+                let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+                PreviousApp.shared.quit(app)
+                AppState.shared.handleWorkspaceAppChanged(terminatedPID: app?.processIdentifier)
             }
             .store(in: &cancellables)
 
@@ -596,7 +600,7 @@ public final class JarvisAppDelegate: NSObject, NSApplicationDelegate, NSPopover
         }
         InputInjector.shared.onManualWakeHotkey = {
             Task { @MainActor in
-                NotchCommandBarController.shared.toggle()
+                StatusPillController.shared.talkShortcutPressed()
             }
         }
         InputInjector.shared.onHumanMouseOverride = {

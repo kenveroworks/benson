@@ -13,53 +13,30 @@ namespace Benson.Tests;
 public sealed class SttAccuracyTests
 {
     [Test]
-    public void SttAudioHelpers_SoftClip_LinearBelowKneeAndBoundedAbove()
+    public void ParakeetHearsTheAudioUntouchedAndWhole()
     {
-        Assert.That(SttAudioHelpers.SoftClip(0.0f), Is.EqualTo(0.0f));
-        Assert.That(SttAudioHelpers.SoftClip(0.5f), Is.EqualTo(0.5f));
-        Assert.That(SttAudioHelpers.SoftClip(0.85f), Is.EqualTo(0.85f));
-        Assert.That(SttAudioHelpers.SoftClip(-0.85f), Is.EqualTo(-0.85f));
+        var quiet = new short[4_000];
+        for (int i = 0; i < quiet.Length; i++) quiet[i] = (short)((i & 1) == 0 ? 600 : -600);
+        quiet[100] = short.MinValue;
+        var prepared = SttAudioHelpers.PrepareParakeetAudio(quiet);
+        Assert.That(prepared, Has.Length.EqualTo(18_400), "short clips are filled with silence");
+        Assert.That(prepared[500], Is.EqualTo(600 / 32768f), "a quiet voice is not made louder");
+        Assert.That(prepared[100], Is.EqualTo(-1f));
+        Assert.That(prepared[^1], Is.Zero);
 
-        float pos = SttAudioHelpers.SoftClip(1.0f);
-        float neg = SttAudioHelpers.SoftClip(-1.0f);
-        float huge = SttAudioHelpers.SoftClip(100.0f);
+        // 25 seconds: the first word is still in it.
+        var longCommand = new short[400_000];
+        Array.Fill(longCommand, (short)1_000);
+        longCommand[0] = 2_000;
+        var whole = SttAudioHelpers.PrepareParakeetAudio(longCommand);
+        Assert.That(whole, Has.Length.EqualTo(401_600));
+        Assert.That(whole[0], Is.EqualTo(2_000 / 32768f));
+        Assert.That(PowerOfTwoPcmRingBuffer.DefaultCapacity, Is.GreaterThan(400_000), "and the recording kept is that long");
 
-        Assert.That(pos, Is.GreaterThan(0.85f).And.LessThan(1.0f));
-        Assert.That(neg, Is.EqualTo(-pos).Within(1e-5f));
-        Assert.That(huge, Is.GreaterThanOrEqualTo(pos).And.LessThanOrEqualTo(1.0f));
-    }
-
-    [Test]
-    public void SttAudioHelpers_RobustAgc_IgnoresSingleSampleClickAndSkipsSilence()
-    {
-        var silence = new short[4_000];
-        var silenceOut = SttAudioHelpers.NormalizePcm16k(silence);
-        Assert.That(silenceOut, Is.SameAs(silence));
-
-        var pcm = new short[4_000];
-        for (int i = 0; i < pcm.Length; i++)
-            pcm[i] = (short)((i & 1) == 0 ? 600 : -600);
-        pcm[100] = short.MaxValue; // single-sample click spike
-
-        var boosted = SttAudioHelpers.NormalizePcm16k(pcm);
-        Assert.That(Math.Abs((int)boosted[500]), Is.GreaterThan(3_000));
-        Assert.That(boosted[100], Is.InRange((short)27_800, short.MaxValue));
-
-        var cloudBoosted = CloudSttClient.NormalizePcm16kForStt(pcm);
-        Assert.That(Math.Abs((int)cloudBoosted[500]), Is.GreaterThan(3_000));
-
-        var parakeet = SttAudioHelpers.PrepareParakeetAudio(pcm);
-        Assert.That(parakeet.Length, Is.EqualTo(18_400));
-        Assert.That(MathF.Abs(parakeet[500]), Is.GreaterThan(0.09f));
-        Assert.That(MathF.Abs(parakeet[100]), Is.LessThanOrEqualTo(1.0f));
-        Assert.That(parakeet[^1], Is.EqualTo(0.0f));
-
-        var longPcm = new short[260_000];
-        Array.Fill(longPcm, (short)1_000);
-        var capped = SttAudioHelpers.PrepareParakeetAudio(longPcm, minSampleCount: 18_400, trailingSilenceSamples: 1_600, maxSampleCount: 240_000);
-        Assert.That(capped.Length, Is.EqualTo(240_000));
-        Assert.That(capped[^1], Is.EqualTo(0.0f));
-        Assert.That(capped[^1_600], Is.EqualTo(0.0f));
+        var capped = SttAudioHelpers.PrepareParakeetAudio(longCommand, maxSampleCount: 240_000);
+        Assert.That(capped, Has.Length.EqualTo(240_000));
+        Assert.That(capped[^1_600], Is.Zero);
+        Assert.That(SttAudioHelpers.PrepareParakeetAudio([]), Is.Empty);
     }
 
     [Test]
@@ -325,13 +302,14 @@ public sealed class SttAccuracyTests
     {
         static SpeechLanguagePlan Plan(params string[] langs) => new(langs, new HashSet<string>());
 
-        // English (v2) when every preferred language is English, Multilingual otherwise.
+        // English (v2) when the first preferred language is English, Multilingual otherwise.
         Assert.That(Plan("en-US").ParakeetChoice(hasV2Cached: false, hasV3Cached: false), Is.EqualTo(ParakeetModelChoice.EnglishV2));
         Assert.That(Plan("en-GB", "en-US").ParakeetChoice(false, false), Is.EqualTo(ParakeetModelChoice.EnglishV2));
-        Assert.That(Plan("en-US", "de-DE").ParakeetChoice(false, false), Is.EqualTo(ParakeetModelChoice.MultilingualV3));
+        Assert.That(Plan("en-US", "de-DE").ParakeetChoice(false, false), Is.EqualTo(ParakeetModelChoice.EnglishV2));
+        Assert.That(Plan("de-DE", "en-US").ParakeetChoice(true, false), Is.EqualTo(ParakeetModelChoice.MultilingualV3));
         Assert.That(Plan("pt-BR").ParakeetChoice(hasV2Cached: true, hasV3Cached: false), Is.EqualTo(ParakeetModelChoice.MultilingualV3));
         Assert.That(Plan("ja-JP").ParakeetChoice(false, false), Is.EqualTo(ParakeetModelChoice.MultilingualV3));
-        // An English-only person who already has only Multilingual keeps it (it covers English; nothing downloads again).
+        // An English speaker who already has only Multilingual keeps it (it covers English; nothing downloads again).
         Assert.That(Plan("en-US").ParakeetChoice(hasV2Cached: false, hasV3Cached: true), Is.EqualTo(ParakeetModelChoice.MultilingualV3));
         Assert.That(Plan("en-US").ParakeetChoice(hasV2Cached: true, hasV3Cached: true), Is.EqualTo(ParakeetModelChoice.EnglishV2));
 
@@ -360,7 +338,7 @@ public sealed class SttAccuracyTests
         Assert.That(SpeechLanguagePlan.LanguageCode("zh-Hans-CN"), Is.EqualTo("zh"));
         Assert.That(SpeechLanguagePlan.LanguageCode("C"), Is.EqualTo("en"));
         Assert.That(SpeechLanguagePlan.LanguageCode(""), Is.Empty);
-        Assert.That(new SpeechLanguagePlan([], engine).IsEnglishOnly, Is.True);
+        Assert.That(new SpeechLanguagePlan([], engine).PrimaryLanguage, Is.EqualTo("en"));
         Assert.That(SpeechLanguagePlan.SystemPreferredLanguages(), Is.Not.Empty);
 
         // AppState follows the plan: commands go to the system engine only with Earlybird hearing the wake phrase.
@@ -523,7 +501,7 @@ public sealed class SttAccuracyTests
     }
 
     /// <summary>Benson's own name in the middle of a command used to throw away everything before it.</summary>
-    [TestCase("Can you please open WhatsApp and send Wilfred a message saying that um Benson's working again, but the update comes tomorrow", "Can you please open WhatsApp and send Wilfred a message saying that um Benson's working again, but the update comes tomorrow")]
+    [TestCase("Can you please open WhatsApp and send Sam a message saying that um Benson's working again, but the update comes tomorrow", "Can you please open WhatsApp and send Sam a message saying that um Benson's working again, but the update comes tomorrow")]
     [TestCase("Send Maria a note that says, um, Benson works on Windows too", "Send Maria a note that says, um, Benson works on Windows too")]
     [TestCase("Okay, write to Tom that uh. Benson\u2019s new version is out", "Okay, write to Tom that uh. Benson\u2019s new version is out")]
     [TestCase("I was telling her about it yesterday. Benson, open Safari", "open Safari")]

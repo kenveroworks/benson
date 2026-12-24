@@ -125,10 +125,19 @@ public enum RequestedSitePolicy {
         return names
     }
 
-    /// True when the bare domain `host` is named by one of the `name:` entries in `allowed`.
+    /// True when `host` is named by one of the `name:` entries in `allowed`: the bare domain, or that site in one
+    /// language or on a phone (en.wikipedia.org, m.imdb.com). Two letters are too few to carry anything out.
     public static func matchesSpokenName(_ host: String, allowed: Set<String>) -> Bool {
-        guard let label = mainLabel(ofBareDomain: host) else { return false }
+        var name = canonical(host)
+        if let dot = name.firstIndex(of: "."), isEdition(name[..<dot]), mainLabel(ofBareDomain: String(name[name.index(after: dot)...])) != nil {
+            name = String(name[name.index(after: dot)...])
+        }
+        guard let label = mainLabel(ofBareDomain: name) else { return false }
         return allowed.contains(spokenNamePrefix + label)
+    }
+
+    private static func isEdition(_ label: Substring) -> Bool {
+        label == "m" || label == "mobile" || (label.count == 2 && label.allSatisfy { $0.isASCII && $0.isLetter })
     }
 
     /// True when `text` (a page title or an app name) holds a name the user said: one of its words, or two to

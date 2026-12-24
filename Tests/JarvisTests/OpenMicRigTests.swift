@@ -26,6 +26,7 @@ import XCTest
 /// - name:       sentences said to Benson and about Benson, asleep and awake: what the name check is given
 /// - scroll:     "scroll down" said once, several times, and with another command after it: when the page starts to
 ///               move, and how often it moves in all
+/// - quiet:      a silent room, on standby and with the mic open: what staying on costs
 ///
 ///     BENSON_EVAL_DIR=TestData/stt-eval BENSON_RIG_OUT=<file.jsonl> BENSON_RIG_GROUPS=video,late,...
 ///     BENSON_RIG_LIMIT=<per group>
@@ -287,6 +288,14 @@ final class OpenMicRigTests: XCTestCase {
                     return trial(group: "name", clip: "say:\(voice):\(awake ? "awake" : "asleep")", ref: sentence, near: s, rate: 48_000,
                                  awake: awake, mediaFrom: nil)
                 }
+            }
+        }
+        add("quiet") {
+            (0..<6).map { (i: Int) -> Trial in
+                let on = i % 2 == 1
+                let room: [Float] = AppCapture.roomTone(count: 48_000 * 9, rate: 48_000, seed: UInt64(i + 3))
+                return Trial(group: "quiet", clip: on ? "on" : "standby", ref: "", audio: room, rate: 48_000, awake: on,
+                             speechStart: 0, speechEnd: 0)
             }
         }
         add("wake") {

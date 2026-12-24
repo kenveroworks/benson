@@ -501,6 +501,38 @@ public static class VoiceTurnPolicy
         return isPossessive || (!endsSentence && !BeginsCommand(after, skipFillers: false));
     }
 
+    private static readonly HashSet<string> WordsBeforeTheName = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "hey", "hi", "ok", "okay", "yo", "um", "uh", "oh", "so"
+    };
+
+    /// <summary>
+    /// Where the wake phrase is that addresses Benson, with words after it: at the start, after a greeting, or (unless
+    /// <paramref name="leadingOnly"/>) further in after side talk. Near misses ("Bensen", "Benes") count only when the
+    /// wake word was already heard, which is what a capture that is not <paramref name="leadingOnly"/> means.
+    /// </summary>
+    public static (int Start, int End)? AddressingWakeRange(
+        string transcript, string wakeWord, bool leadingOnly = false, VoiceLexicon.Resolved? lexicon = null)
+    {
+        if (string.IsNullOrEmpty(transcript)) return null;
+        var lex = lexicon ?? VoiceLexicon.Active;
+        var tokens = TokenizeWithRanges(transcript);
+        if (tokens.Count == 0) return null;
+        bool HasWordsAfter((int Start, int End) range) => TrimWhitespaceAndPunctuation(transcript[range.End..]).Length > 0;
+
+        var matches = FindWakeMatchRanges(transcript, wakeWord, includeNearMisses: !leadingOnly, lexicon: lex);
+        foreach (int first in new[] { 0, 1 })
+        {
+            if (first == 1 && (tokens.Count < 2 || !WordsBeforeTheName.Contains(tokens[0].Text))) break;
+            foreach (var match in matches)
+            {
+                if (match.Start == tokens[first].Start && HasWordsAfter(match)) return match;
+            }
+        }
+        if (leadingOnly) return null;
+        return DirectAddressWakeRange(transcript, wakeWord, lex, wholeUtterance: true) is { } direct && HasWordsAfter(direct) ? direct : null;
+    }
+
     public static string? ExtractAfterWakeWord(
         string transcript,
         string wakeWord,
@@ -569,6 +601,13 @@ public static class VoiceTurnPolicy
         var low = (raw ?? string.Empty).ToLowerInvariant().Replace('\u2019', '\'');
         if (SaysNot(low) || MatchesAnyPhrase(low, lexicon.DenyWords)) return false;
         return MatchesAnyPhrase(low, lexicon.ConfirmWords) ? true : null;
+    }
+
+    /// <summary>For the activity log: a word or two near a question was meant as its answer, a sentence may be to someone else.</summary>
+    internal static string AnswerForLog(string heard)
+    {
+        int words = Regex.Matches(heard, @"[\p{L}']+").Count;
+        return words is > 0 and <= 3 ? $"\"{heard.Trim()}\"" : "something";
     }
 
     /// <summary>
@@ -890,7 +929,7 @@ public static class VoiceEndpointPolicy
         int start = end;
         while (start >= 0 && char.IsLetter(low[start])) start--;
         var lastWord = low.Substring(start + 1, end - start);
-        return lex.ContinuationWords.Contains(lastWord);
+        return lex.ContinuationWords.Contains(lastWord) || UnfinishedSentence.EndsOpen(partial);
     }
 
     /// <summary>
@@ -950,6 +989,30 @@ public static class VoiceEndpointPolicy
         return false;
     }
 
+    /// <summary>The shortest wait after speech that stops on a comma or a correction opener.</summary>
+    public const int MidThoughtPauseMs = 700;
+
+    /// <summary>Words that open a correction or an aside rather than end a command.</summary>
+    private static readonly HashSet<string> CorrectionOpeners = new(StringComparer.Ordinal) { "actually", "cancel", "sorry", "wait", "meant" };
+
+    /// <summary>
+    /// True when the speech so far stops where people pause and go on: on a comma, a dash or an ellipsis ("Reply to
+    /// Mohammed and say thanks,"), on a correction opener ("Benson, cancel", "actually", "I mean"), or on a bare "no"
+    /// ("No, the third one"). Then a short pause never ends the command. The Mac has the same rule.
+    /// </summary>
+    public static bool EndsOnMidThoughtPause(string? partial)
+    {
+        string text = (partial ?? string.Empty).Trim();
+        if (text.Length == 0) return false;
+        if (text[^1] is ',' or '—' or '–' or '-' or '…' or ';' or ':' || text.EndsWith("...", StringComparison.Ordinal)) return true;
+        var words = new string(text.ToLowerInvariant().Select(c => char.IsLetter(c) || c == '\'' ? c : ' ').ToArray())
+            .Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (words.Length == 0) return false;
+        if (CorrectionOpeners.Contains(words[^1])) return true;
+        if (words.Length == 1) return words[0] is "no" or "nope" or "nah";
+        return $"{words[^2]} {words[^1]}" is "i mean" or "no wait" or "or rather";
+    }
+
     /// <summary>
     /// Silence (in milliseconds after the last word) that ends the utterance.
     /// </summary>
@@ -965,10 +1028,12 @@ public static class VoiceEndpointPolicy
         if (context.IsSteering)
         {
             if (isTrailing) return endpoint.SteeringTrailingMs;
-            return wordCount <= 2 ? endpoint.SteeringShortMs : endpoint.SteeringMs;
+            int steering = wordCount <= 2 ? endpoint.SteeringShortMs : endpoint.SteeringMs;
+            return EndsOnMidThoughtPause(partial) ? Math.Max(steering, MidThoughtPauseMs) : steering;
         }
         if (context.IsLiveDictating) return engine.LiveDictationMs;
         if (isTrailing) return endpoint.TrailingContinuationMs;
+        if (EndsOnMidThoughtPause(partial)) return Math.Max(MidThoughtPauseMs, wordCount <= 2 ? engine.ShortMs : engine.FourPlusWordsMs);
         if (IsCompleteInstantCommand(partial, lex)) return engine.InstantCommandMs;
         if (wordCount <= 2) return engine.ShortMs;
         if (wordCount == 3) return engine.ThreeWordsMs;
@@ -976,13 +1041,14 @@ public static class VoiceEndpointPolicy
     }
 
     /// <summary>
-    /// Fallback commit timer for when room noise keeps the VAD open and no silence is reported.
+    /// Fallback commit timer for when room noise keeps the VAD open and no silence is reported. Speech that stopped
+    /// mid-thought gets the long one: the live words can lag a second behind a speaker who goes on.
     /// </summary>
     public static int FallbackSilenceMs(string partial, VoiceLexicon.Resolved? lexicon = null)
     {
         var lex = lexicon ?? VoiceLexicon.Active;
         var endpoint = lex.Endpoint;
-        if (HasTrailingContinuationWord(partial, lex)) return endpoint.FallbackTrailingMs;
+        if (HasTrailingContinuationWord(partial, lex) || EndsOnMidThoughtPause(partial)) return endpoint.FallbackTrailingMs;
         int wordCount = (partial ?? string.Empty).Split(' ', StringSplitOptions.RemoveEmptyEntries).Length;
         return wordCount <= 3 ? endpoint.FallbackShortMs : endpoint.FallbackCompleteMs;
     }
@@ -1174,13 +1240,13 @@ public static class OpenMicAddressee
         "enter", "submit", "focus", "fill", "log", "sign", "share", "rename", "duplicate", "print",
         "skip", "rewind", "reopen", "toggle", "increase", "decrease", "lower", "raise", "answer",
         "message", "email", "call", "text", "dictate", "compose", "draft", "book", "schedule", "order",
-        "buy", "compare", "list", "count", "sort", "filter", "export", "import", "attach", "upload"
+        "buy", "compare", "list", "count", "sort", "filter", "export", "import", "attach", "upload", "change", "update", "edit", "replace"
     };
 
     private static readonly string[] RequestLeads =
     [
         "can you", "could you", "would you", "will you", "please", "i want you to", "i need you to",
-        "i'd like you to", "i would like you to", "let's", "lets", "help me", "show me", "tell me",
+        "i'd like you to", "i would like you to", "are you able to", "let's", "lets", "help me", "show me", "tell me",
         "take me", "give me", "find me", "get me", "read me"
     ];
 
@@ -1267,17 +1333,58 @@ public static class OpenMicAddressee
         var padded = " " + string.Join(' ', tokens) + " ";
         int hits = NarrationCues.Count(cue => padded.Contains(" " + cue + " ", StringComparison.Ordinal));
         if (!(hits >= 2 || (hits >= 1 && tokens.Count >= 12))) return false;
-        var clauses = raw.ToLowerInvariant().Split(new[] { ',', '.', ';', '!', '?' }, StringSplitOptions.RemoveEmptyEntries);
-        foreach (var clause in clauses.Skip(1))
+        return !AsksInLaterClause(raw);
+    }
+
+    /// <summary>Whether the sentence starts as an account of something and then asks: "he sent a file yesterday, open it".</summary>
+    internal static bool AsksInLaterClause(string raw)
+    {
+        var clauses = raw.ToLowerInvariant().Split([',', '.', ';', '!', '?'], StringSplitOptions.RemoveEmptyEntries);
+        return clauses.Skip(1).Any(clause =>
         {
             var ws = Words(clause).SkipWhile(ClauseLeadIns.Contains).ToList();
-            if (ws.Count == 0) continue;
-            if (CommandVerbs.Contains(ws[0])) return false;
-            var joined = string.Join(' ', ws) + " ";
-            if (RequestLeads.Any(lead => joined.StartsWith(lead + " ", StringComparison.Ordinal))) return false;
-        }
-        return true;
+            return !OpensConversation(ws) && AsksForSomething(ws);
+        });
     }
+
+    /// <summary>Whether the sentence opens with a request or a command verb.</summary>
+    private static bool AsksForSomething(List<string> tokens)
+    {
+        if (tokens.Count == 0) return false;
+        if (CommandVerbs.Contains(tokens[0])) return true;
+        var joined = string.Join(' ', tokens) + " ";
+        return RequestLeads.Any(lead => joined.StartsWith(lead + " ", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// Whether the first word, though it can be a command, opens a conversation here: "right, so today..." and not
+    /// "right click that", "look, I told him" and not "look up the address".
+    /// </summary>
+    private static bool OpensConversation(List<string> tokens)
+    {
+        if (tokens.Count == 0) return false;
+        var next = tokens.Count > 1 ? tokens[1] : null;
+        switch (tokens[0])
+        {
+            case "right" or "double": return next != "click";
+            case "full": return next != "screen";
+            case "dark" or "light": return next != "mode";
+            case "page": return next is not ("up" or "down");
+            case "new" or "next" or "previous":
+                return next is not ("tab" or "window" or "track" or "page" or "chat" or "note" or "email" or "message" or "song" or "video");
+            case "look":
+                var rest = string.Join(' ', tokens.Skip(1)) + " ";
+                return ChatterOpeners.Any(o => rest.StartsWith(o, StringComparison.Ordinal));
+            default: return false;
+        }
+    }
+
+    /// <summary>What people name when they talk about a computer screen and rarely otherwise.</summary>
+    private static readonly HashSet<string> ScreenThings = new(StringComparer.Ordinal)
+    {
+        "button", "buttons", "menu", "folder", "folders", "tab", "tabs", "window", "windows", "link", "links", "icon", "icons",
+        "cursor", "desktop", "browser", "screenshot", "downloads", "settings", "page"
+    };
 
     public static Verdict Assess(string raw, VoiceLexicon.Resolved? lexicon = null)
     {
@@ -1391,6 +1498,8 @@ public static class OpenMicAddressee
             }
             if (wantsAction && tokens.Any(IntentVerbs.Contains))
                 return Verdict.Unclear;
+            if (tokens.Any(ScreenThings.Contains) || AsksInLaterClause(raw))
+                return Verdict.Unclear;
             return Verdict.SideChatter;
         }
 
@@ -1422,17 +1531,7 @@ public static class OpenMicAddressee
         {
             idx++;
         }
-        var first = tokens[idx];
-        var next = idx + 1 < tokens.Count ? tokens[idx + 1] : null;
-        if ((first is "right" or "double") && next != "click") return false;
-        if (first == "full" && next != "screen") return false;
-        if ((first is "dark" or "light") && next != "mode") return false;
-        if (first == "page" && next is not ("up" or "down")) return false;
-        if (first is "new" or "next" or "previous")
-        {
-            if (next is not ("tab" or "window" or "track" or "page" or "chat" or "note" or "email" or "message" or "song" or "video"))
-                return false;
-        }
+        if (OpensConversation(tokens.Skip(idx).ToList())) return false;
         return Assess(raw, lex) == Verdict.Addressed;
     }
 
@@ -1442,6 +1541,7 @@ public static class OpenMicAddressee
     public static bool AllowsSteering(string raw, VoiceLexicon.Resolved? lexicon = null)
     {
         var lex = lexicon ?? VoiceLexicon.Active;
+        if (AsksWhatIsBeingDone(raw, lex)) return true;
         return Assess(raw, lex) switch
         {
             Verdict.Addressed => true,
@@ -1466,6 +1566,21 @@ public static class OpenMicAddressee
             return true;
         }
         return AllowsSteering(raw, lex);
+    }
+
+    /// <summary>
+    /// "What did you just do?", "why are you doing that": while Benson works, a question about what "you" do or did is
+    /// for Benson.
+    /// </summary>
+    public static bool AsksWhatIsBeingDone(string raw, VoiceLexicon.Resolved? lexicon = null)
+    {
+        var lex = lexicon ?? VoiceLexicon.Active;
+        var tokens = Words(raw);
+        int start = 0;
+        while (start < tokens.Count - 1 && (IsCorrectionLeadIn(tokens[start]) || lex.LeadInWords.Contains(tokens[start]))) start++;
+        var asked = tokens.Skip(start).ToList();
+        if (asked.Count < 4 || asked[0] is not ("what" or "why") || asked.IndexOf("you") != 2) return false;
+        return asked.Skip(3).Any(word => word is "do" or "doing" or "done");
     }
 
     private static bool IsCorrectionLeadIn(string token) =>

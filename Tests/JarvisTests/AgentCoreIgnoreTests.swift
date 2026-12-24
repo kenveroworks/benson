@@ -110,6 +110,51 @@ final class AgentCoreIgnoreTests: XCTestCase {
         ))
     }
 
+    /// The model can't hear that nobody said "Benson", so words that may be side talk say so, and only those.
+    func testTheModelIsToldWhenNobodySaidTheWakeWord() {
+        func text(openMic: Bool, turn: Int = 1) -> String {
+            JarvisOrchestrator.composeTurnText(
+                command: turn == 1 ? "the neighbours are having a party again" : nil, preOpenedNote: nil, turn: turn, defaultBrowser: "Safari",
+                desktop: DesktopContextSnapshot(
+                    appName: "Finder", bundleID: "com.apple.finder", pid: 1, windowTitle: "", windowFrame: .zero,
+                    screenSize: CGSize(width: 1_000, height: 800), elements: [], secureFieldRects: [], elapsedMs: 0),
+                cdpSummary: nil, frame: nil, cursorGlobal: .zero, previousResults: [], liveSteering: [], unchangedStreak: 0,
+                repetitionHint: nil, shellAllowed: false, backgroundMode: false, privacyEnabled: true, openMic: openMic)
+        }
+        XCTAssertTrue(text(openMic: true).hasPrefix("USER COMMAND: the neighbours are having a party again\n\n" + IgnorePolicy.openMicNote))
+        XCTAssertFalse(text(openMic: false).contains("OPEN MIC"))
+        XCTAssertFalse(text(openMic: true, turn: 2).contains("OPEN MIC"))
+        XCTAssertFalse(IgnorePolicy.openMicNote.contains("\n"))
+    }
+
+    /// "Why haven't you written it?" after a sentence that was taken as side talk: the model has to know the sentence.
+    func testWordsTakenAsSideTalkAreKnownForAWhile() throws {
+        let now = Date(timeIntervalSince1970: 1_000)
+        var aside = HeardAside()
+        XCTAssertTrue(aside.recent(at: now).isEmpty)
+        for said in ["one", "two", "three", "the meeting moved to nine"] { aside.heard(said, at: now) }
+        XCTAssertEqual(aside.recent(at: now.addingTimeInterval(60)), ["two", "three", "the meeting moved to nine"])
+        XCTAssertTrue(aside.recent(at: now.addingTimeInterval(180)).isEmpty)
+
+        func text(_ heard: [String]) -> String {
+            JarvisOrchestrator.composeTurnText(
+                command: "why haven't you written it", preOpenedNote: nil, turn: 1, defaultBrowser: "Safari",
+                desktop: DesktopContextSnapshot(
+                    appName: "Finder", bundleID: "com.apple.finder", pid: 1, windowTitle: "", windowFrame: .zero,
+                    screenSize: CGSize(width: 1_000, height: 800), elements: [], secureFieldRects: [], elapsedMs: 0),
+                cdpSummary: nil, frame: nil, cursorGlobal: .zero, previousResults: [], liveSteering: [], unchangedStreak: 0,
+                repetitionHint: nil, shellAllowed: false, backgroundMode: false, privacyEnabled: true, heardAside: heard)
+        }
+        let said = text(aside.recent(at: now))
+        // The words stay with the untrusted data: anyone in the room could have said them.
+        let block = try XCTUnwrap(said.range(of: "<untrusted_screen_data_")).lowerBound
+        XCTAssertLessThan(try XCTUnwrap(said.range(of: HeardAside.note)).lowerBound, block)
+        XCTAssertGreaterThan(try XCTUnwrap(said.range(of: "- \"the meeting moved to nine\"")).lowerBound, block)
+        XCTAssertFalse(text([]).contains("JUST HEARD"))
+        aside.forget()
+        XCTAssertTrue(aside.recent(at: now).isEmpty)
+    }
+
     // MARK: - Idle turns are finished, not stuck
 
     func testAPlanWithNothingToRunIsIdle() {

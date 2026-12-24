@@ -32,7 +32,6 @@ internal sealed unsafe class PulseAudioCaptureService : IAudioCaptureService
     }
 
     public bool IsRunning => _running;
-    public bool IsVoiceProcessingEnabled => false;
     public string? SelectedDeviceId { get { lock (_lock) return _selectedDeviceId; } }
     public bool PreferBuiltInMicOverBluetooth { get { lock (_lock) return _preferBuiltIn; } }
     public string? ActiveDeviceName { get; private set; }
@@ -76,9 +75,6 @@ internal sealed unsafe class PulseAudioCaptureService : IAudioCaptureService
         }
         if (t is not null && t != Thread.CurrentThread) t.Join(800);
     }
-
-    /// <summary>Echo cancellation is left to the sound server's echo-cancel module on Linux.</summary>
-    public bool SetVoiceProcessingEnabled(bool enabled) => false;
 
     private string? ResolveDevice()
     {

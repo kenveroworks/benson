@@ -51,7 +51,7 @@ public enum SkillStepBuilder {
     ]
 
     private static let ignoredOps: Set<String> = lookupOps.union([
-        "zoom", "screen_history", "annotate", "draw", "clear_drawings", "list_tabs", "list_windows", "list_shortcuts",
+        "zoom", "screen_history", "annotate", "draw", "clear_drawings", "move_drawings", "list_tabs", "list_windows", "list_shortcuts",
         "wait_ms", "cancel_scheduled", "guide_steps"
     ])
 
@@ -79,7 +79,7 @@ public enum SkillStepBuilder {
             guard let safe = SkillSecrets.withoutSecrets(url: url) else { return .look("the address it opened holds a private code") }
             return .step(SemanticStep(op: "open_url", url: safe, expect: expect, asked: context.siteWasAsked ? true : nil))
 
-        case "open_app", "focus_window", "switch_tab", "close_tab", "open_system_settings", "ax_menu", "run_shortcut", "reveal_in_finder":
+        case "open_app", "close_app", "focus_window", "switch_tab", "close_tab", "open_system_settings", "ax_menu", "run_shortcut", "reveal_in_finder":
             guard let target = clean(action.target ?? action.path ?? action.label ?? action.query ?? action.url) else { return .nothing }
             guard isSafe(target), isSafe(action.text) else { return .look("it holds something private") }
             return .step(SemanticStep(
@@ -308,6 +308,7 @@ public enum SkillText {
         case "focus_window": return "Go to the window \(quoted(step.target ?? ""))"
         case "switch_tab": return "Go to the tab \(quoted(step.target ?? ""))"
         case "close_tab": return "Close the tab \(quoted(step.target ?? ""))"
+        case "close_app": return "Close \(step.target ?? "the app")"
         case "open_system_settings": return "Open System Settings, \(step.target ?? "")"
         case "reveal_in_finder": return "Show \(quoted(step.target ?? "")) in Finder"
         case "ax_menu": return "Choose \(step.target ?? "a menu item")"

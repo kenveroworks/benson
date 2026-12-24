@@ -6,12 +6,6 @@ namespace Benson.Core.Audio;
 /// </summary>
 public static class SttAudioHelpers
 {
-    public const int HistogramBins = 1024;
-    public const float SoftClipKnee = 0.85f;
-    public const float DefaultTargetRms = 0.12f;
-    public const float DefaultMaxGain = 12.0f;
-    public const float DefaultTargetCeiling = 0.88f;
-
     /// <summary>
     /// Tuned Silero VAD speech entry threshold (lowered from 0.40 to 0.32 so soft/quiet speech
     /// and trailing syllables are not clipped).
@@ -71,128 +65,15 @@ public static class SttAudioHelpers
     }
 
     /// <summary>
-    /// Smooth <c>tanh</c> soft-clipper above <see cref="SoftClipKnee"/> (0.85) so transient clicks/pops
-    /// never hard-clip when AGC boosts quiet speech.
-    /// </summary>
-    public static float SoftClip(float x)
-    {
-        float a = MathF.Abs(x);
-        if (a <= SoftClipKnee)
-            return x;
-        const float headroom = 1.0f - SoftClipKnee;
-        return MathF.CopySign(SoftClipKnee + headroom * MathF.Tanh((a - SoftClipKnee) / headroom), x);
-    }
-
-    /// <summary>
-    /// Computes AGC gain from the ~99.5th-percentile active magnitude instead of raw peak,
-    /// so a single keyboard click or lip-smack never disables gain for a quiet utterance.
-    /// </summary>
-    public static float ComputeRobustGain(
-        float activeRms,
-        ReadOnlySpan<int> histogram,
-        int activeCount,
-        float targetRms = DefaultTargetRms,
-        float maxGain = DefaultMaxGain,
-        float targetCeiling = DefaultTargetCeiling)
-    {
-        if (activeCount <= 0 || activeRms <= 0.0012f || histogram.IsEmpty)
-            return 1.0f;
-
-        int bins = histogram.Length;
-        int targetRank = Math.Max(1, (int)Math.Ceiling(activeCount * 0.995));
-        int cumulative = 0;
-        float p995 = 1.0f;
-        for (int b = 0; b < bins; b++)
-        {
-            cumulative += histogram[b];
-            if (cumulative >= targetRank)
-            {
-                p995 = (b + 1) / (float)bins;
-                break;
-            }
-        }
-
-        double robustSqSum = 0.0;
-        int robustCount = 0;
-        for (int b = 0; b < bins; b++)
-        {
-            int c = histogram[b];
-            if (c <= 0) continue;
-            float mag = MathF.Min(p995, (b + 0.5f) / bins);
-            robustSqSum += (double)(mag * mag) * c;
-            robustCount += c;
-        }
-
-        float effectiveRms = robustCount > 0
-            ? MathF.Sqrt((float)(robustSqSum / robustCount))
-            : activeRms;
-        if (effectiveRms <= 0.0012f || effectiveRms >= targetRms)
-            return 1.0f;
-
-        float desiredGain = targetRms / effectiveRms;
-        float ceilingGain = targetCeiling / MathF.Max(0.0015f, p995);
-        return MathF.Max(1.0f, MathF.Min(maxGain, MathF.Min(desiredGain, ceilingGain)));
-    }
-
-    /// <summary>
-    /// Percentile-based AGC with soft clipping for 16 kHz mono Int16 PCM clips
-    /// (targets ~-18 dBFS active RMS, max +21.6 dB boost, ignores single-sample clicks/pops,
-    /// never amplifies dead silence).
-    /// </summary>
-    public static short[] NormalizePcm16k(short[] samples)
-    {
-        if (samples is null || samples.Length == 0)
-            return [];
-
-        const float scale = 1.0f / 32768.0f;
-        Span<int> histogram = stackalloc int[HistogramBins];
-        double activeSqSum = 0.0;
-        int activeCount = 0;
-        float maxAbs = 0.0f;
-
-        for (int i = 0; i < samples.Length; i++)
-        {
-            float v = Math.Clamp(samples[i] * scale, -1.0f, 1.0f);
-            float a = MathF.Abs(v);
-            if (a > maxAbs) maxAbs = a;
-            if (a > 0.0015f)
-            {
-                activeSqSum += (double)v * v;
-                activeCount++;
-                int b = Math.Min(HistogramBins - 1, (int)(a * HistogramBins));
-                histogram[b]++;
-            }
-        }
-
-        if (activeCount == 0 || maxAbs <= 0.0015f)
-            return samples;
-
-        float activeRms = MathF.Sqrt((float)(activeSqSum / activeCount));
-        float gain = ComputeRobustGain(activeRms, histogram, activeCount);
-        if (gain <= 1.02f)
-            return samples;
-
-        var boosted = new short[samples.Length];
-        for (int i = 0; i < samples.Length; i++)
-        {
-            float shaped = SoftClip(samples[i] * scale * gain);
-            float clamped = Math.Clamp(MathF.Round(shaped * 32768.0f, MidpointRounding.AwayFromZero), -32768.0f, 32767.0f);
-            boosted[i] = (short)clamped;
-        }
-        return boosted;
-    }
-
-    /// <summary>
-    /// Converts 16 kHz mono Int16 PCM into normalized <c>[-1, 1]</c> float samples ready for Parakeet TDT:
-    /// applies 1024-bin 99.5th-percentile AGC with <see cref="SoftClip"/>, keeps the newest samples within
-    /// <paramref name="maxSampleCount"/> (leaving room for <paramref name="trailingSilenceSamples"/>),
-    /// and zero-pads short clips up to <paramref name="minSampleCount"/>.
+    /// 16 kHz mono Int16 PCM as the <c>[-1, 1]</c> samples Parakeet hears, untouched: it evens out loudness itself, and
+    /// the boost Benson used to apply made it write more words wrong. Ends with a moment of silence so the last syllable
+    /// is written out, fills clips that are too short, and keeps the newest <paramref name="maxSampleCount"/> samples.
     /// </summary>
     public static float[] PrepareParakeetAudio(
         short[] samples,
         int minSampleCount = 18_400,
         int trailingSilenceSamples = 1_600,
-        int maxSampleCount = 240_000)
+        int maxSampleCount = 600_000)
     {
         if (samples is null || samples.Length == 0)
             return [];
@@ -200,43 +81,12 @@ public static class SttAudioHelpers
         int trailing = Math.Max(0, trailingSilenceSamples);
         int maxCap = Math.Max(1, maxSampleCount);
         int usableMax = Math.Max(1, maxCap - trailing);
-        int start = samples.Length > usableMax ? samples.Length - usableMax : 0;
+        int start = Math.Max(0, samples.Length - usableMax);
         int count = samples.Length - start;
-        int targetCount = Math.Min(maxCap, Math.Max(Math.Max(1, minSampleCount), count + trailing));
 
-        var output = new float[targetCount];
-        const float scale = 1.0f / 32768.0f;
-        Span<int> histogram = stackalloc int[HistogramBins];
-        double activeSqSum = 0.0;
-        int activeCount = 0;
-        float maxAbs = 0.0f;
-
+        var output = new float[Math.Min(maxCap, Math.Max(Math.Max(1, minSampleCount), count + trailing))];
         for (int i = 0; i < count; i++)
-        {
-            float v = Math.Clamp(samples[start + i] * scale, -1.0f, 1.0f);
-            output[i] = v;
-            float a = MathF.Abs(v);
-            if (a > maxAbs) maxAbs = a;
-            if (a > 0.0015f)
-            {
-                activeSqSum += (double)v * v;
-                activeCount++;
-                int b = Math.Min(HistogramBins - 1, (int)(a * HistogramBins));
-                histogram[b]++;
-            }
-        }
-
-        if (maxAbs > 0.0015f && activeCount > 0)
-        {
-            float activeRms = MathF.Sqrt((float)(activeSqSum / activeCount));
-            float gain = ComputeRobustGain(activeRms, histogram, activeCount);
-            if (gain > 1.02f)
-            {
-                for (int i = 0; i < count; i++)
-                    output[i] = SoftClip(output[i] * gain);
-            }
-        }
-
+            output[i] = samples[start + i] / 32768.0f;
         return output;
     }
 }

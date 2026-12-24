@@ -63,9 +63,23 @@ Benson uses your own key, so you pay the model provider directly for what you us
 
 Say the wake word once, then keep talking naturally. You can choose "Benson" or "Hey Benson" in Settings.
 
-Prefer typing? Press **Option + Space** on a Mac, **Alt + Space** on Windows or **Ctrl + Shift + Space** on Linux for a silent command bar at the top of the screen.
+To talk without the wake word, press **Option + Space** on a Mac, **Alt + Space** on Windows or **Ctrl + Shift + Space** on Linux. Press it again to stop.
 
-After each command Benson keeps listening for follow-ups for about a minute, so you do not have to repeat the wake word. The microphone on the bar shows when that is on. Click it to end it early.
+Prefer typing? Press it twice quickly for a silent command bar at the top of the screen. Without a microphone, one press opens it.
+
+Once you have said it, Benson keeps listening, so you do not have to repeat the wake word. The microphone on the bar shows when that is on. It ends when:
+
+- you have not used Benson for five minutes. Choose anything from 1 minute to 1 hour under **Keep listening for** in Settings;
+- you are clearly talking with someone else: after three things in a row that were not for Benson, and a minute without using it. Talking to other people never keeps it on;
+- you say "sleep" or click the microphone.
+
+Then say its name again.
+
+## How Benson talks
+
+Benson is short and plain unless you ask for something else. In setup or in Settings you can tell it what to call you, and pick a personality: butler, cheerful or blunt. Choose **My own** to write one yourself in a text file, `persona.md`.
+
+This changes only how replies are worded. It never changes what Benson does, or when it asks first. The name and the personality go to your AI model with each request.
 
 ### Messages
 
@@ -80,6 +94,7 @@ A skill repeats a task you already did. Do the task once, then say "save that as
 | To do this | Do this |
 |---|---|
 | Stop Benson right now | Press **Esc twice**, press **Option + Esc** (Mac), **Alt + Esc** (Windows) or **Ctrl + Esc** (Linux), or say **"stop"**. On Linux under Wayland, use the Stop button or `benson --stop` |
+| Interrupt a spoken reply | Just talk: say **"stop"**, a correction or your next command while Benson is speaking |
 | Pause and take over yourself | Move your mouse (on Linux, X11 only). Benson pauses with a Resume button; click it or say "continue" to carry on |
 | Approve or refuse a risky action | Click the card or say "allow" or "deny". On a Mac you can also press **Control + Option + Return** or **Control + Option + Esc** |
 | Undo what it just did | Say **"undo that"** or click the Undo chip |
@@ -107,7 +122,7 @@ On a Mac, releases from v0.5.12 on are signed with Benson's Apple Developer ID e
 ## Troubleshooting
 
 - **Nothing happens when I talk.** Check that listening is on. Then hover the Benson menu-bar or tray icon: its tooltip says what is wrong (microphone in use, key rejected, offline).
-- **The command bar shortcut does nothing.** Another app may own it (ChatGPT also uses Option + Space on a Mac). Pick a different one in Settings.
+- **The shortcut does nothing.** Another app may own it (ChatGPT also uses Option + Space on a Mac). Pick a different one in Settings.
 - **It wakes when people only mention its name.** With OpenRouter, Benson checks for this by itself. With another key, switch the wake phrase to "Hey Benson" in Settings.
 - **Linux: clicks or the screen do not work.** Run `benson --self-test` in a terminal: it checks capture, input, the accessibility bus and the keyring in your session and says what is missing.
 - **Reporting a problem.** **Copy Diagnostics** in Settings (under Advanced on a Mac) puts a summary on the clipboard. It contains no keys, and what you said is reduced to word counts. Then [open an issue](https://github.com/kenveroworks/benson/issues).

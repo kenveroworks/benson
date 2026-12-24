@@ -396,12 +396,12 @@ public enum OpenMicAddressee {
         "enter", "submit", "focus", "fill", "log", "sign", "share", "rename", "duplicate", "print",
         "skip", "rewind", "reopen", "toggle", "increase", "decrease", "lower", "raise", "answer",
         "message", "email", "call", "text", "dictate", "compose", "draft", "book", "schedule", "order",
-        "buy", "compare", "list", "count", "sort", "filter", "export", "import", "attach", "upload"
+        "buy", "compare", "list", "count", "sort", "filter", "export", "import", "attach", "upload", "change", "update", "edit", "replace"
     ]
 
     private static let requestLeads: [String] = [
         "can you", "could you", "would you", "will you", "please", "i want you to", "i need you to",
-        "i'd like you to", "i would like you to", "let's", "lets", "help me", "show me", "tell me",
+        "i'd like you to", "i would like you to", "are you able to", "let's", "lets", "help me", "show me", "tell me",
         "take me", "give me", "find me", "get me", "read me"
     ]
 
@@ -439,17 +439,24 @@ public enum OpenMicAddressee {
         let padded = " " + tokens.joined(separator: " ") + " "
         let hits = narrationCues.filter { padded.contains(" \($0) ") }.count
         guard hits >= 2 || (hits >= 1 && tokens.count >= 12) else { return false }
-        let clauses = raw.lowercased().split { ",.;!?".contains($0) }.dropFirst()
-        let clauseLeadIns: Set<String> = ["so", "and", "then", "now", "please", "just", "okay", "ok", "but"]
-        for clause in clauses {
-            let ws = Array(words(String(clause)).drop { clauseLeadIns.contains($0) })
-            guard let lead = ws.first else { continue }
-            if commandVerbs.contains(lead) { return false }
-            let joined = ws.joined(separator: " ") + " "
-            if requestLeads.contains(where: { joined.hasPrefix($0 + " ") }) { return false }
-        }
-        return true
+        return !asksInLaterClause(raw)
     }
+
+    private static let clauseLeadIns: Set<String> = ["so", "and", "then", "now", "please", "just", "okay", "ok", "but"]
+
+    /// Whether the sentence starts as an account of something and then asks: "he sent a file yesterday, open it".
+    static func asksInLaterClause(_ raw: String) -> Bool {
+        raw.lowercased().split { ",.;!?".contains($0) }.dropFirst().contains { clause in
+            let ws = Array(words(String(clause)).drop { clauseLeadIns.contains($0) })
+            return !opensConversation(ws[...]) && asksForSomething(ws[...])
+        }
+    }
+
+    /// What people name when they talk about a computer screen and rarely otherwise.
+    private static let screenThings: Set<String> = [
+        "button", "buttons", "menu", "folder", "folders", "tab", "tabs", "window", "windows", "link", "links", "icon", "icons",
+        "cursor", "desktop", "browser", "screenshot", "downloads", "settings", "page"
+    ]
 
     /// Words that mark a mid-task correction ("no, the other one", "wait", "actually use Safari").
     private static let correctionCues: Set<String> = [
@@ -609,6 +616,7 @@ public enum OpenMicAddressee {
             if wantsAction && tokens.contains(where: { intentVerbs.contains($0) }) {
                 return .unclear
             }
+            if tokens.contains(where: { screenThings.contains($0) }) || asksInLaterClause(raw) { return .unclear }
             return .sideChatter
         }
         if narratesAssistant(raw, tokens: tokens) { return .sideChatter }
@@ -635,12 +643,24 @@ public enum OpenMicAddressee {
         return assess(raw, lexicon: lexicon) == .addressed
     }
 
+    /// "What did you just do?", "why are you doing that": while Benson works, a question about what "you" do or did is for
+    /// Benson.
+    static func asksWhatIsBeingDone(_ raw: String, lexicon: VoiceLexicon.Resolved = VoiceLexicon.active) -> Bool {
+        let tokens = words(raw)
+        guard !tokens.isEmpty else { return false }
+        let asked = tokens[leadInCount(tokens, also: correctionLeadIns, lexicon: lexicon)...]
+        guard let first = asked.first, first == "what" || first == "why",
+              let you = asked.firstIndex(of: "you"), you - asked.startIndex == 2 else { return false }
+        return asked[you...].contains { ["do", "doing", "done"].contains($0) }
+    }
+
     /// Mid-task steering derails a running job, so it needs more than "not obviously chatter":
     /// either the utterance reads as a command, or it is a short correction.
     public static func allowsSteering(
         _ raw: String,
         lexicon: VoiceLexicon.Resolved = VoiceLexicon.active
     ) -> Bool {
+        if asksWhatIsBeingDone(raw, lexicon: lexicon) { return true }
         switch assess(raw, lexicon: lexicon) {
         case .addressed:
             return true

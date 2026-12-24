@@ -1,5 +1,6 @@
 @preconcurrency import AVFoundation
 import Foundation
+import os
 
 /// Splits a reply that is still streaming in into speakable sentences, so speech can start on
 /// the first sentence instead of waiting for the whole reply.
@@ -95,12 +96,76 @@ private final class SystemVoiceDelegateBridge: NSObject, AVSpeechSynthesizerDele
     }
 }
 
+/// One sentence of speech as it is made: 24 kHz mono 16-bit samples in order, then whether there was any.
+enum ReplyAudioEvent: Sendable {
+    case chunk(Data)
+    case finished(Bool)
+}
+
+/// Turns what `AVSpeechSynthesizer.write` hands over (22 or 24 kHz, 16-bit or float, off the main thread) into
+/// `ReplyAudioEvent`s.
+private final class SystemVoiceWriter: @unchecked Sendable {
+    private static let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 24_000, channels: 1, interleaved: true)!
+    private let lock = NSLock()
+    private let out: AsyncStream<ReplyAudioEvent>.Continuation
+    private var converter: AVAudioConverter?
+    private var hasSamples = false
+    private var isOver = false
+
+    init(_ out: AsyncStream<ReplyAudioEvent>.Continuation) { self.out = out }
+
+    func take(_ buffer: AVAudioBuffer) {
+        lock.withLock {
+            guard !isOver, let pcm = buffer as? AVAudioPCMBuffer else { return }
+            guard pcm.frameLength > 0 else { return finish() }
+            if converter?.inputFormat != pcm.format { converter = AVAudioConverter(from: pcm.format, to: Self.format) }
+            if let data = convert(pcm, isLast: false) {
+                hasSamples = true
+                out.yield(.chunk(data))
+            }
+        }
+    }
+
+    func giveUpIfSilent() {
+        lock.withLock { if !hasSamples && !isOver { finish() } }
+    }
+
+    private func finish() {
+        isOver = true
+        if hasSamples, let tail = convert(nil, isLast: true) { out.yield(.chunk(tail)) }
+        out.yield(.finished(hasSamples))
+        out.finish()
+    }
+
+    private func convert(_ pcm: AVAudioPCMBuffer?, isLast: Bool) -> Data? {
+        guard let converter else { return nil }
+        let ratio = Self.format.sampleRate / max(1, converter.inputFormat.sampleRate)
+        let room = AVAudioFrameCount(Double(pcm?.frameLength ?? 0) * ratio) + 1_024
+        guard let to = AVAudioPCMBuffer(pcmFormat: Self.format, frameCapacity: room) else { return nil }
+        let given = OSAllocatedUnfairLock(initialState: false)
+        nonisolated(unsafe) let input = pcm
+        var error: NSError?
+        converter.convert(to: to, error: &error) { _, status in
+            if let input, !given.withLock({ let was = $0; $0 = true; return was }) {
+                status.pointee = .haveData
+                return input
+            }
+            status.pointee = isLast ? .endOfStream : .noDataNow
+            return nil
+        }
+        guard error == nil, to.frameLength > 0, let samples = to.int16ChannelData?[0] else { return nil }
+        return Data(bytes: samples, count: Int(to.frameLength) * MemoryLayout<Int16>.size)
+    }
+}
+
 /// The zero-download voice: macOS's own speech synthesizer. It is the fallback whenever a Darian
 /// voice is selected but its binary is not bundled, and it can be selected directly ("System").
 /// It prefers an Enhanced or Premium voice for the user's language when one is installed.
 @MainActor
 public final class SystemVoiceSpeaker {
     private var synthesizer: AVSpeechSynthesizer?
+    /// Kept while it renders: letting go of it would end the sentence.
+    private var renderer: AVSpeechSynthesizer?
     private var bridge: SystemVoiceDelegateBridge?
     /// Utterances handed to the synthesizer and not yet finished. Tracked by identity so a late
     /// cancel callback from an interrupted reply can never finish the reply that replaced it.
@@ -199,7 +264,20 @@ public final class SystemVoiceSpeaker {
         return AVSpeechSynthesisVoice(language: preferredLanguage)
     }
 
-    /// Speaks one sentence. `onFinished` runs when it ends naturally (not when `stop()` cut it off).
+    private func makeUtterance(_ text: String, language: String? = nil) -> AVSpeechUtterance {
+        let utterance = AVSpeechUtterance(string: text)
+        if let voice = resolvedVoice(for: language ?? Locale.preferredLanguages.first ?? "en-US") {
+            utterance.voice = voice
+        }
+        utterance.rate = AVSpeechUtteranceDefaultSpeechRate
+        utterance.volume = 0.92
+        utterance.preUtteranceDelay = 0
+        utterance.postUtteranceDelay = 0
+        return utterance
+    }
+
+    /// Speaks one sentence straight to the speakers, for a voice that gives no samples. `onFinished` runs when it ends
+    /// naturally (not when `stop()` cut it off).
     public func speak(_ sentence: String, onFinished: @escaping @MainActor () -> Void) {
         let text = sentence.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else {
@@ -207,19 +285,29 @@ public final class SystemVoiceSpeaker {
             return
         }
         let synth = ensureSynthesizer()
-        let utterance = AVSpeechUtterance(string: text)
-        let preferred = Locale.preferredLanguages.first ?? "en-US"
-        if let voice = resolvedVoice(for: preferred) {
-            utterance.voice = voice
-        }
-        utterance.rate = AVSpeechUtteranceDefaultSpeechRate
-        utterance.volume = 0.92
-        utterance.preUtteranceDelay = 0
-        utterance.postUtteranceDelay = 0
+        let utterance = makeUtterance(text)
         onSentenceFinished = onFinished
         activeUtterances.insert(ObjectIdentifier(utterance))
         synth.speak(utterance)
     }
+
+    /// Speaks one sentence into samples instead of the speakers: 24 kHz mono 16-bit pieces, in order, as fast as the
+    /// voice makes them. Benson plays them itself, so it knows exactly what the microphone will hear of its own voice.
+    /// Ends with `.finished(false)` when the voice gives nothing.
+    func render(_ sentence: String, language: String? = nil) -> AsyncStream<ReplyAudioEvent> {
+        let utterance = makeUtterance(sentence, language: language)
+        let synth = AVSpeechSynthesizer()
+        renderer = synth
+        return AsyncStream(bufferingPolicy: .unbounded) { cont in
+            let writer = SystemVoiceWriter(cont)
+            let take: @Sendable (AVAudioBuffer) -> Void = { writer.take($0) }
+            synth.write(utterance, toBufferCallback: take)
+            // A voice that says nothing for this long is not going to.
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + Self.firstSampleTimeout) { writer.giveUpIfSilent() }
+        }
+    }
+
+    private nonisolated static let firstSampleTimeout = 3.0
 
     fileprivate func handleUtteranceEnded(_ utteranceID: ObjectIdentifier) {
         guard activeUtterances.remove(utteranceID) != nil, activeUtterances.isEmpty else { return }
@@ -232,6 +320,8 @@ public final class SystemVoiceSpeaker {
     public func stop() {
         onSentenceFinished = nil
         activeUtterances.removeAll()
+        renderer?.stopSpeaking(at: .immediate)
+        renderer = nil
         if let synthesizer, synthesizer.isSpeaking {
             synthesizer.stopSpeaking(at: .immediate)
         }

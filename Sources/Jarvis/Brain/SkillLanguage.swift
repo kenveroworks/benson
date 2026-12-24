@@ -242,6 +242,10 @@ public enum SkillLanguage {
         "email", "reply", "titled", "sentence", "phrase", "word", "words"
     ]
 
+    private static let questionOpeners: Set<String> = [
+        "how", "hows", "what", "whats", "why", "when", "whens", "where", "wheres", "who", "whos", "which", "are", "is", "do", "does", "did", "have", "has"
+    ]
+
     /// Whether a clause only comments, so leaving it out loses nothing the user asked for.
     private static func isRemark(_ clause: ArraySlice<Token>, wakeWord: String) -> Bool {
         let t = trimmed(Array(clause), wakeWord: wakeWord)
@@ -273,18 +277,39 @@ public enum SkillLanguage {
         "if you can", "if you could", "if possible", "from now on", "going forward", "from here on", "moving forward", "real quick", "quickly", "then", "right away", "if you dont mind", "cheers", "one more time"
     ].map { $0.split(separator: " ").map(String.init) }.sorted { $0.count > $1.count }
 
+    /// Leads that a name may start with just as well: "good morning", "first draft", "time for tea".
+    private static let startsNames: Set<String> = [
+        "good", "great", "perfect", "cool", "nice", "awesome", "sweet", "right", "first", "next", "now", "just", "well", "time", "its", "wait"
+    ]
+
     private static func hasPrefix(_ t: ArraySlice<Token>, _ words: [String]) -> Bool {
         t.count >= words.count && zip(t, words).allSatisfy { $0.word == $1 }
     }
 
-    private static func trimmed(_ all: [Token], wakeWord: String) -> ArraySlice<Token> {
+    /// The request without what people say around it. Words that are part of a saved name at either end stay:
+    /// "good morning" is only "good" and "morning" until a skill is called that.
+    /// Where the words are a name themselves, "good" in front and "today" at the end go only with a pause
+    /// ("good, standup"): `endsInName`, and `isName` when the name is all there is.
+    private static func trimmed(
+        _ all: [Token], wakeWord: String, names: [String] = [], endsInName: Bool = false, isName: Bool = false
+    ) -> ArraySlice<Token> {
         let wake = tokens(of: wakeWord).map(\.word)
+        let saved = names.map { canonical(tokens(of: $0).map(\.word)) }.filter { !$0.isEmpty }
+        func startsWithName(_ t: ArraySlice<Token>) -> Bool {
+            saved.contains { $0.count <= t.count && canonical(t.prefix($0.count).map(\.word)) == $0 }
+        }
+        func endsWithName(_ t: ArraySlice<Token>) -> Bool {
+            saved.contains { $0.count <= t.count && canonical(t.suffix($0.count).map(\.word)) == $0 }
+        }
         var t = all[...]
         var changed = true
         while changed, !t.isEmpty {
             changed = false
             if !wake.isEmpty, t.count > wake.count, hasPrefix(t, wake) { t = t.dropFirst(wake.count); changed = true; continue }
-            if let lead = leads.first(where: { t.count > $0.count && hasPrefix(t, $0) }) { t = t.dropFirst(lead.count); changed = true; continue }
+            if startsWithName(t) { break }
+            if let lead = leads.first(where: {
+                t.count > $0.count && hasPrefix(t, $0) && (!isName || !startsNames.contains($0[0]) || t[t.startIndex + $0.count].afterPause)
+            }) { t = t.dropFirst(lead.count); changed = true; continue }
             // "Morning, Benson": only a greeting when a pause follows, since it may start a skill's name.
             if t.count > 1, ["morning", "afternoon", "evening", "first"].contains(t.first!.word), t[t.startIndex + 1].afterPause { t = t.dropFirst(); changed = true }
         }
@@ -292,7 +317,11 @@ public enum SkillLanguage {
         while changed, !t.isEmpty {
             changed = false
             if !wake.isEmpty, t.count > wake.count, hasPrefix(t.suffix(wake.count), wake) { t = t.dropLast(wake.count); changed = true; continue }
-            if let tail = tails.first(where: { t.count > $0.count && hasPrefix(t.suffix($0.count), $0) }) { t = t.dropLast(tail.count); changed = true }
+            if endsWithName(t) { break }
+            if let tail = tails.first(where: {
+                t.count > $0.count && hasPrefix(t.suffix($0.count), $0)
+                    && (!(isName || endsInName) || ["please", "thanks", "thank", "cheers", "ok", "okay"].contains($0[0]) || t[t.endIndex - $0.count].afterPause)
+            }) { t = t.dropLast(tail.count); changed = true }
         }
         if let first = t.first, case let verb = plainVerb(first.word), verb != first.word {
             var plain = Array(t)
@@ -429,14 +458,14 @@ public enum SkillLanguage {
 
     /// One sentence: the request itself, or the request with a remark before or after it.
     private static func readSentence(_ raw: String, _ all: [Token], names: [String], wakeWord: String) -> SkillIntent? {
-        let t = trimmed(all, wakeWord: wakeWord)
+        let t = trimmed(all, wakeWord: wakeWord, names: names)
         guard !t.isEmpty else { return nil }
         if let intent = parse(raw, all, t, names: names) { return intent }
         // "That was great, keep it as a skill", "Anna needs her bill, so run the invoice Anna skill".
         for cut in t.indices.dropFirst() where t[cut].afterPause || ["so", "and", "if"].contains(t[cut].word) {
             guard t.endIndex - cut >= 2, isRemark(t[..<cut], wakeWord: wakeWord)
                     || (t[cut].word == "so" && !commandVerbs.contains(t[t.startIndex].word)) else { continue }
-            let rest = trimmed(Array(t[cut...]), wakeWord: wakeWord)
+            let rest = trimmed(Array(t[cut...]), wakeWord: wakeWord, names: names)
             guard let first = rest.first?.word, let intent = parse(raw, Array(rest), rest, names: names) else { continue }
             // Without the word "skill" it has to be a plain request: a verb and the exact name.
             if !t.contains(where: { isSkillWord($0.word) }) {
@@ -451,9 +480,11 @@ public enum SkillLanguage {
         }
         // "Drop the weekly report skill, I never use it".
         for cut in t.indices.dropFirst(2) where (t[cut].afterPause || ["because", "cause", "since", "so"].contains(t[cut].word)) && isRemark(t[cut...], wakeWord: wakeWord) {
-            let start = trimmed(Array(t[..<cut]), wakeWord: wakeWord)
+            let start = trimmed(Array(t[..<cut]), wakeWord: wakeWord, names: names)
             guard let intent = parse(raw, Array(start), start, names: names) else { continue }
             switch intent {
+            // "Good morning, how are you?" wants an answer, whatever a skill is called.
+            case .run where !t.contains(where: { isSkillWord($0.word) }) && questionOpeners.contains(t[cut].word): return nil
             case .delete, .automatic, .run, .list, .describe: return intent
             // "New skill please, save this one."
             case .save(nil, _) where t[cut...].allSatisfy({ makeVerbs.contains($0.word) || closed($0.word) }): return intent
@@ -923,17 +954,18 @@ public enum SkillLanguage {
 
     /// Reads the answer to "What should I call it?".
     public static func nameAnswer(_ raw: String, wakeWord: String = "benson") -> String? {
-        let t = trimmed(tokens(of: raw), wakeWord: wakeWord)
+        let t = trimmed(tokens(of: raw), wakeWord: wakeWord, endsInName: true)
         guard !t.isEmpty else { return nil }
+        let bare = trimmed(tokens(of: raw), wakeWord: wakeWord, isName: true)
         var range = t.startIndex..<t.endIndex
         if let c = cue(in: t, from: t.startIndex), c.lowerBound == t.startIndex, c.upperBound < t.endIndex {
             range = c.upperBound..<t.endIndex
         } else {
             for lead in [["how", "about"], ["what", "about"], ["it", "should", "be"], ["it", "is"], ["its"], ["the", "name", "is"], ["name", "it"], ["call", "it"], ["make", "it"], ["use"], ["with"]]
             where t.count > lead.count && hasPrefix(t, lead) {
-                range = (t.startIndex + lead.count)..<t.endIndex
-                break
+                return cleanName(raw, t, (t.startIndex + lead.count)..<t.endIndex)
             }
+            return cleanName(raw, bare, bare.startIndex..<bare.endIndex)
         }
         return cleanName(raw, t, range)
     }

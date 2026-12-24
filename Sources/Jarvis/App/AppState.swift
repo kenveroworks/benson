@@ -58,6 +58,8 @@ public struct HUDDrawing: Identifiable, Sendable, Equatable {
     public let label: String?
     public let colorHex: String?
     public let persist: Bool
+    /// It marks something that was found on the screen, so it stays exactly there.
+    var isOnTarget = false
 
     public init(
         id: UUID = UUID(),
@@ -141,11 +143,13 @@ struct CommandBarShortcut {
     let failed: NotchBarHotkey?
 
     var name: String? { selected == failed ? nil : selected.displayName }
-    var placeholder: String { name.map { "Command (or press \($0))" } ?? "Type a command" }
+    /// How to type with it. One press is for talking.
+    var typingHint: String? { name.map { "\($0) twice" } }
+    var placeholder: String { typingHint.map { "Command (or press \($0))" } ?? "Type a command" }
 
     var warning: String? {
         guard selected == failed else { return nil }
-        return "Benson couldn’t register \(selected.displayName). Another app may be using it. Choose a different Notch Bar shortcut or open the command bar from Benson’s menu."
+        return "Benson couldn’t register \(selected.displayName). Another app may be using it. Choose a different shortcut, or type to Benson from its menu."
     }
 }
 
@@ -474,20 +478,12 @@ public final class AppState: ObservableObject {
     @Published public var phase: JarvisPhase = .sleeping {
         didSet { if oldValue != phase { handlePhaseChanged(from: oldValue) } }
     }
-    @Published public var isSessionAwake: Bool = false {
-        didSet {
-            if !isSessionAwake, openSessionDeadline != nil { openSessionDeadline = nil }
-        }
-    }
+    /// Listening without the name. `OpenMicWindow` says for how long.
+    @Published public var isSessionAwake: Bool = false
     /// The master listening switch. Persisted, so turning it off survives a relaunch or login.
     @Published public var isWakeListeningEnabled: Bool {
         didSet { UserDefaults.standard.set(isWakeListeningEnabled, forKey: "jarvis.wakeListeningEnabled") }
     }
-    /// When the open-mic window (follow-ups without the wake word) closes on its own; nil while dormant.
-    @Published public var openSessionDeadline: Date? = nil
-    /// Total duration of the current open-mic window, captured when the deadline is set so
-    /// toggling Low Power Mode mid-countdown does not make the indicator bar jump.
-    public var openSessionDuration: Double = Double(VoiceLexicon.active.endpoint.openSessionIdleSeconds)
     /// Set while the microphone cannot be started, so the failure is visible instead of only logged.
     @Published public var micFailureNote: String? = nil
     /// Plain-language summary of the most recent failure, shown in the menu-bar tooltip.
@@ -506,6 +502,9 @@ public final class AppState: ObservableObject {
     @Published public var isListeningPausedForLock: Bool = false
     /// True when open-mic follow-ups are being held back because media is playing through the speakers.
     @Published public var isOpenMicHeldForMedia: Bool = false
+    /// Voice ID has just taken what was said for someone else's voice. The bar says so, or it would look as if Benson
+    /// had stopped working.
+    @Published public private(set) var isVoiceIDRejectionShown = false
 
     /// Backwards-compatible accessors routed to isolated `PopoverMetricsState` (zero `AppState` invalidations!).
     public var lastHeardPreview: String {
@@ -652,8 +651,8 @@ public final class AppState: ObservableObject {
     @Published public var isSpeakerEnrolled: Bool = false
     @Published public var isSpeakerDownloading: Bool = false
     @Published public var speakerStatusNote: String = ""
-    @Published public var speakerEnrollProgress: Int = 0
-    @Published public var isSpeakerEnrollingPhrase: Bool = false
+    /// Recordings of the voice for the microphone in use.
+    @Published public var voiceIDRecordings: Int = 0
     @Published public var isEnhancerModelInstalled: Bool = false
     @Published public var isEnhancerDownloading: Bool = false
     @Published public var enhancerStatusNote: String = ""
@@ -690,11 +689,22 @@ public final class AppState: ObservableObject {
     @Published public var usesMemory: Bool {
         didSet { UserDefaults.standard.set(usesMemory, forKey: JarvisMemoryStore.isOnKey) }
     }
+    /// How Benson words its replies, and what it calls the person. Nothing unless chosen.
+    @Published public var persona: Persona {
+        didSet { UserDefaults.standard.set(persona.rawValue, forKey: Persona.choiceKey) }
+    }
+    @Published public var callMe: String {
+        didSet { UserDefaults.standard.set(callMe, forKey: Persona.callMeKey) }
+    }
     @Published public var usesSkills: Bool {
         didSet {
             UserDefaults.standard.set(usesSkills, forKey: SkillStore.isOnKey)
             if !usesSkills { SkillRecorder.shared.clear() }
         }
+    }
+    /// "Keep listening for", in minutes since Benson was last used: one of `OpenMicWindow.choices`.
+    @Published public var openMicMinutes: Int {
+        didSet { UserDefaults.standard.set(openMicMinutes, forKey: "jarvis.openMicMinutes") }
     }
     @Published public var enableChimes: Bool {
         didSet { UserDefaults.standard.set(enableChimes, forKey: "jarvis.enableChimes") }
@@ -861,6 +871,7 @@ public final class AppState: ObservableObject {
     private var undoChipHideTask: Task<Void, Never>?
     private var undoChipRemainingSeconds: Double = 4.2
     private var steeringNotedTask: Task<Void, Never>?
+    private var voiceIDRejectionTask: Task<Void, Never>?
     private var logFlushTask: Task<Void, Never>?
     private var hasPendingLogFlush: Bool = false
     private var monthlyUsageBuckets: [DailyUsageBucket] = []
@@ -873,13 +884,16 @@ public final class AppState: ObservableObject {
         self.isWakeListeningEnabled = defaults.object(forKey: "jarvis.wakeListeningEnabled") as? Bool ?? true
         let savedProvider = LLMProviderChoice(rawValue: defaults.string(forKey: "jarvis.providerChoice") ?? "")
         self.providerChoice = (savedProvider == nil || savedProvider == .auto) ? .anthropic : savedProvider!
-        self.reasoningEffort = SimpleEffortLevel(
-            effort: ReasoningEffortLevel(rawValue: defaults.string(forKey: "jarvis.reasoningEffort") ?? "") ?? .lowest
-        ).effort
+        self.reasoningEffort = SimpleEffortLevel.startingEffort(saved: defaults.string(forKey: "jarvis.reasoningEffort"))
         self.wakeWord = defaults.string(forKey: "jarvis.wakeWord") ?? "benson"
+        self.openMicMinutes = OpenMicWindow.choice(
+            closestTo: defaults.object(forKey: "jarvis.openMicMinutes") as? Int ?? OpenMicWindow.defaultMinutes
+        )
         self.enableChimes = defaults.object(forKey: "jarvis.enableChimes") as? Bool ?? true
         self.updatesAutomatically = defaults.bool(forKey: "jarvis.updatesAutomatically")
         self.usesMemory = defaults.object(forKey: JarvisMemoryStore.isOnKey) as? Bool ?? true
+        self.persona = Persona(rawValue: defaults.string(forKey: Persona.choiceKey) ?? "") ?? .none
+        self.callMe = defaults.string(forKey: Persona.callMeKey) ?? ""
         self.usesSkills = defaults.object(forKey: SkillStore.isOnKey) as? Bool ?? true
         self.voiceReplyChoice = DarianVoiceChoice(rawValue: defaults.string(forKey: "jarvis.voiceReplyChoice") ?? "") ?? .off
         self.isEarlybirdAvailable = EarlybirdLocalSTT.isAvailableOnDisk()
@@ -1100,8 +1114,23 @@ public final class AppState: ObservableObject {
     /// True inside a test run, which must never replace the log of the Benson installed on this Mac.
     private nonisolated static let isRunningTests = NSClassFromString("XCTestCase") != nil
 
+    /// Test versions (four numbers, 0.8.2.10) keep the log of the whole session, and the one before it, so that what
+    /// went wrong can still be found. Public versions keep the last 80 lines.
+    nonisolated static func logLines(version: String?) -> Int {
+        (version ?? "").split(separator: ".").count > 3 ? 2_000 : 80
+    }
+    private nonisolated static let logLines = logLines(version: Bundle.main.infoDictionary?["CFBundleVersion"] as? String)
+
+    /// Runs once, before the first write of a session.
+    private nonisolated static let previousLogKept: Void = {
+        guard logLines > 80 else { return }
+        let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Benson", isDirectory: true)
+        _ = Darwin.rename(dir.appendingPathComponent("events.log").path, dir.appendingPathComponent("events-previous.log").path)
+    }()
+
     private nonisolated static func writeLogSnapshotToDisk(_ snapshot: String) {
         guard !isRunningTests else { return }
+        _ = previousLogKept
         let fm = FileManager.default
         let logDir = fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Benson", isDirectory: true)
         try? fm.createDirectory(at: logDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -1128,8 +1157,8 @@ public final class AppState: ObservableObject {
         let safeEntry = PrivacyRedactor.redactText(entry)
         let ts = Self.timeFormatter.string(from: Date())
         recentLog.append("[\(ts)] \(safeEntry)")
-        if recentLog.count > 80 {
-            recentLog.removeFirst(recentLog.count - 80)
+        if recentLog.count > Self.logLines {
+            recentLog.removeFirst(recentLog.count - Self.logLines)
         }
         hasPendingLogFlush = true
         // Coalesce disk writes every 250 ms so bursty agent logs perform 1 atomic write instead of N!
@@ -1172,6 +1201,8 @@ public final class AppState: ObservableObject {
         recentLog.removeAll()
         Self.logWriteQueue.async {
             Self.writeLogSnapshotToDisk("")
+            let previous = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Benson/events-previous.log")
+            if !Self.isRunningTests { try? FileManager.default.removeItem(at: previous) }
         }
     }
 
@@ -1539,7 +1570,8 @@ public final class AppState: ObservableObject {
         }
         drawings.append(contentsOf: items)
         if items.contains(where: { !$0.persist }) {
-            scheduleEphemeralDrawingFade(after: defaultFadeSeconds)
+            // Drawing takes a moment itself: the time to look at it starts after that.
+            scheduleEphemeralDrawingFade(after: defaultFadeSeconds + min(InkPage.longest, Double(items.count) * 0.4))
         }
     }
 
@@ -1558,6 +1590,12 @@ public final class AppState: ObservableObject {
         drawingFadeTask = nil
         drawingsOwnerPID = nil
         drawings.removeAll()
+    }
+
+    func moveDrawings(by d: CGVector) {
+        drawings = drawings.map { $0.moved(by: d) }
+        // Moved to be looked at: the time starts again.
+        if drawings.contains(where: { !$0.persist }) { scheduleEphemeralDrawingFade(after: 8) }
     }
 
     public func clearEphemeralDrawings() {
@@ -1599,6 +1637,23 @@ public final class AppState: ObservableObject {
     public func hideAgentCursor() {
         cursorHideTask?.cancel()
         agentCursorPoint = nil
+    }
+
+    static let voiceIDRejectionSeconds = 6.0
+
+    func showVoiceIDRejection() {
+        voiceIDRejectionTask?.cancel()
+        isVoiceIDRejectionShown = true
+        voiceIDRejectionTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(Self.voiceIDRejectionSeconds))
+            guard !Task.isCancelled else { return }
+            self?.isVoiceIDRejectionShown = false
+        }
+    }
+
+    func hideVoiceIDRejection() {
+        voiceIDRejectionTask?.cancel()
+        if isVoiceIDRejectionShown { isVoiceIDRejectionShown = false }
     }
 
     /// Briefly acknowledge a live steering note on the status pill with an emerald rim flash and `"Noted"` label.

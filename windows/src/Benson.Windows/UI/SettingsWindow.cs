@@ -154,6 +154,9 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
     private readonly WpfControls.ComboBox _cmdBarHotkeyCombo;
     private readonly WpfControls.CheckBox _alwaysShowCommandBarToggle;
     private WpfControls.ComboBox? _dailyLimitCombo;
+    private WpfControls.ComboBox? _keepListeningCombo;
+    private WpfControls.ComboBox? _personaCombo;
+    private WpfControls.TextBox? _callMeBox;
     private readonly WpfControls.TextBlock _memorySubtitleText;
     private readonly WpfControls.Button _copyDiagnosticsBtn;
     private readonly WpfControls.TextBlock _footerInfoText;
@@ -164,8 +167,6 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
     // "Show advanced" (not saved: it only reveals the switches below)
     private readonly WpfControls.CheckBox _backgroundModeToggle;
     private readonly WpfControls.ComboBox _abortHotkeyCombo;
-    private readonly Wpf.UIElement _bargeInRow;
-    private readonly WpfControls.CheckBox _bargeInToggle;
     private readonly WpfControls.CheckBox _systemAudioEarToggle;
     private readonly WpfControls.CheckBox _shellScriptsToggle;
     private readonly WpfControls.CheckBox _browserCdpToggle;
@@ -188,10 +189,10 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
     private readonly WpfControls.TextBlock _ollamaStatusText;
     private readonly WpfControls.TextBox _customBaseUrlBox;
     private readonly WpfControls.TextBox _customModelIdBox;
-    private readonly KeyRowControls _geminiKeyRow;
-    private readonly WpfControls.TextBlock _geminiNoteText;
-    private readonly KeyRowControls _jevKeyRow;
-    private readonly WpfControls.TextBlock _jevNoteText;
+    private readonly Dictionary<HelperModelChoice, WpfControls.Button> _helperButtons = [];
+    private readonly Dictionary<HelperModelChoice, KeyRowControls> _helperKeyRows = [];
+    private readonly WpfControls.TextBlock _helperDetailText;
+    private readonly WpfControls.TextBlock _helperNoteText;
     private readonly WpfControls.Button _copyMcpBtn;
 
     private readonly string _versionString;
@@ -294,7 +295,7 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
             out _openRouterPanel, out _openRouterKeyRow, out _openRouterPicker,
             out _customKeyCardPanel, out _customKeyCardRow,
             out _providerReadinessBanner, out _providerReadinessText,
-            out _providerCompatNote, out _keyStatusNote, out _effortNoteText);
+            out _providerCompatNote, out _keyStatusNote, out _helperDetailText, out _helperNoteText, out _effortNoteText);
         apiCard.Margin = new Wpf.Thickness(0, 0, 0, 10);
         contentStack.Children.Add(apiCard);
 
@@ -326,7 +327,7 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
             out _updatesToggle, out _updatesSubtitle,
             out _cmdBarHotkeyCombo, out _alwaysShowCommandBarToggle,
             out _memorySubtitleText, out _copyDiagnosticsBtn,
-            out _backgroundModeToggle, out _abortHotkeyCombo, out _bargeInRow, out _bargeInToggle,
+            out _backgroundModeToggle, out _abortHotkeyCombo,
             out _systemAudioEarToggle, out _shellScriptsToggle,
             out _browserCdpToggle, out _cdpPortContainer, out _cdpPortBox,
             out _openAITerraVisionRow, out _openAITerraVisionToggle, out _anthropicWebSearchRow, out _anthropicWebSearchToggle,
@@ -334,7 +335,7 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
             out _presetVercelBtn, out _presetOllamaBtn, out _presetLmStudioBtn, out _presetVllmBtn,
             out _detectOllamaBtn, out _ollamaModelsWrap, out _ollamaStatusText,
             out _customBaseUrlBox, out _customModelIdBox, out _customCoordNoteText,
-            out _geminiKeyRow, out _geminiNoteText, out _jevKeyRow, out _jevNoteText, out _copyMcpBtn,
+            out _copyMcpBtn,
             out _footerInfoText, out _clearLogBtn, out _logBoxBorder, out _logBoxText);
         contentStack.Children.Add(more);
 
@@ -495,8 +496,7 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
         _openAIKeyRow.Box.Clear();
         _openRouterKeyRow.Box.Clear();
         _customKeyCardRow.Box.Clear();
-        _geminiKeyRow.Box.Clear();
-        _jevKeyRow.Box.Clear();
+        foreach (var row in _helperKeyRows.Values) row.Box.Clear();
     }
 
     private void DockNearBottomRight()
@@ -563,7 +563,7 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
                 _usageCapsule.ToolTip = $"Last 30 days: {monthly.FormattedCost} \u00B7 Session: {_appState.UsageStats.FormattedCost} \u00B7 {monthly.CacheHitPercent}% cached";
             }
 
-            _cmdBarButton.ToolTip = $"Open Command Bar ({_appState.CommandBarHotkey.DisplayName()})";
+            _cmdBarButton.ToolTip = $"Open Command Bar ({_appState.CommandBarHotkey.DisplayName()} twice)";
             _wakeToggle.IsChecked = _appState.IsWakeListeningEnabled;
             SyncSubtitle();
 
@@ -684,8 +684,15 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
             UpdateKeyRow(_openAIKeyRow, _appState.HasOpenAIKey, "sk-...");
             UpdateKeyRow(_openRouterKeyRow, _appState.HasOpenRouterKey, "sk-or-v1-...");
             UpdateKeyRow(_customKeyCardRow, _appState.HasCustomKey, "Optional for localhost Ollama");
-            UpdateKeyRow(_geminiKeyRow, _appState.HasGeminiDecisionKey, "Optional Google AI Studio key");
-            UpdateKeyRow(_jevKeyRow, _appState.HasJevKey, "Optional Jev API key");
+            var helper = _appState.HelperModel;
+            foreach (var (choice, row) in _helperKeyRows)
+            {
+                ApplySegmentStyle(_helperButtons[choice], choice == helper);
+                row.Row.Visibility = choice == helper ? Wpf.Visibility.Visible : Wpf.Visibility.Collapsed;
+                UpdateKeyRow(row, choice == HelperModelChoice.Jev ? _appState.HasJevKey : _appState.HasGeminiDecisionKey, choice.KeyName());
+            }
+            _helperDetailText.Text = HelperModels.Detail(provider);
+            _helperNoteText.Text = helper.Note();
 
             // Effort: Fast, Balanced or Thorough.
             var effort = _appState.ReasoningEffort.Folded();
@@ -730,10 +737,13 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
             UpdatePermPill(_permSpeech, perms.SpeechRecognition, "Windows Speech ready");
             UpdatePermPill(_permAx, perms.Accessibility, "Windows UI Automation ready");
             UpdatePermPill(_permScreen, perms.ScreenRecording, "Windows Screen Capture ready");
-            _hotkeyHintText.Text = $"{_appState.CommandBarHotkey.DisplayName()}: Command bar \u00B7 {_appState.AbortHotkey.DisplayName()}: stop";
+            _hotkeyHintText.Text = $"{_appState.CommandBarHotkey.DisplayName()}: talk, twice to type \u00B7 {_appState.AbortHotkey.DisplayName()}: stop";
 
             // More settings
             _chimesToggle.IsChecked = _appState.EnableChimes;
+            if (_keepListeningCombo is { } keepCombo) SelectComboByTag(keepCombo, _appState.OpenMicMinutes);
+            if (_personaCombo is { } personaCombo) SelectComboByTag(personaCombo, _appState.Persona);
+            if (_callMeBox is { IsKeyboardFocusWithin: false } nameBox) nameBox.Text = _appState.CallMe;
             SelectComboByTag(_pttTriggerCombo, _appState.PushToTalkTrigger);
             _pttModeRow.Visibility = _appState.PushToTalkTrigger != PushToTalkTrigger.Off ? Wpf.Visibility.Visible : Wpf.Visibility.Collapsed;
             SelectComboByTag(_pttModeCombo, _appState.PushToTalkMode);
@@ -757,8 +767,6 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
             // Show advanced
             _backgroundModeToggle.IsChecked = _appState.BackgroundModeEnabled;
             SelectComboByTag(_abortHotkeyCombo, _appState.AbortHotkey);
-            _bargeInRow.Visibility = voice != DarianVoiceChoice.Off ? Wpf.Visibility.Visible : Wpf.Visibility.Collapsed;
-            _bargeInToggle.IsChecked = _appState.EnableTtsBargeIn;
             _systemAudioEarToggle.IsChecked = _appState.EnableSystemAudioEar;
             _shellScriptsToggle.IsChecked = _appState.AllowShellCommands;
             _browserCdpToggle.IsChecked = _appState.EnableBrowserCdp;
@@ -796,13 +804,6 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
             {
                 _customCoordNoteText.Visibility = Wpf.Visibility.Collapsed;
             }
-
-            _geminiNoteText.Text = _appState.HasGeminiDecisionKey
-                ? "Active \u00B7 ~140ms chatter filter, AX picker & injection shield" + (_appState.GeminiDecisionCallsCount > 0 ? $" ({_appState.GeminiDecisionCallsCount} calls)" : "")
-                : "Optional \u00B7 Google AI Studio key for chatter filter, AX picker & injection guard";
-            _jevNoteText.Text = _appState.HasJevKey
-                ? "Active \u00B7 ~90ms visual icon grounding, chatter filter & injection shield" + (_appState.JevCallsCount > 0 ? $" ({_appState.JevCallsCount} calls)" : "")
-                : "Optional \u00B7 Jev key for visual icon grounding, chatter filter & injection guard";
 
             _footerInfoText.Text = $"Browser: {_defaultBrowser} \u00B7 Msgs: {_appState.SessionTurnCount}";
         }
@@ -1121,6 +1122,8 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
         out WpfControls.TextBlock providerReadinessText,
         out WpfControls.TextBlock providerCompatNote,
         out WpfControls.TextBlock keyNote,
+        out WpfControls.TextBlock helperDetail,
+        out WpfControls.TextBlock helperNote,
         out WpfControls.TextBlock effortNote)
     {
         var stack = new WpfControls.StackPanel { Orientation = WpfControls.Orientation.Vertical };
@@ -1282,6 +1285,54 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
 
         stack.Children.Add(WpfHelpers.MakeDivider(8));
 
+        // Helper model: Google Decision 2 or Jev
+        stack.Children.Add(new WpfControls.TextBlock
+        {
+            Text = HelperModels.Title,
+            FontSize = 12,
+            Foreground = WpfHelpers.TextPrimaryBrush
+        });
+        helperDetail = new WpfControls.TextBlock
+        {
+            FontSize = 10,
+            Foreground = WpfHelpers.TextMutedBrush,
+            TextWrapping = Wpf.TextWrapping.Wrap,
+            Margin = new Wpf.Thickness(0, 3, 0, 6)
+        };
+        stack.Children.Add(helperDetail);
+
+        var helperWrap = MakeSegmentedContainer();
+        var helperGrid = (WpfControls.Grid)helperWrap.Child;
+        stack.Children.Add(helperWrap);
+        for (int i = 0; i < HelperModels.All.Length; i++)
+        {
+            var choice = HelperModels.All[i];
+            helperGrid.ColumnDefinitions.Add(new WpfControls.ColumnDefinition { Width = new Wpf.GridLength(1, Wpf.GridUnitType.Star) });
+            var btn = MakeSegmentButton(choice.DisplayName(), () =>
+            {
+                CancelKeyValidation(clearStatus: true);
+                _appState.HelperModel = choice;
+            });
+            WpfControls.Grid.SetColumn(btn, i);
+            helperGrid.Children.Add(btn);
+            _helperButtons[choice] = btn;
+
+            var row = BuildKeyRow("Key", choice.Account(), choice.DisplayName());
+            row.Row.Margin = new Wpf.Thickness(0, 6, 0, 0);
+            stack.Children.Add(row.Row);
+            _helperKeyRows[choice] = row;
+        }
+        helperNote = new WpfControls.TextBlock
+        {
+            FontSize = 10,
+            Foreground = WpfHelpers.TextMutedBrush,
+            TextWrapping = Wpf.TextWrapping.Wrap,
+            Margin = new Wpf.Thickness(0, 5, 0, 0)
+        };
+        stack.Children.Add(helperNote);
+
+        stack.Children.Add(WpfHelpers.MakeDivider(8));
+
         // Reasoning effort: Fast, Balanced or Thorough
         var effortRow = new WpfControls.Grid();
         effortRow.ColumnDefinitions.Add(new WpfControls.ColumnDefinition { Width = new Wpf.GridLength(68) });
@@ -1356,6 +1407,30 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
         WpfControls.Grid.SetColumn(wakeContainer, 1);
         wakeRow.Children.Add(wakeContainer);
         stack.Children.Add(wakeRow);
+
+        var keepRow = new WpfControls.Grid { Margin = new Wpf.Thickness(0, 0, 0, 7) };
+        keepRow.ColumnDefinitions.Add(new WpfControls.ColumnDefinition { Width = new Wpf.GridLength(1, Wpf.GridUnitType.Star) });
+        keepRow.ColumnDefinitions.Add(new WpfControls.ColumnDefinition { Width = Wpf.GridLength.Auto });
+        keepRow.Children.Add(new WpfControls.TextBlock
+        {
+            Text = "Keep listening for",
+            FontSize = 12,
+            VerticalAlignment = Wpf.VerticalAlignment.Center
+        });
+        var keepCombo = WpfHelpers.MakeDarkComboBox();
+        keepCombo.Width = 124;
+        foreach (int minutes in OpenMicWindow.Choices)
+            keepCombo.Items.Add(new WpfControls.ComboBoxItem { Content = OpenMicWindow.Label(minutes), Tag = minutes });
+        SelectComboByTag(keepCombo, _appState.OpenMicMinutes);
+        keepCombo.SelectionChanged += (_, _) =>
+        {
+            if (!_isSyncing && keepCombo.SelectedItem is WpfControls.ComboBoxItem { Tag: int minutes }) _appState.OpenMicMinutes = minutes;
+        };
+        _keepListeningCombo = keepCombo;
+        WpfControls.Grid.SetColumn(keepCombo, 1);
+        keepRow.Children.Add(keepCombo);
+        keepRow.ToolTip = "Counted from the last time you used Benson. After that, say its name again. \"Sleep\" ends it at once.";
+        stack.Children.Add(keepRow);
 
         // Live mic meter + last heard
         var micRow = new WpfControls.Grid { Margin = new Wpf.Thickness(0, 0, 0, 8) };
@@ -1663,8 +1738,6 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
         out WpfControls.Button copyDiagnosticsBtn,
         out WpfControls.CheckBox bgToggle,
         out WpfControls.ComboBox abortHkCombo,
-        out Wpf.UIElement bargeInRow,
-        out WpfControls.CheckBox bargeInToggle,
         out WpfControls.CheckBox sysAudioToggle,
         out WpfControls.CheckBox shellToggle,
         out WpfControls.CheckBox cdpToggle,
@@ -1686,10 +1759,6 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
         out WpfControls.TextBox baseUrlBox,
         out WpfControls.TextBox modelIdBox,
         out WpfControls.TextBlock customCoordNote,
-        out KeyRowControls geminiRow,
-        out WpfControls.TextBlock geminiNote,
-        out KeyRowControls jevRow,
-        out WpfControls.TextBlock jevNote,
         out WpfControls.Button copyMcpBtn,
         out WpfControls.TextBlock footerInfo,
         out WpfControls.Button clearLogBtn,
@@ -1754,14 +1823,15 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
         upRow.Margin = new Wpf.Thickness(0, 0, 0, 6);
         sysBody.Children.Add(upRow);
 
-        var (cbHkRow, cbHk) = MakeLabeledCombo("Command Bar", Enum.GetValues<CommandBarHotkey>().Select(h => ((object)h, h.DisplayName())), v => { if (!_isSyncing) _appState.CommandBarHotkey = (CommandBarHotkey)v; });
+        var (cbHkRow, cbHk) = MakeLabeledCombo("Talk to Benson", Enum.GetValues<CommandBarHotkey>().Select(h => ((object)h, h.DisplayName())), v => { if (!_isSyncing) _appState.CommandBarHotkey = (CommandBarHotkey)v; });
         cmdBarHkCombo = cbHk;
+        cbHkRow.ToolTip = "Press to talk and again to stop. Press twice quickly to type instead.";
         cbHkRow.Margin = new Wpf.Thickness(0, 0, 0, 6);
         sysBody.Children.Add(cbHkRow);
 
         var (ascRow, ascCb, _) = MakeToggleRow(
             "Always show command bar",
-            "Keeps the \"Ask Benson...\" bar at the top of the screen while Benson is idle. Click it or press the Command Bar shortcut to type.",
+            "Keeps the \"Ask Benson...\" bar at the top of the screen while Benson is idle. Click it to type.",
             _appState.AlwaysShowCommandBar,
             on => { if (!_isSyncing) _appState.AlwaysShowCommandBar = on; });
         alwaysShowCommandBarToggle = ascCb;
@@ -1797,6 +1867,9 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
         _dailyLimitCombo = spendCombo;
         sysBody.Children.Add(spendRow);
 
+        sysBody.Children.Add(WpfHelpers.MakeDivider(8));
+
+        AddHowBensonTalks(sysBody);
         sysBody.Children.Add(WpfHelpers.MakeDivider(8));
 
         // Personal memory
@@ -1866,12 +1939,6 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
         abortHkCombo = abHk;
         abHkRow.Margin = new Wpf.Thickness(0, 0, 0, 6);
         adv.Children.Add(abHkRow);
-
-        var (biRow, biCb, _) = MakeToggleRow("TTS Barge-In", "Interrupt Benson's voice reply mid-sentence", _appState.EnableTtsBargeIn, on => { if (!_isSyncing) _appState.EnableTtsBargeIn = on; });
-        bargeInRow = biRow;
-        bargeInToggle = biCb;
-        biRow.Margin = new Wpf.Thickness(0, 0, 0, 6);
-        adv.Children.Add(biRow);
 
         var (saRow, saCb, _) = MakeToggleRow("System Audio Ear (RAM-only)", "Keeps the last 90 seconds of computer audio in memory (purged on sleep; transcribed only when asked)", _appState.EnableSystemAudioEar, on => { if (!_isSyncing) _appState.EnableSystemAudioEar = on; });
         sysAudioToggle = saCb;
@@ -2004,26 +2071,6 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
 
         adv.Children.Add(WpfHelpers.MakeDivider(8));
 
-        // Optional fast decision keys
-        adv.Children.Add(new WpfControls.TextBlock
-        {
-            Text = "Optional Fast Decision Models",
-            FontSize = 11,
-            FontWeight = Wpf.FontWeights.SemiBold,
-            Foreground = WpfHelpers.TextSecondaryBrush,
-            Margin = new Wpf.Thickness(0, 0, 0, 6)
-        });
-        geminiRow = BuildKeyRow("Gemini Dec 2", SecretAccount.GeminiDecision, "Gemini Decision 2");
-        geminiNote = new WpfControls.TextBlock { FontSize = 10, Foreground = WpfHelpers.TextMutedBrush, Margin = new Wpf.Thickness(0, 2, 0, 6), TextWrapping = Wpf.TextWrapping.Wrap };
-        jevRow = BuildKeyRow("Jev Turbo", SecretAccount.Jev, "Jev Turbo");
-        jevNote = new WpfControls.TextBlock { FontSize = 10, Foreground = WpfHelpers.TextMutedBrush, Margin = new Wpf.Thickness(0, 2, 0, 6), TextWrapping = Wpf.TextWrapping.Wrap };
-        adv.Children.Add(geminiRow.Row);
-        adv.Children.Add(geminiNote);
-        adv.Children.Add(jevRow.Row);
-        adv.Children.Add(jevNote);
-
-        adv.Children.Add(WpfHelpers.MakeDivider(6));
-
         // MCP Server
         var mcpRow = new WpfControls.Grid();
         mcpRow.ColumnDefinitions.Add(new WpfControls.ColumnDefinition { Width = new Wpf.GridLength(1, Wpf.GridUnitType.Star) });
@@ -2137,6 +2184,57 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
             try { _launchAtLoginToggle.IsChecked = LaunchAtLogin.IsEnabled; }
             finally { _isSyncing = prev; }
         }
+    }
+
+    /// <summary>What Benson calls the person, and its personality. Both empty unless chosen.</summary>
+    private void AddHowBensonTalks(WpfControls.Panel body)
+    {
+        static WpfControls.Grid Row(string title, string detail)
+        {
+            var row = new WpfControls.Grid { Margin = new Wpf.Thickness(0, 0, 0, 8) };
+            row.ColumnDefinitions.Add(new WpfControls.ColumnDefinition { Width = new Wpf.GridLength(1, Wpf.GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new WpfControls.ColumnDefinition { Width = Wpf.GridLength.Auto });
+            row.ColumnDefinitions.Add(new WpfControls.ColumnDefinition { Width = Wpf.GridLength.Auto });
+            var words = new WpfControls.StackPanel { Margin = new Wpf.Thickness(0, 0, 8, 0) };
+            words.Children.Add(new WpfControls.TextBlock { Text = title, FontSize = 12 });
+            words.Children.Add(new WpfControls.TextBlock { Text = detail, FontSize = 10, Foreground = WpfHelpers.TextMutedBrush, TextWrapping = Wpf.TextWrapping.Wrap });
+            row.Children.Add(words);
+            return row;
+        }
+
+        var nameRow = Row("What Benson calls you", "Your name, \"sir\", \"boss\", anything.");
+        var (nameContainer, nameBox, _) = WpfHelpers.MakeDarkTextBox("Nothing", _appState.CallMe, width: 124);
+        nameBox.MaxLength = Personas.LongestName;
+        System.Windows.Automation.AutomationProperties.SetName(nameBox, "What Benson calls you");
+        nameBox.LostKeyboardFocus += (_, _) => { _appState.CallMe = nameBox.Text; nameBox.Text = _appState.CallMe; };
+        nameBox.KeyDown += (_, e) => { if (e.Key == WpfInput.Key.Enter) { _appState.CallMe = nameBox.Text; e.Handled = true; } };
+        _callMeBox = nameBox;
+        WpfControls.Grid.SetColumn(nameContainer, 2);
+        nameRow.Children.Add(nameContainer);
+        body.Children.Add(nameRow);
+
+        var personaRow = Row("Personality", "Changes only how replies are worded, never what Benson does or asks. Sent to your AI model with each request.");
+        var open = WpfHelpers.MakeModernButton("Open", () => new PersonaFile().OpenInDefaultEditor(_tools), cornerRadius: 6, padding: new Wpf.Thickness(8, 3, 8, 3), fontSize: 11);
+        open.Margin = new Wpf.Thickness(6, 0, 4, 0);
+        open.ToolTip = "Open persona.md";
+        open.Visibility = _appState.Persona == Persona.Own ? Wpf.Visibility.Visible : Wpf.Visibility.Collapsed;
+        var combo = WpfHelpers.MakeDarkComboBox();
+        combo.Width = 124;
+        foreach (var persona in Personas.All)
+            combo.Items.Add(new WpfControls.ComboBoxItem { Content = persona.DisplayName(), Tag = persona, ToolTip = persona.Style() });
+        SelectComboByTag(combo, _appState.Persona);
+        combo.SelectionChanged += (_, _) =>
+        {
+            if (combo.SelectedItem is not WpfControls.ComboBoxItem { Tag: Persona persona }) return;
+            open.Visibility = persona == Persona.Own ? Wpf.Visibility.Visible : Wpf.Visibility.Collapsed;
+            if (!_isSyncing) _appState.Persona = persona;
+        };
+        _personaCombo = combo;
+        WpfControls.Grid.SetColumn(open, 1);
+        WpfControls.Grid.SetColumn(combo, 2);
+        personaRow.Children.Add(open);
+        personaRow.Children.Add(combo);
+        body.Children.Add(personaRow);
     }
 
     private void CommitWakeWord()

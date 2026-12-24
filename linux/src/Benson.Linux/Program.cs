@@ -22,6 +22,7 @@ public static class Program
     public const string Usage =
         "Benson for Linux\n" +
         "  benson                      start the desktop app (top bar, tray, wake word)\n" +
+        "  benson --talk               talk to the running app; again to stop, twice quickly to type\n" +
         "  benson --command-bar        open the command bar in the running app\n" +
         "  benson --stop               stop the running task\n" +
         "  benson --toggle-listening   turn the wake word on or off\n" +

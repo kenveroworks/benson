@@ -719,7 +719,12 @@
     "good morning",
     "because the train was delayed again",
     "the terminal and it did but it at first said okay go ahead ask the question to Gemini to me because I don't think it knew I was talking about the terminal",
-    "so I asked it to open the report and it opened the wrong one and then it said it couldn't find it"
+    "so I asked it to open the report and it opened the wrong one and then it said it couldn't find it",
+    "there's half a bag in the cupboard",
+    "I don't know, they said they'd call by Friday",
+    "we've done it before",
+    "I have to leave at twelve",
+    "I'm only going around the park"
   ],
   "openMicCommands": [
     "open my calendar",
@@ -733,6 +738,15 @@
     "the blue one",
     "I want you to open the report",
     "it didn't work, try again",
-    "it opened the wrong one and it did that again, so open the second one"
+    "it opened the wrong one and it did that again, so open the second one",
+    "he sent a file yesterday, open it",
+    "we need the version from last week, open that",
+    "I can't read this, zoom in",
+    "she changed her number, update her contact",
+    "there are too many windows, close the ones I'm not using",
+    "I don't see it, scroll up",
+    "I can't find the export button",
+    "are you able to sort this by date",
+    "do you see the blue button on the right"
   ]
 }

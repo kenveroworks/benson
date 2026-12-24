@@ -88,6 +88,14 @@ public enum IgnorePolicy {
         return cues.contains { low.contains($0) }
     }
 
+    /// Goes with the first turn of words that came without the wake word, when nothing else judges them. Without it
+    /// the model takes every sentence it is given for a command: it can't know that nobody called Benson.
+    public static let openMicNote = """
+        OPEN MIC: nobody said your name, so this may be people talking to each other. Decide that first. A request, \
+        question or follow-up that an assistant on this computer could act on or answer is for you: do it as usual. \
+        News, plans, opinions, small talk and replies between people are not: `ignore: true`, no actions, empty `say`. Never ask what was meant.
+        """
+
     /// Whether an `ignore: true` for this turn could be honored at all. When it could not, an open-mic first
     /// turn has no reason to hold its actions back.
     public static func ignoreCouldBeHonored(

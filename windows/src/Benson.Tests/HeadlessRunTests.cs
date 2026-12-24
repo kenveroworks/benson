@@ -507,7 +507,8 @@ public sealed class HeadlessRunTests
         public Task HoverAsync(PointD point, bool preserveCursor = false, CancellationToken ct = default) => Task.CompletedTask;
         public Task DragAsync(PointD start, PointD end, bool preserveCursor = false, CancellationToken ct = default) => Task.CompletedTask;
         public void Scroll(int dx, int dy, PointD? at = null, bool preserveCursor = false) { }
-        public Task ScrollSmoothAsync(int dxPixels, int dyPixels, int steps, PointD? at = null, CancellationToken ct = default) => Task.CompletedTask;
+        public int Scrolls { get; private set; }
+        public Task ScrollSmoothAsync(int dxPixels, int dyPixels, int steps, PointD? at = null, CancellationToken ct = default) { Scrolls++; return Task.CompletedTask; }
         public Task TypeTextAsync(string text, CancellationToken ct = default)
         {
             lock (Typed) Typed.Add(text);
@@ -558,7 +559,12 @@ public sealed class HeadlessRunTests
     {
         public string DefaultBrowserName() => "Firefox";
         public Task<ToolExecResult> OpenAppAsync(string nameOrPath, IReadOnlySet<string>? excludedAppNames = null, CancellationToken ct = default) => Task.FromResult(new ToolExecResult(true, "ok"));
-        public Task<ToolExecResult> CloseAppAsync(string name, IReadOnlySet<string>? excludedAppNames = null, CancellationToken ct = default) => Task.FromResult(new ToolExecResult(true, "ok"));
+        public List<string> Closed { get; } = [];
+        public Task<ToolExecResult> CloseAppAsync(string name, IReadOnlySet<string>? excludedAppNames = null, CancellationToken ct = default)
+        {
+            lock (Closed) Closed.Add(name);
+            return Task.FromResult(new ToolExecResult(true, "ok"));
+        }
         public Task<(bool Ok, string Detail, bool ReusedTab)> OpenUrlAsync(string url, bool activateBrowser = true, bool allowTabReuse = true, int? cdpPort = null, CancellationToken ct = default) => Task.FromResult((true, "ok", false));
         public Task<ToolExecResult> CloseBrowserTabAsync(string urlOrHost, bool allowScriptReuse = true, int? cdpPort = null, CancellationToken ct = default) => Task.FromResult(new ToolExecResult(true, "ok"));
         public string? GetClipboardIfSafe(bool redactSecrets = true) => null;

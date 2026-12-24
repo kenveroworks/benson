@@ -49,6 +49,75 @@ final class TerminalAndFollowUpTests: XCTestCase {
         ))
     }
 
+    // MARK: - One question for a text and the Return that sends it
+
+    private let agent = "notes \u{2014} claude \u{2014} 90\u{00D7}41"
+    private let shell = "notes \u{2014} -zsh \u{2014} 80\u{00D7}24"
+
+    private func afterReading(_ step: ActionStep, _ context: SafetyOutboundContext) -> SafetyRisk? {
+        SafetyGate.evaluateRisk(for: step, frontmostApp: "Terminal", webTainted: true, outbound: context)
+    }
+
+    func testTheCardSaysThatTheTextIsSent() {
+        var context = terminal(agent)
+        XCTAssertEqual(afterReading(type("The build failed again"), context).map { ConfirmCopy(summary: $0.summary, reason: $0.reason, preview: $0.preview).title },
+                       "Type this into claude?")
+        context.sendsNext = true
+        let copy = afterReading(type("The build failed again"), context).map { ConfirmCopy(summary: $0.summary, reason: $0.reason, preview: $0.preview) }
+        XCTAssertEqual(copy?.title, "Send this to Claude?")
+        XCTAssertEqual(copy?.detail, "The build failed again")
+        XCTAssertEqual(copy?.detailIsCode, false)
+        // Also when it is asked because of what the text does.
+        XCTAssertEqual(SafetyGate.evaluateRisk(for: type("rm -rf ~/Documents"), frontmostApp: "Terminal", outbound: context)?.summary.hasPrefix("Send to Claude"), true)
+    }
+
+    func testReturnIsNotAskedAboutAgain() {
+        for title in [agent, shell] {
+            var context = terminal(title)
+            context.recentTypedText = "The build failed again"
+            XCTAssertNotNil(afterReading(ActionStep(op: "key", key: "return"), context), title)
+            context.typedTextAllowed = true
+            XCTAssertNil(afterReading(ActionStep(op: "key", key: "return"), context), title)
+            XCTAssertNil(afterReading(ActionStep(op: "hotkey", keys: ["return"]), context), title)
+            // The yes was to that text, not to whatever is on the clipboard.
+            XCTAssertNotNil(afterReading(ActionStep(op: "hotkey", keys: ["cmd", "v"]), context), title)
+        }
+    }
+
+    func testAQuestionAboutReturnShowsWhatItSends() {
+        var context = terminal(agent)
+        context.recentTypedText = "The build failed again"
+        func card(_ context: SafetyOutboundContext) -> ConfirmCopy? {
+            afterReading(ActionStep(op: "key", key: "return"), context).map { ConfirmCopy(summary: $0.summary, reason: $0.reason, preview: $0.preview) }
+        }
+        XCTAssertEqual(card(context)?.title, "Send this to Claude?")
+        XCTAssertEqual(card(context)?.detail, "The build failed again")
+        context.windowTitle = shell
+        XCTAssertEqual(card(context)?.title, "Run this command?")
+        // Nothing is known to be typed: it still says what the key does, in words.
+        context.recentTypedText = ""
+        XCTAssertEqual(card(context)?.title, "Send or run what is typed in Terminal?")
+        XCTAssertEqual(card(context)?.detail, "")
+    }
+
+    func testReturnFollowsOnlyWhenItIsNext() {
+        let enter = ActionStep(op: "key", key: "return")
+        XCTAssertTrue(JarvisOrchestrator.returnFollows(0, in: [type("hello"), enter]))
+        XCTAssertTrue(JarvisOrchestrator.returnFollows(0, in: [type("hello"), ActionStep(op: "wait_ms", ms: 100), ActionStep(op: "hotkey", keys: ["Return"])]))
+        XCTAssertFalse(JarvisOrchestrator.returnFollows(0, in: [type("hello")]))
+        XCTAssertFalse(JarvisOrchestrator.returnFollows(0, in: [type("hello"), ActionStep(op: "hotkey", keys: ["cmd", "t"]), enter]))
+    }
+
+    func testWhetherTheUserAskedForItToBeSent() {
+        for text in ["tell Claude the build failed", "ask Gemini how long it takes", "let the chat know I'm back", "send Codex the error",
+                     "type hello into Claude and send it"] {
+            XCTAssertTrue(OutboundSendPolicy.commandAsksToSend(text), text)
+        }
+        for text in ["type hello into Claude but don't send it", "write a draft in the terminal", "open Claude"] {
+            XCTAssertFalse(OutboundSendPolicy.commandAsksToSend(text), text)
+        }
+    }
+
     func testSentencePunctuationInAShellIsFineButChainingIsNot() {
         let shell = terminal("benson \u{2014} -zsh \u{2014} 80\u{00D7}24")
         XCTAssertNil(SafetyGate.evaluateRisk(for: type("how long will this take?"), frontmostApp: "Terminal", outbound: shell))

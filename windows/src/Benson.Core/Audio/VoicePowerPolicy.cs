@@ -30,12 +30,6 @@ public sealed record VoicePowerPolicy(bool LowPowerMode, bool ThermalPressure)
     public double ParakeetLingerSeconds => IsConstrained ? 0.0 : DefaultParakeetLingerSeconds;
 
     /// <summary>
-    /// Open-session idle time before the mic returns to wake-word only.
-    /// </summary>
-    public int OpenSessionIdleSeconds(int baseSeconds) =>
-        IsConstrained ? Math.Max(20, baseSeconds / 2) : baseSeconds;
-
-    /// <summary>
     /// Poll or wake-retry interval in milliseconds, scaled up when power-constrained.
     /// </summary>
     public int WakeIntervalMs(int baseMs) =>

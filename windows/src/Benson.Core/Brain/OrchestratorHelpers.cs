@@ -837,12 +837,16 @@ public static class OrchestratorHelpers
         string? pinnedGoal = null,
         string? extraTrustedNote = null,
         string? ocrTargetsBlock = null,
-        ScreenFilmstrip? filmstrip = null)
+        ScreenFilmstrip? filmstrip = null,
+        string? personaPrompt = null,
+        bool openMic = false,
+        IReadOnlyList<string>? heardAside = null)
     {
         var parts = new List<string>();
         if (command is not null)
         {
             parts.Add($"USER COMMAND: {command}");
+            if (openMic) parts.Add(IgnorePolicy.OpenMicNote);
         }
         else
         {
@@ -879,6 +883,7 @@ public static class OrchestratorHelpers
                 var safeMem = SanitizeUntrustedPayload(memRaw);
                 parts.Add($"PERSONAL MEMORY (user preferences):\n<personal_memory>\n{safeMem}\n</personal_memory>");
             }
+            if (personaPrompt is not null) parts.Add(personaPrompt);
         }
         else if (!string.IsNullOrEmpty(cursorPart))
         {
@@ -888,6 +893,7 @@ public static class OrchestratorHelpers
         if (liveSteering.Count > 0)
             parts.Add(SteeringNote(string.Join("; ", liveSteering), pinnedGoal));
 
+        if (heardAside is { Count: > 0 }) parts.Add(HeardAside.Note);
         if (!string.IsNullOrWhiteSpace(extraTrustedNote))
             parts.Add(extraTrustedNote.Trim());
 
@@ -915,6 +921,11 @@ public static class OrchestratorHelpers
                 if (!string.IsNullOrWhiteSpace(extra))
                     untrusted.Add(SanitizeUntrustedPayload(privacyEnabled ? PrivacyRedactor.RedactText(extra) : extra));
             }
+        }
+        if (heardAside is { Count: > 0 })
+        {
+            var heard = HeardAside.List(heardAside);
+            untrusted.Add(SanitizeUntrustedPayload(privacyEnabled ? PrivacyRedactor.RedactText(heard) : heard));
         }
         parts.Add($"<{tag}>\n{string.Join("\n\n", untrusted)}\n</{tag}>");
 
@@ -950,7 +961,7 @@ public static class OrchestratorHelpers
     /// </summary>
     public static readonly HashSet<string> AllowedActingStatusLabels = new(StringComparer.Ordinal)
     {
-        "Opening", "Clicking", "Typing", "Scrolling", "Searching", "Reading", "Waiting", "Working", "Noted"
+        "Opening", "Closing", "Clicking", "Typing", "Scrolling", "Searching", "Reading", "Waiting", "Working", "Noted"
     };
 
     /// <summary>
@@ -991,6 +1002,7 @@ public static class OrchestratorHelpers
     public static string NarratingStatusLabel(ActionStep action) => action.Op switch
     {
         "open_app" or "open_url" => "Opening",
+        "close_app" => "Closing",
         "click" or "double_click" or "right_click" or "ax_press" or "ocr_click" or "press" or "ax_menu" => "Clicking",
         "type_text" or "ax_set_value" or "replace_selection" or "key" or "hotkey" => "Typing",
         "scroll" => "Scrolling",

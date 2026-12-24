@@ -77,6 +77,34 @@ final class QuickAnswerAndCompletionTests: XCTestCase {
         }
     }
 
+    func testQuestionsAboutWhatBensonDidLookAtTheScreen() {
+        for q in ["Why haven't you written it?", "why didn't you send that one", "what did you click", "where have you put the file",
+                  "did you finish", "how did you get there", "have you replied to her yet"] {
+            XCTAssertNotEqual(QuickAnswerPolicy.classify(q), .answer, q)
+        }
+        for q in ["how do you make pancakes", "what do you think about electric cars", "how do you say hello in French", "why do cats purr"] {
+            XCTAssertEqual(QuickAnswerPolicy.classify(q), .answer, q)
+        }
+    }
+
+    /// An answer turn saw no screen, so what clicks or types waits for a look; what does not depend on the screen runs.
+    func testStepsOnTheScreenWaitForALook() {
+        for op in ["click", "press", "ax_press", "type_text", "key", "hotkey", "ocr_click", "drag"] { XCTAssertTrue(QuickAnswerPolicy.needsALook(op), op) }
+        for op in ["web_search", "fetch_url", "open_app", "open_url", "schedule", "calendar_events"] { XCTAssertFalse(QuickAnswerPolicy.needsALook(op), op) }
+        // Once the plan is known to need a look, nothing after the held step runs either.
+        let gate = OpenMicActionGate(open: true)
+        XCTAssertEqual(gate.offer(ActionStep(op: "web_search")).count, 1)
+        gate.seal()
+        XCTAssertTrue(gate.offer(ActionStep(op: "click")).isEmpty)
+        XCTAssertTrue(gate.release().isEmpty)
+        XCTAssertTrue(TaskStateLedger.partitionResults([QuickAnswerPolicy.lookFirstNote]).externalToolOutputs.isEmpty)
+    }
+
+    func testOnlyTestVersionsKeepALongLog() {
+        XCTAssertEqual(AppState.logLines(version: "0.8.2.10"), 2_000)
+        for v in ["0.9.0", "0.8.2", "dev", nil] { XCTAssertEqual(AppState.logLines(version: v), 80) }
+    }
+
     func testCommandsAndPersonalDataStayOnTheNormalPath() {
         let tasks = [
             "open YouTube",

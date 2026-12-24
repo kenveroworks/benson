@@ -251,7 +251,7 @@ public sealed class SettingsSimplificationTests
     public void BrokenFiles_FallBackToDefaults(string json)
     {
         var loaded = SettingsStore.Load(WriteSettings(json));
-        Assert.That(loaded.ReasoningEffort, Is.EqualTo(ReasoningEffortLevel.Lowest));
+        Assert.That(loaded.ReasoningEffort, Is.EqualTo(ReasoningEffortLevel.Medium), "Balanced until someone chooses");
         Assert.That(loaded.RequireVoiceConfirmation, Is.True);
     }
 

@@ -63,10 +63,9 @@ public sealed class OrchestratorUpgradeTests
             consumeLatestWav: () => null,
             resetSttForConfirmation: () => { },
             markEmergencyStop: () => { },
-            resetOpenSessionTimer: () => { },
+            openMicStillInUse: () => { },
             forceSleepStt: () => { },
-            setMicMuted: _ => { },
-            setBargeIn: _ => false);
+            setMicMuted: _ => { });
 
         return (orch, state, secrets);
     }
@@ -210,6 +209,42 @@ public sealed class OrchestratorUpgradeTests
         var terraRoute = orch.ResolveProviderRoute();
         Assert.That(terraRoute, Is.Not.Null);
         Assert.That(terraRoute!.ModelIdFor(ModelTier.Vision), Is.EqualTo("gpt-6.1-terra"));
+    }
+
+    [Test]
+    public void TheModelIsToldWhenNobodySaidTheWakeWord()
+    {
+        string Text(bool openMic, int turn = 1) => OrchestratorHelpers.ComposeTurnText(
+            turn == 1 ? "the neighbours are having a party again" : null, null, turn, "Chrome",
+            new AccessibilitySnapshot(100, "Chrome", "chrome.exe", "", null, [], []), new SizeD(1920, 1080), null, null,
+            new PointD(100, 100), [], [], 0, null, false, false, true, openMic: openMic);
+        Assert.That(Text(true), Does.StartWith("USER COMMAND: the neighbours are having a party again\n\n" + IgnorePolicy.OpenMicNote));
+        Assert.That(Text(false), Does.Not.Contain("OPEN MIC"));
+        Assert.That(Text(true, turn: 2), Does.Not.Contain("OPEN MIC"));
+    }
+
+    /// <summary>"Why haven't you written it?" after a sentence that was taken as side talk: the model has to know the sentence.</summary>
+    [Test]
+    public void WordsTakenAsSideTalkAreKnownForAWhile()
+    {
+        var now = DateTimeOffset.UnixEpoch;
+        var aside = new HeardAside();
+        Assert.That(aside.Recent(now), Is.Empty);
+        foreach (var said in new[] { "one", "two", "three", "the meeting moved to nine" }) aside.Heard(said, now);
+        Assert.That(aside.Recent(now.AddSeconds(60)), Is.EqualTo(new[] { "two", "three", "the meeting moved to nine" }));
+        Assert.That(aside.Recent(now.AddMinutes(3)), Is.Empty);
+
+        string Text(IReadOnlyList<string>? heard) => OrchestratorHelpers.ComposeTurnText(
+            "why haven't you written it", null, 1, "Chrome",
+            new AccessibilitySnapshot(100, "Chrome", "chrome.exe", "", null, [], []), new SizeD(1920, 1080), null, null,
+            new PointD(100, 100), [], [], 0, null, false, false, true, nonceOverride: "n", heardAside: heard);
+        var text = Text(aside.Recent(now));
+        // The words stay with the untrusted data: anyone in the room could have said them.
+        int block = text.IndexOf("<untrusted_screen_data_n>", StringComparison.Ordinal);
+        Assert.That(text.IndexOf(HeardAside.Note, StringComparison.Ordinal), Is.InRange(0, block));
+        Assert.That(text.IndexOf("- \"the meeting moved to nine\"", StringComparison.Ordinal), Is.GreaterThan(block));
+        Assert.That(Text([]), Does.Not.Contain("JUST HEARD"));
+        Assert.That(Text(null), Does.Not.Contain("JUST HEARD"));
     }
 
     [Test]
@@ -613,7 +648,7 @@ public sealed class OrchestratorUpgradeTests
     {
         public bool IsSpeaking => false;
         public bool IsDarianBinaryAvailable(DarianVoiceChoice voice) => false;
-        public void Speak(string text, DarianVoiceChoice voice, bool allowBargeIn = false, Action<bool>? setMicMuted = null, Func<bool, bool>? setBargeIn = null) { }
+        public void Speak(string text, DarianVoiceChoice voice, Action<bool>? setMicMuted = null) { }
         public void Stop() { }
         public void Dispose() { }
     }

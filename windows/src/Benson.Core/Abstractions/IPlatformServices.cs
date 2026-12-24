@@ -1,3 +1,4 @@
+using Benson.Core.Audio;
 using Benson.Core.Security;
 using Benson.Core.Models;
 using Benson.Core.Vision;
@@ -223,12 +224,10 @@ public interface IAudioCaptureService : IDisposable
 {
     event Action<float[], short[]>? AudioFrameCaptured16k;
     bool IsRunning { get; }
-    bool IsVoiceProcessingEnabled { get; }
     string? SelectedDeviceId => null;
     bool PreferBuiltInMicOverBluetooth => true;
     void Start();
     void Stop();
-    bool SetVoiceProcessingEnabled(bool enabled);
     void ConfigureInputDevice(string? selectedDeviceId, bool preferBuiltInMicOverBluetooth) { }
 }
 
@@ -244,6 +243,10 @@ public interface IParakeetStt : IDisposable
     Task UnloadFromMemoryAsync();
     void RemoveDownloadedModel();
     Task<string> TranscribePcm16Async(short[] pcm16k, string wakeWord = "benson", CancellationToken ct = default);
+
+    /// <summary>The text as heard, wake word and all, and when each word was said.</summary>
+    async Task<HeardSpeech> TranscribeWordsAsync(short[] pcm16k, CancellationToken ct = default) =>
+        new(await TranscribePcm16Async(pcm16k, string.Empty, ct).ConfigureAwait(false), []);
 }
 
 public interface ISileroVad : IDisposable
@@ -262,8 +265,46 @@ public interface ITtsPlayer : IDisposable
 {
     bool IsSpeaking { get; }
     bool IsDarianBinaryAvailable(DarianVoiceChoice voice);
-    void Speak(string text, DarianVoiceChoice voice, bool allowBargeIn = false, Action<bool>? setMicMuted = null, Func<bool, bool>? setBargeIn = null);
+    void Speak(string text, DarianVoiceChoice voice, Action<bool>? setMicMuted = null);
     void Stop();
+
+    /// <summary>Follows what is said, so that Benson can be talked over. A voice that cannot tell what it plays leaves it alone.</summary>
+    IReplyListener? Listener { get => null; set { } }
+
+    /// <summary>Speaks much more softly, or as before again, without missing a word. Not every voice can.</summary>
+    void SpeakSoftly(bool soft) { }
+
+    /// <summary>
+    /// Somebody speaks over the reply: silent at once. The microphone stays as it is until it is clear what they want,
+    /// <see cref="ReopenMicrophone"/>.
+    /// </summary>
+    void GiveWay() => Stop();
+
+    void ReopenMicrophone() { }
+}
+
+/// <summary>
+/// Told of everything Benson says aloud, sample by sample: the only way to tell Benson's own voice in the microphone from
+/// a person's.
+/// </summary>
+public interface IReplyListener
+{
+    /// <summary>A sentence is about to be spoken, with the microphone muted.</summary>
+    void Speaking(string sentence);
+
+    /// <summary>The sound output was opened anew, and may take another time from here to the speakers than before.</summary>
+    void OutputOpened();
+
+    /// <summary>16 kHz mono, at the volume it is played at. <paramref name="seconds"/>: when, by <see cref="Clock"/>, and never too late.</summary>
+    void Played(ReadOnlySpan<float> samples, double seconds);
+
+    /// <summary>
+    /// By <paramref name="seconds"/> the reply has left the speakers. The microphone stays muted a moment longer, for the
+    /// room's echo. A voice that opens it at once need not call.
+    /// </summary>
+    void Ended(double seconds) { }
+
+    static double Clock => System.Diagnostics.Stopwatch.GetTimestamp() / (double)System.Diagnostics.Stopwatch.Frequency;
 }
 
 public interface ISoundCuePlayer : IDisposable

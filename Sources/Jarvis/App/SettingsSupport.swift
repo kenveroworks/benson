@@ -9,6 +9,9 @@ public enum SimpleEffortLevel: String, CaseIterable, Identifiable, Sendable {
     case balanced
     case thorough
 
+    /// For everyone who has not chosen one.
+    public static let standard = SimpleEffortLevel.balanced
+
     public var id: String { rawValue }
 
     public var displayName: String {
@@ -21,8 +24,8 @@ public enum SimpleEffortLevel: String, CaseIterable, Identifiable, Sendable {
 
     public var detail: String {
         switch self {
-        case .fast: return "Acts right away. Best for everyday commands."
-        case .balanced: return "Thinks a little before acting. Better for longer tasks."
+        case .fast: return "Acts right away. For quick, simple commands."
+        case .balanced: return "Thinks a little before acting. Best for most people."
         case .thorough: return "Thinks carefully and hands hard steps to a stronger model. Slower and costs more."
         }
     }
@@ -34,6 +37,11 @@ public enum SimpleEffortLevel: String, CaseIterable, Identifiable, Sendable {
         case .balanced: return .medium
         case .thorough: return .high
         }
+    }
+
+    /// The effort to start with. `saved` is nil until someone picks a level.
+    static func startingEffort(saved: String?) -> ReasoningEffortLevel {
+        saved.flatMap(ReasoningEffortLevel.init(rawValue:)).map { SimpleEffortLevel(effort: $0).effort } ?? standard.effort
     }
 
     /// The level an exact effort belongs to (an old saved Low is Fast, Max is Thorough).
@@ -350,6 +358,7 @@ public enum DiagnosticsReport {
                 ? "not connected"
                 : "connected" + (BrowserPageAgent.shared.lastReadSummary.map { ", last page \($0)" } ?? "")),
             ("chimes", onOff(state.enableChimes)),
+            ("keep listening for", OpenMicWindow.label(minutes: state.openMicMinutes)),
             ("local click model", onOff(state.useLocalClickModel)),
             ("locale packs", lexicon.activeLanguages.isEmpty ? "none" : lexicon.activeLanguages.joined(separator: ",")),
             ("transcription", state.transcriptionMode.rawValue

@@ -26,7 +26,7 @@ internal sealed class TopBarWindow : Window
 
     private static readonly string[] Placeholders =
     [
-        "Try: \"Open YouTube and search lo-fi beats\"",
+        "Try: \"Open my calendar and show me tomorrow\"",
         "Try: \"Summarize what is on my screen\"",
         "Try: \"Tile this window to the left half\"",
         "Try: \"Remind me in 10 minutes to check the build\"",

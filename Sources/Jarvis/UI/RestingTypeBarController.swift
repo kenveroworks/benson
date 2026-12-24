@@ -179,7 +179,7 @@ private final class RestingTypeBarModel: ObservableObject {
     @Published var hotkeyHint: String = "Click"
     @Published var hotkeySpokenName: String?
     var activationHint: String {
-        hotkeySpokenName.map { "Opens the command bar. Shortcut: \($0)." } ?? "Opens the command bar."
+        hotkeySpokenName.map { "Opens the command bar. Shortcut: \($0), twice." } ?? "Opens the command bar."
     }
     @Published var isPresented: Bool = false
 }

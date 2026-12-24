@@ -82,6 +82,8 @@ private final class UnifiedBarState: ObservableObject {
     @Published var notchHeight: CGFloat = 0
     @Published var notchWidth: CGFloat = 0
     @Published var topBleed: CGFloat = 0
+    /// Under the notch the bar is exactly as wide as the notch: waiting, listening and working.
+    @Published var isNotchWide: Bool = false
     /// How big the bar is drawn: tucked into the notch, a small pill, or the full bar.
     @Published var form: TopBarForm = .full
     /// Distance from the top of the window to the top of the bar (or, when `opensAbove`, from the
@@ -206,7 +208,7 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
 
     /// Fixed, transcription-free set of 1-word action labels permitted in the floating status bar during `.acting`.
     public nonisolated static let allowedActingLabels: Set<String> = [
-        "Opening", "Clicking", "Typing", "Scrolling", "Searching", "Reading", "Waiting", "Working", "Noted", "Loaded",
+        "Opening", "Closing", "Clicking", "Typing", "Scrolling", "Searching", "Reading", "Waiting", "Working", "Noted", "Loaded",
         PausePolicy.pausedStatusLabel
     ]
 
@@ -449,13 +451,23 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
 
     /// Width of the full bar in a state, for keeping it on screen. Rows that size themselves
     /// (undo, guide) use their widest.
-    nonisolated static func fullBarWidth(mode: UnifiedBarDisplayMode, notchWidth: CGFloat, isPaused: Bool) -> CGFloat {
+    nonisolated static func fullBarWidth(mode: UnifiedBarDisplayMode, notchWidth: CGFloat, isPaused: Bool, isNotchWide: Bool = false) -> CGFloat {
         let resting = restingBarWidth(notchWidth: notchWidth)
         switch mode {
         case .typing: return NotchBarLayout.barWidth
         case .undoChip: return max(undoRowMaxWidth, notchWidth + 28)
-        case .working: return isPaused ? pausedRowWidth : resting
-        case .ready, .hidden: return resting
+        case .working: return isPaused ? pausedRowWidth : isNotchWide ? notchWidth : resting
+        case .ready, .hidden: return isNotchWide ? notchWidth : resting
+        }
+    }
+
+    /// Whether what the bar shows has room at the notch's width. An error, a pause and a guide have more to say or
+    /// more buttons.
+    nonisolated static func fitsNotch(mode: UnifiedBarDisplayMode, isPaused: Bool, hasError: Bool, isGuiding: Bool) -> Bool {
+        switch mode {
+        case .ready, .hidden: return true
+        case .working: return !isPaused && !hasError && !isGuiding
+        case .typing, .undoChip: return false
         }
     }
 
@@ -647,6 +659,35 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
         }
     }
 
+    /// The shortcut: press to talk, again to stop, twice quickly to type (`TalkShortcut`).
+    public func talkShortcutPressed() {
+        let state = AppState.shared
+        let now = ProcessInfo.processInfo.systemUptime
+        var situation = TalkShortcut.Situation()
+        situation.isTyping = isCommandBarVisible
+        situation.canListen = AudioInputDevices.defaultInputDeviceID() != nil
+            && ![.denied, .restricted].contains(AVCaptureDevice.authorizationStatus(for: .audio))
+        situation.isAsking = state.phase == .confirming || state.pendingConfirmation != nil
+        situation.isSpeaking = DarianTTSPlayer.shared.isSpeaking
+        situation.secondsSinceLastPress = now - lastShortcutPress
+        WakeAndSTTManager.shared.fillShortcutSituation(&situation)
+        let act = TalkShortcut.act(situation)
+        // A third press starts over: it is not the second half of another double press.
+        lastShortcutPress = act == .openTyping || act == .closeTyping ? -.infinity : now
+        switch act {
+        case .listen: triggerVoice { WakeAndSTTManager.shared.listenFromShortcut() }
+        case .finish: WakeAndSTTManager.shared.finishCaptureFromShortcut()
+        case .stopListening: WakeAndSTTManager.shared.stopListeningFromShortcut()
+        case .openTyping:
+            // The first of two presses had started to listen.
+            WakeAndSTTManager.shared.cancelPendingCaptureForExternalCommand()
+            if state.phase == .listening { state.phase = .sleeping }
+            showCommandBar()
+        case .closeTyping: hideCommandBar(restoreFocus: true)
+        case .nothing: break
+        }
+    }
+
     public func toggleCommandBar() {
         if isCommandBarVisible {
             hideCommandBar(restoreFocus: true)
@@ -695,6 +736,8 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
         NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
     }
+
+    private var lastShortcutPress = -Double.infinity
 
     /// Set by the snapshot tests: typing opens without taking keyboard focus.
     var isRenderingSnapshot = false
@@ -787,6 +830,11 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
     }
 
     private func triggerVoiceFromBar() {
+        triggerVoice { WakeAndSTTManager.shared.triggerManualListen() }
+    }
+
+    /// Turns listening on if it was off, then runs `listen`. Without permission it opens Settings instead.
+    private func triggerVoice(_ listen: () -> Void) {
         let state = AppState.shared
         if !state.isWakeListeningEnabled {
             let status = AVCaptureDevice.authorizationStatus(for: .audio)
@@ -800,7 +848,7 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
                 return
             }
         }
-        WakeAndSTTManager.shared.triggerManualListen()
+        listen()
     }
 
     private func isCurrentEventSynthetic() -> Bool {
@@ -936,6 +984,8 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
         endPointerHover()
         collapseHoldTask?.cancel()
         collapseHoldTask = nil
+        // Hidden is finished: what it was showing must not bring the full bar back for a moment.
+        wasActiveExpanded = false
         isTemporarilyDodged = false
         isSyntheticBackedOff = false
         barState.isTyping = false
@@ -1389,7 +1439,13 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
         let screen = placement.screen
         let area = TopBarGeometry.bounds(on: screen)
         let isPaused = appState.pausedByUserTakeover
-        let fullWidth = Self.fullBarWidth(mode: mode, notchWidth: placement.notchWidth, isPaused: isPaused)
+        let isResting = appState.phase == .sleeping && appState.pendingConfirmation == nil
+        let isNotchWide = placement.hasNotch && placement.spot == .topCenter && !isDragging && Self.fitsNotch(
+            mode: mode, isPaused: isPaused,
+            hasError: appState.errorPillLabel != nil && (isResting || appState.phase == .error),
+            isGuiding: GuideModeController.shared.isActive && isResting
+        )
+        let fullWidth = Self.fullBarWidth(mode: mode, notchWidth: placement.notchWidth, isPaused: isPaused, isNotchWide: isNotchWide)
         let rowHeight = barState.isTyping ? Self.typingRowHeight : Self.floatingCompactRowHeight
         let card = cardInfo(for: appState)
 
@@ -1533,6 +1589,7 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
         if barState.notchHeight != placement.notchHeight { barState.notchHeight = placement.notchHeight }
         if barState.notchWidth != placement.notchWidth { barState.notchWidth = placement.notchWidth }
         if barState.topBleed != placement.topBleed { barState.topBleed = placement.topBleed }
+        if barState.isNotchWide != isNotchWide { barState.isNotchWide = isNotchWide }
         if barState.form != form { barState.form = form }
         if barState.barEdgeInset != edgeInset { barState.barEdgeInset = edgeInset }
         if barState.opensAbove != opensAbove { barState.opensAbove = opensAbove }
@@ -1892,7 +1949,8 @@ private struct UnifiedTopBarView: View {
         StatusPillController.fullBarWidth(
             mode: displayMode,
             notchWidth: barState.notchWidth,
-            isPaused: appState.pausedByUserTakeover
+            isPaused: appState.pausedByUserTakeover,
+            isNotchWide: barState.isNotchWide
         )
     }
 
@@ -1979,6 +2037,7 @@ private struct UnifiedTopBarView: View {
                     .padding(above ? .bottom : .top, barState.barEdgeInset)
                     .animation(barAnimation, value: displayMode)
                     .animation(barAnimation, value: barState.form)
+                    .animation(barAnimation, value: barState.isNotchWide)
                 if !above {
                     barCards
                 }
@@ -2161,6 +2220,13 @@ private struct UnifiedTopBarView: View {
 
     // MARK: - Mode 1: Ready / Open-Mic Row
 
+    /// Why Benson let the last words go, when it did.
+    private var readyText: String {
+        if appState.isVoiceIDRejectionShown { return "Voice ID: not you?" }
+        // Follow-ups need the wake word while something plays.
+        return appState.isOpenMicHeldForMedia ? "Say \(appState.wakeWord.capitalized) first" : "Ask Benson…"
+    }
+
     private func readyRow(isOpenMic: Bool) -> some View {
         HStack(spacing: 8) {
             UnifiedVoiceIndicatorButton(
@@ -2177,13 +2243,12 @@ private struct UnifiedTopBarView: View {
             HStack(spacing: 6) {
                 if isOpenMic {
                     LiveCaptionInlineView(
-                        // Follow-ups need the wake word while something plays.
-                        fallbackText: appState.isOpenMicHeldForMedia ? "Say \(appState.wakeWord.capitalized) first" : "Ask Benson…",
+                        fallbackText: readyText,
                         fallbackColor: Color.white.opacity(isHoveringReady ? 0.88 : 0.58),
                         fallbackWeight: .medium
                     )
                 } else {
-                    Text("Ask Benson…")
+                    Text(appState.isVoiceIDRejectionShown ? readyText : "Ask Benson…")
                         .font(.system(size: 12.5, weight: .medium))
                         .foregroundStyle(Color.white.opacity(isHoveringReady ? 0.88 : 0.58))
                         .lineLimit(1)
@@ -2191,14 +2256,18 @@ private struct UnifiedTopBarView: View {
 
                 Spacer(minLength: 6)
 
-                Text(barState.hotkeyHint)
-                    .font(.system(size: 10, weight: .semibold, design: .rounded))
-                    .foregroundStyle(Color.white.opacity(isHoveringReady ? 0.56 : 0.42))
-                    .lineLimit(1)
-                    .fixedSize()
-                    .padding(.horizontal, 6.5)
-                    .padding(.vertical, 2.5)
-                    .background(Color.white.opacity(0.08), in: Capsule())
+                // No room for both at the notch's width; the shortcut is also in the tooltip.
+                if !barState.isNotchWide {
+                    Text(barState.hotkeyHint)
+                        .font(.system(size: 10, weight: .semibold, design: .rounded))
+                        .foregroundStyle(Color.white.opacity(isHoveringReady ? 0.56 : 0.42))
+                        .lineLimit(1)
+                        .fixedSize()
+                        .padding(.horizontal, 6.5)
+                        .padding(.vertical, 2.5)
+                        .background(Color.white.opacity(0.08), in: Capsule())
+                        .transition(.opacity)
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .contentShape(Rectangle())
@@ -2206,7 +2275,7 @@ private struct UnifiedTopBarView: View {
             // drags the bar. A drag never counts as a click.
             .gesture(barPointerGesture { StatusPillController.shared.handleReadyBarTap() })
             .help(
-                barState.hotkeySpokenName.map { "Click or press \($0) to type to Benson. Drag to move the bar." }
+                barState.hotkeySpokenName.map { "Click to type to Benson, or press \($0) to talk. Drag to move the bar." }
                     ?? "Click to type to Benson. Drag to move the bar."
             )
             .accessibilityLabel("Ask Benson")
@@ -2216,7 +2285,7 @@ private struct UnifiedTopBarView: View {
         }
         .padding(.leading, markInset)
         .padding(.trailing, 10)
-        .frame(width: readyBarWidth)
+        .frame(width: barState.isNotchWide ? barState.notchWidth : readyBarWidth)
         .onHover { isHoveringReady = $0 }
         .contextMenu { moveToTopCenterMenuItem }
     }
@@ -2226,13 +2295,9 @@ private struct UnifiedTopBarView: View {
     private func typingRow(isSteering: Bool) -> some View {
         let trimmedEmpty = barState.inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return HStack(spacing: 10) {
-            Image(systemName: isSteering ? "arrow.triangle.turn.up.right.diamond.fill" : "waveform")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(
-                    isSteering
-                        ? Color(red: 0.36, green: 0.88, blue: 0.54)
-                        : Color(red: 0.35, green: 0.78, blue: 1.0)
-                )
+            // The same mark as in every other state.
+            BensonMark(size: Self.markSize, palette: .blue, motion: .still)
+                .accessibilityHidden(true)
 
             TextField(isSteering ? "Steer Benson…" : barState.placeholder, text: $barState.inputText)
                 .accessibilityLabel(isSteering ? "Steer Benson" : "Command for Benson")
@@ -2278,7 +2343,8 @@ private struct UnifiedTopBarView: View {
             .disabled(trimmedEmpty)
             .accessibilityLabel("Send command")
         }
-        .padding(.horizontal, 14)
+        .padding(.leading, markInset)
+        .padding(.trailing, 10)
         .frame(width: NotchBarLayout.barWidth)
         .onTapGesture { isFieldFocused = true }
     }
@@ -2289,7 +2355,8 @@ private struct UnifiedTopBarView: View {
         let isRecActive = appState.isScreenRecording || (appState.screenRecordingCountdown ?? 0) > 0
         let canSteer = (appState.phase == .thinking || appState.phase == .acting)
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        let rowWidth: CGFloat = appState.pausedByUserTakeover ? 344 : readyBarWidth
+        let isNarrow = barState.isNotchWide && !appState.pausedByUserTakeover
+        let rowWidth: CGFloat = appState.pausedByUserTakeover ? 344 : isNarrow ? barState.notchWidth : readyBarWidth
         let look = BensonMark.look(
             phase: appState.phase,
             isRecording: isRecActive,
@@ -2326,16 +2393,19 @@ private struct UnifiedTopBarView: View {
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(isErrorState ? Color(red: 1.0, green: 0.72, blue: 0.72) : Color.white)
                         .lineLimit(1)
+                        .minimumScaleFactor(isNarrow ? 0.85 : 1)
                         .truncationMode(.tail)
                         .fixedSize(horizontal: false, vertical: true)
                         .contentTransition(.numericText())
                         .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: statusTitle)
                 }
 
-                Spacer(minLength: 4)
+                if !isNarrow { Spacer(minLength: 4) }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             .contentShape(Rectangle())
+            // The words may come up to the visible edge of the button.
+            .padding(.trailing, isNarrow ? -6 : 0)
             .gesture(barPointerGesture {
                 if isErrorState {
                     PopoverMetricsState.shared.onRequestOpenSettingsPopover?()

@@ -54,6 +54,7 @@ internal sealed class LinuxSoundCuePlayer : ISoundCuePlayer
             SoundCue.Done => (new[] { 659.25, 987.77 }, 0.048, 0.17, 0.76),
             SoundCue.Confirm => (new[] { 523.25, 659.25, 783.99 }, 0.050, 0.20, 0.78),
             SoundCue.Abort => (new[] { 329.63, 220.0 }, 0.068, 0.21, 0.76),
+            SoundCue.SessionClosed => (new[] { 440.0, 349.23 }, 0.070, 0.20, 0.36),
             _ => (new[] { 587.33, 880.0 }, 0.055, 0.19, 0.78)
         };
         const double sr = 24_000.0;
@@ -94,7 +95,8 @@ internal sealed class LinuxSoundCuePlayer : ISoundCuePlayer
 
 /// <summary>
 /// Spoken replies with the desktop's speech service: speech-dispatcher (spd-say) when present, else
-/// espeak-ng. The microphone is muted while speaking so Benson never hears itself.
+/// espeak-ng. The microphone is muted while speaking so Benson never hears itself; only the part that listens for somebody
+/// speaking over the reply hears it, together with what the computer plays (<see cref="PlayedSoundMonitor"/>).
 /// </summary>
 internal sealed class LinuxTtsPlayer : ITtsPlayer
 {
@@ -106,6 +108,12 @@ internal sealed class LinuxTtsPlayer : ITtsPlayer
     private Action<bool>? _setMicMuted;
     private int _generation;
     private bool _disposed;
+    private readonly PlayedSoundMonitor _played;
+    private const int LongestWaitAfterGivingWayMs = 20_000;
+
+    public LinuxTtsPlayer() => _played = new PlayedSoundMonitor(() => Listener);
+
+    public IReplyListener? Listener { get; set; }
 
     public static bool IsAvailable => SpdSay is not null || Espeak is not null;
     public static string EngineName => SpdSay is not null ? "speech-dispatcher" : Espeak is not null ? "eSpeak NG" : "none";
@@ -121,7 +129,7 @@ internal sealed class LinuxTtsPlayer : ITtsPlayer
     /// <summary>Darian voice binaries are Windows and Mac only; every choice uses the system voice here.</summary>
     public bool IsDarianBinaryAvailable(DarianVoiceChoice voice) => false;
 
-    public void Speak(string text, DarianVoiceChoice voice, bool allowBargeIn = false, Action<bool>? setMicMuted = null, Func<bool, bool>? setBargeIn = null)
+    public void Speak(string text, DarianVoiceChoice voice, Action<bool>? setMicMuted = null)
     {
         if (_disposed || voice == DarianVoiceChoice.Off || string.IsNullOrWhiteSpace(text) || !IsAvailable) return;
         string clean = text.Replace('\n', ' ').Trim();
@@ -155,6 +163,13 @@ internal sealed class LinuxTtsPlayer : ITtsPlayer
             try
             {
                 setMicMuted?.Invoke(true);
+                // Without the played sound Benson cannot tell its own voice from the user's, and stays deaf until it is done.
+                if (Listener is { } listener)
+                {
+                    var opening = _played.UseAsync();
+                    await Task.WhenAny(opening, Task.Delay(1_000)).ConfigureAwait(false);
+                    if (opening is { IsCompletedSuccessfully: true, Result: true }) listener.Speaking(clean);
+                }
                 psi.RedirectStandardInput = true;
                 p = Process.Start(psi);
                 if (p is null) return;
@@ -182,7 +197,28 @@ internal sealed class LinuxTtsPlayer : ITtsPlayer
         });
     }
 
-    public void Stop()
+    public void Stop() => Stop(reopen: true);
+
+    public void GiveWay()
+    {
+        Stop(reopen: false);
+        // Whatever happens, Benson does not stay deaf.
+        int gen = Volatile.Read(ref _generation);
+        _ = Task.Delay(LongestWaitAfterGivingWayMs).ContinueWith(_ => { if (Volatile.Read(ref _generation) == gen) ReopenMicrophone(); }, TaskScheduler.Default);
+    }
+
+    public void ReopenMicrophone()
+    {
+        Action<bool>? unmute;
+        lock (_lock)
+        {
+            _generation++;
+            unmute = _setMicMuted;
+        }
+        unmute?.Invoke(false);
+    }
+
+    private void Stop(bool reopen)
     {
         Process? p;
         Action<bool>? unmute;
@@ -202,12 +238,13 @@ internal sealed class LinuxTtsPlayer : ITtsPlayer
                 ProcessRunner.ScrubEnvironment(psi);
                 try { using var cancel = Process.Start(psi); } catch { }
             }
-            unmute?.Invoke(false);
+            if (reopen) unmute?.Invoke(false);
         }
     }
 
     public void Dispose()
     {
+        _played.Dispose();
         Stop();
         _disposed = true;
     }

@@ -2,8 +2,7 @@ import Foundation
 
 /// How hard the always-on voice loop is allowed to work right now. In Low Power Mode or under
 /// serious thermal pressure Benson eases off: the big speech model is released as soon as the
-/// session sleeps, speculative work (early drafts, early refinement) is skipped, and the open
-/// mic closes sooner.
+/// session sleeps, and speculative work (early drafts, early refinement) is skipped.
 public struct VoicePowerPolicy: Equatable, Sendable {
     public var lowPowerMode: Bool
     public var thermalPressure: Bool
@@ -31,11 +30,6 @@ public struct VoicePowerPolicy: Equatable, Sendable {
 
     public var parakeetLingerSeconds: Double {
         isConstrained ? 0 : Self.defaultParakeetLingerSeconds
-    }
-
-    /// Open-session idle time before the mic returns to wake-word only.
-    public func openSessionIdleSeconds(base: Int) -> Int {
-        isConstrained ? max(20, base / 2) : base
     }
 
     /// One-line description for the activity log and diagnostics.

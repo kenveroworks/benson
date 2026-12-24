@@ -28,8 +28,8 @@ public static class SimpleEffortLevelExtensions
 
     public static string Detail(this SimpleEffortLevel level) => level switch
     {
-        SimpleEffortLevel.Fast => "Acts right away. Best for everyday commands.",
-        SimpleEffortLevel.Balanced => "Thinks a little before acting. Better on multi-step tasks.",
+        SimpleEffortLevel.Fast => "Acts right away. For quick, simple commands.",
+        SimpleEffortLevel.Balanced => "Thinks a little before acting. Best for most people.",
         SimpleEffortLevel.Thorough => "Thinks carefully before acting. Slower and costs more.",
         _ => string.Empty
     };

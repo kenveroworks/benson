@@ -45,7 +45,8 @@ struct ConfirmCopy: Equatable {
         message = Self.explanation(reason)
         detailIsCode = question.isCode
         // The title already says it: no box repeating the same word.
-        detail = question.text.contains("“\(preview)”") ? "" : preview
+        let isKeyName = ["return", "enter"].contains(preview.lowercased())
+        detail = isKeyName || question.text.contains("“\(preview)”") ? "" : preview
         spoken = question.text
     }
 
@@ -69,6 +70,10 @@ struct ConfirmCopy: Equatable {
         if hasPreview, let tail = rest("type into "), let colon = tail.firstIndex(of: ":") {
             return ("Type this into \(tail[..<colon])?", true)
         }
+        if hasPreview, let tail = rest("send to "), let colon = tail.firstIndex(of: ":") {
+            return ("Send this to \(tail[..<colon])?", false)
+        }
+        if let app = rest("press return in ") ?? rest("press enter in ") { return ("Send or run what is typed in \(app)?", false) }
         if let place = rest("send in ") { return ("Send this in \(place)?", false) }
         if let host = rest("open url on ") ?? rest("open local url ") { return ("Open \(host)?", false) }
         if let host = rest("fetch ") { return ("Read \(host)?", false) }

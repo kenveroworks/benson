@@ -162,4 +162,51 @@ final class ConfirmCardTests: XCTestCase {
         XCTAssertGreaterThan(long, short)
         XCTAssertLessThan(long, 390, "must fit under RestingTypeBarLayout.pillTallestPanelHeight")
     }
+
+    /// After web content Benson asks before it opens a terminal, unless the user's own command names it.
+    func testATerminalTheUserNamedOpensWithoutAQuestion() {
+        func asks(_ command: String, _ app: String = "Terminal", op: String = "open_app") -> Bool {
+            SafetyGate.evaluateRisk(
+                for: ActionStep(op: op, target: app), webTainted: true, outbound: SafetyOutboundContext(userCommand: command)
+            ) != nil
+        }
+        XCTAssertFalse(asks("put Brave on the left and my terminal on the right"))
+        XCTAssertFalse(asks("put Brave on the left and my terminal on the right", op: "arrange_window"))
+        XCTAssertFalse(asks("open Terminal", "/System/Applications/Utilities/Terminal.app"))
+        XCTAssertFalse(asks("open the terminal", "iTerm2"), "whichever terminal they use")
+        XCTAssertFalse(asks("bring up iTerm", "iTerm2"))
+        XCTAssertTrue(asks("read me this page"))
+        XCTAssertTrue(asks(""), "a page or a timer asked for it")
+        XCTAssertTrue(asks("don't open the terminal"))
+        XCTAssertTrue(asks("open the script editor", "Script Editor"), "only terminals")
+        // What is typed there is still judged by itself.
+        XCTAssertNotNil(SafetyGate.evaluateRisk(
+            for: ActionStep(op: "type_text", text: "rm -rf ~/Documents\n"), frontmostApp: "Terminal", webTainted: true,
+            outbound: SafetyOutboundContext(userCommand: "open the terminal")
+        ))
+    }
+
+    /// Heard once more with the expected words in mind, only the answer itself counts.
+    func testOnlyAnAnswerAndNothingElse() {
+        let english = VoiceLexicon.Resolved(.builtIn, preferredLanguages: ["en-US"])
+        for said in ["Allow.", "allow it", "Deny that, please.", "Cancel, cancel", "Confirm"] {
+            XCTAssertTrue(SpokenAnswer.isOnlyAnAnswer(said, lexicon: english), said)
+        }
+        for said in ["Allow me", "Allowed", "Hello.", "No", "", "Alone", "allow my kids to play"] {
+            XCTAssertFalse(SpokenAnswer.isOnlyAnAnswer(said, lexicon: english), said)
+        }
+        func isAnswer(_ word: String, _ confidence: Float) -> Bool {
+            SpokenAnswer.isAnswer(EarlybirdUpdate(time: 0, text: word, words: [EarlybirdWord(text: word, confidence: confidence)], guess: []), lexicon: english)
+        }
+        XCTAssertTrue(isAnswer("Allow", 0.1))
+        XCTAssertFalse(isAnswer("Allow", 0.004), "a guess approves nothing")
+        XCTAssertTrue(isAnswer("Deny", 0.004), "a guess may well refuse")
+        XCTAssertTrue(SpokenAnswer.words(english).isSuperset(of: ["allow", "deny", "confirm", "cancel"]))
+        XCTAssertTrue(SpokenAnswer.words(english).isDisjoint(with: ["yes", "no", "go ahead", "never mind"]))
+    }
+
+    func testOnlyShortAnswersAreWrittenToTheLog() {
+        XCTAssertEqual(WakeAndSTTManager.answerForLog("Hello. "), "\"Hello.\"")
+        XCTAssertEqual(WakeAndSTTManager.answerForLog("I was telling her about lunch"), "something")
+    }
 }

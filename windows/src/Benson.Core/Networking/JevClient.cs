@@ -30,6 +30,9 @@ public readonly struct JevAccess
     public static JevAccess OpenRouter(string key) => new(key, viaOpenRouter: true);
 }
 
+/// <summary>Whose key judges a sentence with Benson's name in it: one of the two is set.</summary>
+public readonly record struct NameJudge(JevAccess? Jev = null, string? GoogleKey = null);
+
 /// <summary>
 /// Optional TypeSafe AI Jev ("System One") accelerator client (<c>POST https://api.typesafe.ai/v1/systemone</c>):
 /// - Fast single-forward-pass structured decisions ($0.042 / 1M input tokens, $0.00 output)
@@ -97,7 +100,7 @@ public sealed class JevClient
     /// The two questions about something heard, word for word as on the Mac: they were scored on 160 sentences with the
     /// name in them.
     /// </summary>
-    private static JsonObject AddresseeQuestions() => new()
+    internal static JsonObject AddresseeQuestions() => new()
     {
         ["addressed_to_assistant"] = new JsonObject
         {

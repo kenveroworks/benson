@@ -450,15 +450,12 @@ public sealed class VoiceTurnPolicyTests
         var normal = new VoicePowerPolicy(LowPowerMode: false, ThermalPressure: false);
         Assert.That(normal.IsConstrained, Is.False);
         Assert.That(normal.ParakeetLingerSeconds, Is.EqualTo(VoicePowerPolicy.DefaultParakeetLingerSeconds));
-        Assert.That(normal.OpenSessionIdleSeconds(60), Is.EqualTo(60));
         Assert.That(normal.WakeIntervalMs(250), Is.EqualTo(250));
         Assert.That(normal.Summary, Is.EqualTo("normal"));
 
         var lowPower = new VoicePowerPolicy(LowPowerMode: true, ThermalPressure: false);
         Assert.That(lowPower.IsConstrained, Is.True);
         Assert.That(lowPower.ParakeetLingerSeconds, Is.EqualTo(0.0));
-        Assert.That(lowPower.OpenSessionIdleSeconds(60), Is.EqualTo(30));
-        Assert.That(lowPower.OpenSessionIdleSeconds(30), Is.EqualTo(20));
         Assert.That(lowPower.WakeIntervalMs(250), Is.EqualTo(500));
         Assert.That(lowPower.Summary, Does.Contain("Low Power Mode"));
 
@@ -642,7 +639,6 @@ public sealed class VoiceTurnPolicyTests
     {
         public event Action<float[], short[]>? AudioFrameCaptured16k { add { } remove { } }
         public bool IsRunning { get; private set; }
-        public bool IsVoiceProcessingEnabled { get; private set; }
         public string? SelectedDeviceId { get; private set; }
         public bool PreferBuiltInMicOverBluetooth { get; private set; } = true;
         public bool ThrowOnStart { get; set; }
@@ -654,12 +650,6 @@ public sealed class VoiceTurnPolicyTests
         }
 
         public void Stop() => IsRunning = false;
-
-        public bool SetVoiceProcessingEnabled(bool enabled)
-        {
-            IsVoiceProcessingEnabled = enabled;
-            return false;
-        }
 
         public void ConfigureInputDevice(string? selectedDeviceId, bool preferBuiltInMicOverBluetooth)
         {
@@ -707,7 +697,7 @@ public sealed class VoiceTurnPolicyTests
         public void Dispose() => Stop();
     }
 
-    private sealed class FakeSoundCuePlayer : ISoundCuePlayer
+    internal sealed class FakeSoundCuePlayer : ISoundCuePlayer
     {
         public void Play(SoundCue cue) { }
         public void Dispose() { }

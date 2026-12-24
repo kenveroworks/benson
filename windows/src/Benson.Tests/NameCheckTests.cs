@@ -112,6 +112,58 @@ public sealed class NameCheckTests
     }
 
     [Test]
+    public async Task AGoogleKeyAsksGoogleTheSameQuestionInWordsOnly()
+    {
+        var google = new StubJev(_ => Task.FromResult(About));
+        var triage = await new GeminiDecisionClient(new HttpClient(google)).ClassifyNamedSentenceAsync(
+            "Benson is really quick", "Benson", "Notes", "test-key");
+        var jev = new StubJev(_ => Task.FromResult(About));
+        await new JevClient(new HttpClient(jev)).ClassifyVoiceUtteranceAsync("Benson is really quick", "Benson", "Notes", JevAccess.OpenRouter("test-key"));
+
+        var request = google.Requests.Single();
+        Assert.That(request.Url, Is.EqualTo("https://generativelanguage.googleapis.com/v1beta/decisions"));
+        Assert.That(request.Headers["x-goog-api-key"], Is.EqualTo("test-key"));
+        Assert.That((string?)request.Body["model"], Is.EqualTo("gemini-decision-2"));
+        Assert.That(request.Sentence, Is.EqualTo(jev.Requests.Single().Sentence));
+        Assert.That(request.Body["questions"]!.ToJsonString(), Is.EqualTo(jev.Requests.Single().Body["questions"]!.ToJsonString()));
+        Assert.That(triage!.IsLikelySideChatter, Is.True);
+        Assert.That(triage.InputTokens, Is.EqualTo(380));
+    }
+
+    [Test]
+    public void OnlyThePickedHelperIsAsked()
+    {
+        using var folder = new TempFolder();
+        var secrets = new InMemorySecretStore();
+        var state = folder.NewState(secrets);
+        void Save(string key, SecretAccount account)
+        {
+            secrets.Save(key, account);
+            state.RefreshSecretStatus();
+        }
+
+        Assert.That(state.HelperModel, Is.EqualTo(HelperModelChoice.Google));
+        Save("jev-key", SecretAccount.Jev);
+        Assert.That(state.HelperModel, Is.EqualTo(HelperModelChoice.Jev), "the one with a key");
+        Assert.That(state.NameCheckAccess(), Is.EqualTo(new NameJudge(JevAccess.TypeSafe("jev-key"))));
+        Save("google-key", SecretAccount.GeminiDecision);
+        Assert.That(state.NameCheckAccess(), Is.EqualTo(new NameJudge(GoogleKey: "google-key")));
+        Assert.That(state.HelperKey(HelperModelChoice.Jev), Is.Null);
+        Assert.That((state.UsesGoogleHelper, state.UsesJevHelper), Is.EqualTo((true, false)));
+
+        state.HelperModel = HelperModelChoice.Jev;
+        Assert.That(state.NameCheckAccess(), Is.EqualTo(new NameJudge(JevAccess.TypeSafe("jev-key"))));
+        Assert.That(state.HelperKey(HelperModelChoice.Google), Is.Null);
+        Assert.That((state.UsesGoogleHelper, state.UsesJevHelper), Is.EqualTo((false, true)));
+        Assert.That(folder.NewState(secrets).HelperModel, Is.EqualTo(HelperModelChoice.Jev), "the choice is kept");
+
+        // The picked one has no key: nothing is asked with the other's.
+        secrets.Delete(SecretAccount.Jev);
+        state.RefreshSecretStatus();
+        Assert.That(state.NameCheckAccess(), Is.Null);
+    }
+
+    [Test]
     public void AnOpenRouterKeyIsUsedOnlyWhileTheModelRunsThere()
     {
         using var folder = new TempFolder();
@@ -130,13 +182,13 @@ public sealed class NameCheckTests
         Refresh(LLMProviderChoice.Anthropic);
         Assert.That(state.NameCheckAccess(), Is.Null);
         Refresh(LLMProviderChoice.OpenRouter);
-        Assert.That(state.NameCheckAccess(), Is.EqualTo(JevAccess.OpenRouter("router-key")));
+        Assert.That(state.NameCheckAccess(), Is.EqualTo(new NameJudge(JevAccess.OpenRouter("router-key"))));
 
         secrets.Save("jev-key", SecretAccount.Jev);
         Refresh(LLMProviderChoice.OpenRouter);
-        Assert.That(state.NameCheckAccess(), Is.EqualTo(JevAccess.TypeSafe("jev-key")));
+        Assert.That(state.NameCheckAccess(), Is.EqualTo(new NameJudge(JevAccess.TypeSafe("jev-key"))));
         Refresh(LLMProviderChoice.Anthropic);
-        Assert.That(state.NameCheckAccess(), Is.EqualTo(JevAccess.TypeSafe("jev-key")));
+        Assert.That(state.NameCheckAccess(), Is.EqualTo(new NameJudge(JevAccess.TypeSafe("jev-key"))));
     }
 
     // ---------------- which commands have an address ----------------
@@ -353,6 +405,24 @@ public sealed class NameCheckTests
         await rig.Resting();
         Assert.That(rig.Replies, Is.Not.Empty);
         Assert.That(clock.ElapsedMilliseconds, Is.InRange(1_300, 9_000));
+    }
+
+    [Test]
+    [CancelAfter(60_000)]
+    public async Task GoogleTellsTalkAboutBensonFromTalkToIt()
+    {
+        using var rig = new Rig(_ => Finished, sentence => Task.FromResult(sentence.Contains("really quick") ? About : Said), helper: HelperModelChoice.Google);
+        rig.Say("Benson is really quick at finding flights");
+        await Until(() => !rig.Jev.Requests.IsEmpty, "Google is asked");
+        await rig.Resting();
+        Assert.That(rig.Replies, Is.Empty);
+
+        rig.Say("Benson, open the budget file");
+        await Until(() => !rig.Replies.IsEmpty, "a command is answered");
+        await rig.Resting();
+        Assert.That(rig.Jev.Requests.All(r => r.IsForGoogle), Is.True);
+        Assert.That(rig.State.GeminiDecisionCallsCount, Is.EqualTo(2));
+        Assert.That(rig.State.JevCallsCount, Is.Zero);
     }
 
     [Test]
@@ -622,7 +692,7 @@ public sealed class NameCheckTests
             if (clock.ElapsedMilliseconds > 20_000) Assert.Fail($"never happened: {what}");
     }
 
-    private sealed class TempFolder : IDisposable
+    internal sealed class TempFolder : IDisposable
     {
         public string Path { get; } = Directory.CreateTempSubdirectory("benson-name-check-").FullName;
         public string Log => System.IO.Path.Combine(Path, "events.log");
@@ -639,7 +709,8 @@ public sealed class NameCheckTests
     {
         public sealed record Asked(string Url, Dictionary<string, string> Headers, JsonObject Body)
         {
-            public string Sentence => Body["state"] is JsonObject state ? (string)state["heard_speech"]! : (string)Body["state"]!;
+            public string Sentence => Body["state"] is JsonObject state ? (string)state["heard_speech"]! : (string)(Body["state"] ?? Body["input"])!;
+            public bool IsForGoogle => Url.Contains("googleapis", StringComparison.Ordinal);
         }
 
         public double? CostUsd { get; init; }
@@ -660,7 +731,7 @@ public sealed class NameCheckTests
                     ["addressed_to_assistant"] = new JsonObject { ["noul"] = addressed },
                     ["wants_sleep"] = new JsonObject { ["noul"] = 0.01 }
                 },
-                ["usage"] = new JsonObject { ["input_tokens"] = 380 }
+                ["usage"] = new JsonObject { [asked.IsForGoogle ? "total_input_tokens" : "input_tokens"] = 380 }
             };
             if (CostUsd is { } cost) reply["usage"]!["cost"] = cost;
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(reply.ToJsonString(), Encoding.UTF8, "application/json") };
@@ -679,6 +750,8 @@ public sealed class NameCheckTests
     {
         public TaskCompletionSource<string> Answer { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public bool IsBusy { get; private set; }
+        /// <summary>Set, it hears this at once.</summary>
+        public string? Hears { get; set; }
         public bool IsModelDownloaded => isInstalled;
         public bool IsLoadedInRam => isInstalled;
         public Task<bool> WarmLoadIfInstalledAsync(CancellationToken ct = default) => Task.FromResult(isInstalled);
@@ -687,6 +760,7 @@ public sealed class NameCheckTests
         public void RemoveDownloadedModel() { }
         public Task<string> TranscribePcm16Async(short[] pcm16k, string wakeWord = "benson", CancellationToken ct = default)
         {
+            if (Hears is { } heard) return Task.FromResult(heard);
             IsBusy = true;
             return Answer.Task;
         }
@@ -694,7 +768,7 @@ public sealed class NameCheckTests
     }
 
     /// <summary>The listening part alone.</summary>
-    private sealed class Ears : IDisposable
+    internal sealed class Ears : IDisposable
     {
         private readonly TempFolder _folder = new();
         private readonly EarlybirdLocalStt _earlybird;
@@ -757,12 +831,13 @@ public sealed class NameCheckTests
         private readonly LocalWatcherManager _watcher;
         private readonly GuideModeController _guide;
 
-        public Rig(Func<int, string> plan, Func<string, Task<double>>? judge, bool streams = true, HeadlessRunTests.StubAx? ax = null)
+        public Rig(Func<int, string> plan, Func<string, Task<double>>? judge, bool streams = true, HeadlessRunTests.StubAx? ax = null,
+            HelperModelChoice helper = HelperModelChoice.Jev)
         {
             Model = new HeadlessRunTests.FakeModelServer(plan) { Streams = streams };
             Jev = new StubJev(judge ?? (_ => Task.FromResult(About)));
             var secrets = new InMemorySecretStore();
-            if (judge is not null) secrets.Save("test-key", SecretAccount.Jev);
+            if (judge is not null) secrets.Save("test-key", helper.Account());
             State = _folder.NewState(secrets);
             // Its own model name: the client remembers per host and model that a server refused to stream.
             HeadlessTaskRunner.ApplyHeadlessSettings(State, new HeadlessProviderConfig(LLMProviderChoice.Custom, string.Empty, $"fake-{Guid.NewGuid():N}", Model.BaseUrl));
@@ -783,13 +858,15 @@ public sealed class NameCheckTests
                 State, secrets, Safety, new ActionJournal(), new JarvisMemoryStore(Path.Combine(_folder.Path, "memory.md")), _watcher, _guide,
                 ax ?? new HeadlessRunTests.StubAx(), Input, vision, new UnavailableScreenRecorder(), Tools, pack, _earlybird,
                 new SilentTtsPlayer(), Sounds, overlay,
-                Voice.ConsumeLatestCommandWav, Voice.ResetForConfirmation, Voice.MarkEmergencyStop, Voice.ResetOpenSessionIdleTimer, Voice.ForceSleep,
-                Voice.SetOutputSpeechMuted, Voice.SetTtsBargeInActive)
+                Voice.ConsumeLatestCommandWav, Voice.ResetForConfirmation, Voice.MarkEmergencyStop, Voice.OpenMicStillInUse, Voice.ForceSleep,
+                Voice.SetOutputSpeechMuted)
             {
                 CurrentAddress = Voice.CurrentAddress,
                 ConsumeLatestAddress = Voice.ConsumeLatestAddress,
                 DropTalkAfterMention = Voice.DropTalkAfterMention,
-                Jev = new JevClient(new HttpClient(Jev))
+                TakeBackOpenMicUse = Voice.TakeBackOpenMicUse,
+                Jev = new JevClient(new HttpClient(Jev)),
+                Gemini = new GeminiDecisionClient(new HttpClient(Jev))
             };
             Voice.CommandCommitted += (text, open) => Brain.HandleUserCommand(text, open);
             Voice.SteeringNoteReceived += (text, open) => Brain.InjectSteeringNote(text, open);

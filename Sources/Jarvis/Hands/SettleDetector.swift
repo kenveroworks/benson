@@ -96,7 +96,7 @@ public struct SettleProfile: Sendable, Equatable {
         switch op {
         case "click", "double_click", "ocr_click", "press", "ax_press": return .click
         case "right_click", "ax_menu", "drag": return .click.withoutEffectCheck
-        case "hotkey", "key": return .key
+        case "hotkey", "key", "close_app": return .key
         case "type_text", "replace_selection", "ax_set_value": return .typing
         case "scroll": return .scroll
         case "hover": return .hover

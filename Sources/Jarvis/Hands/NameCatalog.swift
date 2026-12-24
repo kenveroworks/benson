@@ -150,6 +150,21 @@ public enum NameCatalog {
         }
     }
 
+    /// Open windows, by title and by app. A browser's windows count by app only: its pages come from the list of tabs,
+    /// which leaves hidden sites out.
+    static func windows(_ windows: [NativeOSTools.WindowSummary]) -> [NamedThing] {
+        windows.flatMap { window -> [NamedThing] in
+            guard !SafetyGate.isBrowserApp(window.appName) else {
+                return [NamedThing(name: window.appName, shown: window.appName, place: .tab, target: .window(window.appName))]
+            }
+            let shown = window.title.isEmpty ? window.appName : "\(window.title.prefix(48)), \(window.appName)"
+            let titles = window.title.components(separatedBy: CharacterSet(charactersIn: "|·—–")).flatMap { $0.components(separatedBy: " - ") }
+            return ([window.appName] + titles.flatMap(NameMatcher.names(in:))).filter { !$0.isEmpty }.map {
+                NamedThing(name: $0, shown: shown, place: .tab, target: .window(shown))
+            }
+        }
+    }
+
     // MARK: - For the model
 
     /// "Krita (app), critter.example (site)": what a name that was not found sounds like.
@@ -159,6 +174,7 @@ public enum NameCatalog {
             switch thing.target {
             case .element: kind = "on screen"
             case .tab: kind = "open tab"
+            case .window: kind = "open window"
             case .app: kind = "app"
             case .site: kind = "site"
             }

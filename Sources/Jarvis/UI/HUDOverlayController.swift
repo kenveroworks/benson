@@ -566,10 +566,6 @@ public final class HUDOverlayController {
                let match = panels.first(where: { $0.cgFrame.contains(anchor) }) {
                 targetEntry = match
                 isAnchoredOnTarget = true
-            } else if replyAnchor == nil,
-                      let avoid = replyAvoidRect,
-                      let match = panels.first(where: { $0.cgFrame.intersects(avoid) }) {
-                targetEntry = match
             } else if HUDCanvasView.shouldShowBottomCenterFallback(
                 anchor: replyAnchor,
                 allScreenFrames: panels.map(\.cgFrame),
@@ -690,7 +686,7 @@ public final class HUDOverlayController {
                 undoChipOnly: undoOnly,
                 persistentBarVisible: RestingTypeBarSettings.isEnabled()
             )
-            let avoidLocal: CGRect? = replyAvoidRect.flatMap { rect in
+            let typingLineLocal: CGRect? = replyAvoidRect.flatMap { rect in
                 let local = CGRect(
                     x: rect.minX - entry.cgFrame.minX,
                     y: rect.minY - entry.cgFrame.minY,
@@ -714,7 +710,7 @@ public final class HUDOverlayController {
                 )
             }
             localCenter = HUDCanvasView.unanchoredReplyCenter(
-                avoidRectLocal: avoidLocal,
+                typingLineLocal: typingLineLocal,
                 cardSize: cardSize,
                 screenSize: entry.cgFrame.size,
                 notchHeight: entry.notchHeight,
@@ -956,16 +952,16 @@ private struct HUDGuideStepLayerView: View {
             let arrowEnd = CGPoint(x: localRect.midX, y: badgeAbove ? (localRect.minY - 8) : (localRect.maxY + 8))
 
             ZStack {
-                // Pulsing organic Apple-Pencil sky-blue ring
-                HandDrawnCircleShape(seed: step.id.hashValue)
-                    .stroke(skyBlue.opacity(pulse ? 0.55 : 0.95), style: StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round))
+                // A ring in ink, pulsing
+                InkCircleShape(id: step.id)
+                    .fill(skyBlue.opacity(pulse ? 0.55 : 0.95))
                     .frame(width: ringW, height: ringH)
                     .scaleEffect(pulse ? 1.08 : 0.99)
                     .position(x: localRect.midX, y: localRect.midY)
 
                 // Crisp directional arrow into the target
-                HandDrawnArrowShape(start: arrowStart, end: arrowEnd, seed: step.id.hashValue ^ 0x5A)
-                    .stroke(skyBlue, style: StrokeStyle(lineWidth: 2.0, lineCap: .round, lineJoin: .round))
+                InkArrowShape(start: arrowStart, end: arrowEnd, id: step.id)
+                    .fill(skyBlue)
 
                 // Pure-black floating step badge ("1/N · <label>")
                 HStack(spacing: 7) {
@@ -1061,6 +1057,7 @@ public struct HUDCanvasView: View {
     let allCGScreenFrames: [CGRect]
     let notchHeight: CGFloat
     let showReplyPill: Bool
+    @State private var inkPages = InkPageStore()
 
     /// Returns true when the primary screen should display the default fallback reply card:
     /// either no anchor point was supplied, OR the anchor landed off-edge outside every connected display.
@@ -1123,26 +1120,9 @@ public struct HUDCanvasView: View {
 
     public var body: some View {
         let localDrawings = drawingsForThisScreen
-        let chipPositions = Self.resolvedCalloutChipLayouts(
-            for: localDrawings,
-            in: cgScreenFrame,
-            notchHeight: notchHeight
-        )
         ZStack(alignment: .top) {
-            // Layer 1: Natural Apple-Pencil-style hand-drawn vector annotations scoped to this monitor
-            ZStack(alignment: .topLeading) {
-                ForEach(Array(localDrawings.enumerated()), id: \.element.id) { index, item in
-                    AnimatedDrawingItemView(
-                        item: item,
-                        cgScreenFrame: cgScreenFrame,
-                        notchHeight: notchHeight,
-                        staggerIndex: index,
-                        resolvedChipPosition: chipPositions[item.id]
-                    )
-                    .transition(.opacity)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            // Layer 1: ink drawings on this display
+            InkPageView(page: inkPages.page(for: localDrawings, in: cgScreenFrame, notchHeight: notchHeight))
             .animation(
                 NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : .easeOut(duration: 0.28),
                 value: localDrawings.map(\.id)
@@ -1242,7 +1222,7 @@ public struct HUDCanvasView: View {
             let sy: CGFloat = CGFloat(item.y) - cgScreenFrame.minY
             let itemW: CGFloat = CGFloat(item.width)
             let itemH: CGFloat = CGFloat(item.height)
-            let halfW: CGFloat = min(130, max(52, CGFloat(label.count) * 4.1 + 22))
+            let halfW: CGFloat = min(150, max(40, CGFloat(label.count) * 4.9 + 10))
             let chipX: CGFloat
             let rawPreferredY: CGFloat
 
@@ -1344,10 +1324,10 @@ public struct HUDCanvasView: View {
         return result
     }
 
-    public nonisolated static func drawingRectLocal(for item: HUDDrawing, in cgScreenFrame: CGRect) -> CGRect {
+    public nonisolated static func drawingRectLocal(for item: HUDDrawing, in cgScreenFrame: CGRect, withName: Bool = true) -> CGRect {
         let sx = item.x - cgScreenFrame.minX
         let sy = item.y - cgScreenFrame.minY
-        let hasLabel = !(item.label?.isEmpty ?? true)
+        let hasLabel = withName && !(item.label?.isEmpty ?? true)
         var rect: CGRect
         let expandsUpwardForLabel: Bool
         switch item.kind {
@@ -1383,7 +1363,7 @@ public struct HUDCanvasView: View {
             rect = CGRect(x: leftX, y: topY, width: w, height: h)
             expandsUpwardForLabel = false
         }
-        // Reserve vertical room for the black callout chip rendered above `.circle`/`.ripple`/`.box`/`.arrow`.
+        // Room for the name written above a circle, a box or the start of an arrow.
         if hasLabel && expandsUpwardForLabel {
             let newMinY = max(0, rect.minY - 28)
             rect = CGRect(x: rect.minX, y: newMinY, width: rect.width, height: rect.maxY - newMinY)
@@ -1451,10 +1431,11 @@ public struct HUDCanvasView: View {
         return CGPoint(x: clampedX, y: clampedY)
     }
 
-    /// Picks a screen-local center for an unanchored reply card: keeps top-center below the status pill
-    /// when clear, otherwise shifts beside or away from `avoidRectLocal` (focused input, modal, or last target).
+    /// Picks a screen-local center for a reply that points at nothing on screen: always under the bar, where people look
+    /// for it. Only when it would cover the line being typed on does it move, and then no further than it has to: to the
+    /// side, or below the line when that is too far.
     public nonisolated static func unanchoredReplyCenter(
-        avoidRectLocal: CGRect?,
+        typingLineLocal: CGRect?,
         cardSize: CGSize,
         screenSize: CGSize,
         notchHeight: CGFloat,
@@ -1463,69 +1444,29 @@ public struct HUDCanvasView: View {
     ) -> CGPoint {
         let w = max(1, screenSize.width)
         let h = max(1, screenSize.height)
-        let sidePad: CGFloat = 16
-        let edgeTop = max(notchHeight, 26) + 20
+        let edge: CGFloat = 8
+        let gap: CGFloat = 10
+        let edgeTop = max(notchHeight, 26) + 8
         let effectiveW = cardSize.width > 0 ? cardSize.width : 350
         let effectiveH = cardSize.height > 0 ? cardSize.height : 96
         let halfW = effectiveW * 0.5
         let halfH = effectiveH * 0.5
-        let minX = min(w * 0.5, halfW + sidePad)
-        let maxX = max(w * 0.5, w - halfW - sidePad)
-        let maxTop = max(edgeTop, h - replyBottomSafe - effectiveH)
-        let centerMinY = min(desiredTop, maxTop) + halfH
-        let cornerMinY = min(max(edgeTop + 56, desiredTop), maxTop) + halfH
-        let maxY = max(edgeTop + halfH, h - replyBottomSafe - halfH)
+        let lowest = h - replyBottomSafe - effectiveH
 
         // The bar's spot when it has been placed, else top center below the bar.
-        let topCenter = preferredCenter ?? CGPoint(x: w * 0.5, y: centerMinY)
-        guard let rawAvoid = avoidRectLocal, !rawAvoid.isNull, !rawAvoid.isEmpty else {
-            return topCenter
-        }
-        // Ignore full-page containers (e.g. AXWebArea / whole editor window) so the entire screen isn't treated as blocked.
-        if rawAvoid.width > w * 0.72 && rawAvoid.height > h * 0.72 {
-            return topCenter
-        }
-        // Pad above and horizontally so a card stays clear of labels, toolbars, and modal headers.
-        let avoid = CGRect(
-            x: rawAvoid.minX - 48,
-            y: rawAvoid.minY - 96,
-            width: rawAvoid.width + 96,
-            height: rawAvoid.height + 144
-        )
+        let home = preferredCenter ?? CGPoint(x: w * 0.5, y: min(desiredTop, max(edgeTop + 12, lowest)) + halfH)
+        guard let line = typingLineLocal, !line.isNull, !line.isEmpty else { return home }
+        let homeCard = CGRect(x: home.x - halfW, y: home.y - halfH, width: effectiveW, height: effectiveH)
+        guard homeCard.intersects(line.insetBy(dx: -gap, dy: -gap / 2)) else { return home }
 
-        func cardRect(at c: CGPoint) -> CGRect {
-            CGRect(x: c.x - halfW, y: c.y - halfH, width: effectiveW, height: effectiveH)
-        }
-        if !cardRect(at: topCenter).intersects(avoid) {
-            return topCenter
-        }
-
-        let midY = min(max(rawAvoid.midY, cornerMinY), maxY)
-        let candidates: [CGPoint] = [
-            CGPoint(x: maxX, y: midY),           // right of active region
-            CGPoint(x: minX, y: midY),           // left of active region
-            CGPoint(x: maxX, y: cornerMinY),     // top-right
-            CGPoint(x: minX, y: cornerMinY),     // top-left
-            CGPoint(x: maxX, y: maxY),           // bottom-right
-            CGPoint(x: minX, y: maxY),           // bottom-left
-            CGPoint(x: w * 0.5, y: maxY),        // bottom-center
-            topCenter
-        ]
-
-        var best = topCenter
-        var bestArea = CGFloat.greatestFiniteMagnitude
-        for cand in candidates {
-            let inter = cardRect(at: cand).intersection(avoid)
-            let area = inter.isNull ? 0 : (inter.width * inter.height)
-            if area <= 0.5 {
-                return cand
-            }
-            if area < bestArea {
-                bestArea = area
-                best = cand
-            }
-        }
-        return best
+        let sideways = [line.minX - gap - halfW, line.maxX + gap + halfW]
+            .filter { $0 - halfW >= edge && $0 + halfW <= w - edge && abs($0 - home.x) <= effectiveW }
+            .min { abs($0 - home.x) < abs($1 - home.x) }
+        if let sideways { return CGPoint(x: sideways, y: home.y) }
+        let below = line.maxY + gap
+        if below + effectiveH <= h - replyBottomSafe { return CGPoint(x: home.x, y: below + halfH) }
+        let above = line.minY - gap - effectiveH
+        return above >= edgeTop ? CGPoint(x: home.x, y: above + halfH) : home
     }
 
     /// Where an unanchored reply card goes next to the top bar: just below it, or just above it
@@ -2100,402 +2041,6 @@ private struct SkydiveCursorArrowShape: Shape {
         p.addLine(to: CGPoint(x: 8.6 * sx, y: 14.0 * sy))
         p.addLine(to: CGPoint(x: 15.4 * sx, y: 14.0 * sy))
         p.closeSubpath()
-        return p
-    }
-}
-
-// MARK: - Natural Hand-Drawn Apple-Pencil Pen Drawings
-
-private struct AnimatedDrawingItemView: View {
-    let item: HUDDrawing
-    let cgScreenFrame: CGRect
-    let notchHeight: CGFloat
-    let staggerIndex: Int
-    let resolvedChipPosition: CGPoint?
-
-    @State private var drawProgress: CGFloat = 0.0
-    @State private var labelOpacity: Double = 0.0
-
-    private static func isDarkStroke(_ colorHex: String?) -> Bool {
-        guard let hex = colorHex?.lowercased().trimmingCharacters(in: .whitespacesAndNewlines) else { return false }
-        if hex == "black" { return true }
-        let cleaned = hex.replacingOccurrences(of: "#", with: "")
-        guard cleaned.count == 6, let rgb = UInt64(cleaned, radix: 16) else { return false }
-        let r = Double((rgb >> 16) & 0xFF) / 255.0
-        let g = Double((rgb >> 8) & 0xFF) / 255.0
-        let b = Double(rgb & 0xFF) / 255.0
-        return (0.2126 * r + 0.7152 * g + 0.0722 * b) < 0.35
-    }
-
-    private func strokedPen<S: Shape>(_ shape: S, color: Color, darkStroke: Bool) -> some View {
-        let haloColor = darkStroke ? Color.white.opacity(0.62) : Color.black.opacity(0.42)
-        return ZStack {
-            shape
-                .trim(from: 0, to: drawProgress)
-                .stroke(haloColor, style: StrokeStyle(lineWidth: 4.8, lineCap: .round, lineJoin: .round))
-                .blur(radius: 1.0)
-            shape
-                .trim(from: 0, to: drawProgress)
-                .stroke(color, style: StrokeStyle(lineWidth: 2.4, lineCap: .round, lineJoin: .round))
-        }
-    }
-
-    private func fallbackChipPosition(x: CGFloat, shapeTop: CGFloat, shapeBottom: CGFloat) -> CGPoint {
-        let sw = max(1, cgScreenFrame.width)
-        let sh = max(1, cgScreenFrame.height)
-        let chipX = HUDCanvasView.clampChipX(x, screenWidth: sw)
-        let topSafe = abs(chipX - sw * 0.5) < 220 ? (max(notchHeight, 26) + 96) : (max(notchHeight, 26) + 32)
-        let rawY = (shapeTop - 36 >= topSafe) ? (shapeTop - 22) : (shapeBottom + 22)
-        let minY = max(notchHeight, 26) + 20
-        let maxY = max(minY, sh - 24)
-        return CGPoint(x: chipX, y: min(max(rawY, minY), maxY))
-    }
-
-    var body: some View {
-        let sw: CGFloat = max(1, cgScreenFrame.width)
-        let sh: CGFloat = max(1, cgScreenFrame.height)
-        let sx: CGFloat = CGFloat(item.x) - cgScreenFrame.minX
-        let sy: CGFloat = CGFloat(item.y) - cgScreenFrame.minY
-        let itemW: CGFloat = CGFloat(item.width)
-        let itemH: CGFloat = CGFloat(item.height)
-        let strokeColor = Self.parseColor(item.colorHex) ?? Self.defaultColor(for: item.kind)
-        let darkStroke = Self.isDarkStroke(item.colorHex)
-        let seed = item.id.hashValue
-
-        ZStack(alignment: .topLeading) {
-            switch item.kind {
-            case .circle, .ripple:
-                let baseW: CGFloat = max(32, itemW)
-                let baseH: CGFloat = max(32, itemH)
-                let paddedW: CGFloat = (item.kind == .circle) ? (baseW * 1.25 + 10) : baseW
-                let paddedH: CGFloat = (item.kind == .circle) ? (baseH * 1.25 + 10) : baseH
-                let w: CGFloat = min(paddedW, max(32, sw - 24))
-                let h: CGFloat = min(paddedH, max(32, sh - 48))
-                let cx: CGFloat = min(max(sx, w / 2 + 12), max(w / 2 + 12, sw - w / 2 - 12))
-                let cy: CGFloat = min(max(sy, h / 2 + 28), max(h / 2 + 28, sh - h / 2 - 12))
-                strokedPen(HandDrawnCircleShape(seed: seed), color: strokeColor, darkStroke: darkStroke)
-                    .frame(width: w, height: h)
-                    .position(x: cx, y: cy)
-                if let label = item.label, !label.isEmpty {
-                    let pos = resolvedChipPosition ?? fallbackChipPosition(x: cx, shapeTop: cy - h / 2, shapeBottom: cy + h / 2)
-                    skydiveCalloutChip(label, accent: strokeColor)
-                        .opacity(labelOpacity)
-                        .position(pos)
-                }
-
-            case .box:
-                let w: CGFloat = min(max(28, itemW), max(28, sw - 24))
-                let h: CGFloat = min(max(22, itemH), max(22, sh - 48))
-                // (x, y) is TOP-LEFT corner (universal CGRect/bbox convention); convert to center & clamp inside screen bounds
-                let leftX: CGFloat = min(max(sx, 12), max(12, sw - w - 12))
-                let topY: CGFloat = min(max(sy, 28), max(28, sh - h - 12))
-                let cx: CGFloat = leftX + w / 2
-                let cy: CGFloat = topY + h / 2
-                ZStack {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(strokeColor.opacity(0.06 * Double(drawProgress)))
-                        .frame(width: w, height: h)
-                    strokedPen(HandDrawnBoxShape(seed: seed), color: strokeColor, darkStroke: darkStroke)
-                        .frame(width: w, height: h)
-                }
-                .position(x: cx, y: cy)
-                if let label = item.label, !label.isEmpty {
-                    let pos = resolvedChipPosition ?? fallbackChipPosition(x: cx, shapeTop: topY, shapeBottom: topY + h)
-                    skydiveCalloutChip(label, accent: strokeColor)
-                        .opacity(labelOpacity)
-                        .position(pos)
-                }
-
-            case .highlight:
-                let w: CGFloat = min(max(36, itemW), max(36, sw - 24))
-                let h: CGFloat = min(max(20, itemH), max(20, sh - 48))
-                let leftX: CGFloat = min(max(sx, 12), max(12, sw - w - 12))
-                let topY: CGFloat = min(max(sy, 28), max(28, sh - h - 12))
-                Capsule()
-                    .fill(strokeColor.opacity(0.26))
-                    .overlay(Capsule().strokeBorder(strokeColor.opacity(0.55), lineWidth: 1.2))
-                    .frame(width: max(8, w * drawProgress), height: h)
-                    .position(x: leftX + (w * drawProgress) / 2, y: topY + h / 2)
-                if let label = item.label, !label.isEmpty {
-                    let pos = resolvedChipPosition ?? fallbackChipPosition(x: leftX + w / 2, shapeTop: topY, shapeBottom: topY + h)
-                    skydiveCalloutChip(label, accent: strokeColor)
-                        .opacity(labelOpacity)
-                        .position(pos)
-                }
-
-            case .underline:
-                let rawMinX: CGFloat = CGFloat(item.endX.map { min(item.x, $0) } ?? item.x)
-                let rawW: CGFloat = CGFloat(item.endX.map { abs($0 - item.x) } ?? item.width)
-                let w: CGFloat = min(max(24, rawW), max(24, sw - 24))
-                let h: CGFloat = min(max(0, itemH), max(0, sh - 48))
-                let leftX: CGFloat = min(max(rawMinX - cgScreenFrame.minX, 12), max(12, sw - w - 12))
-                let baseY: CGFloat = item.endY.map { max(sy, CGFloat($0) - cgScreenFrame.minY) + 3 } ?? (sy + h + 3)
-                let lineY: CGFloat = min(max(baseY, 32), max(32, sh - 14))
-                let startPt = CGPoint(x: leftX, y: lineY)
-                let endPt = CGPoint(x: leftX + w, y: lineY)
-                strokedPen(HandDrawnLineShape(start: startPt, end: endPt, seed: seed), color: strokeColor, darkStroke: darkStroke)
-                if let label = item.label, !label.isEmpty {
-                    let pos = resolvedChipPosition ?? fallbackChipPosition(x: leftX + w / 2, shapeTop: lineY - 4, shapeBottom: lineY + 4)
-                    skydiveCalloutChip(label, accent: strokeColor)
-                        .opacity(labelOpacity)
-                        .position(pos)
-                }
-
-            case .arrow:
-                let rawEX: CGFloat = CGFloat(item.endX ?? (item.x + 70)) - cgScreenFrame.minX
-                let rawEY: CGFloat = CGFloat(item.endY ?? (item.y + 45)) - cgScreenFrame.minY
-                let clampedSX: CGFloat = min(max(sx, 14), max(14, sw - 14))
-                let clampedSY: CGFloat = min(max(sy, 28), max(28, sh - 14))
-                let clampedEX: CGFloat = min(max(rawEX, 14), max(14, sw - 14))
-                let clampedEY: CGFloat = min(max(rawEY, 28), max(28, sh - 14))
-                strokedPen(
-                    HandDrawnArrowShape(
-                        start: CGPoint(x: clampedSX, y: clampedSY),
-                        end: CGPoint(x: clampedEX, y: clampedEY),
-                        seed: seed
-                    ),
-                    color: strokeColor,
-                    darkStroke: darkStroke
-                )
-                if let label = item.label, !label.isEmpty {
-                    let pos = resolvedChipPosition ?? fallbackChipPosition(x: clampedSX, shapeTop: clampedSY, shapeBottom: clampedSY)
-                    skydiveCalloutChip(label, accent: strokeColor)
-                        .opacity(labelOpacity)
-                        .position(pos)
-                }
-
-            case .line:
-                let ex = (item.endX ?? (item.x + 90)) - cgScreenFrame.minX
-                let ey = (item.endY ?? item.y) - cgScreenFrame.minY
-                strokedPen(
-                    HandDrawnLineShape(start: CGPoint(x: sx, y: sy), end: CGPoint(x: ex, y: ey), seed: seed),
-                    color: strokeColor,
-                    darkStroke: darkStroke
-                )
-
-            case .label:
-                if let label = item.label, !label.isEmpty {
-                    let minY = max(notchHeight, 26) + 20
-                    let maxY = max(minY, sh - 24)
-                    let fallback = CGPoint(
-                        x: HUDCanvasView.clampChipX(sx, screenWidth: sw),
-                        y: min(max(sy, minY), maxY)
-                    )
-                    skydiveCalloutChip(label, accent: strokeColor)
-                        .opacity(labelOpacity)
-                        .scaleEffect(0.92 + 0.08 * labelOpacity)
-                        .position(resolvedChipPosition ?? fallback)
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .onAppear {
-            if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-                drawProgress = 1.0
-                labelOpacity = 1.0
-            } else {
-                let delay = Double(min(staggerIndex, 12)) * 0.06
-                withAnimation(.easeOut(duration: 0.30).delay(delay)) {
-                    drawProgress = 1.0
-                }
-                withAnimation(.easeOut(duration: 0.22).delay(delay + 0.08)) {
-                    labelOpacity = 1.0
-                }
-            }
-        }
-    }
-
-    /// Clean pure-black floating callout / legend chip with color-matched text.
-    private func skydiveCalloutChip(_ text: String, accent: Color) -> some View {
-        HStack(spacing: 6) {
-            Circle()
-                .fill(accent)
-                .frame(width: 6, height: 6)
-            Text(text)
-                .font(.system(size: 12.5, weight: .semibold))
-                .foregroundStyle(accent)
-                .lineLimit(2)
-        }
-        .padding(.horizontal, 11)
-        .padding(.vertical, 6)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color.black)
-        )
-        .shadow(color: Color.black.opacity(0.30), radius: 10, y: 4)
-    }
-
-    private static func defaultColor(for kind: HUDDrawing.Kind) -> Color {
-        switch kind {
-        case .highlight: return Color(red: 1.0, green: 0.70, blue: 0.25)   // Amber #FFB340
-        case .arrow, .circle, .box, .underline: return Color(red: 0.39, green: 0.70, blue: 1.0) // Sky blue #63B3FF
-        case .line, .label: return Color(red: 0.36, green: 0.88, blue: 0.54) // Mint green #5CE08A
-        case .ripple: return Color(red: 0.39, green: 0.70, blue: 1.0)
-        }
-    }
-
-    private static func parseColor(_ hex: String?) -> Color? {
-        guard let hex else { return nil }
-        switch hex.lowercased().trimmingCharacters(in: .whitespacesAndNewlines) {
-        case "red", "coral": return Color(red: 1.0, green: 0.42, blue: 0.42)       // Coral #FF6B6B
-        case "blue", "cyan", "sky": return Color(red: 0.39, green: 0.70, blue: 1.0) // Sky blue #63B3FF
-        case "green", "mint": return Color(red: 0.36, green: 0.88, blue: 0.54)     // Mint green #5CE08A
-        case "yellow", "gold", "amber", "orange": return Color(red: 1.0, green: 0.70, blue: 0.25) // Amber #FFB340
-        case "purple", "violet": return Color(red: 0.74, green: 0.56, blue: 1.0)
-        case "pink", "magenta": return Color(red: 1.0, green: 0.46, blue: 0.72)
-        case "white": return .white
-        default:
-            let cleaned = hex.replacingOccurrences(of: "#", with: "")
-            guard cleaned.count == 6, let rgb = UInt64(cleaned, radix: 16) else { return nil }
-            return Color(
-                red: Double((rgb >> 16) & 0xFF) / 255.0,
-                green: Double((rgb >> 8) & 0xFF) / 255.0,
-                blue: Double(rgb & 0xFF) / 255.0
-            )
-        }
-    }
-}
-
-/// Deterministic pseudo-random offset in `[-1, 1]` for subtle organic pen jitter (no re-randomization on SwiftUI redraws).
-private func penJitter(seed: Int, index: Int) -> CGFloat {
-    let mixed = UInt64(bitPattern: Int64(seed &* 2654435761 ^ (index &* 2246822519)))
-    let shifted = (mixed ^ (mixed >> 15)) &* 0x2C1B3C6D
-    let norm = Double(shifted & 0xFFFF) / 65535.0
-    return CGFloat(norm * 2.0 - 1.0)
-}
-
-/// Natural Apple-Pencil organic hand-drawn circle with subtle radius variation & gentle overlapping end tail.
-private struct HandDrawnCircleShape: Shape {
-    let seed: Int
-
-    func path(in rect: CGRect) -> Path {
-        let cx = rect.midX
-        let cy = rect.midY
-        let rx = max(6, rect.width * 0.5)
-        let ry = max(6, rect.height * 0.5)
-        let segments = 20
-        // Slight ~22° natural hand-drawn overshoot tail
-        let totalAngle: CGFloat = .pi * 2.0 + 0.38
-        let startAngle: CGFloat = -.pi * 0.62 + penJitter(seed: seed, index: 0) * 0.25
-
-        var pts: [CGPoint] = []
-        pts.reserveCapacity(segments + 1)
-        for i in 0...segments {
-            let t = CGFloat(i) / CGFloat(segments)
-            let angle = startAngle + totalAngle * t
-            let radialWobble = 1.0 + penJitter(seed: seed, index: i + 1) * 0.032 + sin(t * .pi * 3.0) * 0.015
-            let tailExpand: CGFloat = t > 0.92 ? (1.0 + (t - 0.92) * 0.35) : 1.0
-            let px = cx + cos(angle) * rx * radialWobble * tailExpand
-            let py = cy + sin(angle) * ry * radialWobble * tailExpand
-            pts.append(CGPoint(x: px, y: py))
-        }
-
-        var p = Path()
-        guard let first = pts.first else { return p }
-        p.move(to: first)
-        for i in 1..<pts.count {
-            let prev = pts[i - 1]
-            let curr = pts[i]
-            let mid = CGPoint(x: (prev.x + curr.x) * 0.5, y: (prev.y + curr.y) * 0.5)
-            p.addQuadCurve(to: mid, control: prev)
-        }
-        if let last = pts.last {
-            p.addLine(to: last)
-        }
-        return p
-    }
-}
-
-/// Natural Apple-Pencil hand-drawn rectangle with slight Bezier edge bow and subtle corner tail overshoot.
-private struct HandDrawnBoxShape: Shape {
-    let seed: Int
-
-    func path(in rect: CGRect) -> Path {
-        let overshoot: CGFloat = min(5.0, min(rect.width, rect.height) * 0.06)
-        let tl = CGPoint(x: rect.minX + penJitter(seed: seed, index: 1) * 1.4, y: rect.minY + penJitter(seed: seed, index: 2) * 1.4)
-        let tr = CGPoint(x: rect.maxX + penJitter(seed: seed, index: 3) * 1.4, y: rect.minY + penJitter(seed: seed, index: 4) * 1.4)
-        let br = CGPoint(x: rect.maxX + penJitter(seed: seed, index: 5) * 1.4, y: rect.maxY + penJitter(seed: seed, index: 6) * 1.4)
-        let bl = CGPoint(x: rect.minX + penJitter(seed: seed, index: 7) * 1.4, y: rect.maxY + penJitter(seed: seed, index: 8) * 1.4)
-
-        func addEdge(_ p: inout Path, from a: CGPoint, to b: CGPoint, idx: Int) {
-            let midX = (a.x + b.x) * 0.5 + penJitter(seed: seed, index: idx) * 1.8
-            let midY = (a.y + b.y) * 0.5 + penJitter(seed: seed, index: idx + 10) * 1.8
-            p.addQuadCurve(to: b, control: CGPoint(x: midX, y: midY))
-        }
-
-        var p = Path()
-        p.move(to: CGPoint(x: tl.x - overshoot * 0.4, y: tl.y + 0.5))
-        addEdge(&p, from: tl, to: tr, idx: 20)
-        addEdge(&p, from: tr, to: br, idx: 21)
-        addEdge(&p, from: br, to: bl, idx: 22)
-        addEdge(&p, from: bl, to: CGPoint(x: tl.x + 1.0, y: tl.y - overshoot * 0.6), idx: 23)
-        return p
-    }
-}
-
-/// Natural Apple-Pencil gently curved hand-drawn line.
-private struct HandDrawnLineShape: Shape {
-    let start: CGPoint
-    let end: CGPoint
-    let seed: Int
-
-    func path(in rect: CGRect) -> Path {
-        let dx = end.x - start.x
-        let dy = end.y - start.y
-        let len = max(1, hypot(dx, dy))
-        let nx = -dy / len
-        let ny = dx / len
-        let bow = min(8.0, len * 0.035) * penJitter(seed: seed, index: 1)
-        let ctrl = CGPoint(
-            x: (start.x + end.x) * 0.5 + nx * bow,
-            y: (start.y + end.y) * 0.5 + ny * bow
-        )
-        var p = Path()
-        p.move(to: start)
-        p.addQuadCurve(to: end, control: ctrl)
-        return p
-    }
-}
-
-/// Natural Apple-Pencil arched arrow with crisp hand-sketched arrowhead.
-private struct HandDrawnArrowShape: Shape {
-    let start: CGPoint
-    let end: CGPoint
-    let seed: Int
-
-    func path(in rect: CGRect) -> Path {
-        let dx = end.x - start.x
-        let dy = end.y - start.y
-        let len = max(1, hypot(dx, dy))
-        let nx = -dy / len
-        let ny = dx / len
-        let archSign: CGFloat = penJitter(seed: seed, index: 2) >= 0 ? 1.0 : -1.0
-        let arch = min(14.0, len * 0.08) * archSign
-        let ctrl = CGPoint(
-            x: (start.x + end.x) * 0.5 + nx * arch,
-            y: (start.y + end.y) * 0.5 + ny * arch
-        )
-
-        var p = Path()
-        p.move(to: start)
-        p.addQuadCurve(to: end, control: ctrl)
-
-        // Tangent at end of quadratic Bezier points from `ctrl` -> `end`
-        let angle = atan2(end.y - ctrl.y, end.x - ctrl.x)
-        let headLen: CGFloat = 12.5
-        let spread: CGFloat = .pi / 6.0
-
-        let p1 = CGPoint(
-            x: end.x - headLen * cos(angle - spread),
-            y: end.y - headLen * sin(angle - spread)
-        )
-        let p2 = CGPoint(
-            x: end.x - headLen * cos(angle + spread),
-            y: end.y - headLen * sin(angle + spread)
-        )
-        p.move(to: p1)
-        p.addLine(to: end)
-        p.addLine(to: p2)
         return p
     }
 }

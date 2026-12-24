@@ -42,7 +42,7 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
 
     private static readonly string[] ExamplePlaceholders =
     [
-        "Try: \"Open YouTube and search lo-fi beats\"",
+        "Try: \"Open my calendar and show me tomorrow\"",
         "Try: \"Summarize what is on my screen\"",
         "Try: \"Tile this window to the left half\"",
         "Try: \"Remind me in 10 minutes to check the build\"",
@@ -599,8 +599,6 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
             case nameof(AppState.IsWakeListeningEnabled):
             case nameof(AppState.ListeningEnabled):
             case nameof(AppState.IsListeningPausedForLock):
-            case nameof(AppState.OpenSessionDeadline):
-            case nameof(AppState.OpenSessionDuration):
             case nameof(AppState.StatusPillPlacement):
             case nameof(AppState.AlwaysShowCommandBar):
             case nameof(AppState.CommandBarHotkey):

@@ -72,7 +72,7 @@ public sealed class BensonApplication : IOverlayHost, IDisposable
     private int _siteGuardBusy;
     private int _lastGuardFrontPid;
 
-    private string _lastLiveBufferKey = string.Empty;
+    private readonly LiveScreenBuffer _liveScreen;
     private bool _lastParakeetShouldLoad;
     private CancellationTokenSource? _parakeetDownloadCts;
     private CancellationTokenSource? _unlockRetryCts;
@@ -152,14 +152,19 @@ public sealed class BensonApplication : IOverlayHost, IDisposable
             _wakeStt.ConsumeLatestCommandWav,
             _wakeStt.ResetForConfirmation,
             _wakeStt.MarkEmergencyStop,
-            _wakeStt.ResetOpenSessionIdleTimer,
+            _wakeStt.OpenMicStillInUse,
             _wakeStt.ForceSleep,
-            _wakeStt.SetOutputSpeechMuted,
-            _wakeStt.SetTtsBargeInActive);
+            _wakeStt.SetOutputSpeechMuted);
         _orchestrator.WindowTextReader = _windowTextReader;
         _orchestrator.CurrentAddress = _wakeStt.CurrentAddress;
         _orchestrator.ConsumeLatestAddress = _wakeStt.ConsumeLatestAddress;
         _orchestrator.DropTalkAfterMention = _wakeStt.DropTalkAfterMention;
+        _orchestrator.TakeBackOpenMicUse = _wakeStt.TakeBackOpenMicUse;
+
+        _liveScreen = new LiveScreenBuffer(
+            start: () => _vision.StartLiveBuffer(_state.EnableSystemAudioEar, _state.SystemAudioBufferSeconds, _state.ExcludedAppNameSet()),
+            stop: _vision.StopLiveBuffer,
+            log: _state.AppendLog);
 
         _statusPill = new StatusPillWindow(
             _state,
@@ -467,6 +472,7 @@ public sealed class BensonApplication : IOverlayHost, IDisposable
 
         // WakeAndSttController hooks & events
         _wakeStt.IsTtsSpeaking = () => _tts.IsSpeaking;
+        _wakeStt.FollowReplies(_tts);
         _wakeStt.StopTtsRequested = _tts.Stop;
         _wakeStt.LiveDictationAcceptCheck = _ =>
         {
@@ -606,9 +612,8 @@ public sealed class BensonApplication : IOverlayHost, IDisposable
     private void OnSessionSlept()
     {
         _vision.PurgeSystemAudio();
-        _vision.StopLiveBuffer();
+        _liveScreen.Stop();
         _orchestrator.ClearSessionOnSleep();
-        _lastLiveBufferKey = string.Empty;
         SyncParakeetResidency();
         SyncStatusPillNow();
     }
@@ -627,7 +632,13 @@ public sealed class BensonApplication : IOverlayHost, IDisposable
         });
     }
 
-    private void OnManualWakeHotkey() => _statusPill.ToggleTypingMode();
+    /// <summary>The shortcut talks first: again to stop, twice quickly to type (<see cref="TalkShortcut"/>).</summary>
+    private void OnManualWakeHotkey()
+    {
+        if (_wakeStt.ShortcutPressed(_statusPill.IsTypingMode) is TalkShortcut.Act.OpenTyping or TalkShortcut.Act.CloseTyping)
+            _statusPill.ToggleTypingMode();
+    }
+
     private void OnHumanMouseOverride() => _orchestrator.PauseForUserTakeover();
     private void OnCursorGlideFrame(PointD pt) => _state.ShowAgentCursor(pt, autoHideAfter: 0.70);
     private void OnPushToTalkDown() => _wakeStt.BeginPushToTalkCapture();
@@ -658,11 +669,11 @@ public sealed class BensonApplication : IOverlayHost, IDisposable
     }
 
     // AppState / Watcher / System handlers
-    private void OnReplySpeakRequested(string text, bool allowBargeIn)
+    private void OnReplySpeakRequested(string text)
     {
         var voice = _state.VoiceReplyChoice;
         if (voice == DarianVoiceChoice.Off) return;
-        _tts.Speak(text, voice, allowBargeIn, _wakeStt.SetOutputSpeechMuted, _wakeStt.SetTtsBargeInActive);
+        _tts.Speak(text, voice, _wakeStt.SetOutputSpeechMuted);
     }
 
     private void OnVoiceReplyDisabled() => _tts.Stop();
@@ -878,6 +889,7 @@ public sealed class BensonApplication : IOverlayHost, IDisposable
         {
             case nameof(AppState.Phase):
                 _vision.SetActingHighFps(_state.Phase == JarvisPhase.Acting);
+                SyncLiveVisionBuffer();
                 _tray.UpdatePhase(_state.Phase, _state.IsWakeListeningEnabled && !_state.IsListeningPausedForLock, _state.IsSessionAwake);
                 break;
 
@@ -960,28 +972,8 @@ public sealed class BensonApplication : IOverlayHost, IDisposable
 
     private void SyncLiveVisionBuffer()
     {
-        if (!_state.IsSessionAwake)
-        {
-            if (_lastLiveBufferKey.Length > 0)
-            {
-                _lastLiveBufferKey = string.Empty;
-                _vision.StopLiveBuffer();
-            }
-            return;
-        }
-
-        string key = $"{(_state.EnableSystemAudioEar ? 1 : 0)}|{_state.SystemAudioBufferSeconds}|{_state.ExcludedPrivacyApps}";
-        if (_lastLiveBufferKey == key) return;
-        _lastLiveBufferKey = key;
-
-        try
-        {
-            _vision.StartLiveBuffer(_state.EnableSystemAudioEar, _state.SystemAudioBufferSeconds, _state.ExcludedAppNameSet());
-        }
-        catch (Exception ex)
-        {
-            _state.AppendLog($"Live buffer error: {ex.Message}");
-        }
+        string settings = $"{(_state.EnableSystemAudioEar ? 1 : 0)}|{_state.SystemAudioBufferSeconds}|{_state.ExcludedPrivacyApps}";
+        _liveScreen.Sync(_state.IsSessionAwake, _state.Phase, settings, staysOn: _state.EnableSystemAudioEar);
     }
 
     private void SyncParakeetResidency()
@@ -1325,7 +1317,7 @@ public sealed class BensonApplication : IOverlayHost, IDisposable
         }
         try { _wakeStt.Stop(); } catch { }
         try { _input.StopHardwareMonitor(); } catch { }
-        try { _vision.PurgeSystemAudio(); _vision.StopLiveBuffer(); } catch { }
+        try { _vision.PurgeSystemAudio(); _liveScreen.Dispose(); _vision.StopLiveBuffer(); } catch { }
         var dlCts = Interlocked.Exchange(ref _parakeetDownloadCts, null);
         if (dlCts is not null)
         {

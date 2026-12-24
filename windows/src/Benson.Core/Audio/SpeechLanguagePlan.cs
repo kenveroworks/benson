@@ -8,9 +8,8 @@ namespace Benson.Core.Audio;
 /// Which voice pack Benson uses and which engine transcribes commands, from the languages the person uses. Not a
 /// setting; pure, so it can be tested.
 ///
-/// The Parakeet voice pack is English (v2) when every preferred language is English and Multilingual (v3, the
-/// Mac's "Ultra") otherwise; a model already on disk that covers every preferred language is kept instead of
-/// downloading the other one. Commands in a language the voice pack does not cover are transcribed by the system
+/// The Parakeet voice pack is English (v2) when the first preferred language is English and Multilingual (v3, the
+/// Mac's "Ultra") otherwise; a model already on disk that covers it is kept instead of downloading the other one. Commands in a language the voice pack does not cover are transcribed by the system
 /// speech engine when it has that language (Windows Speech; Linux has none), while Earlybird still hears the wake
 /// phrase.
 /// </summary>
@@ -40,9 +39,6 @@ public sealed record SpeechLanguagePlan(IReadOnlyList<string> PreferredLanguages
 
     private IEnumerable<string> Codes => PreferredLanguages.Select(LanguageCode).Where(c => c.Length > 0);
 
-    /// <summary>True when every preferred language is English (or none is known).</summary>
-    public bool IsEnglishOnly => Codes.All(c => c == "en");
-
     /// <summary>The language the person most likely speaks: the first preferred one, or English.</summary>
     public string PrimaryLanguage => Codes.FirstOrDefault() ?? "en";
 
@@ -60,12 +56,12 @@ public sealed record SpeechLanguagePlan(IReadOnlyList<string> PreferredLanguages
         !ParakeetCoversPrimaryLanguage && SystemEngineLanguages.Contains(PrimaryLanguage);
 
     /// <summary>
-    /// English (v2) when every preferred language is English, Multilingual (v3) otherwise. An English-only person
-    /// who already has only Multilingual keeps it: it covers English too, so nothing is downloaded again.
+    /// English (v2) when the first preferred language is English, whatever others follow: it hears English commands best.
+    /// Multilingual (v3) otherwise. Who already has only Multilingual keeps it, so nothing is downloaded again.
     /// </summary>
     public ParakeetModelChoice ParakeetChoice(bool hasV2Cached, bool hasV3Cached)
     {
-        if (!IsEnglishOnly) return ParakeetModelChoice.MultilingualV3;
+        if (PrimaryLanguage != "en") return ParakeetModelChoice.MultilingualV3;
         if (hasV3Cached && !hasV2Cached) return ParakeetModelChoice.MultilingualV3;
         return ParakeetModelChoice.EnglishV2;
     }

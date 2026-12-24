@@ -80,7 +80,7 @@ internal sealed class PortalShortcutsMonitor : IInputMonitor
                         w.WriteString(b.Id == HotkeyId.CommandBar ? "command-bar" : "stop");
                         PortalRequests.WriteOptions(ref w,
                         [
-                            new PortalOption("description", b.Id == HotkeyId.CommandBar ? "Open Benson's command bar" : "Stop Benson"),
+                            new PortalOption("description", b.Id == HotkeyId.CommandBar ? "Talk to Benson (twice to type)" : "Stop Benson"),
                             new PortalOption("preferred_trigger", PortalTrigger(b))
                         ]);
                     }
@@ -126,7 +126,7 @@ internal sealed class PortalShortcutsMonitor : IInputMonitor
 }
 
 /// <summary>
-/// GNOME custom keyboard shortcuts that run "benson --command-bar" and "benson --stop". This is how the
+/// GNOME custom keyboard shortcuts that run "benson --talk" and "benson --stop". This is how the
 /// shortcuts work on GNOME releases without the GlobalShortcuts portal, and it works on X11 too.
 /// </summary>
 internal static class GnomeShortcuts
@@ -137,7 +137,7 @@ internal static class GnomeShortcuts
 
     public static readonly (string Id, string Name, string Flag, string Binding)[] Shortcuts =
     [
-        ("benson-command-bar", "Benson: command bar", "--command-bar", "<Control><Shift>space"),
+        ("benson-command-bar", "Benson: talk", "--talk", "<Control><Shift>space"),
         ("benson-stop", "Benson: stop", "--stop", "<Control><Alt>Escape")
     ];
 
@@ -187,6 +187,6 @@ internal static class GnomeShortcuts
             await ProcessRunner.RunAsync(gsettings, ["set", schema, "command", $"{Autostart.QuoteExec(executable)} {s.Flag}"], TimeSpan.FromSeconds(3)).ConfigureAwait(false);
             await ProcessRunner.RunAsync(gsettings, ["set", schema, "binding", s.Binding], TimeSpan.FromSeconds(3)).ConfigureAwait(false);
         }
-        return (true, "Added Ctrl + Shift + Space (command bar) and Ctrl + Alt + Esc (stop) to GNOME's keyboard shortcuts.");
+        return (true, "Added Ctrl + Shift + Space (talk, twice to type) and Ctrl + Alt + Esc (stop) to GNOME's keyboard shortcuts.");
     }
 }

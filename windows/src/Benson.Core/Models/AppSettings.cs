@@ -17,9 +17,17 @@ public sealed class AppSettings
     public const string TunedAnthropicModel = "claude-haiku-5-5";
 
     public LLMProviderChoice ProviderChoice { get; set; } = LLMProviderChoice.Anthropic;
-    /// <summary>Fast, Balanced or Thorough (Lowest, Medium or High). A saved Low reads as Lowest and Max as High.</summary>
-    public ReasoningEffortLevel ReasoningEffort { get; set; } = ReasoningEffortLevel.Lowest;
+    /// <summary>Null until the user picks one: see <c>AppState.HelperModel</c>.</summary>
+    public HelperModelChoice? HelperModel { get; set; }
+    /// <summary>Fast, Balanced or Thorough (Lowest, Medium or High). A saved Low reads as Lowest and Max as High. Balanced until someone chooses.</summary>
+    public ReasoningEffortLevel ReasoningEffort { get; set; } = ReasoningEffortLevel.Medium;
     public string WakeWord { get; set; } = "benson";
+    /// <summary>How long Benson keeps listening after it was last used: see <c>OpenMicWindow</c>.</summary>
+    public int OpenMicMinutes { get; set; } = 5;
+    /// <summary>The name of a <c>Persona</c>. Kept as text, so a choice from a later version cannot spoil the file.</summary>
+    public string Persona { get; set; } = "None";
+    /// <summary>What Benson calls the person; empty for nothing.</summary>
+    public string CallMe { get; set; } = "";
     public bool EnableChimes { get; set; } = true;
     /// <summary>
     /// "Update automatically": install new releases on quit or when idle. Off until the user says yes; Benson then only
@@ -46,7 +54,6 @@ public sealed class AppSettings
     public bool StealthOnScreenShare { get; set; } = false;
     public CommandBarHotkey CommandBarHotkey { get; set; } = CommandBarHotkey.AltSpace;
     public AbortHotkey AbortHotkey { get; set; } = AbortHotkey.AltEsc;
-    public bool EnableTtsBargeIn { get; set; } = false;
 
     // The tuned Anthropic and OpenAI models: never read from or written to disk, so a model typed into an older
     // version can never replace them. A headless run may still set them for itself.
@@ -150,6 +157,7 @@ public static class BensonPaths
 
     public static string SettingsFilePath => Path.Combine(DataDirectory, "settings.json");
     public static string MemoryFilePath => Path.Combine(DataDirectory, "memory.md");
+    public static string PersonaFilePath => Path.Combine(DataDirectory, "persona.md");
     public static string ShortcutsFilePath => Path.Combine(DataDirectory, "shortcuts.md");
     public static string LogsDirectory => Path.Combine(DataDirectory, "Logs");
     public static string EventsLogPath => Path.Combine(LogsDirectory, "events.log");
@@ -283,6 +291,7 @@ public static class SettingsStore
         if (s.ProviderChoice == LLMProviderChoice.Auto || !Enum.IsDefined(s.ProviderChoice)) s.ProviderChoice = LLMProviderChoice.Anthropic;
         // Effort has three levels: Low (the same as Lowest) becomes Fast, Max becomes Thorough.
         s.ReasoningEffort = s.ReasoningEffort.Folded();
+        if (s.HelperModel is { } helper && !Enum.IsDefined(helper)) s.HelperModel = null;
         if (!Enum.IsDefined(s.CustomCoordinateSpace)) s.CustomCoordinateSpace = ModelCoordinateSpace.Auto;
         if (s.CdpPort is < 1024 or > 65535) s.CdpPort = 9222;
         if (string.IsNullOrWhiteSpace(s.WakeWord)) s.WakeWord = "benson";

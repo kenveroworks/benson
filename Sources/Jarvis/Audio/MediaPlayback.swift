@@ -1,5 +1,6 @@
 import CoreAudio
 import Foundation
+import IOKit.pwr_mgt
 import os
 
 // The open mic while something plays. After a command the microphone stays open for follow-ups, and it hears a
@@ -17,17 +18,47 @@ public struct PlaybackInterval: Equatable, Sendable {
     public var end: Double?
     /// The app, for the activity log.
     public var app: String?
+    /// What came through, when Benson hears what the Mac plays. Nil when it only knows that a stream is open.
+    public var sound: Sound?
 
-    public init(start: Double, end: Double? = nil, app: String? = nil) {
+    public struct Sound: Equatable, Sendable {
+        public var last: Double
+        /// All of it together, without the silence in between.
+        public var seconds: Double
+
+        public init(last: Double, seconds: Double) {
+            self.last = last
+            self.seconds = seconds
+        }
+    }
+
+    public init(start: Double, end: Double? = nil, app: String? = nil, sound: Sound? = nil) {
         self.start = start
         self.end = end
         self.app = app
+        self.sound = sound
+    }
+
+    /// How long it has made sound for.
+    func soundSeconds(now: Double) -> Double { sound?.seconds ?? (end ?? now) - start }
+
+    /// An alert, a move in a game, one short word: nothing that talks on.
+    func isShort(now: Double) -> Bool { soundSeconds(now: now) < OpenMicMediaPolicy.shortSoundSeconds }
+
+    /// When it fell silent, or nil while it plays. A short sound is over as soon as it is quiet; something that talks
+    /// may only be between two sentences.
+    func silentSince(now: Double) -> Double? {
+        if let end { return end }
+        guard let sound, isShort(now: now), now - sound.last > OpenMicMediaPolicy.shortSoundQuietSeconds else { return nil }
+        return sound.last
     }
 }
 
 public enum OpenMicMediaPolicy {
     /// Shorter sounds are alerts, not something that talks: they hold nothing back once they are over.
     public static let shortSoundSeconds = 1.5
+    /// A short sound is over after this much quiet. More than two looks at what plays.
+    public static let shortSoundQuietSeconds = 0.5
     /// Playback noticed this long after speech began was already on: a stream opens before its first word, and it
     /// is only looked for a few times a second.
     public static let onsetSlackSeconds = 0.5
@@ -51,9 +82,11 @@ public enum OpenMicMediaPolicy {
     /// Whether speech that began at `speechStart` and is being judged at `now` may come from the speakers.
     public static func verdict(speechStart: Double, now: Double, playback: [PlaybackInterval]) -> Verdict {
         for interval in playback {
-            let end = interval.end ?? now
+            let ended = interval.silentSince(now: now)
+            let end = ended ?? now
             guard interval.start < now, end > speechStart - releaseTailSeconds else { continue }
-            if let ended = interval.end, ended - interval.start < shortSoundSeconds { continue }
+            // Speech that began with a short sound may be that sound: one word in a video.
+            if ended != nil, interval.isShort(now: now), interval.sound == nil || speechStart < interval.start { continue }
             if interval.start <= speechStart + onsetSlackSeconds { return .held }
             if end - interval.start > lateStartGraceSeconds { return .held }
         }
@@ -74,7 +107,9 @@ public enum OpenMicMediaPolicy {
         guard !soundSince else { return playback }
         return playback.map { interval in
             guard interval.start <= pausedAt, (interval.end ?? .infinity) > pausedAt else { return interval }
-            return PlaybackInterval(start: interval.start, end: pausedAt, app: interval.app)
+            var over = interval
+            over.end = pausedAt
+            return over
         }
     }
 
@@ -126,23 +161,51 @@ struct PlaybackHistory: Sendable {
 
     var isPlaying: Bool { intervals.last.map { $0.end == nil } ?? false }
 
-    /// Records one look at the speakers. True when playing started or stopped.
-    mutating func record(playing: Bool, app: String?, now: Double) -> Bool {
+    /// Records one look at the speakers. `isLoud`: whether sound came through, nil when Benson cannot hear it. True when
+    /// playing started or stopped.
+    mutating func record(playing: Bool, app: String?, isLoud: Bool? = nil, now: Double) -> Bool {
         defer { lastSampleAt = now }
-        if playing == isPlaying { return false }
+        let changed = playing != isPlaying
         if playing {
-            if let last = intervals.last, let end = last.end, now - end < 1 {
-                // A gap between two sounds of the same thing (an ad, the next video).
-                intervals[intervals.count - 1].end = nil
-            } else {
+            if changed, !continues(now: now) {
                 // It began after the last look. On the first look it may have been on for hours.
                 intervals.append(PlaybackInterval(start: lastSampleAt ?? 0, app: app))
             }
-        } else {
-            intervals[intervals.count - 1].end = now
+            intervals[intervals.count - 1].end = nil
+            hear(isLoud, isNew: changed, now: now)
+        } else if changed {
+            intervals[intervals.count - 1].end = intervals[intervals.count - 1].sound?.last ?? now
         }
-        intervals.removeAll { ($0.end ?? now) < now - 60 }
-        return true
+        if (intervals.first?.end ?? now) < now - 60 { intervals.removeAll { ($0.end ?? now) < now - 60 } }
+        return changed
+    }
+
+    /// Whether this goes on with what played before: a gap between two sounds of the same thing (an ad, the next
+    /// video). Two short sounds are not one long one, however close together.
+    private func continues(now: Double) -> Bool {
+        guard let last = intervals.last, let end = last.end else { return false }
+        guard last.sound != nil else { return now - end < 1 }
+        return !last.isShort(now: now) && now - end < 1 + AudioOutputProbe.quietSeconds
+    }
+
+    private mutating func hear(_ isLoud: Bool?, isNew: Bool, now: Double) {
+        guard let isLoud else {
+            intervals[intervals.count - 1].sound = nil
+            return
+        }
+        if isLoud, !isNew, let over = intervals[intervals.count - 1].silentSince(now: now) {
+            // A short sound was over already: this is the next one.
+            intervals[intervals.count - 1].end = over
+            intervals.append(PlaybackInterval(start: lastSampleAt ?? now, app: intervals[intervals.count - 1].app, sound: .init(last: now, seconds: 0)))
+        }
+        let at = intervals.count - 1
+        // Benson began to hear it only now.
+        var sound = intervals[at].sound ?? .init(last: now, seconds: isNew ? 0 : now - intervals[at].start)
+        if isLoud {
+            sound.last = now
+            sound.seconds += min(now - (lastSampleAt ?? now), AudioOutputProbe.listenSeconds)
+        }
+        intervals[at].sound = sound
     }
 }
 
@@ -159,10 +222,13 @@ public final class MediaPlaybackMonitor: @unchecked Sendable {
     public struct Sample: Equatable, Sendable {
         public var playing: Bool
         public var app: String?
+        /// Whether sound comes through right now. Nil when Benson cannot hear what the Mac plays.
+        public var isLoud: Bool?
 
-        public init(playing: Bool, app: String? = nil) {
+        public init(playing: Bool, app: String? = nil, isLoud: Bool? = nil) {
             self.playing = playing
             self.app = app
+            self.isLoud = isLoud
         }
     }
 
@@ -215,7 +281,7 @@ public final class MediaPlaybackMonitor: @unchecked Sendable {
 
     func tick(now: Double = ProcessInfo.processInfo.systemUptime) {
         let sample = look.withLock { $0 }()
-        let didChange = history.withLock { $0.record(playing: sample.playing, app: sample.app, now: now) }
+        let didChange = history.withLock { $0.record(playing: sample.playing, app: sample.app, isLoud: sample.isLoud, now: now) }
         if didChange { changed.withLock { $0 }?(sample.playing) }
     }
 
@@ -225,6 +291,41 @@ public final class MediaPlaybackMonitor: @unchecked Sendable {
 }
 
 // MARK: - Core Audio
+
+/// Whether silence in what the Mac plays means silence. Without its permission the tap delivers silence too, so it
+/// must have carried sound once, in this run or an earlier one: a paused or muted video right after launch is then
+/// known to be silent, for as long as it stays open.
+struct TapTrust: Equatable, Sendable {
+    private(set) var isProven: Bool
+    private var missingSince: Double?
+    private var lastLook = -1.0
+
+    /// The permission may have been taken away since. Sound that is known to play and does not come through for this
+    /// long says so, for as long as it plays. An open stream alone says nothing: many pages keep one, in silence.
+    static let doubtSeconds = 5.0
+
+    init(isProven: Bool) { self.isProven = isProven }
+
+    /// `carriedSound`: since the tap started. `soundIsKnownToPlay` is only asked when that matters. Called while
+    /// another app has a stream open.
+    mutating func look(carriedSound: Bool, soundIsKnownToPlay: () -> Bool, now: Double) -> Bool {
+        defer { lastLook = now }
+        if carriedSound {
+            isProven = true
+            missingSince = nil
+            return true
+        }
+        // Looks stop while nothing plays or the open mic is off.
+        if now - lastLook > 2 { missingSince = nil }
+        guard isProven, soundIsKnownToPlay() else {
+            missingSince = nil
+            return isProven
+        }
+        let since = missingSince ?? now
+        missingSince = since
+        return now - since < Self.doubtSeconds
+    }
+}
 
 /// One look at who plays sound, and where to.
 final class AudioOutputProbe: @unchecked Sendable {
@@ -288,26 +389,58 @@ final class AudioOutputProbe: @unchecked Sendable {
     private let state = OSAllocatedUnfairLock(initialState: State())
     private struct State: Sendable {
         var lastLoudAt = -1.0
+        var browserPlaysSound = false
+        var askedBrowserAt = -1.0
+        var trust = TapTrust(isProven: UserDefaults.standard.bool(forKey: AudioOutputProbe.tapProvenKey))
     }
+
+    private static let tapProvenKey = "jarvis.systemAudioHeard"
 
     /// How long a quiet moment between two sentences may last before a stream Benson can hear counts as silent.
     static let quietSeconds = 1.0
+    /// How much of what the Mac just played one look listens to, at 16 kHz.
+    static let listenSeconds = 0.25
 
     func sample() -> MediaPlaybackMonitor.Sample {
         let now = ProcessInfo.processInfo.systemUptime
         guard let app = Self.audibleApp() else { return .init(playing: false) }
         // With echo cancellation on, what the Mac plays is already here: an open but silent stream does not count.
-        // A tap that has never carried any sound was refused the permission, and says nothing.
         let loopback = SystemAudioLoopback.shared
-        if loopback.isRunning, loopback.hasCarriedSound {
-            let loud = loopback.readRecent(count: 4_000).rms >= 0.002
+        if loopback.isRunning, trusts(loopback, now: now) {
+            let loud = loopback.readRecent(count: Int(Self.listenSeconds * 16_000)).rms >= 0.002
             let heard = state.withLock { s -> Bool in
                 if loud { s.lastLoudAt = now }
                 return now - s.lastLoudAt <= Self.quietSeconds
             }
             guard heard else { return .init(playing: false) }
+            return .init(playing: true, app: app.isEmpty ? nil : app, isLoud: loud)
         }
         return .init(playing: true, app: app.isEmpty ? nil : app)
+    }
+
+    private func trusts(_ loopback: SystemAudioLoopback, now: Double) -> Bool {
+        let carriedSound = loopback.hasCarriedSound
+        let (isNews, trusted) = state.withLock { s -> (Bool, Bool) in
+            let before = s.trust.isProven
+            if !carriedSound, before, now - s.askedBrowserAt >= 1 {
+                s.browserPlaysSound = Self.browserSaysItPlaysSound()
+                s.askedBrowserAt = now
+            }
+            let playsSound = s.browserPlaysSound
+            let trusted = s.trust.look(carriedSound: carriedSound, soundIsKnownToPlay: { playsSound }, now: now)
+            return (s.trust.isProven != before, trusted)
+        }
+        if isNews { UserDefaults.standard.set(true, forKey: Self.tapProvenKey) }
+        return trusted
+    }
+
+    /// Chrome, Brave, Edge and the like keep the Mac awake while a page makes a sound that can be heard, not while it
+    /// holds a silent stream open.
+    private static func browserSaysItPlaysSound() -> Bool {
+        var byProcess: Unmanaged<CFDictionary>?
+        guard IOPMCopyAssertionsByProcess(&byProcess) == kIOReturnSuccess,
+              let processes = byProcess?.takeRetainedValue() as? [NSNumber: [[String: Any]]] else { return false }
+        return processes.values.joined().contains { $0[kIOPMAssertionNameKey] as? String == "Playing audio" }
     }
 
     /// The app playing sound into the room (an empty name when unknown), or nil.

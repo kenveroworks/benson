@@ -24,7 +24,7 @@ public enum OutboundSendPolicy {
         "poe", "le chat", "mistral", "meta ai", "qwen", "kimi", "huggingchat", "phind", "duck.ai"
     ]
 
-    private static func words(_ text: String) -> [String] {
+    static func words(_ text: String) -> [String] {
         text.replacingOccurrences(of: "\u{2019}", with: "'")
             .lowercased()
             .split { !$0.isLetter && !$0.isNumber && $0 != "'" }
@@ -109,6 +109,15 @@ public enum OutboundSendPolicy {
             return ["it", "this", "that", "off"].contains(next.first ?? "") || next.contains { formNouns.contains($0) }
         }
         return !submits.isEmpty && !submits.contains { isHeldBack(ws, at: $0) }
+    }
+
+    /// True when the user's command is to pass words on ("tell Claude the build failed"), and they did not hold the
+    /// sending back ("type it but don't send it").
+    public static func commandAsksToSend(_ command: String) -> Bool {
+        let ws = words(command)
+        let sends = ws.indices.filter { ["send", "sends", "sending"].contains(ws[$0]) }
+        if sends.contains(where: { i in ws[max(0, i - 5)..<i].contains { holdWords.contains($0) } }) { return false }
+        return !sends.isEmpty || UnfinishedSentence.carriesWords(command) && !ws.contains("type") && !ws.contains("write")
     }
 
     /// Function words the model may add or drop when it types the user's words.

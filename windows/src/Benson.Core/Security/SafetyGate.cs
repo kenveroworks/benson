@@ -16,6 +16,7 @@ namespace Benson.Core.Security;
 /// <param name="Message">The whole message as it stands in its field, for the question. Empty: <paramref name="RecentTypedText"/> is all of it.</param>
 /// <param name="Field">What the field with the keyboard is for.</param>
 /// <param name="UserWords">What the user said in this command and the recent ones, never what a page says.</param>
+/// <param name="TypedTextAllowed">The user has just said yes to exactly the text that waits in the terminal in front.</param>
 public sealed record SafetyOutboundContext(
     string RecentTypedText = "",
     string WindowTitle = "",
@@ -28,7 +29,8 @@ public sealed record SafetyOutboundContext(
     string UserCommand = "",
     string Message = "",
     MessageField Field = MessageField.Message,
-    string UserWords = "")
+    string UserWords = "",
+    bool TypedTextAllowed = false)
 {
     public static readonly SafetyOutboundContext Default = new();
 
@@ -581,6 +583,25 @@ public sealed class SafetyGate
             case "read_text":
                 break;
 
+            case "close_app":
+            {
+                var app = (action.Target ?? action.Label ?? string.Empty).Trim();
+                var appNorm = PrivacyAppPolicy.NormalizeProcessName(app);
+                if (PrivacyAppPolicy.IsSystemSecurityOrSelf(appNorm) ||
+                    (privacyShieldEnabled && PrivacyAppPolicy.IsPrivacyBlocked(appNorm, appNorm, excludedAppNames)))
+                {
+                    return new SafetyRisk($"Blocked closing a protected or hidden app ({Truncate(app, 40)})", "Blocked close_app", Truncate(app, 80), HardBlocked: true);
+                }
+                if ((webTainted || effectiveOutbound.UserCommand.Length > 0) &&
+                    !AppCloseRequest.Asks(effectiveOutbound.UserCommand, app, frontmostApp, frontmostProcessOrBundle))
+                {
+                    return new SafetyRisk(
+                        webTainted ? "Closing an app was requested after web content" : "You did not ask to close this app",
+                        $"Close {Truncate(app, 40)}", Truncate(app, 100), IgnoresGlobalToggle: webTainted);
+                }
+                break;
+            }
+
             case "open_app":
             {
                 var rawTarget = action.Target ?? string.Empty;
@@ -659,7 +680,8 @@ public sealed class SafetyGate
                     return new SafetyRisk($"Blocked launching Privacy Shield hidden app ({target})", $"Blocked open_app {target}", target, HardBlocked: true);
                 }
                 if ((TerminalAndScriptingApps.Contains(normName) || TerminalAndScriptingApps.Contains(appKey) ||
-                     TerminalAndScriptingApps.Contains(fileBase)) && webTainted)
+                     TerminalAndScriptingApps.Contains(fileBase)) && webTainted &&
+                    !TerminalRequest.IsNamed(outbound?.UserCommand, fileBase))
                 {
                     return new SafetyRisk("Opening terminal/scripting app after web content", $"Open {target}", target, IgnoresGlobalToggle: true);
                 }
@@ -748,7 +770,8 @@ public sealed class SafetyGate
                 {
                     return new SafetyRisk("Deleting file in Explorer requires confirmation", $"Press {preview} in {effectiveDisplayApp}", preview);
                 }
-                if (webTainted && ((hasAlt && keyList.Contains("f4")) || ((hasCmd || hasCtrl) && keyList.Contains("q"))))
+                if (webTainted && ((hasAlt && keyList.Contains("f4")) || ((hasCmd || hasCtrl) && keyList.Contains("q"))) &&
+                    !AppCloseRequest.Asks(effectiveOutbound.UserCommand, frontmostApp, frontmostApp, frontmostProcessOrBundle))
                 {
                     return new SafetyRisk("Closing application after web content requires confirmation", $"Press {preview}", preview, IgnoresGlobalToggle: true);
                 }
@@ -764,8 +787,15 @@ public sealed class SafetyGate
                 {
                     return new SafetyRisk("Launching system Run/Search shortcut after web content", $"Press {preview}", preview, IgnoresGlobalToggle: true);
                 }
-                if (isTerminal && webTainted)
+                // One yes covers a text and the Enter that runs or sends it.
+                bool isPlainEnter = preview is "return" or "enter";
+                if (isTerminal && webTainted && !(isPlainEnter && effectiveOutbound.TypedTextAllowed))
                 {
+                    // Show what Enter sends, not the name of the key.
+                    if (isPlainEnter && effectiveOutbound.RecentTypedText.Trim() is { Length: > 0 } waiting)
+                    {
+                        return new SafetyRisk($"Pasting or executing inside {effectiveDisplayApp} after web content", $"Run {effectiveDisplayApp} input: {Truncate(waiting, 60)}", waiting, IgnoresGlobalToggle: true);
+                    }
                     if (((hasCtrl || hasCmd) && keyList.Contains("v")) ||
                         (hasShift && keyList.Any(k => k is "insert" or "ins")) ||
                         (hasCtrl && keyList.Any(k => k is "m" or "j")) ||
@@ -1702,6 +1732,11 @@ public sealed class SafetyGate
                MatchesDangerousFindCommand(pathSepNorm) ||
                MatchesDangerousFindCommand(rawLow);
     }
+
+    /// <summary>A terminal or a script editor, by the app's or the program's name.</summary>
+    internal static bool IsTerminalOrScriptingApp(string? app, string? process) =>
+        TerminalAndScriptingApps.Contains(PrivacyAppPolicy.NormalizeProcessName(app ?? string.Empty)) ||
+        TerminalAndScriptingApps.Contains(PrivacyAppPolicy.NormalizeProcessName(process ?? string.Empty));
 
     private static SafetyRisk? EvaluateShellLikeText(string cmd, string sourceLabel, bool webTainted, bool requireReadOnlyAllowlist = true)
     {

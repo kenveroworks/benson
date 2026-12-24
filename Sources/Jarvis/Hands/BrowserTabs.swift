@@ -1,0 +1,126 @@
+import Foundation
+
+/// One open tab.
+struct BrowserTab: Equatable, Sendable {
+    /// Counted from 1. Window 1 is the one in front.
+    var window: Int
+    var index: Int
+    var url: String
+    var title: String
+    var isActive: Bool
+    /// Its name on the debugging port, when the list came from there.
+    var portID: String?
+
+    init(window: Int, index: Int, url: String, title: String = "", isActive: Bool = false, portID: String? = nil) {
+        self.window = window
+        self.index = index
+        self.url = url
+        self.title = title
+        self.isActive = isActive
+        self.portID = portID
+    }
+}
+
+/// Which tab is meant: by its number in the list the model saw, by its place, or by its site or title.
+enum BrowserTabs {
+    /// The tab in front.
+    static let activeTarget = "active tab"
+
+    static func place(window: Int, index: Int) -> String { "window \(window) tab \(index)" }
+
+    enum Pick: Equatable {
+        case none
+        case one(BrowserTab)
+        /// More than one fits. Closing the wrong one can lose what was typed there, so nobody guesses.
+        case several([BrowserTab])
+    }
+
+    /// The tabs of every window in their order, without the ones on hidden sites.
+    static func list(
+        windows: [[String]], titles: [[String]] = [], activeURL: String = "", activeIndex: Int = 0, isHidden: (String) -> Bool
+    ) -> [BrowserTab] {
+        var out: [BrowserTab] = []
+        for (w, urls) in windows.enumerated() {
+            // Titles are read a moment after the addresses: with another count they belong to other tabs.
+            let named = titles.indices.contains(w) && titles[w].count == urls.count ? titles[w] : []
+            for (t, url) in urls.enumerated() where !isHidden(url) {
+                let isActive = activeIndex > 0 ? (w == 0 && t + 1 == activeIndex) : (!activeURL.isEmpty && url == activeURL)
+                out.append(BrowserTab(window: w + 1, index: t + 1, url: url, title: named.isEmpty ? "" : named[t], isActive: isActive))
+            }
+        }
+        return out
+    }
+
+    /// The tab `target` means among the ones open now. `listed` is the list the model last saw: a number counts in that
+    /// one, and the tab is found again by its address, as closing one tab moves the others along.
+    static func pick(_ target: String, now: [BrowserTab], listed: [BrowserTab]) -> Pick {
+        let wanted = target.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !wanted.isEmpty else { return .none }
+        if ["active", "current", activeTarget, "current tab", "this tab"].contains(wanted) {
+            return now.first(where: \.isActive).map(Pick.one) ?? .none
+        }
+        if let place = placeNamed(wanted) {
+            return now.first { $0.window == place.window && $0.index == place.index }.map(Pick.one) ?? .none
+        }
+        if let number = number(wanted) {
+            let list = listed.isEmpty ? now : listed
+            guard list.indices.contains(number - 1) else { return .none }
+            return again(list[number - 1], now: now).map(Pick.one) ?? .none
+        }
+        let onSite = now.filter { SystemToolsEngine.tabURLMatchesHost($0.url, targetHost: wanted) }
+        let found = onSite.isEmpty ? now.filter { $0.title.lowercased().contains(wanted) || $0.url.lowercased().contains(wanted) } : onSite
+        return found.count > 1 ? .several(found) : found.first.map(Pick.one) ?? .none
+    }
+
+    /// A tab from an earlier list, where it is now.
+    static func again(_ tab: BrowserTab, now: [BrowserTab]) -> BrowserTab? {
+        if let id = tab.portID { return now.first { $0.portID == id } }
+        let same = now.filter { $0.url == tab.url && ($0.title == tab.title || $0.title.isEmpty || tab.title.isEmpty) }
+        let candidates = same.isEmpty ? now.filter { $0.url == tab.url } : same
+        // Tabs only move towards the front when others close, so the nearest one at or before its old place.
+        return candidates.min { a, b in
+            func distance(_ t: BrowserTab) -> Int {
+                abs(t.window - tab.window) * 10_000 + (t.index > tab.index ? 1_000 : 0) + abs(t.index - tab.index)
+            }
+            return distance(a) < distance(b)
+        }
+    }
+
+    private static func number(_ text: String) -> Int? {
+        let digits = text.hasPrefix("#") ? String(text.dropFirst()) : text.hasPrefix("tab ") ? String(text.dropFirst(4)) : text
+        guard let n = Int(digits), n >= 1 else { return nil }
+        return n
+    }
+
+    private static func placeNamed(_ text: String) -> (window: Int, index: Int)? {
+        let words = text.split(separator: " ")
+        guard words.count == 4, words[0] == "window", words[2] == "tab", let w = Int(words[1]), let t = Int(words[3]) else { return nil }
+        return (w, t)
+    }
+
+    /// One line of the list the model reads. The tab in front keeps its whole address, which the address bar shows anyway.
+    static func line(_ tab: BrowserTab, number: Int, showsWindow: Bool = true) -> String {
+        let whole = tab.isActive && tab.url.count <= 300 && !SafetyGate.containsSecretRawOrDecoded(tab.url)
+        let address = whole ? tab.url : SystemToolsEngine.sanitizedTabURL(tab.url)
+        let title = tab.title.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "\n", with: " ")
+        let name = title.isEmpty ? address : "\"\(title.prefix(70))\" (\(address))"
+        return "\(number). \(showsWindow ? "[W\(tab.window)] " : "")\(name)\(tab.isActive ? " *active" : "")"
+    }
+}
+
+/// Whether the user's own command asks to close a tab, so that Benson does not ask again.
+enum TabRequest {
+    private static let closing: Set<String> = ["close", "closing", "shut", "kill", "exit", "quit", "remove", "ditch"]
+
+    /// `command`: the user's current words, never page content. `url`: the tab that would close, when known.
+    static func asksToClose(_ command: String, url: String = "") -> Bool {
+        let words = OutboundSendPolicy.words(command)
+        let verbs = words.indices.filter { i in
+            closing.contains(words[i]) || (words[i] == "rid" && i > 0 && ["get", "getting"].contains(words[i - 1]))
+        }
+        guard !verbs.isEmpty, !verbs.contains(where: { OutboundSendPolicy.isHeldBack(words, at: $0) }) else { return false }
+        if words.contains(where: ["tab", "tabs", "page", "pages", "site", "sites", "website", "websites"].contains) { return true }
+        guard let host = URL(string: url.contains("://") ? url : "https://\(url)")?.host else { return false }
+        return SafetyGate.hostMatchesAllowed(host, allowedWebHosts: RequestedSitePolicy.spokenNameEntries(from: command))
+    }
+}

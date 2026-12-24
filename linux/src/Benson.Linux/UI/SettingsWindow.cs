@@ -6,6 +6,7 @@ using Avalonia.Media;
 using Avalonia.Threading;
 using Benson.Core;
 using Benson.Core.Abstractions;
+using Benson.Core.Audio;
 using Benson.Core.Brain;
 using Benson.Core.MCP;
 using Benson.Core.Models;
@@ -40,7 +41,8 @@ internal sealed record SettingsHost(
     Func<string> RefusedShortcuts,
     Action PreviewVoice,
     Action Quit,
-    Func<string?>? PrivacyMaskingWarning = null);
+    Func<string?>? PrivacyMaskingWarning = null,
+    Action? OpenPersonaFile = null);
 
 /// <summary>
 /// Benson's settings, grouped like the Windows app: Setup, Voice, Shortcuts, Privacy &amp; Safety, About. Only the
@@ -166,14 +168,7 @@ internal sealed class SettingsWindow : Window
         };
         var keyBox = new TextBox { PasswordChar = '\u2022', Watermark = "Paste your API key", MinWidth = 280, FontSize = 12 };
         _keyStatus = UiKit.Text(_host.Secrets.Exists(account) ? "A key is saved in your keyring." : "No key saved yet.", 11.5, UiKit.Muted, wrap: true);
-        var save = UiKit.Button("Save key", () => _ = SaveKeyAsync(account, keyBox), primary: true);
-        var remove = UiKit.Button("Remove", () =>
-        {
-            _host.Secrets.Delete(account);
-            _state.RefreshSecretStatus();
-            _keyStatus!.Text = "Key removed.";
-        }, destructive: true);
-        var keyRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { keyBox, save, remove } };
+        var keyRow = KeyRow(account, keyBox, _keyStatus);
 
         var providerSection = UiKit.Section("Model provider",
             UiKit.Row("Provider", providerCombo),
@@ -197,6 +192,8 @@ internal sealed class SettingsWindow : Window
                 break;
         }
         stack.Children.Add(providerSection);
+        // Not in a first setup, which asks for no more than it needs.
+        if (_state.HasCompletedOnboarding) stack.Children.Add(BuildHelperModel());
         stack.Children.Add(MaskingLine(inSection: true));
 
         var effort = UiKit.Combo(CoreEnumExtensions.SettingLevels.Select(l => (l, l.DisplayName())), _state.ReasoningEffort.Folded(), v => _state.ReasoningEffort = v);
@@ -210,13 +207,26 @@ internal sealed class SettingsWindow : Window
         });
         launchAtLogin.Name = "LaunchAtLogin";
         stack.Children.Add(UiKit.Section("Behaviour",
-            UiKit.Row("Effort", effort, "Fast acts right away. Balanced thinks a little first. Thorough thinks carefully, sends hard steps to the deep model and costs more."),
+            UiKit.Row("Effort", effort, "Fast acts right away. Balanced thinks a little first and is best for most people. Thorough thinks carefully, sends hard steps to the deep model and costs more."),
             UiKit.Row("Show the bar when idle", UiKit.Toggle(_state.AlwaysShowCommandBar, v => _state.AlwaysShowCommandBar = v), "The resting \"Ask Benson\" bar at the top of the screen."),
             UiKit.Row("Bar position", UiKit.Combo(new[] { ("topLeft", "Left"), ("topCenter", "Center"), ("topRight", "Right") }, _state.StatusPillPlacement, v => _state.StatusPillPlacement = v),
                 "The bar stays where you put it here."),
             UiKit.Row("Launch at login", launchAtLogin, "Opens Benson when you sign in, so it is always ready."),
             UiKit.Row("Daily spending limit", UiKit.Combo(DailyLimitChoices(), _state.DailySpendLimitUsd, v => _state.DailySpendLimitUsd = v),
                 $"Benson asks before paid models cost more than this in a day. A command that passes {SpendingGuard.FormatUsd(SpendingGuard.FirstCommandCheckpointUsd)} asks first.")));
+
+        var callMe = new TextBox { Name = "CallMe", Text = _state.CallMe, Watermark = "Optional", MinWidth = 160, FontSize = 12, MaxLength = Personas.LongestName };
+        callMe.TextChanged += (_, _) => _state.CallMe = callMe.Text ?? string.Empty;
+        var openPersona = UiKit.Button("Open persona.md", () => _host.OpenPersonaFile?.Invoke());
+        openPersona.IsVisible = _state.Persona == Persona.Own;
+        stack.Children.Add(UiKit.Section("How Benson talks",
+            UiKit.Row("What should I call you?", callMe, "Your name, \"sir\", \"boss\", or leave it empty."),
+            UiKit.Row("Personality", UiKit.Combo(Personas.All.Select(p => (p, p.DisplayName())), _state.Persona, p =>
+            {
+                _state.Persona = p;
+                openPersona.IsVisible = p == Persona.Own;
+            }), "Changes only how replies are worded, never what Benson does or asks. Sent to your AI model with each request."),
+            openPersona));
 
         stack.Children.Add(BuildAdvanced());
 
@@ -245,6 +255,39 @@ internal sealed class SettingsWindow : Window
             }, primary: true));
         }
         return stack;
+    }
+
+    /// <summary>The key of the helper model in use, under a switch between the two.</summary>
+    private Control BuildHelperModel()
+    {
+        var helper = _state.HelperModel;
+        var switcher = UiKit.Combo(HelperModels.All.Select(h => (h, h.DisplayName())), helper, h =>
+        {
+            _state.HelperModel = h;
+            Dispatcher.UIThread.Post(Rebuild);
+        });
+        switcher.Name = "HelperModelCombo";
+        var keyBox = new TextBox { PasswordChar = '\u2022', Watermark = $"Paste your {helper.KeyName()}", MinWidth = 280, FontSize = 12 };
+        var status = UiKit.Text(_host.Secrets.Exists(helper.Account()) ? "A key is saved in your keyring." : "No key saved yet.", 11.5, UiKit.Muted, wrap: true);
+        var section = UiKit.Section(HelperModels.Title,
+            UiKit.Row("Model", switcher, HelperModels.Detail(_state.ProviderChoice)),
+            KeyRow(helper.Account(), keyBox, status),
+            status,
+            UiKit.Text(helper.Note(), 11.5, UiKit.Muted, wrap: true));
+        section.Name = "HelperModelSection";
+        return section;
+    }
+
+    private StackPanel KeyRow(SecretAccount account, TextBox keyBox, TextBlock status)
+    {
+        var save = UiKit.Button("Save key", () => _ = SaveKeyAsync(account, keyBox, status), primary: true);
+        var remove = UiKit.Button("Remove", () =>
+        {
+            _host.Secrets.Delete(account);
+            _state.RefreshSecretStatus();
+            status.Text = "Key removed.";
+        }, destructive: true);
+        return new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { keyBox, save, remove } };
     }
 
     private static string TunedModelName(LLMProviderChoice provider) =>
@@ -306,19 +349,24 @@ internal sealed class SettingsWindow : Window
         return box;
     }
 
-    private async Task SaveKeyAsync(SecretAccount account, TextBox keyBox)
+    private async Task SaveKeyAsync(SecretAccount account, TextBox keyBox, TextBlock status)
     {
         string key = (keyBox.Text ?? string.Empty).Trim();
         if (key.Length == 0) return;
         keyBox.Text = string.Empty;
-        _keyStatus!.Text = "Saving to your keyring...";
+        status.Text = "Saving to your keyring...";
         bool saved = await Task.Run(() => _host.Secrets.Save(key, account));
         if (!saved)
         {
-            _keyStatus.Text = "Could not save the key. Benson stores keys only in the desktop keyring (GNOME Keyring or KWallet); install and unlock one, or start Benson with BENSON_API_KEY set.";
+            status.Text = "Could not save the key. Benson stores keys only in the desktop keyring (GNOME Keyring or KWallet); install and unlock one, or start Benson with BENSON_API_KEY set.";
             return;
         }
         _state.RefreshSecretStatus();
+        if (account is SecretAccount.GeminiDecision or SecretAccount.Jev)
+        {
+            status.Text = "Key saved.";
+            return;
+        }
         var target = account switch
         {
             SecretAccount.OpenAI => ApiKeyValidationTarget.OpenAI,
@@ -326,15 +374,15 @@ internal sealed class SettingsWindow : Window
             SecretAccount.Custom => ApiKeyValidationTarget.Custom(_state.CustomBaseUrl),
             _ => ApiKeyValidationTarget.Anthropic
         };
-        _keyStatus.Text = "Saved. Checking it with the provider...";
+        status.Text = "Saved. Checking it with the provider...";
         try
         {
             var result = await ApiKeyValidator.ValidateAsync(target, key);
-            _keyStatus.Text = result.Note;
+            status.Text = result.Note;
         }
         catch
         {
-            _keyStatus.Text = "Key saved.";
+            status.Text = "Key saved.";
         }
     }
 
@@ -347,6 +395,7 @@ internal sealed class SettingsWindow : Window
         stack.Children.Add(UiKit.Section("Listening",
             UiKit.Row("Listen for the wake word", UiKit.Toggle(_state.IsWakeListeningEnabled, v => _host.SetListening(v)), "Listening pauses by itself while the computer is locked or asleep."),
             UiKit.Row("Wake phrase", wake, "\"Hey Benson\" wakes less often when people only mention the name."),
+            UiKit.Row("Keep listening for", UiKit.Combo(OpenMicWindow.Choices.Select(m => (m, OpenMicWindow.Label(m))), _state.OpenMicMinutes, m => _state.OpenMicMinutes = m), "Counted from the last time you used Benson. After that, say its name again. \"Sleep\" ends it at once."),
             UiKit.Row("Chimes", UiKit.Toggle(_state.EnableChimes, v => _state.EnableChimes = v))));
 
         // Speech recognition picks itself: Earlybird hears the wake phrase and the voice pack transcribes commands.
@@ -425,15 +474,15 @@ internal sealed class SettingsWindow : Window
         var stack = new StackPanel();
         _shortcutStatus = UiKit.Text(_host.RefusedShortcuts(), 11.5, UiKit.Amber, wrap: true);
         stack.Children.Add(UiKit.Section("Keyboard",
-            UiKit.Row("Command bar", UiKit.Combo(Enum.GetValues<CommandBarHotkey>().Select(h => (h, h.DisplayName())), _state.CommandBarHotkey, v => _state.CommandBarHotkey = v),
-                "Alt + Space opens the window menu in GNOME and Xfce, so Ctrl + Shift + Space is the default here. The stop shortcut is under Setup > Advanced."),
+            UiKit.Row("Talk to Benson", UiKit.Combo(Enum.GetValues<CommandBarHotkey>().Select(h => (h, h.DisplayName())), _state.CommandBarHotkey, v => _state.CommandBarHotkey = v),
+                "Press to talk and again to stop. Press twice quickly to type instead. Alt + Space opens the window menu in GNOME and Xfce, so Ctrl + Shift + Space is the default here. The stop shortcut is under Setup > Advanced."),
             UiKit.Row("Push to talk", UiKit.Combo(Enum.GetValues<PushToTalkTrigger>().Select(t => (t, t.DisplayName())), _state.PushToTalkTrigger, v => _state.PushToTalkTrigger = v)),
             _shortcutStatus));
 
         var install = UiKit.Text(string.Empty, 11.5, UiKit.Muted, wrap: true);
         stack.Children.Add(UiKit.Section("Desktop shortcuts",
             UiKit.Text("On Wayland apps cannot watch the keyboard, so the desktop runs these commands for you. GNOME can add them in one click; on other desktops add them in the keyboard settings.", 12, UiKit.Muted, wrap: true),
-            Mono("benson --command-bar    open the command bar\nbenson --stop           stop Benson\nbenson --toggle-listening\nbenson --settings"),
+            Mono("benson --talk           talk, again to stop, twice to type\nbenson --command-bar    open the command bar\nbenson --stop           stop Benson\nbenson --toggle-listening\nbenson --settings"),
             new StackPanel
             {
                 Orientation = Orientation.Horizontal,

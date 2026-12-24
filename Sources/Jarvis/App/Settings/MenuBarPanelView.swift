@@ -439,7 +439,7 @@ public struct MenuBarPanelView: View {
                     row: .commandBar,
                     title: "Command Bar",
                     trailing: content.commandBarShortcut.map { .shortcut($0) } ?? .none,
-                    help: content.commandBarShortcut.map { "Open the command bar (\($0))" } ?? "Open the command bar",
+                    help: content.commandBarShortcut.map { "Open the command bar (\($0) twice)" } ?? "Open the command bar",
                     accessibilityLabel: "Open command bar"
                 ) { perform(.commandBar) }
             }

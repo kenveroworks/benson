@@ -37,7 +37,7 @@ public sealed class WindowsAuditFixesTests
 
         string[] expectedAllowed =
         [
-            "Opening", "Clicking", "Typing", "Scrolling", "Searching", "Reading", "Waiting", "Working", "Noted"
+            "Opening", "Closing", "Clicking", "Typing", "Scrolling", "Searching", "Reading", "Waiting", "Working", "Noted"
         ];
         foreach (string label in expectedAllowed)
         {
@@ -83,6 +83,7 @@ public sealed class WindowsAuditFixesTests
         {
             ("open_app", "Opening"),
             ("open_url", "Opening"),
+            ("close_app", "Closing"),
             ("click", "Clicking"),
             ("double_click", "Clicking"),
             ("right_click", "Clicking"),

@@ -8,7 +8,7 @@ public sealed class SilentTtsPlayer : ITtsPlayer
 {
     public bool IsSpeaking => false;
     public bool IsDarianBinaryAvailable(DarianVoiceChoice voice) => false;
-    public void Speak(string text, DarianVoiceChoice voice, bool allowBargeIn = false, Action<bool>? setMicMuted = null, Func<bool, bool>? setBargeIn = null) { }
+    public void Speak(string text, DarianVoiceChoice voice, Action<bool>? setMicMuted = null) { }
     public void Stop() { }
     public void Dispose() { }
 }

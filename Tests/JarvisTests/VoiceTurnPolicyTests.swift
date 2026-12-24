@@ -503,14 +503,11 @@ final class VoiceTurnPolicyTests: XCTestCase {
         let normal = VoicePowerPolicy(lowPowerMode: false, thermalPressure: false)
         XCTAssertFalse(normal.isConstrained)
         XCTAssertEqual(normal.parakeetLingerSeconds, VoicePowerPolicy.defaultParakeetLingerSeconds)
-        XCTAssertEqual(normal.openSessionIdleSeconds(base: 60), 60)
         XCTAssertEqual(normal.summary, "normal")
 
         let lowPower = VoicePowerPolicy(lowPowerMode: true, thermalPressure: false)
         XCTAssertTrue(lowPower.isConstrained)
         XCTAssertEqual(lowPower.parakeetLingerSeconds, 0)
-        XCTAssertEqual(lowPower.openSessionIdleSeconds(base: 60), 30)
-        XCTAssertEqual(lowPower.openSessionIdleSeconds(base: 30), 20)
 
         let hot = VoicePowerPolicy(lowPowerMode: false, thermalPressure: true)
         XCTAssertTrue(hot.isConstrained)

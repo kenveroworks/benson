@@ -229,6 +229,26 @@ public sealed class UiTests
             state.HasCompletedOnboarding = setupWasDone;
             settings.Show();
 
+            // The helper model sits under the provider once setup is done, with the words and the key of the one picked.
+            List<string> HelperTexts() => settings.GetLogicalDescendants().OfType<Border>().Where(b => b.Name == "HelperModelSection")
+                .SelectMany(b => b.GetLogicalDescendants().OfType<TextBlock>()).Select(t => t.Text ?? string.Empty).ToList();
+            state.HasCompletedOnboarding = false;
+            settings.Rebuild();
+            Assert.That(HelperTexts(), Is.Empty);
+            state.HasCompletedOnboarding = true;
+            foreach (var (provider, start) in new[] { (LLMProviderChoice.OpenRouter, "Optional."), (LLMProviderChoice.OpenAI, "Recommended.") })
+            {
+                state.ProviderChoice = provider;
+                settings.Rebuild();
+                Assert.That(HelperTexts(), Has.Some.StartsWith(start));
+                Assert.That(HelperTexts(), Does.Contain(HelperModelChoice.Google.Note()));
+            }
+            settings.GetLogicalDescendants().OfType<ComboBox>().Single(c => c.Name == "HelperModelCombo").SelectedIndex = 1;
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            Assert.That(state.HelperModel, Is.EqualTo(HelperModelChoice.Jev));
+            Assert.That(HelperTexts(), Does.Contain(HelperModelChoice.Jev.Note()));
+            state.HasCompletedOnboarding = setupWasDone;
+
             // Removed and automatic settings have no control; the one collapsed Advanced section holds the rest.
             state.ProviderChoice = LLMProviderChoice.Anthropic;
             settings.Rebuild();

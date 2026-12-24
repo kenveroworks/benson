@@ -8,6 +8,7 @@ using Benson.Core.Browser;
 using Benson.Core.Models;
 using Benson.Core.Networking;
 using Benson.Core.Security;
+using Benson.Core.State;
 
 namespace Benson.Core.MCP;
 
@@ -381,6 +382,12 @@ public sealed class JarvisMcpServer
         return (true, excluded, s.BackgroundModeEnabled);
     }
 
+    private string? JevKeyIfInUse() =>
+        _secrets.Load(SecretAccount.Jev) is { Length: > 0 } key &&
+        HelperModels.InUse(SettingsStore.Load().HelperModel, _secrets.Exists(SecretAccount.GeminiDecision), hasJevKey: true) == HelperModelChoice.Jev
+            ? key
+            : null;
+
     private static (bool Enabled, HashSet<string> ExcludedApps, bool DefaultBackground) NormalizePrivacyPrefs(
         (bool Enabled, HashSet<string> ExcludedApps, bool DefaultBackground) raw)
     {
@@ -587,7 +594,7 @@ public sealed class JarvisMcpServer
                     {
                         hitPt = hit.Center;
                     }
-                    else if (_secrets.Load(SecretAccount.Jev) is { Length: > 0 } jevKey)
+                    else if (JevKeyIfInUse() is { } jevKey)
                     {
                         if (IsProtectedOrPrivacyBlocked(front.AppName, front.ProcessName, front.Pid, prefs))
                             return TextContent("Blocked by Benson SafetyGate: target app is protected by Privacy Shield", isError: true);

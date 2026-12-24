@@ -34,7 +34,7 @@ struct GeneralSettingsPage: View {
                         Text(hotkey.displayName).tag(hotkey)
                     }
                 } label: {
-                    SettingLabel(title: "Command bar", detail: "Opens the command bar so you can type to Benson.")
+                    SettingLabel(title: "Talk to Benson", detail: "Press to talk and again to stop. Press twice quickly to type instead.")
                 }
                 .settingAnchor(SettingsIndex.commandBarShortcut)
 
@@ -44,7 +44,7 @@ struct GeneralSettingsPage: View {
 
                 SettingsToggle(
                     title: "Always show command bar",
-                    detail: "Keeps the compact type and voice bar at the top of the screen while idle. \(appState.commandShortcut.name.map { "Click it or press \($0) to type." } ?? "Click it to type.") Drag it to move it; right-click it to put it back.",
+                    detail: "Keeps the compact type and voice bar at the top of the screen while idle. Click it to type. Drag it to move it; right-click it to put it back.",
                     isOn: $alwaysShowCommandBar,
                     entry: SettingsIndex.alwaysShowCommandBar
                 )
@@ -103,6 +103,39 @@ struct GeneralSettingsPage: View {
             }
 
             SkillsSettingsView(isOn: $appState.usesSkills)
+
+            Section {
+                LabeledContent {
+                    TextField("What Benson calls you", text: $appState.callMe, prompt: Text("Nothing"))
+                        .labelsHidden()
+                        .multilineTextAlignment(.trailing)
+                        .frame(maxWidth: 180)
+                } label: {
+                    SettingLabel(title: "What Benson calls you", detail: "Your name, \u{201C}sir\u{201D}, \u{201C}boss\u{201D}, anything.")
+                }
+                .settingAnchor(SettingsIndex.callMe)
+                SettingsRow(
+                    title: "Personality",
+                    detail: appState.persona == .own ? "Written by you, in persona.md." : appState.persona.style,
+                    entry: SettingsIndex.persona
+                ) {
+                    if appState.persona == .own {
+                        Button("Open") { PersonaFile.shared.openInDefaultEditor() }
+                            .accessibilityLabel("Open persona.md")
+                            .help("Open persona.md")
+                    }
+                    Picker("Personality", selection: $appState.persona) {
+                        ForEach(Persona.allCases) { Text($0.name).tag($0) }
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+                }
+            } header: {
+                Text("How Benson talks")
+            } footer: {
+                Text("Changes only how replies are worded, never what Benson does or asks. Sent to your AI model with each request.")
+                    .foregroundStyle(.secondary)
+            }
 
             Section {
                 SettingsToggleWithAccessory(

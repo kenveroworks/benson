@@ -17,13 +17,16 @@ public enum VoiceHoldPolicy {
     public static let releaseAfterWords = 3
     /// Longest hold for speech that is neither a correction nor an instruction.
     public static let maxHoldMs = 3000
-    /// Longest hold for a correction or an instruction that is still being spoken (or still being checked).
-    public static let maxCorrectionHoldMs = 8000
+    /// Longest hold for a correction, an instruction or the rest of a command that is still being spoken. Nothing runs
+    /// while the user talks to Benson, however long the sentence; this only ends a hold that something else keeps open.
+    public static let maxCorrectionHoldMs = 60_000
     /// No new words for this long: the speaker is done.
     public static let endOfSpeechSeconds = 0.8
     /// After a correction or an instruction ended, how long to wait for it to arrive as a steering note (end-of-speech detection
     /// plus the final transcript) before carrying on without it.
     public static let steeringGraceSeconds = 2.0
+    /// The same while the microphone still has the sentence open: the speaker is thinking, not done.
+    public static let openSentenceGraceSeconds = 8.0
 
     public enum Decision: Sendable, Equatable {
         case hold

@@ -93,7 +93,7 @@ public sealed class TrayIconManager : IDisposable
     private void RefreshMenuLabelsCore()
     {
         if (_disposed) return;
-        _commandBarItem.Text = $"Command Bar ({_appState.CommandBarHotkey.DisplayName()})";
+        _commandBarItem.Text = $"Command Bar ({_appState.CommandBarHotkey.DisplayName()} twice)";
         _stopItem.Text = $"Stop ({_appState.AbortHotkey.DisplayName()})";
     }
 

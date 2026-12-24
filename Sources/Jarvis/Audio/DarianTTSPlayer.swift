@@ -93,12 +93,6 @@ private final class ActiveProcessBox: @unchecked Sendable {
     }
 }
 
-/// Strictly ordered events emitted by the Darian `--raw` synthesis subprocess stream.
-private enum DarianStreamEvent: Sendable {
-    case chunk(Data)
-    case finished(Bool)
-}
-
 /// Zero-idle-RAM, ultra-low-latency (~6–20 ms) native local TTS powered by MIT-licensed Darian C++17 binaries:
 /// - Streams `--raw` 24 kHz mono PCM from bundled `Jarvis.app/Contents/Helpers/darian-{pico,nano,clear}`
 ///   incrementally via `AVAudioPlayerNode.scheduleBuffer` (with a ~30 ms jitter buffer)
@@ -146,8 +140,24 @@ public final class DarianTTSPlayer {
     private var isStreamingReply: Bool = false
     private var spokenCharsThisReply: Int = 0
     private var activeDarianSentence: String?
+    private var activeSystemSentence: String?
     /// Set when the Darian helper produced no audio, so the rest of the reply uses the system voice.
     private var forceSystemVoiceForReply: Bool = false
+    /// The system voice gave no samples: it plays straight to the speakers from then on, and Benson cannot be talked
+    /// over, because it does not know what the microphone hears of it.
+    private var systemVoiceGivesNoSamples: Bool = false
+    /// What is being said now and what was said just before.
+    private var saying: [String] = []
+    /// A reply still being written that somebody silenced: the rest of it is not spoken either.
+    private var silencedReply: String?
+    private var lastSnapshot: String = ""
+    private let playedSamples = SixteenKilohertz()
+    /// The reply plays through Benson's own audio engine, so that every sample of it is known.
+    private(set) var isHeardByBenson: Bool = false
+    /// Somebody is speaking, and it is not clear yet whether to Benson.
+    private(set) var isSoft: Bool = false
+    /// How loud Benson is meanwhile, against its usual volume: 18 dB less.
+    nonisolated static let softly: Float = 0.125
     /// Upper bound on characters spoken per reply, applied at sentence boundaries so a reply is
     /// never cut mid-sentence.
     public nonisolated static let maxSpokenCharsPerReply = 600
@@ -233,6 +243,7 @@ public final class DarianTTSPlayer {
         let sentences = Self.speakableSentences(text)
         guard !sentences.isEmpty else { return }
         stop(unmuteImmediately: false)
+        silencedReply = nil
         queueVoice = voice
         spokenCharsThisReply = sentences.reduce(0) { $0 + $1.count }
         pendingSentences = sentences
@@ -243,6 +254,11 @@ public final class DarianTTSPlayer {
     /// queued for speech right away.
     public func speakStreamingSnapshot(_ snapshot: String, voice: DarianVoiceChoice) {
         guard voice != .off else { return }
+        if let silencedReply {
+            guard !snapshot.hasPrefix(silencedReply) else { return }
+            self.silencedReply = nil
+        }
+        lastSnapshot = snapshot
         if !isStreamingReply {
             stop(unmuteImmediately: false)
             isStreamingReply = true
@@ -257,6 +273,10 @@ public final class DarianTTSPlayer {
     /// this is the same as `speak`.
     public func finishStreamingReply(_ finalText: String, voice: DarianVoiceChoice) {
         guard voice != .off else { return }
+        if let silencedReply {
+            self.silencedReply = nil
+            if finalText.hasPrefix(silencedReply) { return }
+        }
         guard isStreamingReply else {
             speak(finalText, voice: voice)
             return
@@ -268,6 +288,7 @@ public final class DarianTTSPlayer {
 
     /// Ends a streaming reply without speaking the remainder (the final card was shown silently).
     public func endStreamingReplySilently() {
+        silencedReply = nil
         isStreamingReply = false
         replyChunker.reset()
     }
@@ -291,39 +312,62 @@ public final class DarianTTSPlayer {
         case .silent:
             pendingSentences.removeAll()
         case .systemVoice:
-            // The system synthesizer plays outside Benson's audio graph, so echo cancellation has
-            // no reference signal for it: the mic is always gated while it speaks.
-            beginSpeechSession()
             isSentenceActive = true
-            let gen = generation
-            systemVoice.speak(sentence) { [weak self] in
-                guard let self, self.generation == gen else { return }
-                self.handleSentenceFinished(expectedGen: gen, didPlayAudio: true)
+            if !systemVoiceGivesNoSamples, prepareNode() {
+                beginSpeechSession(sentence)
+                activeSystemSentence = sentence
+                startSentence(systemVoice.render(sentence))
+            } else {
+                speakPastBenson(sentence)
             }
         case .darian(let choice):
             guard let binaryURL = Self.helperURL(for: choice) else {
                 pendingSentences.removeAll()
                 return
             }
-            beginSpeechSession()
             isSentenceActive = true
             activeDarianSentence = sentence
-            startDarianSentence(sentence, binaryURL: binaryURL)
+            _ = prepareNode()
+            beginSpeechSession(sentence)
+            let procBox = ActiveProcessBox()
+            activeProcessBox = procBox
+            startSentence(Self.synthesizeRawPCMStream(binaryURL: binaryURL, text: sentence, processBox: procBox))
+        }
+    }
+
+    /// The system voice straight to the speakers: the microphone hears nothing while it speaks.
+    private func speakPastBenson(_ sentence: String) {
+        isHeardByBenson = false
+        beginSpeechSession(sentence)
+        let gen = generation
+        systemVoice.speak(sentence) { [weak self] in
+            guard let self, self.generation == gen else { return }
+            self.handleSentenceFinished(expectedGen: gen, didPlayAudio: true)
         }
     }
 
     /// Gates the microphone once per reply (not once per sentence, which would reset the
-    /// recognizer between sentences), so Benson never hears its own voice. Stop, Esc twice or the Stop
-    /// button cut a reply off.
-    private func beginSpeechSession() {
+    /// recognizer between sentences), so Benson never hears its own voice. Only `TalkOverMonitor` hears the
+    /// microphone then, together with what is played: somebody speaking over the reply cuts it off, as do Esc twice and
+    /// the Stop button.
+    private func beginSpeechSession(_ sentence: String) {
         unmuteTask?.cancel()
         unmuteTask = nil
+        saying = speechSessionActive ? saying.suffix(1) + [sentence] : [sentence]
+        defer {
+            if isHeardByBenson {
+                WakeAndSTTManager.shared.listenOverReply(saying: saying.joined(separator: " "))
+            } else {
+                TalkOverMonitor.shared.stop()
+            }
+        }
         guard !speechSessionActive else {
             // A new sentence during the previous one's echo tail: stop recording the tail, Benson speaks again.
             WakeAndSTTManager.shared.setOutputSpeechMuted(true)
             return
         }
         speechSessionActive = true
+        isSoft = false
         WakeAndSTTManager.shared.setOutputSpeechMuted(true)
     }
 
@@ -351,7 +395,7 @@ public final class DarianTTSPlayer {
             return
         }
         // Drop the 360 ms dead mic tail while LocalVQE cancels the speaker's echo, so follow-ups feel instant
-        // (the microphone is always muted while Benson speaks: there is no barge-in any more).
+        // (only `TalkOverMonitor` hears the microphone while Benson speaks).
         let delayMs = Self.postPlaybackMuteTailMs(
             didPlayAudio: didPlayAudio,
             usingBargeInAEC: false,
@@ -361,12 +405,11 @@ public final class DarianTTSPlayer {
         scheduleUnmute(expectedGen: expectedGen, delayMs: delayMs)
     }
 
-    private func startDarianSentence(_ cleaned: String, binaryURL: URL) {
-        generation += 1
-        let gen = generation
-
+    /// Finds the engine the next sentence plays through. False: none, so there is only the fallback player.
+    private func prepareNode() -> Bool {
         // Prefer WakeAndSTTManager's shared player node when AUVoiceIO AEC is active so echo cancellation
         // receives the exact far-end signal; otherwise stream through a standalone AVAudioEngine (or AVAudioPlayer fallback).
+        isHeardByBenson = false
         if let sharedNode = WakeAndSTTManager.shared.sharedTTSPlayerNode {
             sharedNode.stop()
             sharedNode.volume = 0.92
@@ -375,14 +418,18 @@ public final class DarianTTSPlayer {
         } else if let localNode = acquireStandalonePlayerNode() {
             activePlayerNode = localNode
             activePlayerIsShared = false
+            isHeardByBenson = true
         } else {
             activePlayerNode = nil
             activePlayerIsShared = false
         }
+        return activePlayerNode != nil
+    }
 
-        let procBox = ActiveProcessBox()
-        activeProcessBox = procBox
-        let eventStream = Self.synthesizeRawPCMStream(binaryURL: binaryURL, text: cleaned, processBox: procBox)
+    /// Plays one sentence as its samples come in.
+    private func startSentence(_ eventStream: AsyncStream<ReplyAudioEvent>) {
+        generation += 1
+        let gen = generation
 
         activeSynthTask = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -417,6 +464,7 @@ public final class DarianTTSPlayer {
         isSentenceActive = false
         isStreamingReply = false
         activeDarianSentence = nil
+        activeSystemSentence = nil
         forceSystemVoiceForReply = false
         replyChunker.reset()
         systemVoice.stop()
@@ -433,6 +481,7 @@ public final class DarianTTSPlayer {
         activePlayerNode = nil
         activePlayerIsShared = false
         isStreamPlaying = false
+        isSoft = false
         streamStartedPlayback = false
         streamEOFReached = false
         bufferedBytesBeforePlay = 0
@@ -454,6 +503,34 @@ public final class DarianTTSPlayer {
         }
     }
 
+    /// Speaks much more softly, or as before again, without missing a word. The node before the mixer does it, so the
+    /// samples `TalkOverMonitor` is told of are the ones that are heard.
+    func speakSoftly(_ soft: Bool) {
+        guard isSoft != soft else { return }
+        isSoft = soft
+        activePlayerNode?.volume = soft ? Self.softly : 1
+    }
+
+    /// Somebody speaks over the reply: silent at once. The microphone stays as it is until it is clear what they want,
+    /// `reopenMicrophone`.
+    func giveWay() {
+        if isStreamingReply { silencedReply = lastSnapshot }
+        stop(unmuteImmediately: false)
+        // Whatever happens, Benson does not stay deaf.
+        let gen = generation
+        unmuteTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: Self.longestWaitAfterGivingWay)
+            guard !Task.isCancelled, let self, self.generation == gen else { return }
+            self.reopenMicrophone()
+        }
+    }
+
+    private nonisolated static let longestWaitAfterGivingWay: UInt64 = 20_000_000_000
+
+    func reopenMicrophone() {
+        scheduleUnmute(expectedGen: generation, delayMs: 0)
+    }
+
     private func acquireStandalonePlayerNode() -> AVAudioPlayerNode? {
         standaloneIdleStopTask?.cancel()
         standaloneIdleStopTask = nil
@@ -469,6 +546,8 @@ public final class DarianTTSPlayer {
             eng.connect(node, to: eng.mainMixerNode, format: Self.playbackFormat)
             eng.connect(eng.mainMixerNode, to: eng.outputNode, format: nil)
             eng.mainMixerNode.outputVolume = 0.92
+            Self.tellMonitor(of: eng.mainMixerNode, through: playedSamples)
+            TalkOverMonitor.shared.outputOpened()
             standaloneEngine = eng
             standalonePlayer = node
         }
@@ -483,8 +562,15 @@ public final class DarianTTSPlayer {
             }
         }
         node.stop()
-        node.volume = 1.0
+        node.volume = isSoft ? Self.softly : 1
         return node
+    }
+
+    /// Every sample on its way to the speakers, for telling Benson's own voice from a person's.
+    private nonisolated static func tellMonitor(of mixer: AVAudioMixerNode, through converter: SixteenKilohertz) {
+        mixer.installTap(onBus: 0, bufferSize: 1_024, format: nil) { buffer, time in
+            TalkOverMonitor.shared.played(converter.samples(of: buffer), at: SixteenKilohertz.seconds(time))
+        }
     }
 
     private func scheduleStandaloneEngineIdleStop() {
@@ -509,6 +595,9 @@ public final class DarianTTSPlayer {
                 activePlayerIsShared = false
             }
             fallbackPCM.append(chunk)
+            // Played later by a player whose samples Benson does not follow.
+            isHeardByBenson = false
+            TalkOverMonitor.shared.stop()
             return
         }
 
@@ -629,6 +718,14 @@ public final class DarianTTSPlayer {
             pendingSentences.insert(failed, at: 0)
             AppState.shared.appendLog("Darian voice produced no audio; using the system voice")
         }
+        if !didPlayAudio, let failed = activeSystemSentence {
+            activeSystemSentence = nil
+            systemVoiceGivesNoSamples = true
+            AppState.shared.appendLog("The system voice gives no samples; it cannot be talked over")
+            speakPastBenson(failed)
+            return
+        }
+        activeSystemSentence = nil
         activeDarianSentence = nil
         handleSentenceFinished(expectedGen: expectedGen, didPlayAudio: didPlayAudio)
     }
@@ -754,8 +851,8 @@ public final class DarianTTSPlayer {
         binaryURL: URL,
         text: String,
         processBox: ActiveProcessBox
-    ) -> AsyncStream<DarianStreamEvent> {
-        let (stream, cont) = AsyncStream<DarianStreamEvent>.makeStream(bufferingPolicy: .unbounded)
+    ) -> AsyncStream<ReplyAudioEvent> {
+        let (stream, cont) = AsyncStream<ReplyAudioEvent>.makeStream(bufferingPolicy: .unbounded)
         DispatchQueue.global(qos: .userInitiated).async {
             let proc = Process()
             proc.executableURL = binaryURL

@@ -59,6 +59,32 @@ final class SkillLanguageTests: XCTestCase {
         XCTAssertEqual(SkillLanguage.parse("save this as a skill called budget", names: []), .save(name: "budget", scope: .recent))
     }
 
+    /// A name may start or end with words that people also say around a request ("good", "first", "today").
+    func testANameKeepsItsOwnFirstAndLastWords() {
+        let names = ["good morning", "great escape", "first draft", "time for tea", "next chapter", "cool down", "wrap up today",
+                     "lights now", "well rested", "right hand man", "let us begin", "shift start"]
+        for name in names {
+            let title = name.prefix(1).uppercased() + name.dropFirst()
+            for said in ["Benson, \(name)!", "\(title).", "\(title), Benson.", "Okay, \(name).", "Please run \(name).", "Hey Benson, \(name), please.",
+                         "Could you start \(name) now?"] {
+                XCTAssertEqual(SkillLanguage.parse(said, names: names), .run(name), said)
+            }
+            // Without such a skill they stay ordinary words.
+            XCTAssertNil(SkillLanguage.parse("Benson, \(name)!", names: ["morning setup"]), name)
+            guard name != "let us begin" else { continue }
+            XCTAssertEqual(SkillLanguage.nameAnswer("\(title).")?.lowercased(), name)
+            XCTAssertEqual(SkillLanguage.nameAnswer("Okay, call it \(name).")?.lowercased(), name)
+        }
+        // The name with something else to do is not a request for the skill.
+        for said in ["Good morning, open my email", "Good morning, how are you?", "Good morning, what's the weather?", "Write good morning to Tom", "Translate good morning into French",
+                     "Search for time for tea", "Open the first draft"] {
+            XCTAssertNil(SkillLanguage.parse(said, names: names), said)
+        }
+        for said in ["Great, standup.", "Cool, call it standup.", "Good, how about standup?", "Standup please.", "So call it standup, thanks."] {
+            XCTAssertEqual(SkillLanguage.nameAnswer(said)?.lowercased(), "standup", said)
+        }
+    }
+
     func testHowFarBack() {
         XCTAssertEqual(SkillLanguage.parse("save the last three things as a skill called wrap up", names: []), .save(name: "wrap up", scope: .last(3)))
         XCTAssertEqual(SkillLanguage.parse("save that as a skill called wrap up", names: []), .save(name: "wrap up", scope: .recent))

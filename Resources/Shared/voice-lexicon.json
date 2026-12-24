@@ -92,7 +92,6 @@
       "launch ",
       "visit "
     ],
-    "openSessionIdleSeconds" : 60,
     "perceptionWarmupMs" : 130,
     "pureScrollMs" : 240,
     "steeringContinuationGraceMs" : 6000,

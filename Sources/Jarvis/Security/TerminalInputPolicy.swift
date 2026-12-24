@@ -23,6 +23,15 @@ public enum TerminalInputPolicy {
             if case .assistant = self { return true }
             return false
         }
+
+        /// What Return does with the text typed there: it sends a prompt to an agent, and runs anything else.
+        func sending(in app: String) -> String {
+            switch self {
+            case .assistant(let name): return "Send to \(name.prefix(1).uppercased() + name.dropFirst())"
+            case .interpreter(let name): return "Run in \(name)"
+            case .shell, .unknown: return "Run \(app) input"
+            }
+        }
     }
 
     static let shells: Set<String> = [

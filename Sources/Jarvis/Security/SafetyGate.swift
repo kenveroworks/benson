@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import CryptoKit
 import Foundation
@@ -25,6 +26,8 @@ public struct SafetyRisk: Sendable, Equatable {
     /// The whole text of a message that is typed and waits to be sent. Benson asks about it in a sentence, and the
     /// user may answer with a change instead of a yes or a no.
     public let message: String?
+    /// The button or menu item this step chooses, by name ("Empty Trash").
+    public let control: String?
 
     public init(
         reason: String,
@@ -36,7 +39,8 @@ public struct SafetyRisk: Sendable, Equatable {
         fullPayload: String? = nil,
         autoProceedSeconds: Double? = nil,
         ignoresGlobalToggle: Bool = false,
-        message: String? = nil
+        message: String? = nil,
+        control: String? = nil
     ) {
         self.reason = reason
         self.summary = summary
@@ -48,6 +52,7 @@ public struct SafetyRisk: Sendable, Equatable {
         self.autoProceedSeconds = hardBlocked ? nil : autoProceedSeconds
         self.ignoresGlobalToggle = ignoresGlobalToggle
         self.message = message
+        self.control = control
     }
 
     public func withTargetRect(_ rect: CGRect?) -> SafetyRisk {
@@ -61,7 +66,8 @@ public struct SafetyRisk: Sendable, Equatable {
             fullPayload: fullPayload,
             autoProceedSeconds: autoProceedSeconds,
             ignoresGlobalToggle: ignoresGlobalToggle,
-            message: message
+            message: message,
+            control: control
         )
     }
 }
@@ -94,6 +100,10 @@ public struct SafetyOutboundContext: Sendable, Equatable {
     public var dialog: DialogFacts?
     /// The user's current command, in their own words. Empty when the step does not come straight from them.
     public var userCommand: String
+    /// What is typed into a terminal is sent right after, so the question is about sending it and one yes covers both.
+    public var sendsNext: Bool = false
+    /// The user has just said yes to exactly the text that waits in the terminal in front.
+    public var typedTextAllowed: Bool = false
 
     public init(
         recentTypedText: String = "",
@@ -175,6 +185,8 @@ public final class SafetyGate {
     private var pendingRisk: SafetyRisk?
     /// The message the user's last answer was about, when that answer may have been a yes in other words.
     private var agreedMessage: (text: String, place: String, at: Date)?
+    /// The button or menu item the last yes was for. The app's own "are you sure?" about it is not a second question.
+    private var allowedChoice: AllowedChoice?
     /// What the user chose "Always allow" for. Kept until removed in Settings > Privacy & Safety.
     let alwaysAllowed = AlwaysAllowedStore()
 
@@ -322,6 +334,26 @@ public final class SafetyGate {
 
     public nonisolated static func isTerminalApp(_ app: String) -> Bool {
         terminalApps.contains(app.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+    }
+
+    /// Whether the user's own command names the terminal a step would open. After web content Benson asks before it
+    /// opens one, because a page could be behind it; when the user just said "put my terminal on the right", they are.
+    /// Only opening is settled here: what is typed into the terminal is judged by its own rules.
+    nonisolated static func commandNamesTerminal(_ command: String, app: String) -> Bool {
+        guard isTerminalApp(app) else { return false }
+        let name = app.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().filter(\.isLetter)
+        let words = OutboundSendPolicy.words(command)
+        let named = words.indices.filter { i in
+            // "iTerm 2" may be heard as one word or two.
+            ["terminal", "terminals", name].contains(words[i].filter(\.isLetter))
+        }
+        return !named.isEmpty && !named.contains { OutboundSendPolicy.isHeldBack(words, at: $0) }
+    }
+
+    /// Cmd+Q: what it does is settled by whether the user asked to close the app in front.
+    nonisolated static func quitsApp(_ step: ActionStep) -> Bool {
+        let keys = (step.keys ?? []).map { $0.lowercased() }
+        return step.op == "hotkey" && keys.contains("q") && (keys.contains("cmd") || keys.contains("command"))
     }
 
     /// Terminals and script editors: a pasted line there can run, so local text edits never paste into them.
@@ -591,7 +623,8 @@ public final class SafetyGate {
                     hardBlocked: true
                 )
             }
-            if (terminalAndScriptingApps.contains(low) || terminalAndScriptingApps.contains(appBase)) && webTainted {
+            if (terminalAndScriptingApps.contains(low) || terminalAndScriptingApps.contains(appBase)) && webTainted,
+               !commandNamesTerminal(outbound.userCommand, app: appBase) {
                 return SafetyRisk(
                     reason: "Opening Terminal/scripting app after web content",
                     summary: "Open \(target)",
@@ -677,9 +710,10 @@ public final class SafetyGate {
             if hasCmd && hasShift && hasDelete {
                 return SafetyRisk(
                     reason: "Irreversible delete / Empty Trash shortcut requires confirmation",
-                    summary: "Press Cmd+Shift+Delete",
+                    summary: appLow == "finder" ? "Empty the Trash" : "Press Cmd+Shift+Delete",
                     preview: keyList.joined(separator: "+"),
-                    canAlwaysAllow: false
+                    canAlwaysAllow: false,
+                    control: appLow == "finder" ? "Empty Trash" : nil
                 )
             }
             if appLow == "finder" && hasCmd && hasDelete {
@@ -690,7 +724,8 @@ public final class SafetyGate {
                     canAlwaysAllow: false
                 )
             }
-            if webTainted && hasCmd && keyList.contains("q") {
+            if webTainted && hasCmd && keyList.contains("q"),
+               !AppCloseRequest.asks(outbound.userCommand, toClose: frontmostApp, frontApp: frontmostApp) {
                 return SafetyRisk(
                     reason: "Quitting application after web content requires confirmation",
                     summary: "Press Cmd+Q",
@@ -713,7 +748,23 @@ public final class SafetyGate {
                 && !(hasCmd && keyList.contains("v"))
                 && TerminalInputPolicy.foregroundProgram(windowTitle: outbound.windowTitle).isAssistant
                 && outbound.isUserRequestedSend(app: effectiveApp, toAssistant: true)
-            if terminalAndScriptingApps.contains(appLow) && webTainted && !submitsOwnPrompt {
+            // One yes covers a text and the Return that sends it.
+            let submitsAllowedText = terminalApps.contains(appLow) && outbound.typedTextAllowed
+                && ["return", "enter"].contains(keyList.joined(separator: "+"))
+            if terminalAndScriptingApps.contains(appLow) && webTainted && !submitsOwnPrompt && !submitsAllowedText {
+                let typed = outbound.recentTypedText.trimmingCharacters(in: .whitespacesAndNewlines)
+                if terminalApps.contains(appLow), !typed.isEmpty, ["return", "enter"].contains(keyList.joined(separator: "+")) {
+                    // Show what Return sends, not the name of the key.
+                    let program = TerminalInputPolicy.foregroundProgram(windowTitle: outbound.windowTitle)
+                    return SafetyRisk(
+                        reason: "Pasting or executing inside \(effectiveApp) after web content",
+                        summary: "\(program.sending(in: effectiveApp)): \(typed.prefix(60))",
+                        preview: typed,
+                        canAlwaysAllow: false,
+                        fullPayload: "return|\(typed)",
+                        ignoresGlobalToggle: true
+                    )
+                }
                 if (hasCmd && keyList.contains("v"))
                     || (hasCtrl && (keyList.contains("m") || keyList.contains("j")))
                     || keyList.contains("return")
@@ -955,7 +1006,8 @@ public final class SafetyGate {
                         preview: rawCandidate,
                         canAlwaysAllow: false,
                         autoProceedSeconds: nil,
-                        ignoresGlobalToggle: webTainted || isGuardedSend
+                        ignoresGlobalToggle: webTainted || isGuardedSend,
+                        control: rawCandidate
                     )
                 }
                 // The button that sends a form on a website. A job application, an order or a contact form can
@@ -1004,7 +1056,8 @@ public final class SafetyGate {
                         reason: "Potentially destructive or outbound menu item",
                         summary: "Menu \"\(rawCandidate.prefix(40))\"",
                         preview: rawCandidate,
-                        canAlwaysAllow: false
+                        canAlwaysAllow: false,
+                        control: MenuPath.lastItem(of: rawCandidate)
                     )
                 }
                 if webTainted && webTaintDestructiveMenuWords.contains(where: { containsWholePhrase($0, in: low) }) {
@@ -1013,7 +1066,8 @@ public final class SafetyGate {
                         summary: "Menu \"\(rawCandidate.prefix(40))\"",
                         preview: rawCandidate,
                         canAlwaysAllow: false,
-                        ignoresGlobalToggle: true
+                        ignoresGlobalToggle: true,
+                        control: MenuPath.lastItem(of: rawCandidate)
                     )
                 }
             }
@@ -1146,14 +1200,28 @@ public final class SafetyGate {
             }
 
         case "close_tab":
-            if webTainted {
-                let q = (action.target ?? action.query ?? action.url ?? "tab")
+            let q = (action.target ?? action.query ?? action.url ?? action.label ?? "tab")
+            // A page can ask for this too, so it is the user's own words that settle it.
+            if webTainted, !TabRequest.asksToClose(outbound.userCommand, url: q) {
                 return SafetyRisk(
                     reason: "Closing a browser tab was requested after web content",
                     summary: "Close tab \"\(q.prefix(40))\"",
                     preview: String(q.prefix(100)),
                     canAlwaysAllow: false,
                     ignoresGlobalToggle: true
+                )
+            }
+
+        case "close_app":
+            let app = (action.target ?? action.label ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if webTainted || !outbound.userCommand.isEmpty,
+               !AppCloseRequest.asks(outbound.userCommand, toClose: app, frontApp: frontmostApp) {
+                return SafetyRisk(
+                    reason: webTainted ? "Closing an app was requested after web content" : "You did not ask to close this app",
+                    summary: "Close \(app.prefix(40))",
+                    preview: String(app.prefix(100)),
+                    canAlwaysAllow: false,
+                    ignoresGlobalToggle: webTainted
                 )
             }
 
@@ -1227,7 +1295,8 @@ public final class SafetyGate {
             summary: summary,
             preview: String(PrivacyRedactor.redactText(announced.sentence).prefix(200)),
             canAlwaysAllow: false,
-            ignoresGlobalToggle: webTainted
+            ignoresGlobalToggle: webTainted,
+            control: button
         )
     }
 
@@ -1725,10 +1794,12 @@ public final class SafetyGate {
         switch program {
         case .assistant(let name), .interpreter(let name):
             if program.isAssistant && ownWords { return nil }
+            // The card says so when a yes also covers the Return that comes next.
+            let what = outbound.sendsNext ? program.sending(in: app) : "Type into \(name)"
             if webTainted && !ownWords {
                 return SafetyRisk(
                     reason: "Typing into \(name) after web or message content requires confirmation (prompt-injection guard)",
-                    summary: "Type into \(name): \(trimmed.prefix(60))",
+                    summary: "\(what): \(trimmed.prefix(60))",
                     preview: trimmed,
                     canAlwaysAllow: false,
                     fullPayload: trimmed,
@@ -1738,7 +1809,7 @@ public final class SafetyGate {
             if matchesDangerousShellPattern(norm: norm, rawLow: rawLow) {
                 return SafetyRisk(
                     reason: "Potentially destructive or privileged request typed into \(name)",
-                    summary: "Type into \(name): \(trimmed.prefix(60))",
+                    summary: "\(what): \(trimmed.prefix(60))",
                     preview: trimmed,
                     canAlwaysAllow: false
                 )
@@ -1868,6 +1939,16 @@ public final class SafetyGate {
                 return true
             }
         }
+        let frontApp = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? ""
+        let allowed = allowedChoice
+        allowedChoice = nil
+        // Read while the card is up, so that the question never waits for it.
+        let dialogAround = risk.control == nil ? nil : Task { await Self.dialog(around: risk) }
+        if let allowed, let control = risk.control, let dialog = await dialogAround?.value,
+           allowed.answers(control, app: frontApp, dialogText: dialog.text) {
+            state.appendLog("SafetyGate: \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "the app") asked again about what you allowed (\(allowed.name))")
+            return true
+        }
         state.appendLog(Self.eventLogLine("asking to confirm", risk: risk))
 
         // Flush buffered STT transcript and arm a 350ms guard so stale words from earlier turns
@@ -1913,7 +1994,30 @@ public final class SafetyGate {
         confirmationStartedAt = nil
         activeConfirmationTimeoutSeconds = Self.confirmationTimeoutSeconds
         state.pendingConfirmation = nil
+        // A yes given inside a dialog has answered that dialog; what comes after it is new.
+        if approved, let control = risk.control, await dialogAround?.value == nil {
+            allowedChoice = AllowedChoice(name: control, app: frontApp, at: Date())
+        }
         return approved
+    }
+
+    /// The dialog a step would answer: around the control it presses, or the one with the keyboard.
+    private static func dialog(around risk: SafetyRisk) async -> DialogFacts? {
+        let shield = AppState.shared.enablePrivacyShield
+        let excluded = shield ? AppState.shared.excludedAppNameSet() : Set<String>()
+        let point = risk.targetRect.map { CGPoint(x: $0.midX, y: $0.midY) }
+        return await Task.detached(priority: .high) {
+            guard let point else {
+                return AccessibilityEngine.shared.dialogWithKeyboard(privacyShieldEnabled: shield, excludedAppNames: excluded)
+            }
+            return AccessibilityEngine.shared.dialog(at: point, privacyShieldEnabled: shield, excludedAppNames: excluded)
+                ?? BrowserPageAgent.shared.dialog(at: point)
+        }.value
+    }
+
+    /// A step changed something: only the very next one can be the app's question about what was allowed.
+    func noteStep() {
+        allowedChoice?.steps += 1
     }
 
     /// The user said something about the message instead of yes or no. It is not sent; the model hears what was said,
@@ -1930,7 +2034,10 @@ public final class SafetyGate {
     }
 
     /// The user said something else, or stopped: what they agreed to before no longer counts.
-    func forgetAgreement() { agreedMessage = nil }
+    func forgetAgreement() {
+        agreedMessage = nil
+        allowedChoice = nil
+    }
 
     public func resolveConfirmation(approved: Bool, always: Bool = false) {
         timeoutTask?.cancel()

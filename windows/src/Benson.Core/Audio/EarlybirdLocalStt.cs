@@ -933,6 +933,13 @@ public sealed class EarlybirdLocalStt : IDisposable
         }
     }
 
+    /// <summary>The weights, loaded if they are not yet, for a second recognizer beside this one. Null when they are missing.</summary>
+    internal EarlybirdModel? SharedModel()
+    {
+        try { return EnsureModelLoaded(null); }
+        catch { return null; }
+    }
+
     private EarlybirdModel EnsureModelLoaded(string? overrideDir)
     {
         lock (_streamSync)

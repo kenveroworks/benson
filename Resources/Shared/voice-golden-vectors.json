@@ -69,6 +69,8 @@
     {"id": "steer-command", "context": "working", "transcript": "use Safari instead", "intent": "steer", "command": "use Safari instead"},
     {"id": "steer-correction", "context": "working", "transcript": "no the other one", "intent": "steer", "command": "no the other one"},
     {"id": "steer-by-name", "context": "working", "transcript": "Benson, also copy the link", "intent": "steer", "command": "also copy the link"},
+    {"id": "steer-asks-what-was-done", "context": "working", "transcript": "what have you done", "intent": "steer", "command": "what have you done"},
+    {"id": "steer-small-talk", "context": "working", "transcript": "how are you doing", "intent": "sideChatter"},
     {"id": "steer-side-chatter", "context": "working", "transcript": "I think the pizza is here", "intent": "sideChatter"},
     {"id": "steer-unaddressed-statement", "context": "working", "transcript": "the weather looks nice today outside", "intent": "sideChatter"},
     {"id": "steer-filler", "context": "working", "transcript": "okay", "intent": "noise"}

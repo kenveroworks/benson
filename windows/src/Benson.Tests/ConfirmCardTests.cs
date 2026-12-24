@@ -221,4 +221,89 @@ public sealed class ConfirmCardTests
             null => VoiceIntentClassifier.Intent.None
         }));
     }
+
+    /// <summary>
+    /// The live words are often wrong about a word said on its own. The card is answered by what the voice pack hears.
+    /// </summary>
+    [TestCase("Allow.", true)]
+    [TestCase("Allow it.", true)]
+    [TestCase("Confirm.", true)]
+    [TestCase("Yes.", true)]
+    [TestCase("Deny.", false)]
+    [TestCase("Don't allow that.", false)]
+    [TestCase("Hello.", null)]
+    [TestCase("Yes, but the other one.", null)]
+    [TestCase("I was telling her about lunch.", null)]
+    public void TheVoicePackHearsTheAnswerWhenTheLiveWordsDoNot(string heard, bool? expected)
+    {
+        using var ears = new NameCheckTests.Ears(withVoicePack: true);
+        var answers = new List<bool>();
+        ears.Voice.ConfirmationResolved += approved =>
+        {
+            lock (answers) answers.Add(approved);
+            ears.State.Phase = JarvisPhase.Thinking;
+        };
+        bool[] Answers() { lock (answers) return answers.ToArray(); }
+        ears.Pack.Hears = heard;
+        ears.Voice.ResetForConfirmation();
+        ears.State.PendingConfirmation = new PendingConfirmation("Open Terminal", "", "Terminal");
+        ears.State.Phase = JarvisPhase.Confirming;
+        Thread.Sleep(450);
+        Assert.That(Answers(), Is.Empty, "nothing was said yet");
+        ears.Hum();
+        ears.Partial("hello");
+        if (expected is { } answer) Assert.That(() => Answers(), Is.EqualTo(new[] { answer }).After(3000, 50));
+        Thread.Sleep(1000);
+        Assert.That(Answers(), Has.Length.EqualTo(expected is null ? 0 : 1));
+    }
+
+    [TestCase("Allow.", true)]
+    [TestCase("allow it", true)]
+    [TestCase("Deny that, please.", true)]
+    [TestCase("Cancel, cancel", true)]
+    [TestCase("Allow me", false)]
+    [TestCase("Allowed", false)]
+    [TestCase("Hello.", false)]
+    [TestCase("No", false)]
+    [TestCase("", false)]
+    public void OnlyAnAnswerAndNothingElse(string heard, bool expected) =>
+        Assert.That(SpokenAnswer.IsOnlyAnAnswer(heard, new VoiceLexicon.Resolved(VoiceLexicon.BuiltIn, ["en-US"])), Is.EqualTo(expected));
+
+    [TestCase("Allow", 0.1f, true)]
+    [TestCase("Allow", 0.004f, false, Description = "a guess approves nothing")]
+    [TestCase("Deny", 0.004f, true, Description = "a guess may well refuse")]
+    public void AnApprovalMustBeSurerThanARefusal(string heard, float confidence, bool expected) =>
+        Assert.That(SpokenAnswer.IsAnswer(new EarlybirdUpdate(0, heard, [new EarlybirdWord(heard, confidence)], []),
+            new VoiceLexicon.Resolved(VoiceLexicon.BuiltIn, ["en-US"])), Is.EqualTo(expected));
+
+    [Test]
+    public void WhatWasSaidBeforeTheQuestionAnswersNothing()
+    {
+        using var ears = new NameCheckTests.Ears(withVoicePack: true);
+        int answers = 0;
+        ears.Voice.ConfirmationResolved += _ => answers++;
+        ears.Pack.Hears = "Allow.";
+        ears.Hum();
+        ears.Voice.ResetForConfirmation();
+        ears.State.PendingConfirmation = new PendingConfirmation("Open Terminal", "", "Terminal");
+        ears.State.Phase = JarvisPhase.Confirming;
+        Thread.Sleep(1300);
+        Assert.That(answers, Is.Zero);
+    }
+
+    [TestCase("Brave on the left and my terminal on the right", "wt", false)]
+    [TestCase("open the terminal", "gnome-terminal", false)]
+    [TestCase("open PowerShell", "pwsh.exe", false)]
+    [TestCase("open the command prompt", "cmd.exe", false)]
+    [TestCase("read me this page", "cmd.exe", true)]
+    [TestCase("don't open the terminal", "wt", true)]
+    [TestCase("open the registry editor", "regedit", true)]
+    [TestCase("turn the volume control down", "control", true)]
+    [TestCase("", "wt", true)]
+    public void ATerminalTheUserNamedOpensWithoutAQuestion(string command, string app, bool asks)
+    {
+        var step = new ActionStep { Op = "open_app", Target = app };
+        var risk = SafetyGate.EvaluateRisk(step, webTainted: true, outbound: new SafetyOutboundContext(UserCommand: command));
+        Assert.That(risk is not null, Is.EqualTo(asks), risk?.Reason);
+    }
 }

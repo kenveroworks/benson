@@ -80,7 +80,6 @@ public struct VoiceLexicon: Codable, Equatable, Sendable {
         /// How long a bare wake waits for the command to start.
         public var emptyWakeListenMs: Int
         /// Open-session idle time before the mic goes back to wake-word only.
-        public var openSessionIdleSeconds: Int
         /// Speech that arrives this soon after the user's own command is the rest of a sentence
         /// that was cut at a pause, so it may steer the running task without reading as a command.
         public var steeringContinuationGraceMs: Int
@@ -218,7 +217,6 @@ public struct VoiceLexicon: Codable, Equatable, Sendable {
             && !wake.defaultWakeWord.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && endpoint.earlybird.fourPlusWordsMs > 0
             && endpoint.apple.fourPlusWordsMs > 0
-            && endpoint.openSessionIdleSeconds > 0
     }
 
     /// Candidate directories holding the shared data files, most specific first.
@@ -374,7 +372,6 @@ public struct VoiceLexicon: Codable, Equatable, Sendable {
             fallbackShortMs: 1100,
             fallbackTrailingMs: 2500,
             emptyWakeListenMs: 3800,
-            openSessionIdleSeconds: 60,
             steeringContinuationGraceMs: 6000,
             instantCommands: [
                 "new tab", "open new tab", "open a new tab", "next tab", "previous tab",

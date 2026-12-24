@@ -335,6 +335,17 @@ public enum DialogConsequencePolicy {
         return true
     }
 
+    /// True when a yes to `choice` ("Empty Trash") also answers the dialog the app shows about it: the button says the
+    /// same or just agrees, and the dialog announces nothing more. A price, a message to send, a name or a number of
+    /// things the user has not heard about is a new question.
+    static func repeats(_ choice: String, button: String, dialogText: String) -> Bool {
+        guard !words(choice).isEmpty, words(choice) == words(button) || isBareAssent(button),
+              let announced = announcement(in: dialogText),
+              announced.acts.isSubset(of: [.remove, .replace, .restart, .irreversible]),
+              quotedNames(in: announced.sentence).isEmpty else { return false }
+        return commandAsksFor(announced, button: button, command: choice)
+    }
+
     /// "Click OK", "press continue please", "hit enter", "yes".
     private static func commandIsOnlyThisPress(_ command: [String], button: [String]) -> Bool {
         let polite: Set<String> = ["ok", "okay", "hey", "please", "now", "and", "then", "just", "can", "could", "you", "benson", "go", "ahead"]
@@ -409,4 +420,20 @@ public enum DialogConsequencePolicy {
     }
 
     private static func numbers(in text: String) -> [Double] { values(number, in: text) }
+}
+
+/// A button or menu item the user said yes to, and what happened since.
+struct AllowedChoice: Sendable, Equatable {
+    let name: String
+    /// Bundle identifier of the app it is in.
+    let app: String
+    let at: Date
+    /// Steps that changed something since, the allowed one included.
+    var steps = 0
+
+    /// True when pressing `button` only answers the app's own question about this choice, asked right after it.
+    func answers(_ button: String, app: String, dialogText: String, now: Date = Date()) -> Bool {
+        self.app == app && steps <= 1 && now.timeIntervalSince(at) < 30
+            && DialogConsequencePolicy.repeats(name, button: button, dialogText: dialogText)
+    }
 }

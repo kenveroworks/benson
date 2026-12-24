@@ -15,16 +15,17 @@ struct VoiceSettingsPage: View {
     @State private var showCustomWakeField = false
     @State private var customWakeWordDraft = ""
     @State private var inputDevices: [AudioInputDeviceInfo] = []
+    @State private var voiceIDSetup: VoiceIDSetup?
 
     private let plan = SpeechLanguagePlan.current
 
     var body: some View {
         SettingsForm(page: .voice) {
             wakePhraseSection
+            voiceIDSection
             speechSection
             repliesSection
             microphoneSection
-            voiceIDSection
 
             SettingsAdvancedToggle(page: .voice)
             if navigator.isAdvancedExpanded(.voice) {
@@ -33,6 +34,10 @@ struct VoiceSettingsPage: View {
         }
         .onAppear {
             inputDevices = AudioInputDevices.availableInputs()
+        }
+        .sheet(item: $voiceIDSetup) { setup in
+            VoiceIDSetupView(setup: setup) { voiceIDSetup = nil }
+                .onAppear { setup.record() }
         }
     }
 
@@ -96,6 +101,19 @@ struct VoiceSettingsPage: View {
                         }
                 }
             }
+
+            Picker(selection: $appState.openMicMinutes) {
+                ForEach(OpenMicWindow.choices, id: \.self) { minutes in
+                    Text(OpenMicWindow.label(minutes: minutes)).tag(minutes)
+                }
+            } label: {
+                SettingLabel(
+                    title: "Keep listening for",
+                    detail: "Counted from the last time you used Benson. After that, say its name again. \u{201C}Sleep\u{201D} ends it at once."
+                )
+            }
+            .accessibilityLabel("Keep listening for")
+            .settingAnchor(SettingsIndex.keepListening)
         }
     }
 
@@ -348,7 +366,7 @@ struct VoiceSettingsPage: View {
     private var speakerStatusIsWarning: Bool {
         let note = appState.speakerStatusNote.lowercased()
         return note.contains("failed") || note.contains("blocked") || note.contains("could not")
-            || note.contains("requires") || note.contains("enable wake listening")
+            || note.contains("requires")
     }
 
     private var speakerVerifierSubtitle: String {
@@ -358,13 +376,11 @@ struct VoiceSettingsPage: View {
         if !appState.speakerStatusNote.isEmpty {
             return appState.speakerStatusNote
         }
-        if appState.isSpeakerEnrollingPhrase {
-            return "Listening (~2.8 s)… speak naturally in your normal voice."
+        let kept = "Benson only acts on your voice. It keeps a tiny fingerprint of it on this Mac, never the audio."
+        if appState.voiceIDRecordings > 0 {
+            return "Set up with \(appState.voiceIDRecordings) recordings. \(kept)"
         }
-        if appState.isSpeakerEnrolled {
-            return "Enrolled. Only acts on your voice. Stores a ~1 KB fingerprint on this Mac, never audio."
-        }
-        return "Only acts on your voice. Stores a ~1 KB fingerprint on this Mac, never audio."
+        return appState.isSpeakerEnrolled ? "Not set up for this microphone yet. \(kept)" : kept
     }
 
     private var enhancerStatusIsWarning: Bool {
@@ -412,20 +428,18 @@ struct VoiceSettingsPage: View {
                     SettingsActions.downloadSpeakerModel(appState)
                 }
             }
-        } else if !appState.isSpeakerEnrolled {
-            if appState.isSpeakerEnrollingPhrase {
-                ProgressView().controlSize(.small)
-                    .accessibilityLabel("Recording phrase")
-            } else {
-                Button("Record Phrase (\(appState.speakerEnrollProgress)/\(SpeakerVerifierController.requiredEnrollmentPhrases))") {
-                    SettingsActions.recordSpeakerEnrollmentPhrase(appState)
-                }
-            }
+        } else if appState.voiceIDRecordings == 0 {
+            Button("Set Up\u{2026}") { voiceIDSetup = SettingsActions.voiceIDSetup(appState, adding: false) }
         } else {
-            Button("Clear", role: .destructive) {
-                SettingsActions.clearSpeakerProfile(appState)
+            Menu("Edit") {
+                Button("Add a Recording\u{2026}") { voiceIDSetup = SettingsActions.voiceIDSetup(appState, adding: true) }
+                    .disabled(appState.voiceIDRecordings >= SpeakerVerifierController.mostRecordings)
+                Button("Set Up Again\u{2026}") { voiceIDSetup = SettingsActions.voiceIDSetup(appState, adding: false) }
+                Divider()
+                Button("Delete My Voice", role: .destructive) { SettingsActions.clearSpeakerProfile(appState) }
             }
-            .accessibilityLabel("Clear Voice ID profile")
+            .fixedSize()
+            .accessibilityLabel("Edit Voice ID")
         }
     }
 

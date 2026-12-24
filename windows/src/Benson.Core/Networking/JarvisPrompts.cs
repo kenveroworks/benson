@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Benson.Core.Models;
+using Benson.Core.Security;
 
 namespace Benson.Core.Networking;
 
@@ -156,12 +157,13 @@ public static class JarvisPrompts
                       "ax_press", "ax_set_value", "ax_menu", "ocr_click", "press",
                       "click", "hover", "double_click", "right_click", "drag", "scroll", "zoom",
                       "type_text", "replace_selection", "hotkey", "key",
-                      "open_app", "open_url", "cdp_eval", "applescript", "shell",
+                      "open_app", "close_app", "open_url", "cdp_eval", "applescript", "shell",
                       "clipboard_set", "wait_ms", "wait_for",
                       "read_text", "find_files", "read_file", "screen_history",
                       "schedule", "cancel_scheduled",
                       "clear_drawings", "guide_steps", "watch_screen"
-                    ]
+                    ],
+                    "description": "Look, click and type first: `applescript`, `shell` and `cdp_eval` are only for what that cannot do, or what would take many repeated steps."
                   },
                   "id": { "type": "integer", "description": "UIA element ID for `ax_press`, `ax_set_value`, or ID-targeted `click`/`double_click`/`right_click`/`hover`." },
                   "x": { "type": "number" },
@@ -175,7 +177,7 @@ public static class JarvisPrompts
                   "text": { "type": "string" },
                   "key": { "type": "string" },
                   "keys": { "type": "array", "items": { "type": "string" } },
-                  "target": { "type": "string", "description": "Visible label for `press`/`ocr_click`/`wait_for`, app name for `open_app`, scope for `read_text` (`window`/`page`/`selection`/`document`), or label filter for `cancel_scheduled`." },
+                  "target": { "type": "string", "description": "Visible label for `press`/`ocr_click`/`wait_for`, app name for `open_app`/`close_app`, scope for `read_text` (`window`/`page`/`selection`/`document`), or label filter for `cancel_scheduled`." },
                   "role": { "type": "string", "description": "Optional UIA role filter for `press` (e.g. `button`, `link`, `field`, `tab`, `checkbox`)." },
                   "near": { "type": "string", "description": "Optional nearby visible text to disambiguate `press`." },
                   "expect": { "type": "string", "description": "Optional visible text expected to appear after this step before proceeding." },
@@ -301,7 +303,7 @@ public static class JarvisPrompts
         {
             var plan = JsonSerializer.Deserialize<ModelPlanResponse>(cleaned, LlmNetworking.JsonOptions)
                 ?? throw LLMClientException.InvalidResponse("Plan JSON decoded to null.");
-            return plan.Actions is null ? plan with { Actions = [] } : plan;
+            return plan with { Actions = plan.Actions?.Select(step => BuiltInAction.StepFor(step) ?? step).ToList() ?? [] };
         }
         catch (LLMClientException)
         {
@@ -344,7 +346,7 @@ public static class JarvisPrompts
             var decoded = JsonSerializer.Deserialize<ActionStep>(json, LlmNetworking.JsonOptions);
             if (decoded is null || string.IsNullOrEmpty(decoded.Op))
                 return false;
-            step = decoded;
+            step = BuiltInAction.StepFor(decoded) ?? decoded;
             return true;
         }
         catch (JsonException)

@@ -156,10 +156,9 @@ public static class HeadlessTaskRunner
             consumeLatestWav: () => null,
             resetSttForConfirmation: () => { },
             markEmergencyStop: () => { },
-            resetOpenSessionTimer: () => { },
+            openMicStillInUse: () => { },
             forceSleepStt: () => { },
-            setMicMuted: _ => { },
-            setBargeIn: _ => false)
+            setMicMuted: _ => { })
         {
             TurnLimitOverride = options.MaxTurns,
             WindowTextReader = platform.WindowTextReader

@@ -162,6 +162,22 @@ public final class EarlybirdTokenizer: @unchecked Sendable {
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// For each word, the longest pieces that begin it as the first word of something, in lower case and capitalized.
+    func openingTokenIDs(for words: Set<String>) -> [String: [Int]] {
+        var ids: [String: Int] = [:]
+        for (id, piece) in idToToken.enumerated() where id > 2 && ids[piece] == nil { ids[piece] = id }
+        return Dictionary(uniqueKeysWithValues: words.map { word in
+            (word, [word.lowercased(), word.capitalized].compactMap { form in
+                var piece = "\u{2581}" + form
+                while piece.count > 2 {
+                    if let id = ids[piece] { return id }
+                    piece.removeLast()
+                }
+                return nil
+            })
+        })
+    }
+
     /// Encodes a short wake-word phrase into target SentencePiece BPE token IDs for lightweight dormant-only
     /// logit biasing. Matches lowercase, title-case, and original-case `▁word` greedy longest-prefix pieces,
     /// skipping special tokens (`<= 2`), `<0xHH>` byte fallback tokens, and single-character pieces.
@@ -1792,6 +1808,7 @@ public final class EarlybirdStream {
     private let workspace = EarlybirdWorkspace()
     private var dormantWakeTokenIDs: [Int] = []
     private var dormantWakeBiasEnabled: Bool = true
+    private var openingBias: [Int: Float] = [:]
 
     // Cached RoPE tables (grown lazily if sequence exceeds initial capacity)
     private var ropeCos: [[Float]] = []
@@ -1855,6 +1872,24 @@ public final class EarlybirdStream {
 
     func setDormantWakeBiasEnabled(_ enabled: Bool) {
         dormantWakeBiasEnabled = enabled
+    }
+
+    /// Makes some words likelier as the first one, by token. Their reported confidence stays what the audio alone gives.
+    func setOpeningBias(_ bias: [Int: Float]) {
+        openingBias = bias.filter { $0.key > 2 && $0.key < model.vocabSize }
+    }
+
+    /// The choice for one position, with the opening words preferred at the first.
+    private func choose(_ logits: inout [Float], rowOffset: Int, position: Int) -> (token: Int, prob: Float) {
+        guard position == 0, !openingBias.isEmpty else {
+            return EarlybirdMath.argmaxAndProb(logits, rowOffset: rowOffset, vocabSize: model.vocabSize, workspace: workspace)
+        }
+        for (id, bias) in openingBias { logits[rowOffset + id] += bias }
+        let choice = EarlybirdMath.argmaxAndProb(logits, rowOffset: rowOffset, vocabSize: model.vocabSize, workspace: workspace)
+        for (id, bias) in openingBias { logits[rowOffset + id] -= bias }
+        guard let bias = openingBias[choice.token] else { return choice }
+        let plain = choice.prob * exp(-bias)
+        return (choice.token, plain / max(plain + 1 - choice.prob, 1e-6))
     }
 
     @inline(__always)
@@ -2754,7 +2789,7 @@ public final class EarlybirdStream {
         while keep < prev.count && keep < maxNew {
             applyDormantWakeBias(to: &logits, rowOffset: keep * V)
             lastBiasedRow = keep
-            let (bestTok, prob) = EarlybirdMath.argmaxAndProb(logits, rowOffset: keep * V, vocabSize: V, workspace: workspace)
+            let (bestTok, prob) = choose(&logits, rowOffset: keep * V, position: keep)
             if bestTok != prev[keep] {
                 break
             }
@@ -2772,7 +2807,7 @@ public final class EarlybirdStream {
             if lastBiasedRow < keep {
                 applyDormantWakeBias(to: &logits, rowOffset: keep * V)
             }
-            var nextChoice = EarlybirdMath.argmaxAndProb(logits, rowOffset: keep * V, vocabSize: V, workspace: workspace)
+            var nextChoice = choose(&logits, rowOffset: keep * V, position: keep)
             while toks.count < maxNew {
                 let t = nextChoice.token
                 if t == EarlybirdModel.eosTokenID {
@@ -2857,6 +2892,11 @@ private actor EarlybirdModelWorker {
 
     func isLoaded() -> Bool {
         model != nil
+    }
+
+    /// The model in memory, or one read now without making it the voice loop's.
+    func sharedModel() -> EarlybirdModel? {
+        model ?? (try? EarlybirdModel.loadDefault())
     }
 
     func warmLoad() throws -> UInt64 {
@@ -3067,6 +3107,11 @@ public final class EarlybirdLocalSTT {
     private nonisolated let feedGate = FeedGate()
 
     private init() {}
+
+    /// For a second listener beside the voice loop, with a stream of its own.
+    func sharedModel() async -> EarlybirdModel? {
+        await worker.sharedModel()
+    }
 
     public nonisolated static func isAvailableOnDisk() -> Bool {
         EarlybirdModel.resolveModelDirectory() != nil

@@ -39,6 +39,60 @@ final class OpenMicMediaTests: XCTestCase {
         XCTAssertEqual(verdict(100, 102, [PlaybackInterval(start: 99.8, end: 101.6)]), .held, "longer than an alert")
     }
 
+    private func heard(_ start: Double, _ end: Double? = nil, last: Double, seconds: Double) -> PlaybackInterval {
+        PlaybackInterval(start: start, end: end, sound: .init(last: last, seconds: seconds))
+    }
+
+    /// A move in an online game, a "message sent" sound: what the user says around it is theirs, also while the page
+    /// keeps its stream open.
+    func testAShortSoundOnAPageThatStaysOpenHoldsNothingBack() {
+        XCTAssertEqual(verdict(100, 102, [heard(98, last: 98.3, seconds: 0.3)]), .open, "it was over before")
+        XCTAssertEqual(verdict(100, 102, [heard(101, last: 101.3, seconds: 0.3)]), .open, "in the middle of a sentence")
+        XCTAssertEqual(verdict(100, 102, [heard(98, 98.3, last: 98.3, seconds: 0.3)]), .open)
+        XCTAssertEqual(verdict(100, 101.2, [heard(99.9, last: 100.6, seconds: 0.6)]), .held, "one word in a video")
+        XCTAssertEqual(verdict(100, 101.2, [heard(99.9, 100.6, last: 100.6, seconds: 0.6)]), .held, "and after it")
+        XCTAssertEqual(verdict(100, 100.6, [heard(99.9, last: 100.5, seconds: 0.6)]), .held, "it still sounds")
+        XCTAssertEqual(verdict(100, 101, [heard(90, last: 100.3, seconds: 8)]), .held, "between two sentences of a video")
+        XCTAssertEqual(verdict(100, 101, [heard(90, 99, last: 99, seconds: 7)]), .open, "the video is over")
+    }
+
+    /// Someone plays a game for minutes and talks to Benson all the while: no sound of it adds up to a video.
+    func testMovesInAGameAreNeverOneLongSound() {
+        for gap in [1.2, 1.4, 2, 3, 7.0] {
+            var history = PlaybackHistory()
+            var lastLoud = -1.0
+            var now = 0.0
+            for look in 1..<1_500 {
+                now = Double(look) * 0.2
+                let loud = now.truncatingRemainder(dividingBy: gap) < 0.3
+                if loud { lastLoud = now }
+                _ = history.record(playing: now - lastLoud <= AudioOutputProbe.quietSeconds, app: "game", isLoud: loud, now: now)
+                XCTAssertTrue(history.intervals.allSatisfy { $0.isShort(now: now) }, "\(gap) s apart, at \(now)")
+            }
+            // A sentence said between two moves, or over one of them.
+            let move = (now / gap).rounded(.down) * gap
+            XCTAssertEqual(verdict(move - 0.5, move + 0.9, history.intervals), .open, "\(gap)")
+            XCTAssertLessThan(history.intervals.count, 60, "only the last minute is kept")
+        }
+    }
+
+    /// The same looks at a video that talks: one stretch, held from its first word to its last.
+    func testAVideoIsHeldThroughItsPauses() {
+        var history = PlaybackHistory()
+        var lastLoud = -1.0
+        for look in 1..<200 {
+            let now = Double(look) * 0.2
+            // Sentences of 3 seconds with 0.9 seconds between them, from 10 to 30.
+            let loud = now >= 10 && now < 30 && (now - 10).truncatingRemainder(dividingBy: 3.9) < 3
+            if loud { lastLoud = now }
+            _ = history.record(playing: now - lastLoud <= AudioOutputProbe.quietSeconds, app: "video", isLoud: loud, now: now)
+            if now > 10.3, now < 29 { XCTAssertEqual(verdict(now - 0.3, now, history.intervals), .held, "\(now)") }
+        }
+        XCTAssertEqual(history.intervals.count, 1)
+        XCTAssertEqual(history.intervals.last?.end ?? 0, 29.8, accuracy: 0.21, "it ends with its last sound")
+        XCTAssertEqual(verdict(32, 33, history.intervals), .open)
+    }
+
     func testAfterBensonPressedPauseASilentStreamDoesNotCount() {
         let playing = [PlaybackInterval(start: 50)]
         func effective(_ speechStart: Double, onsets: [Double] = []) -> OpenMicMediaPolicy.Verdict {
@@ -107,10 +161,45 @@ final class OpenMicMediaTests: XCTestCase {
         XCTAssertNotNil(WakeAndSTTManager.openMicAddress(in: "see you Benson open mail", wakeWord: "benson", isHeldForMedia: false))
     }
 
+    /// A muted or paused video keeps its stream open. Benson knows it is silent once sound has come through before,
+    /// in an earlier run too.
+    func testASilentVideoIsKnownToBeSilentRightAfterLaunch() {
+        var knownFromBefore = TapTrust(isProven: true)
+        XCTAssertTrue(knownFromBefore.look(carriedSound: false, soundIsKnownToPlay: { false }, now: 100))
+        XCTAssertTrue(knownFromBefore.look(carriedSound: false, soundIsKnownToPlay: { false }, now: 101))
+        var never = TapTrust(isProven: false)
+        XCTAssertFalse(never.look(carriedSound: false, soundIsKnownToPlay: { false }, now: 100), "silence may be a missing permission")
+        XCTAssertTrue(never.look(carriedSound: true, soundIsKnownToPlay: { false }, now: 101))
+        XCTAssertTrue(never.look(carriedSound: false, soundIsKnownToPlay: { false }, now: 102))
+    }
+
+    /// Pages such as X and chess.com hold a silent stream open for hours. Benson used to need its name after a minute.
+    func testAPageThatStaysSilentIsNeverDoubted() {
+        var trust = TapTrust(isProven: true)
+        for second in 0..<7_200 {
+            XCTAssertTrue(trust.look(carriedSound: false, soundIsKnownToPlay: { false }, now: Double(second)))
+        }
+    }
+
+    /// The permission can be taken away: a video that is known to sound, and is not heard, is doubted while it plays.
+    func testSoundThatDoesNotComeThroughRaisesTheDoubt() {
+        var trust = TapTrust(isProven: true)
+        for second in 0..<5 { XCTAssertTrue(trust.look(carriedSound: false, soundIsKnownToPlay: { true }, now: Double(second))) }
+        XCTAssertFalse(trust.look(carriedSound: false, soundIsKnownToPlay: { true }, now: 5))
+        XCTAssertFalse(trust.look(carriedSound: false, soundIsKnownToPlay: { true }, now: 6))
+        XCTAssertTrue(trust.look(carriedSound: false, soundIsKnownToPlay: { false }, now: 7), "a silent page after it is not")
+        // Short videos, one after the other, are not one long one.
+        for video in 0..<20 {
+            for second in 0..<4 {
+                XCTAssertTrue(trust.look(carriedSound: false, soundIsKnownToPlay: { true }, now: Double(100 + video * 10 + second)))
+            }
+        }
+    }
+
     /// Benson's own name in the middle of a command used to throw away everything before it.
     func testTheNameInsideACommandDropsNothing() {
         let cases = [
-            ("Can you please open WhatsApp and send Wilfred a message saying that um Benson's working again, but the update comes tomorrow", "Can you please open WhatsApp and send Wilfred a message saying that um Benson's working again, but the update comes tomorrow"),
+            ("Can you please open WhatsApp and send Sam a message saying that um Benson's working again, but the update comes tomorrow", "Can you please open WhatsApp and send Sam a message saying that um Benson's working again, but the update comes tomorrow"),
             ("Send Maria a note that says, um, Benson works on Windows too", "Send Maria a note that says, um, Benson works on Windows too"),
             ("Okay, write to Tom that uh. Benson\u{2019}s new version is out", "Okay, write to Tom that uh. Benson\u{2019}s new version is out"),
             ("I was telling her about it yesterday. Benson, open Safari", "open Safari"),
@@ -132,7 +221,7 @@ final class OpenMicMediaTests: XCTestCase {
 
     @MainActor
     func testThePassWithTheNameStandsWhenTheOneWithoutItLosesTheWords() {
-        XCTAssertTrue(CommandTranscriber.losesWords("working again, but it comes tomorrow", comparedWith: "open WhatsApp and send Wilfred a message saying that working again but it comes tomorrow"))
+        XCTAssertTrue(CommandTranscriber.losesWords("working again, but it comes tomorrow", comparedWith: "open WhatsApp and send Sam a message saying that working again but it comes tomorrow"))
         XCTAssertTrue(CommandTranscriber.losesWords("", comparedWith: "send a message to Priya"))
         XCTAssertTrue(CommandTranscriber.losesWords("Yeah.", comparedWith: "turn the volume up to 80%"))
         XCTAssertFalse(CommandTranscriber.losesWords("switch to Slack", comparedWith: "switched to Slack"))

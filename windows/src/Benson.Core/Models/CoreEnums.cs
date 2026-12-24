@@ -12,6 +12,14 @@ public enum LLMProviderChoice
     OpenRouter
 }
 
+/// <summary>The small model that answers quick yes-or-no questions next to the main one.</summary>
+[JsonConverter(typeof(JsonStringEnumConverter))]
+public enum HelperModelChoice
+{
+    Google,
+    Jev
+}
+
 [JsonConverter(typeof(JsonStringEnumConverter))]
 public enum JarvisPhase
 {
@@ -142,7 +150,9 @@ public enum SoundCue
     Wake,
     Done,
     Confirm,
-    Abort
+    Abort,
+    /// <summary>Benson went on standby by itself: its name is needed again.</summary>
+    SessionClosed
 }
 
 public enum SecretAccount

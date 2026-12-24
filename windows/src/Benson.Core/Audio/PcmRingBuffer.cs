@@ -27,12 +27,12 @@ public static class PcmRingBuffer
 }
 
 /// <summary>
-/// Power-of-two 16 kHz mono Int16 circular ring buffer (default 262,144 samples = ~16.384 s, 512 KB)
+/// Power-of-two 16 kHz mono Int16 circular ring buffer (default 524,288 samples = ~32.8 s, 1 MB)
 /// using bitmask wrap and contiguous span copies, protected by a lock for audio-tap safety.
 /// </summary>
 public sealed class PowerOfTwoPcmRingBuffer
 {
-    public const int DefaultCapacity = 262_144;
+    public const int DefaultCapacity = 524_288;
 
     private readonly object _lock = new();
     private readonly short[] _storage;
@@ -62,11 +62,12 @@ public sealed class PowerOfTwoPcmRingBuffer
     /// Stamps the current write cursor after a command finishes or cancels so the next
     /// command's pre-roll never reaches back into prior-command audio.
     /// </summary>
-    public long MarkCommandCommitted()
+    /// <param name="at">Keep what was written from here on. Null: nothing.</param>
+    public long MarkCommandCommitted(long? at = null)
     {
         lock (_lock)
         {
-            _lastCommittedCursor = Math.Max(_lastCommittedCursor, _totalWritten);
+            _lastCommittedCursor = Math.Max(_lastCommittedCursor, Math.Min(at ?? _totalWritten, _totalWritten));
             return _lastCommittedCursor;
         }
     }

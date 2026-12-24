@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using Benson.Core.Abstractions;
 using Benson.Core.Audio;
+using Benson.Core.Brain;
 using Benson.Core.Models;
 using Benson.Core.Networking;
 using Benson.Core.Security;
@@ -866,6 +867,10 @@ internal sealed class OnboardingWindow : Wpf.Window
         micRow.Margin = new Wpf.Thickness(0, 8, 0, 0);
         stack.Children.Add(micRow);
 
+        var callMeRow = MakeCallMeRow();
+        callMeRow.Margin = new Wpf.Thickness(0, 8, 0, 0);
+        stack.Children.Add(callMeRow);
+
         if (_initialStep == 0)
         {
             var launchRow = MakeLaunchAtLoginRow();
@@ -924,6 +929,31 @@ internal sealed class OnboardingWindow : Wpf.Window
 
         RefreshVoiceStepVisuals();
         return grid;
+    }
+
+    /// <summary>Left empty, Benson uses no name. Also in Settings.</summary>
+    private WpfControls.Border MakeCallMeRow()
+    {
+        var row = new WpfControls.Grid();
+        row.ColumnDefinitions.Add(new WpfControls.ColumnDefinition { Width = new Wpf.GridLength(1, Wpf.GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new WpfControls.ColumnDefinition { Width = Wpf.GridLength.Auto });
+        var words = new WpfControls.StackPanel { Margin = new Wpf.Thickness(0, 0, 10, 0) };
+        words.Children.Add(new WpfControls.TextBlock { Text = "What should I call you?", FontSize = 12, FontWeight = Wpf.FontWeights.Medium });
+        words.Children.Add(new WpfControls.TextBlock
+        {
+            Text = "Your name, \"sir\", \"boss\", or leave it empty",
+            FontSize = 11,
+            Foreground = WpfHelpers.TextMutedBrush,
+            TextWrapping = Wpf.TextWrapping.Wrap
+        });
+        var (container, box, _) = WpfHelpers.MakeDarkTextBox("Optional", _state.CallMe, width: 128);
+        box.MaxLength = Personas.LongestName;
+        box.TextChanged += (_, _) => _state.CallMe = box.Text;
+        System.Windows.Automation.AutomationProperties.SetName(box, "What should I call you? Optional");
+        WpfControls.Grid.SetColumn(container, 1);
+        row.Children.Add(words);
+        row.Children.Add(container);
+        return WpfHelpers.MakeRoundedBorder(row, cornerRadius: 11, background: CardBrush, borderBrush: CardBorderBrush, borderThickness: 0.8, padding: new Wpf.Thickness(12, 8, 10, 8));
     }
 
     private WpfControls.Border MakeLaunchAtLoginRow()
@@ -1160,7 +1190,7 @@ internal sealed class OnboardingWindow : Wpf.Window
         center.Children.Add(_donePendingText);
         RefreshDonePendingNote();
         var tip1 = MakeTipCard("\"Benson, open YouTube\"", "Say it once, then keep talking naturally");
-        var tip2 = MakeTipCard(_state.CommandBarHotkey.DisplayName(), "Type silently from the command bar anytime");
+        var tip2 = MakeTipCard(_state.CommandBarHotkey.DisplayName(), "Press to talk without its name, twice to type");
         tip2.Margin = new Wpf.Thickness(0, 10, 0, 0);
         center.Children.Add(tip1);
         center.Children.Add(tip2);

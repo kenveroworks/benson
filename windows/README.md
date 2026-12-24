@@ -24,10 +24,10 @@
   - **Custom / Local (Advanced):** OpenAI-compatible endpoints (**Ollama**, **LM Studio**, **Vercel DeepSeek 1k/s**, and custom URLs) live under Advanced, with live API key validation on save and during onboarding.
 - **Hands-free local voice ($0) & microphone intelligence:**
   - **Earlybird-29M** bundled directly (`resources/Earlybird/`, ~17 MB, MIT) with a native C# SIMD Group-128 Q4/Q8 streaming decoder (zero Python required).
-  - **Parakeet TDT voice pack & Silero VAD** powered by **sherpa-onnx** (downloaded in the background after non-blocking onboarding or via Settings to `%LOCALAPPDATA%\Benson\Models`). Speech recognition picks itself: Earlybird hears the wake phrase and Parakeet transcribes commands, **English (v2)** (`~460 MB`) when every Windows display language is English and **Multilingual (v3)** (`~640 MB`, 25 languages) otherwise.
+  - **Parakeet TDT voice pack & Silero VAD** powered by **sherpa-onnx** (downloaded in the background after non-blocking onboarding or via Settings to `%LOCALAPPDATA%\Benson\Models`). Speech recognition picks itself: Earlybird hears the wake phrase and Parakeet transcribes commands, **English (v2)** (`~460 MB`) when the first Windows display language is English and **Multilingual (v3)** (`~640 MB`, 25 languages) otherwise.
   - **Microphone & lock-screen resilience:** Pick any input device in Settings; Benson prefers the built-in mic over Bluetooth headsets, holds open-mic handoff during speaker media playback, pauses on Windows lock/sleep and resumes on unlock/wake, and retries immediately if WASAPI capture drops.
   - **Windows Speech** hears everything when Earlybird assets are absent, and transcribes commands in a language the voice pack does not cover (Japanese, Chinese and others) when a Windows speech recognizer for it is installed.
-  - **Local voice replies:** Bundled native `darian-{pico,nano,clear}.exe` helpers (via `scripts/build_darian.ps1`) with automatic fallback to Windows OneCore / SAPI TTS.
+  - **Local voice replies:** Bundled native `darian-{pico,nano,clear}.exe` helpers (via `scripts/build_darian.ps1`) with automatic fallback to Windows OneCore / SAPI TTS. Talk over a reply to interrupt it: Benson takes its own voice out of what the microphone hears, so no echo cancellation has to be set up.
   - **Headless voice regression harness:** Run `Benson.exe --voice-regression` against the bundled `resources/Shared/` lexicon and corpus.
 - **Accurate reading, clicking, and chat-safe typing:**
   - **Window text reader:** Reads visible text via UI Automation (`TextPattern`, `ValuePattern`, reading-order tree walk) with Browser CDP fallback and full Privacy Shield filtering.
@@ -37,7 +37,7 @@
 - **Native Windows UI & controls:**
   - Floating status bar that never takes focus, **Pause / Resume** controls when you move the mouse during a task, concise dismissible error pill, draining open-mic countdown bar, Guide Mode controls, 4s Undo chip, Background CDP Mini-PiP preview, confirmation popover, and temporary click-dodge.
   - Per-monitor click-through transparent HUD overlay with hand-drawn, OCR-snapped annotations, interactive step-by-step Guide Mode, Pre-Flight amber spotlight, custom lockstep cursor, and adaptive light/dark streaming reply cards.
-  - Pure-black Dynamic Island Command Bar (`Alt + Space`, always hidden from screen shares via `WDA_EXCLUDEFROMCAPTURE`) with rotating example placeholders, mid-task steering mode, and 30-entry `↑`/`↓` history.
+  - Pure-black Dynamic Island Command Bar (`Alt + Space` twice, always hidden from screen shares via `WDA_EXCLUDEFROMCAPTURE`) with rotating example placeholders, mid-task steering mode, and 30-entry `↑`/`↓` history.
   - System tray icon + docked dark Settings popover with provider readiness diagnostics, one-click **Copy Diagnostics**, a **Show advanced** section for rarely needed switches, **Launch at Login**, and signed automatic updates, if you say yes to them (**Update automatically**).
 - **Private & secure by default:**
   - **Local Privacy Shield** (always on) hides Benson overlays (`WDA_EXCLUDEFROMCAPTURE`) and masks password managers (`1Password`, `Bitwarden`, `KeePass`, `KeePassXC`, `Dashlane`, `LastPass`, `Proton Pass`, `Signal`, `Windows Security`) and the apps and sites in your **Hidden apps and sites** list, plus password fields and OCR-detected API keys, JWTs, PEM keys, SSNs, and Luhn credit cards locally before upload. A browser tab on a bank, payment or password manager site (or a site you hide) is treated like a hidden app.
@@ -51,7 +51,7 @@
 
 | Action | Default | Configurable in Settings |
 |---|---|---|
-| Command Bar (type / steer) | `Alt + Space` | `Alt + Space`, `Ctrl + Shift + Space`, `Ctrl + Space`, `Alt + J` |
+| Talk to Benson (again to stop, twice to type) | `Alt + Space` | `Alt + Space`, `Ctrl + Shift + Space`, `Ctrl + Space`, `Alt + J` |
 | Emergency Stop / Abort | `Alt + Esc` or `Esc × 2` | `Alt + Esc`, `Ctrl + Esc`, `Esc × 2 only` |
 | Push-to-Talk | `Off` | `Right Ctrl + Alt`, `Right Alt`, `F13 / Copilot Key` |
 

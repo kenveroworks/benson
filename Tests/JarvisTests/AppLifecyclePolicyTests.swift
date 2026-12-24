@@ -219,6 +219,12 @@ final class AppLifecyclePolicyTests: XCTestCase {
 
     // MARK: - Settings support
 
+    func testBalancedUntilSomeoneChooses() {
+        XCTAssertEqual(SimpleEffortLevel.startingEffort(saved: nil), .medium)
+        XCTAssertEqual(SimpleEffortLevel.startingEffort(saved: "lowest"), .lowest, "A choice of Fast stays")
+        XCTAssertEqual(SimpleEffortLevel.startingEffort(saved: "max"), .high)
+    }
+
     func testSimpleEffortLevelsMapOntoExactLevels() {
         XCTAssertEqual(SimpleEffortLevel.fast.effort, .lowest)
         XCTAssertEqual(SimpleEffortLevel.balanced.effort, .medium)

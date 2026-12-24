@@ -11,6 +11,7 @@ public struct NamedThing: Equatable, Sendable {
     public enum Target: Equatable, Sendable {
         case element(id: Int)
         case tab(String)
+        case window(String)
         case app(String)
         case site(String)
     }

@@ -46,7 +46,7 @@ Benson asks during setup whether it may update itself after this. On Wayland it 
 | Package (Ubuntu and Debian names) | Adds |
 |---|---|
 | `tesseract-ocr` | Finding text on screen, OCR click targets, and masking keys and card numbers shown as text before a screenshot leaves the computer |
-| `speech-dispatcher` or `espeak-ng` | Spoken replies |
+| `speech-dispatcher` or `espeak-ng` | Spoken replies. You can talk over them when PulseAudio or PipeWire offers a monitor of the output, which it does by default; otherwise the microphone waits until the reply is over |
 | `ffmpeg` | "Record my screen" (X11) |
 | `gstreamer1.0-pipewire` | Fast screen capture on Wayland (installed by default on Ubuntu) |
 | `xclip` or `wl-clipboard` | Clipboard access in `--mcp` and `--run` modes |
@@ -67,7 +67,7 @@ Benson asks during setup whether it may update itself after this. On Wayland it 
 
 | Action | Default | Configurable in Settings |
 |---|---|---|
-| Command bar (type or steer) | `Ctrl + Shift + Space` | `Ctrl + Shift + Space`, `Alt + Space`, `Ctrl + Space`, `Alt + J` |
+| Talk to Benson (again to stop, twice to type) | `Ctrl + Shift + Space` | `Ctrl + Shift + Space`, `Alt + Space`, `Ctrl + Space`, `Alt + J` |
 | Stop | `Esc` twice or `Ctrl + Esc` (X11) | `Ctrl + Esc`, `Alt + Esc`, `Esc` twice only |
 | Push to talk | Off | `Right Alt`, `Right Ctrl + Alt`, `F13` |
 
@@ -76,6 +76,7 @@ Benson asks during setup whether it may update itself after this. On Wayland it 
 The running app also takes commands, which you can bind to keys in your desktop's keyboard settings (Settings can add them to GNOME for you):
 
 ```bash
+benson --talk               # talk; again to stop, twice quickly to type
 benson --command-bar        # open the command bar
 benson --stop               # stop the current task
 benson --toggle-listening   # wake word on or off

@@ -1,0 +1,83 @@
+import AppKit
+
+/// "Switch back": the words that mean the app that was in front before this one, and nothing else.
+public enum SwitchBackCommand {
+    private static let turning: Set<String> = ["switch", "swap", "flip", "jump"]
+    private static let earlier: Set<String> = ["previous", "last", "other"]
+    private static let apps: Set<String> = ["app", "application", "program"]
+
+    /// True when `command`, whole, asks for the app before this one: "switch back", "go back to the last app". A name
+    /// ("switch back to Slack") is an ordinary request to open it, and a plain "go back" is the page before.
+    public static func matches(_ command: String) -> Bool {
+        guard let words = DesktopCommand.bareWords(of: command) else { return false }
+        if words.count == 2, turning.contains(words[0]), words[1] == "back" { return true }
+        guard words.count >= 4, let last = words.last, apps.contains(last), earlier.contains(words[words.count - 2]) else { return false }
+        var way = Array(words.dropLast(2))
+        if ["the", "my"].contains(way.last) { way.removeLast() }
+        return DesktopCommand.ways.contains(way.joined(separator: " "))
+    }
+}
+
+/// The apps in the order they were last in front, newest first, as Command-Tab has them.
+struct AppOrder: Equatable, Sendable {
+    private(set) var pids: [pid_t] = []
+    /// Benson opened a page in the browser that was already in front. "Switch back" could then mean the page before.
+    private(set) var openedPageInFrontApp = false
+
+    mutating func cameToFront(_ pid: pid_t) {
+        guard pids.first != pid else { return }
+        pids.removeAll { $0 == pid }
+        pids.insert(pid, at: 0)
+        openedPageInFrontApp = false
+    }
+
+    mutating func quit(_ pid: pid_t) { pids.removeAll { $0 == pid } }
+
+    mutating func openedPage(inFront pid: pid_t?) {
+        if let pid, pid == pids.first { openedPageInFrontApp = true }
+    }
+
+    var beforeFront: pid_t? { pids.dropFirst().first }
+}
+
+/// Remembers which app was in front before the one that is now, from what macOS reports.
+@MainActor
+public final class PreviousApp {
+    public static let shared = PreviousApp()
+    private var order = AppOrder()
+
+    private init() {
+        note(NSWorkspace.shared.frontmostApplication)
+    }
+
+    public func cameToFront(_ app: NSRunningApplication?) { note(app) }
+
+    public func quit(_ app: NSRunningApplication?) {
+        if let app { order.quit(app.processIdentifier) }
+    }
+
+    /// Called before Benson opens a page, while the app that was in front still is.
+    public func willOpenPage() {
+        guard let front = NSWorkspace.shared.frontmostApplication, SafetyGate.isBrowserApp(front.localizedName ?? "") else { return }
+        order.openedPage(inFront: front.processIdentifier)
+    }
+
+    private func note(_ app: NSRunningApplication?) {
+        // Benson's own windows and helpers without a Dock icon are not apps the user was in.
+        guard let app, app.activationPolicy == .regular, app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return }
+        order.cameToFront(app.processIdentifier)
+    }
+
+    /// The app before this one, or nil when there is none or it is hidden from Benson.
+    public func app(excludedAppNames: Set<String>, privacyShieldEnabled: Bool) -> NSRunningApplication? {
+        guard let pid = order.beforeFront, let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated,
+              let name = app.localizedName else { return nil }
+        let bundleID = app.bundleIdentifier ?? ""
+        if PrivacyAppPolicy.isSystemSecurityOrSelf(bundleID: bundleID) { return nil }
+        if privacyShieldEnabled, PrivacyAppPolicy.isPrivacyBlocked(appName: name, bundleID: bundleID, userExcludedApps: excludedAppNames) { return nil }
+        return app
+    }
+
+    /// Whether "switch back" can only mean that app.
+    public var isPlain: Bool { !order.openedPageInFrontApp }
+}

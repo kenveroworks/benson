@@ -4,7 +4,6 @@ using System.IO;
 using Benson.Core.Abstractions;
 using Benson.Core.Audio;
 using Benson.Core.Models;
-using NAudio.Wave;
 using SapiTts = System.Speech.Synthesis;
 using WinTts = Windows.Media.SpeechSynthesis;
 
@@ -18,28 +17,27 @@ namespace Benson.Windows.Audio;
 ///   24 kHz mono PCM, 8 s watchdog, 2,880,000-byte cap).
 /// - Falls back seamlessly to Windows OneCore <see cref="WinTts.SpeechSynthesizer"/>, then
 ///   <see cref="SapiTts.SpeechSynthesizer"/> when the Darian helper is not bundled or returns no audio.
-/// - Holds the microphone gate once across an entire multi-sentence reply and supports clean
-///   interrupt/barge-in with reverb tail delays (360 ms normal finish, 140 ms interrupt without AEC,
-///   0 ms with AEC or skipEchoTail).
+/// - Holds the microphone gate once across an entire multi-sentence reply, with a delay for the room's echo after it
+///   (360 ms after a reply, 140 ms after Stop). Somebody speaking over the reply is heard all the same: every sample
+///   played is known to <see cref="IReplyListener"/>.
 /// </summary>
 public sealed class WindowsDarianTtsPlayer : ITtsPlayer
 {
     private const int MaxPcmBytes = 2_880_000; // 60 s @ 24 kHz 16-bit mono
     private const int SynthWatchdogMs = 8_000;
     private const float PlaybackVolume = 0.92f;
-    private const int NormalUnmuteTailMs = 360;
-    private const int InterruptUnmuteTailMs = 140;
+    private const int NormalUnmuteTailMs = 360 + ReplySpeaker.LatencyMs;
+    private const int InterruptUnmuteTailMs = 140 + ReplySpeaker.LatencyMs;
+    private const int LongestWaitAfterGivingWayMs = 20_000;
 
     private readonly object _lock = new();
     private readonly Queue<string> _pendingSentences = new();
     private readonly StreamingSentenceChunker _replyChunker = new();
+    private readonly ReplySpeaker _speaker;
 
     private CancellationTokenSource? _synthCts;
     private CancellationTokenSource? _unmuteCts;
     private Process? _activeProcess;
-    private WaveOutEvent? _player;
-    private WaveFileReader? _reader;
-    private MemoryStream? _stream;
     private int _generation;
     private bool _workerRunning;
     private bool _isSynthesizing;
@@ -48,16 +46,14 @@ public sealed class WindowsDarianTtsPlayer : ITtsPlayer
     private int _spokenCharsThisReply;
     private bool _forceSystemVoiceForReply;
     private bool _speechSessionActive;
-    private bool _usingBargeInAec;
     private bool _micCurrentlyGated;
     private DarianVoiceChoice _queueVoice = DarianVoiceChoice.Off;
-    private bool _queueAllowBargeIn;
     private Action<bool>? _activeSetMicMuted;
-    private Func<bool, bool>? _activeSetBargeIn;
     private bool _disposed;
 
     public WindowsDarianTtsPlayer()
     {
+        _speaker = new ReplySpeaker(() => Listener, PlaybackVolume);
     }
 
     public bool IsSpeaking
@@ -80,9 +76,7 @@ public sealed class WindowsDarianTtsPlayer : ITtsPlayer
     public void Speak(
         string text,
         DarianVoiceChoice voice,
-        bool allowBargeIn = false,
-        Action<bool>? setMicMuted = null,
-        Func<bool, bool>? setBargeIn = null)
+        Action<bool>? setMicMuted = null)
     {
         if (voice == DarianVoiceChoice.Off) return;
         var sentences = StreamingSentenceChunker.SpeakableSentences(text);
@@ -97,9 +91,7 @@ public sealed class WindowsDarianTtsPlayer : ITtsPlayer
             if (_disposed) return;
             gen = ++_generation;
             _queueVoice = voice;
-            _queueAllowBargeIn = allowBargeIn;
             _activeSetMicMuted = setMicMuted;
-            _activeSetBargeIn = setBargeIn;
             _isStreamingReply = false;
             _forceSystemVoiceForReply = false;
             _spokenCharsThisReply = 0;
@@ -114,7 +106,7 @@ public sealed class WindowsDarianTtsPlayer : ITtsPlayer
             _isSynthesizing = true;
         }
 
-        EnsureMicGateActive(gen, allowBargeIn, setMicMuted, setBargeIn);
+        EnsureMicGateActive(gen, setMicMuted);
         StartQueueWorker(gen, token);
     }
 
@@ -124,9 +116,7 @@ public sealed class WindowsDarianTtsPlayer : ITtsPlayer
     public void SpeakStreamingSnapshot(
         string snapshot,
         DarianVoiceChoice voice,
-        bool allowBargeIn = false,
-        Action<bool>? setMicMuted = null,
-        Func<bool, bool>? setBargeIn = null)
+        Action<bool>? setMicMuted = null)
     {
         if (voice == DarianVoiceChoice.Off || string.IsNullOrWhiteSpace(snapshot)) return;
 
@@ -149,10 +139,8 @@ public sealed class WindowsDarianTtsPlayer : ITtsPlayer
                 _spokenCharsThisReply = 0;
                 _forceSystemVoiceForReply = false;
                 _queueVoice = voice;
-                _queueAllowBargeIn = allowBargeIn;
-                _activeSetMicMuted = setMicMuted;
-                _activeSetBargeIn = setBargeIn;
-            }
+                    _activeSetMicMuted = setMicMuted;
+                }
         }
 
         IReadOnlyList<string> ready;
@@ -160,9 +148,7 @@ public sealed class WindowsDarianTtsPlayer : ITtsPlayer
         {
             if (_disposed || !_isStreamingReply) return;
             _queueVoice = voice;
-            _queueAllowBargeIn = allowBargeIn;
             if (setMicMuted is not null) _activeSetMicMuted = setMicMuted;
-            if (setBargeIn is not null) _activeSetBargeIn = setBargeIn;
             ready = _replyChunker.Feed(snapshot);
         }
 
@@ -176,9 +162,7 @@ public sealed class WindowsDarianTtsPlayer : ITtsPlayer
     public void FinishStreamingReply(
         string finalText,
         DarianVoiceChoice voice,
-        bool allowBargeIn = false,
-        Action<bool>? setMicMuted = null,
-        Func<bool, bool>? setBargeIn = null)
+        Action<bool>? setMicMuted = null)
     {
         if (voice == DarianVoiceChoice.Off) return;
 
@@ -192,16 +176,14 @@ public sealed class WindowsDarianTtsPlayer : ITtsPlayer
             {
                 _isStreamingReply = false;
                 _queueVoice = voice;
-                _queueAllowBargeIn = allowBargeIn;
-                if (setMicMuted is not null) _activeSetMicMuted = setMicMuted;
-                if (setBargeIn is not null) _activeSetBargeIn = setBargeIn;
-                remaining = _replyChunker.Finish(finalText);
+                    if (setMicMuted is not null) _activeSetMicMuted = setMicMuted;
+                    remaining = _replyChunker.Finish(finalText);
             }
         }
 
         if (!wasStreaming)
         {
-            Speak(finalText, voice, allowBargeIn, setMicMuted, setBargeIn);
+            Speak(finalText, voice, setMicMuted);
             return;
         }
 
@@ -214,16 +196,14 @@ public sealed class WindowsDarianTtsPlayer : ITtsPlayer
         // Stream ended with no additional sentences; if nothing is playing, release any active mic gate.
         int gen;
         bool shouldRelease;
-        bool usingAec;
         lock (_lock)
         {
             gen = _generation;
-            usingAec = _usingBargeInAec;
             shouldRelease = !_workerRunning && _pendingSentences.Count == 0 && _micCurrentlyGated;
         }
         if (shouldRelease)
         {
-            ScheduleUnmute(gen, usingAec ? 0 : NormalUnmuteTailMs);
+            ScheduleUnmute(gen, NormalUnmuteTailMs);
         }
     }
 
@@ -249,9 +229,7 @@ public sealed class WindowsDarianTtsPlayer : ITtsPlayer
 
         int gen;
         bool shouldStartWorker = false;
-        bool allowBargeIn;
         Action<bool>? setMicMuted;
-        Func<bool, bool>? setBargeIn;
         CancellationToken token = CancellationToken.None;
         CancellationTokenSource? cancelPendingUnmute = null;
 
@@ -275,9 +253,7 @@ public sealed class WindowsDarianTtsPlayer : ITtsPlayer
             _unmuteCts = null;
 
             gen = _generation;
-            allowBargeIn = _queueAllowBargeIn;
             setMicMuted = _activeSetMicMuted;
-            setBargeIn = _activeSetBargeIn;
 
             if (!_workerRunning)
             {
@@ -293,7 +269,7 @@ public sealed class WindowsDarianTtsPlayer : ITtsPlayer
 
         if (shouldStartWorker)
         {
-            EnsureMicGateActive(gen, allowBargeIn, setMicMuted, setBargeIn);
+            EnsureMicGateActive(gen, setMicMuted);
             StartQueueWorker(gen, token);
         }
     }
@@ -310,9 +286,7 @@ public sealed class WindowsDarianTtsPlayer : ITtsPlayer
 
     private void EnsureMicGateActive(
         int expectedGen,
-        bool allowBargeIn,
-        Action<bool>? setMicMuted,
-        Func<bool, bool>? setBargeIn)
+        Action<bool>? setMicMuted)
     {
         CancellationTokenSource? oldUnmute;
         lock (_lock)
@@ -330,23 +304,13 @@ public sealed class WindowsDarianTtsPlayer : ITtsPlayer
         try { oldUnmute?.Cancel(); } catch { }
         try { oldUnmute?.Dispose(); } catch { }
 
-        bool useBargeIn = false;
-        if (allowBargeIn && setBargeIn is not null)
-        {
-            try { useBargeIn = setBargeIn(true); }
-            catch { useBargeIn = false; }
-        }
-        if (!useBargeIn)
-        {
-            try { setMicMuted?.Invoke(true); }
-            catch { }
-        }
+        try { setMicMuted?.Invoke(true); }
+        catch { }
 
         lock (_lock)
         {
             if (_generation != expectedGen || _disposed) return;
-            _usingBargeInAec = useBargeIn;
-            _micCurrentlyGated = setMicMuted is not null || useBargeIn;
+            _micCurrentlyGated = setMicMuted is not null;
         }
         return;
 
@@ -401,7 +365,7 @@ public sealed class WindowsDarianTtsPlayer : ITtsPlayer
                     continue;
                 }
 
-                bool played = await PlayWavBufferAsync(wav, gen, ct).ConfigureAwait(false);
+                bool played = await PlayWavBufferAsync(wav, sentence, gen, ct).ConfigureAwait(false);
                 if (played) playedAnyAudio = true;
                 if (ct.IsCancellationRequested) return;
             }
@@ -417,7 +381,6 @@ public sealed class WindowsDarianTtsPlayer : ITtsPlayer
         finally
         {
             bool shouldUnmute = false;
-            bool usingAec = false;
             lock (_lock)
             {
                 if (_generation == gen)
@@ -427,7 +390,6 @@ public sealed class WindowsDarianTtsPlayer : ITtsPlayer
                     _isPlaying = false;
                     if (_pendingSentences.Count == 0 && _micCurrentlyGated)
                     {
-                        usingAec = _usingBargeInAec;
                         shouldUnmute = true;
                     }
                 }
@@ -435,7 +397,7 @@ public sealed class WindowsDarianTtsPlayer : ITtsPlayer
 
             if (shouldUnmute)
             {
-                int tailMs = usingAec ? 0 : (playedAnyAudio ? NormalUnmuteTailMs : 0);
+                int tailMs = playedAnyAudio ? NormalUnmuteTailMs : 0;
                 ScheduleUnmute(gen, tailMs);
             }
         }
@@ -490,52 +452,24 @@ public sealed class WindowsDarianTtsPlayer : ITtsPlayer
         }
     }
 
-    private async Task<bool> PlayWavBufferAsync(byte[] wav, int gen, CancellationToken ct)
+    private async Task<bool> PlayWavBufferAsync(byte[] wav, string sentence, int gen, CancellationToken ct)
     {
-        MemoryStream? ms = null;
-        WaveFileReader? reader = null;
-        WaveOutEvent? output = null;
-        var finishedTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        bool attached = false;
-
         try
         {
-            ms = new MemoryStream(wav, writable: false);
-            reader = new WaveFileReader(ms);
-            output = new WaveOutEvent { DesiredLatency = 80, NumberOfBuffers = 2 };
-            output.Init(reader);
-            output.Volume = PlaybackVolume;
-            output.PlaybackStopped += (_, _) => finishedTcs.TrySetResult(true);
-
             lock (_lock)
             {
-                if (_disposed || _generation != gen || ct.IsCancellationRequested)
-                {
-                    DisposePlayer(output, reader, ms);
-                    return false;
-                }
-                _stream = ms;
-                _reader = reader;
-                _player = output;
+                if (_disposed || _generation != gen || ct.IsCancellationRequested) return false;
                 _isSynthesizing = false;
                 _isPlaying = true;
-                attached = true;
             }
-
-            using var cancelReg = ct.Register(() =>
+            try { Listener?.Speaking(sentence); } catch { }
+            var playing = _speaker.PlayAsync(wav);
+            lock (_lock)
             {
-                finishedTcs.TrySetResult(false);
-                WaveOutEvent? p = null;
-                lock (_lock)
-                {
-                    if (ReferenceEquals(_player, output)) p = _player;
-                }
-                try { p?.Stop(); } catch { }
-            });
-
-            output.Play();
-            bool completedNaturally = await finishedTcs.Task.ConfigureAwait(false);
-            return completedNaturally;
+                // Stopped between the two: StopInternal has silenced the speaker already, or does so now.
+                if (_generation != gen) _speaker.Stop();
+            }
+            return await playing.ConfigureAwait(false);
         }
         catch
         {
@@ -543,48 +477,44 @@ public sealed class WindowsDarianTtsPlayer : ITtsPlayer
         }
         finally
         {
-            WaveOutEvent? toDisposePlayer = null;
-            WaveFileReader? toDisposeReader = null;
-            MemoryStream? toDisposeStream = null;
-            if (attached)
+            lock (_lock)
             {
-                lock (_lock)
-                {
-                    if (ReferenceEquals(_player, output))
-                    {
-                        (toDisposePlayer, toDisposeReader, toDisposeStream) = DetachPlayerLocked();
-                    }
-                }
-            }
-            else
-            {
-                toDisposePlayer = output;
-                toDisposeReader = reader;
-                toDisposeStream = ms;
-            }
-            if (toDisposePlayer is not null || toDisposeReader is not null || toDisposeStream is not null)
-            {
-                _ = Task.Run(() => DisposePlayer(toDisposePlayer, toDisposeReader, toDisposeStream));
+                if (_generation == gen) _isPlaying = false;
             }
         }
+    }
+
+    public IReplyListener? Listener { get; set; }
+
+    public void SpeakSoftly(bool soft) => _speaker.SpeakSoftly(soft);
+
+    public void GiveWay()
+    {
+        StopInternal(unmuteImmediately: false, skipEchoTail: true);
+        int gen;
+        lock (_lock) gen = _generation;
+        // Whatever happens, Benson does not stay deaf.
+        ScheduleUnmute(gen, LongestWaitAfterGivingWayMs);
+    }
+
+    public void ReopenMicrophone()
+    {
+        int gen;
+        lock (_lock) gen = _generation;
+        ScheduleUnmute(gen, 0);
     }
 
     private void StopInternal(bool unmuteImmediately, bool skipEchoTail)
     {
         bool wasAudiblyPlaying;
-        bool usingAec;
         int gen;
         CancellationTokenSource? synthCts;
         CancellationTokenSource? unmuteCts;
         Process? proc;
-        WaveOutEvent? player;
-        WaveFileReader? reader;
-        MemoryStream? stream;
 
         lock (_lock)
         {
-            wasAudiblyPlaying = _isPlaying || _player?.PlaybackState == PlaybackState.Playing;
-            usingAec = _usingBargeInAec;
+            wasAudiblyPlaying = _isPlaying;
             gen = ++_generation;
             _workerRunning = false;
             _isSynthesizing = false;
@@ -598,7 +528,6 @@ public sealed class WindowsDarianTtsPlayer : ITtsPlayer
             synthCts = _synthCts; _synthCts = null;
             unmuteCts = _unmuteCts; _unmuteCts = null;
             proc = _activeProcess; _activeProcess = null;
-            (player, reader, stream) = DetachPlayerLocked();
         }
 
         try { synthCts?.Cancel(); } catch { }
@@ -606,11 +535,11 @@ public sealed class WindowsDarianTtsPlayer : ITtsPlayer
         try { unmuteCts?.Cancel(); } catch { }
         try { unmuteCts?.Dispose(); } catch { }
         KillProcessQuietly(proc);
-        DisposePlayer(player, reader, stream);
+        _speaker.Stop();
 
         if (unmuteImmediately)
         {
-            int delayMs = (usingAec || skipEchoTail) ? 0 : (wasAudiblyPlaying ? InterruptUnmuteTailMs : 0);
+            int delayMs = skipEchoTail ? 0 : (wasAudiblyPlaying ? InterruptUnmuteTailMs : 0);
             ScheduleUnmute(gen, delayMs);
         }
     }
@@ -647,6 +576,7 @@ public sealed class WindowsDarianTtsPlayer : ITtsPlayer
             return;
         }
 
+        Listener?.Ended(IReplyListener.Clock + ReplySpeaker.LatencyMs / 1000.0);
         var token = nextCts.Token;
         _ = Task.Run(async () =>
         {
@@ -666,9 +596,7 @@ public sealed class WindowsDarianTtsPlayer : ITtsPlayer
 
     private void ReleaseMicGate(int expectedGen)
     {
-        bool usingAec;
         Action<bool>? setMuted;
-        Func<bool, bool>? setBargeIn;
 
         lock (_lock)
         {
@@ -680,22 +608,11 @@ public sealed class WindowsDarianTtsPlayer : ITtsPlayer
             if (!_disposed && _generation != expectedGen) return;
             _micCurrentlyGated = false;
             _speechSessionActive = false;
-            usingAec = _usingBargeInAec;
-            _usingBargeInAec = false;
             setMuted = _activeSetMicMuted;
-            setBargeIn = _activeSetBargeIn;
             _activeSetMicMuted = null;
-            _activeSetBargeIn = null;
         }
 
-        if (usingAec)
-        {
-            try { _ = setBargeIn?.Invoke(false); } catch { }
-        }
-        else
-        {
-            try { setMuted?.Invoke(false); } catch { }
-        }
+        try { setMuted?.Invoke(false); } catch { }
     }
 
     private async Task<byte[]?> SynthesizeWithDarianAsync(string binaryPath, string text, int gen, CancellationToken ct)
@@ -961,26 +878,6 @@ public sealed class WindowsDarianTtsPlayer : ITtsPlayer
         return null;
     }
 
-    private (WaveOutEvent?, WaveFileReader?, MemoryStream?) DetachPlayerLocked()
-    {
-        var p = _player;
-        var r = _reader;
-        var s = _stream;
-        _player = null;
-        _reader = null;
-        _stream = null;
-        _isPlaying = false;
-        return (p, r, s);
-    }
-
-    private static void DisposePlayer(WaveOutEvent? player, WaveFileReader? reader, MemoryStream? stream)
-    {
-        try { player?.Stop(); } catch { }
-        try { player?.Dispose(); } catch { }
-        try { reader?.Dispose(); } catch { }
-        try { stream?.Dispose(); } catch { }
-    }
-
     private static void KillProcessQuietly(Process? proc)
     {
         if (proc is null) return;
@@ -1004,5 +901,6 @@ public sealed class WindowsDarianTtsPlayer : ITtsPlayer
             _disposed = true;
         }
         StopInternal(unmuteImmediately: true, skipEchoTail: true);
+        _speaker.Dispose();
     }
 }

@@ -28,6 +28,21 @@ public enum QuickAnswerPolicy {
     /// Steps whose results come back as text: after only these, an answer still needs no screenshot.
     public static let textOnlyOps: Set<String> = ["web_search", "fetch_url"]
 
+    /// Steps that act on whatever is on screen. An answer turn has not looked at it, so they wait for a screenshot: a
+    /// click from memory can land on something else, and Return after it can send the wrong thing.
+    public static func needsALook(_ op: String) -> Bool {
+        switch op {
+        case "click", "double_click", "right_click", "ocr_click", "press", "drag", "hover", "scroll",
+             "type_text", "replace_selection", "hotkey", "key", "ax_press", "ax_set_value", "ax_menu":
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// Said on the turn after steps were held back for a look.
+    public static let lookFirstNote = "NOTHING CLICKED OR TYPED YET: those steps were planned without a screenshot. Decide again from what is on screen now."
+
     public static func isQuickAnswer(_ command: String, wakeWord: String = "") -> Bool {
         classify(command, wakeWord: wakeWord) == .answer
     }
@@ -75,6 +90,13 @@ public enum QuickAnswerPolicy {
         "dont", "doesn't", "doesnt", "didn't", "can", "can't", "cant", "could", "couldn't", "should", "shouldn't",
         "would", "wouldn't", "will", "won't", "shall", "may", "might", "must", "has", "have", "had", "am"
     ]
+
+    /// Before "you", these ask about something that was done or left undone.
+    private static let doneForms: Set<String> = [
+        "did", "didn't", "didnt", "have", "haven't", "havent", "had", "hadn't", "hadnt", "were", "weren't", "werent"
+    ]
+
+    private static let subjects: Set<String> = ["i", "you", "he", "she", "it", "we", "they", "i'm", "you're", "i'd", "i've"]
 
     /// Leads that ask for an answer rather than an action.
     private static let answerLeads: Set<String> = [
@@ -292,6 +314,9 @@ public enum QuickAnswerPolicy {
         if needsUserData(words) { return .task }
         if laterClauseActs(words) { return .task }
 
+        // "Why haven't you written it?", "What did you click?": about what Benson did, not general knowledge.
+        if let you = words.firstIndex(of: "you"), you > 0, doneForms.contains(words[you - 1]) { return .task }
+
         let second = words.count > 1 ? words[1] : ""
         if first == "tell" || first == "give" {
             return second == "me" || second == "us" ? .answer : .task
@@ -306,6 +331,8 @@ public enum QuickAnswerPolicy {
         if first == "why", words.count >= 3, ["don't", "dont"].contains(second), words[2] == "you" { return .task }
         if answerLeads.contains(first) { return .answer }
         if actionLeads.contains(first) { return .task }
+        // In a question the verb comes before "I" or "you". "What I mean is the other window" tells Benson something.
+        if whWords.contains(first), subjects.contains(second), !raw.hasSuffix("?") { return .task }
         if whWords.contains(first) || auxiliaries.contains(first) { return .answer }
         if ["i", "i'm", "im"].contains(first), words.count >= 3,
            ["know", "learn", "understand"].contains(words[min(3, words.count - 1)]) || words[1] == "wonder" {

@@ -634,6 +634,31 @@ public sealed class EarlybirdStream
         _dormantWakeBiasEnabled = enabled;
     }
 
+    private KeyValuePair<int, float>[] _openingBias = [];
+
+    /// <summary>
+    /// Makes some words likelier as the first one, by token. Their reported confidence stays what the audio alone gives.
+    /// </summary>
+    internal void SetOpeningBias(IReadOnlyDictionary<int, float> bias) =>
+        _openingBias = bias.Where(b => b.Key > 2 && b.Key < _model.VocabSize).ToArray();
+
+    /// <summary>The choice for one position, with the opening words preferred at the first.</summary>
+    private (int Token, float Prob) Choose(float[] logits, int rowOffset, int position)
+    {
+        int vocab = _model.VocabSize;
+        if (position != 0 || _openingBias.Length == 0) return EarlybirdMath.ArgmaxAndProb(logits, rowOffset, vocab, _workspace);
+        foreach (var (id, bias) in _openingBias) logits[rowOffset + id] += bias;
+        var choice = EarlybirdMath.ArgmaxAndProb(logits, rowOffset, vocab, _workspace);
+        foreach (var (id, bias) in _openingBias) logits[rowOffset + id] -= bias;
+        foreach (var (id, bias) in _openingBias)
+        {
+            if (id != choice.Token) continue;
+            float plain = choice.Prob * MathF.Exp(-bias);
+            return (choice.Token, plain / Math.Max(plain + 1 - choice.Prob, 1e-6f));
+        }
+        return choice;
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void ApplyDormantWakeBias(float[] logits, int rowOffset)
     {
@@ -1470,7 +1495,7 @@ public sealed class EarlybirdStream
         {
             ApplyDormantWakeBias(logits, keep * V);
             lastBiasedRow = keep;
-            (int bestTok, float prob) = EarlybirdMath.ArgmaxAndProb(logits, keep * V, V, _workspace);
+            (int bestTok, float prob) = Choose(logits, keep * V, keep);
             if (bestTok != prev[keep])
             {
                 break;
@@ -1498,7 +1523,7 @@ public sealed class EarlybirdStream
             {
                 ApplyDormantWakeBias(logits, keep * V);
             }
-            (int Token, float Prob) nextChoice = EarlybirdMath.ArgmaxAndProb(logits, keep * V, V, _workspace);
+            (int Token, float Prob) nextChoice = Choose(logits, keep * V, keep);
             Span<int> singleTok = stackalloc int[1];
             while (toks.Count < maxNew)
             {

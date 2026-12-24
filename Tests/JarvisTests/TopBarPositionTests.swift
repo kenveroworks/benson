@@ -327,6 +327,13 @@ final class TopBarPositionTests: XCTestCase {
         XCTAssertLessThan(TopBarFormPolicy.compactSize.width, full.width)
         // The full bar's width by state.
         XCTAssertEqual(StatusPillController.fullBarWidth(mode: .ready(isOpenMic: false), notchWidth: 185, isPaused: false), 264)
+        XCTAssertEqual(StatusPillController.fullBarWidth(mode: .ready(isOpenMic: true), notchWidth: 185, isPaused: false, isNotchWide: true), 185, "Waiting under the notch: as wide as the notch")
+        XCTAssertEqual(StatusPillController.fullBarWidth(mode: .working, notchWidth: 185, isPaused: false, isNotchWide: true), 185, "Listening and working: the same width")
+        func fits(_ mode: UnifiedBarDisplayMode, paused: Bool = false, error: Bool = false, guiding: Bool = false) -> Bool {
+            StatusPillController.fitsNotch(mode: mode, isPaused: paused, hasError: error, isGuiding: guiding)
+        }
+        XCTAssertTrue(fits(.ready(isOpenMic: true)) && fits(.working))
+        XCTAssertFalse(fits(.working, paused: true) || fits(.working, error: true) || fits(.working, guiding: true) || fits(.undoChip) || fits(.typing(isSteering: false)))
         XCTAssertEqual(StatusPillController.fullBarWidth(mode: .typing(isSteering: false), notchWidth: 185, isPaused: false), NotchBarLayout.barWidth)
         XCTAssertEqual(StatusPillController.fullBarWidth(mode: .working, notchWidth: 0, isPaused: true), 344)
         XCTAssertEqual(StatusPillController.restingBarWidth(notchWidth: 250), 294, "A wide notch widens the bar")

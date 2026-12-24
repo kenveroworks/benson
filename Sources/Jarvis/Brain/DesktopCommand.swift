@@ -18,7 +18,7 @@ public enum DesktopCommand {
     ]
 
     /// Getting there: "switch back to", "go to", "take me back to", "back to".
-    private static let ways: Set<String> = [
+    static let ways: Set<String> = [
         "switch to", "switch back to", "switch over to", "go to", "go back to", "get back to", "get to", "jump to",
         "jump back to", "return to", "come back to", "head to", "head back to", "move to", "move back to", "back to",
         "take me to", "take me back to", "bring me to", "bring me back to", "get me to", "get me back to",
@@ -37,10 +37,21 @@ public enum DesktopCommand {
     /// True when `command`, whole, asks for the desktop. The name has to end the sentence and stand alone: "the Claude
     /// desktop app", "my desktop folder", "the desktop site", "GitHub Desktop" and "desktop 2" are something else.
     public static func matches(_ command: String) -> Bool {
+        guard let words = bareWords(of: command) else { return false }
+        let said = words.joined(separator: " ")
+        for desktop in desktops where said.hasSuffix(" " + desktop) {
+            if ways.contains(String(said.dropLast(desktop.count + 1))) { return true }
+        }
+        guard let first = words.first, minimising.contains(first) else { return false }
+        return everything.contains(words.dropFirst().joined(separator: " "))
+    }
+
+    /// The words of a short command without what only leads into it or is polite, or nil for a longer sentence.
+    static func bareWords(of command: String) -> [String]? {
         var words = command.lowercased()
             .split(whereSeparator: { !($0.isLetter || $0.isNumber || $0 == "'") })
             .map(String.init)
-        guard words.count <= 14 else { return false }
+        guard words.count <= 14 else { return nil }
         while words.count > 1, leadIns.contains(words[0]) { words.removeFirst() }
         var trimmed = true
         while trimmed {
@@ -51,12 +62,7 @@ public enum DesktopCommand {
                 break
             }
         }
-        let said = words.joined(separator: " ")
-        for desktop in desktops where said.hasSuffix(" " + desktop) {
-            if ways.contains(String(said.dropLast(desktop.count + 1))) { return true }
-        }
-        guard let first = words.first, minimising.contains(first) else { return false }
-        return everything.contains(words.dropFirst().joined(separator: " "))
+        return words
     }
 
     /// What a model may name as an app to open when it means the desktop.

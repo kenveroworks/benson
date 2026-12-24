@@ -91,8 +91,10 @@ public enum ToolCallRepair {
         return best.op
     }
 
-    /// The step with its op corrected, or nil when the op needs no correction.
+    /// The step with its op corrected, or as Benson's own action when it is a script that only does what one of those
+    /// does (`BuiltInAction`). Nil when the step stays as it is.
     public static func correctedStep(_ step: ActionStep) -> ActionStep? {
+        if let own = BuiltInAction.step(for: step) { return own }
         guard let op = correctedOp(step.op) else { return nil }
         return step.retargeted(op: op, x: step.x, y: step.y)
     }

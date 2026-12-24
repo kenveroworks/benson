@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using System.Text;
 using Benson.Core.Abstractions;
 using Benson.Core.Audio;
+using Benson.Core.Brain;
 using Benson.Core.Models;
 using Benson.Core.Networking;
 using Benson.Core.Security;
@@ -199,7 +200,7 @@ public sealed class AppState : INotifyPropertyChanged
     private AppSettings _settings;
 
     public event PropertyChangedEventHandler? PropertyChanged;
-    public event Action<string, bool>? ReplySpeakRequested;
+    public event Action<string>? ReplySpeakRequested;
     public event Action? VoiceReplyDisabled;
     public event Action? DrawingsChanged;
     public event Action? LogChanged;
@@ -260,12 +261,6 @@ public sealed class AppState : INotifyPropertyChanged
 
     private bool _isListeningPausedForLock;
     public bool IsListeningPausedForLock { get => _isListeningPausedForLock; set => SetField(ref _isListeningPausedForLock, value); }
-
-    private DateTimeOffset? _openSessionDeadline;
-    public DateTimeOffset? OpenSessionDeadline { get => _openSessionDeadline; set => SetField(ref _openSessionDeadline, value); }
-
-    private double _openSessionDuration;
-    public double OpenSessionDuration { get => _openSessionDuration; set => SetField(ref _openSessionDuration, value); }
 
     private bool _isReplyError;
     public bool IsReplyError { get => _isReplyError; private set => SetField(ref _isReplyError, value); }
@@ -497,16 +492,41 @@ public sealed class AppState : INotifyPropertyChanged
     }
 
     /// <summary>
-    /// Who judges whether a sentence with Benson's name in it was said to Benson (<see cref="JevClient"/>). An OpenRouter
-    /// key is used only while Benson's model runs on OpenRouter too, so the words go nowhere they were not going already.
+    /// The helper model in use, and the only one that is ever asked (<see cref="HelperModels.InUse"/>).
     /// </summary>
-    public JevAccess? NameCheckAccess()
+    public HelperModelChoice HelperModel
     {
-        if (HasJevKey && _secrets.Load(SecretAccount.Jev) is { Length: > 0 } jevKey)
-            return JevAccess.TypeSafe(jevKey);
+        get => HelperModels.InUse(_settings.HelperModel, HasGeminiDecisionKey, HasJevKey);
+        set
+        {
+            if (_settings.HelperModel == value) return;
+            _settings.HelperModel = value;
+            Persist();
+            OnPropertyChanged();
+        }
+    }
+
+    public bool UsesGoogleHelper => HasGeminiDecisionKey && HelperModel == HelperModelChoice.Google;
+    public bool UsesJevHelper => HasJevKey && HelperModel == HelperModelChoice.Jev;
+
+    /// <summary>The saved key of <paramref name="helper"/>, if that is the helper model in use.</summary>
+    public string? HelperKey(HelperModelChoice helper) =>
+        HelperModel == helper && _secrets.Load(helper.Account()) is { Length: > 0 } key
+            ? key
+            : null;
+
+    /// <summary>
+    /// Who judges whether a sentence with Benson's name in it was said to Benson: the helper model, or else Jev on
+    /// OpenRouter. An OpenRouter key is used only while Benson's model runs on OpenRouter too, so the words go nowhere
+    /// they were not going already.
+    /// </summary>
+    public NameJudge? NameCheckAccess()
+    {
+        if (HelperKey(HelperModelChoice.Google) is { } googleKey) return new NameJudge(GoogleKey: googleKey);
+        if (HelperKey(HelperModelChoice.Jev) is { } jevKey) return new NameJudge(JevAccess.TypeSafe(jevKey));
         if (ProviderChoice == LLMProviderChoice.OpenRouter && HasOpenRouterKey &&
             _secrets.Load(SecretAccount.OpenRouter) is { Length: > 0 } openRouterKey)
-            return JevAccess.OpenRouter(openRouterKey);
+            return new NameJudge(JevAccess.OpenRouter(openRouterKey));
         return null;
     }
 
@@ -563,6 +583,11 @@ public sealed class AppState : INotifyPropertyChanged
     public string WakeWord { get => _settings.WakeWord; set { var v = string.IsNullOrWhiteSpace(value) ? "benson" : value.Trim(); if (_settings.WakeWord != v) { _settings.WakeWord = v; Persist(); OnPropertyChanged(); } } }
     public bool UpdateQuestionAsked { get => _settings.UpdateQuestionAsked; set { if (_settings.UpdateQuestionAsked != value) { _settings.UpdateQuestionAsked = value; Persist(); OnPropertyChanged(); } } }
     public bool UpdatesAutomatically { get => _settings.UpdatesAutomatically; set { if (_settings.UpdatesAutomatically != value) { _settings.UpdatesAutomatically = value; Persist(); OnPropertyChanged(); } } }
+    /// <summary>"Keep listening for", in minutes since Benson was last used: one of <c>OpenMicWindow.Choices</c>.</summary>
+    public int OpenMicMinutes { get => OpenMicWindow.ChoiceClosestTo(_settings.OpenMicMinutes); set { if (_settings.OpenMicMinutes != value) { _settings.OpenMicMinutes = value; Persist(); OnPropertyChanged(); } } }
+    /// <summary>How Benson words its replies, and what it calls the person. Nothing unless chosen.</summary>
+    public Persona Persona { get => Personas.Parse(_settings.Persona); set { if (Persona != value) { _settings.Persona = value.ToString(); Persist(); OnPropertyChanged(); } } }
+    public string CallMe { get => _settings.CallMe ?? ""; set { var v = Personas.CleanName(value); if (CallMe != v) { _settings.CallMe = v; Persist(); OnPropertyChanged(); } } }
     public bool EnableChimes { get => _settings.EnableChimes; set { if (_settings.EnableChimes != value) { _settings.EnableChimes = value; Persist(); OnPropertyChanged(); } } }
     public DarianVoiceChoice VoiceReplyChoice
     {
@@ -621,7 +646,6 @@ public sealed class AppState : INotifyPropertyChanged
     public bool StealthOnScreenShare { get => _settings.StealthOnScreenShare; set { if (_settings.StealthOnScreenShare != value) { _settings.StealthOnScreenShare = value; Persist(); OnPropertyChanged(); } } }
     public CommandBarHotkey CommandBarHotkey { get => _settings.CommandBarHotkey; set { if (_settings.CommandBarHotkey != value) { _settings.CommandBarHotkey = value; Persist(); OnPropertyChanged(); } } }
     public AbortHotkey AbortHotkey { get => _settings.AbortHotkey; set { if (_settings.AbortHotkey != value) { _settings.AbortHotkey = value; Persist(); OnPropertyChanged(); } } }
-    public bool EnableTtsBargeIn { get => _settings.EnableTtsBargeIn; set { if (_settings.EnableTtsBargeIn != value) { _settings.EnableTtsBargeIn = value; Persist(); OnPropertyChanged(); } } }
     public string OpenAIFastModel { get => _settings.OpenAIFastModel; set { if (_settings.OpenAIFastModel != value) { _settings.OpenAIFastModel = value; Persist(); OnPropertyChanged(); } } }
     public string OpenAIVisionModel { get => _settings.OpenAIVisionModel; set { if (_settings.OpenAIVisionModel != value) { _settings.OpenAIVisionModel = value; Persist(); OnPropertyChanged(); } } }
     public string OpenAIDeepModel { get => _settings.OpenAIDeepModel; set { if (_settings.OpenAIDeepModel != value) { _settings.OpenAIDeepModel = value; Persist(); OnPropertyChanged(); } } }
@@ -1016,7 +1040,7 @@ public sealed class AppState : INotifyPropertyChanged
             ShortAnswerWindow.Close();
 
         if (speak && VoiceReplyChoice != DarianVoiceChoice.Off)
-            ReplySpeakRequested?.Invoke(clean, EnableTtsBargeIn);
+            ReplySpeakRequested?.Invoke(clean);
 
         double effective = Math.Max(autoHideAfter, Math.Min(14.0, clean.Length * 0.045 + 2.5));
         _lastReplyAutoHideSeconds = effective;

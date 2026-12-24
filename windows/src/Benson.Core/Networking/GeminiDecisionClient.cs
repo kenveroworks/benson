@@ -205,6 +205,33 @@ public sealed class GeminiDecisionClient
     }
 
     /// <summary>
+    /// Judges a sentence with Benson's name in it: said to Benson, or about it. From the words alone, with the question
+    /// both helper models were scored on (<see cref="JevClient"/>).
+    /// </summary>
+    public async Task<JevVoiceTriage?> ClassifyNamedSentenceAsync(
+        string sentence,
+        string wakeWord,
+        string frontmostApp,
+        string apiKey,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrEmpty(apiKey))
+            return null;
+
+        string json = BuildTextDecisionJson(
+            $"Assistant name: {wakeWord}\nActive {HostPlatform.OsName} app: {frontmostApp}\nTranscript: {sentence}",
+            JevClient.AddresseeQuestions());
+        if ((await SendRawJsonAsync(json, apiKey, ct).ConfigureAwait(false)).Result is not { } resp)
+            return null;
+
+        return new JevVoiceTriage(
+            ExtractNoul(resp.Answers, "addressed_to_assistant") ?? 1.0,
+            ExtractNoul(resp.Answers, "wants_sleep") ?? 0.0,
+            resp.InputTokens,
+            resp.LatencyMs);
+    }
+
+    /// <summary>
     /// Screens untrusted webpage or screen text (capped at 6000 characters) for prompt-injection directives.
     /// </summary>
     public async Task<JevInjectionCheck?> ScreenForPromptInjectionAsync(
@@ -368,7 +395,8 @@ public sealed class GeminiDecisionClient
             }
             else if (root.TryGetProperty("usage", out var usage) && usage.ValueKind == JsonValueKind.Object)
             {
-                inTokens = TryGetInt(usage, "input_tokens")
+                inTokens = TryGetInt(usage, "total_input_tokens")
+                    ?? TryGetInt(usage, "input_tokens")
                     ?? TryGetInt(usage, "prompt_tokens")
                     ?? 0;
             }

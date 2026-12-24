@@ -2053,19 +2053,7 @@ public final class AccessibilityEngine: @unchecked Sendable {
             return refused("No menu bar items available in \(appName)")
         }
 
-        let qLow = q.lowercased().replacingOccurrences(of: "…", with: "").replacingOccurrences(of: "...", with: "")
-        func norm(_ s: String) -> String {
-            s.lowercased().replacingOccurrences(of: "…", with: "").replacingOccurrences(of: "...", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-
-        let match: CachedMenuItem? =
-            items.first(where: { norm($0.fullPath) == qLow }) ??
-            items.first(where: { norm($0.title) == qLow }) ??
-            items.first(where: { norm($0.title).hasPrefix(qLow) }) ??
-            items.first(where: { norm($0.fullPath).hasSuffix("> \(qLow)") }) ??
-            items.first(where: { norm($0.title).contains(qLow) || norm($0.fullPath).contains(qLow) })
-
-        guard let target = match else {
+        guard let target = MenuPath.find(q, in: items.map { ($0.title, $0.fullPath) }).map({ items[$0] }) else {
             return refused("Menu item '\(q)' not found in \(appName)")
         }
 
@@ -2888,56 +2876,5 @@ public final class AccessibilityEngine: @unchecked Sendable {
 
         LiveWindow.set(visibleBoundsTopLeft, window: win, app: appEl)
         return true
-    }
-
-    /// Returns the global top-left frame of the focused UI element (or an enclosing compact dialog/sheet)
-    /// so floating reply cards can stay clear of active compose boxes and modals.
-    public func focusedElementFrame(
-        excludedAppNames: Set<String> = [],
-        privacyShieldEnabled: Bool = true
-    ) -> CGRect? {
-        guard let front = NSWorkspace.shared.frontmostApplication else { return nil }
-        let name = front.localizedName ?? ""
-        let bid = front.bundleIdentifier ?? ""
-        if PrivacyAppPolicy.isSystemSecurityOrSelf(bundleID: bid) { return nil }
-        if privacyShieldEnabled && PrivacyAppPolicy.isPrivacyBlocked(appName: name, bundleID: bid, userExcludedApps: excludedAppNames) {
-            return nil
-        }
-
-        let appEl = AXUIElementCreateApplication(front.processIdentifier)
-        AXUIElementSetMessagingTimeout(appEl, 0.06)
-        var focusedRef: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(appEl, kAXFocusedUIElementAttribute as CFString, &focusedRef) == .success,
-              let focused = Self.asAXElement(focusedRef) else {
-            return nil
-        }
-        AXUIElementSetMessagingTimeout(focused, 0.06)
-        let focusedRect = frameAttr(focused)
-
-        var current = focused
-        for _ in 0..<5 {
-            var parentRef: CFTypeRef?
-            guard AXUIElementCopyAttributeValue(current, kAXParentAttribute as CFString, &parentRef) == .success,
-                  let parent = Self.asAXElement(parentRef) else {
-                break
-            }
-            AXUIElementSetMessagingTimeout(parent, 0.04)
-            var roleRef: CFTypeRef?
-            var subroleRef: CFTypeRef?
-            _ = AXUIElementCopyAttributeValue(parent, kAXRoleAttribute as CFString, &roleRef)
-            _ = AXUIElementCopyAttributeValue(parent, kAXSubroleAttribute as CFString, &subroleRef)
-            let role = roleRef as? String ?? ""
-            let subrole = subroleRef as? String ?? ""
-            if role == "AXWindow" || role == "AXApplication" { break }
-            if role == "AXSheet" || role == "AXDialog" || subrole == "AXDialog" || subrole == "AXWebDialog",
-               let rect = frameAttr(parent),
-               rect.width >= 120, rect.height >= 80, rect.width <= 960, rect.height <= 800 {
-                return rect
-            }
-            current = parent
-        }
-
-        guard let rect = focusedRect, rect.width >= 16, rect.height >= 12 else { return nil }
-        return rect
     }
 }

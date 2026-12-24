@@ -134,7 +134,7 @@ internal sealed class LinuxBensonApplication : IOverlayHost, IOwnWindowsProvider
     private readonly DispatcherTimer _siteTimer;
     private int _siteCheckBusy;
     private int _lastSiteFrontPid;
-    private string _lastLiveBufferKey = string.Empty;
+    private readonly LiveScreenBuffer _liveScreen;
     private bool _lastParakeetShouldLoad;
     private CancellationTokenSource? _parakeetDownloadCts;
     private bool _wasListeningBeforeLock;
@@ -174,13 +174,19 @@ internal sealed class LinuxBensonApplication : IOverlayHost, IOwnWindowsProvider
             _platform.Accessibility, _platform.Input, _platform.Vision, _platform.Recorder, _platform.Tools,
             _parakeet, _earlybird, _tts, _cues, this,
             _wakeStt.ConsumeLatestCommandWav, _wakeStt.ResetForConfirmation, _wakeStt.MarkEmergencyStop,
-            _wakeStt.ResetOpenSessionIdleTimer, _wakeStt.ForceSleep, _wakeStt.SetOutputSpeechMuted, _wakeStt.SetTtsBargeInActive)
+            _wakeStt.OpenMicStillInUse, _wakeStt.ForceSleep, _wakeStt.SetOutputSpeechMuted)
         {
             WindowTextReader = _platform.TextReader,
             CurrentAddress = _wakeStt.CurrentAddress,
             ConsumeLatestAddress = _wakeStt.ConsumeLatestAddress,
-            DropTalkAfterMention = _wakeStt.DropTalkAfterMention
+            DropTalkAfterMention = _wakeStt.DropTalkAfterMention,
+            TakeBackOpenMicUse = _wakeStt.TakeBackOpenMicUse
         };
+
+        _liveScreen = new LiveScreenBuffer(
+            start: () => _platform.Vision.StartLiveBuffer(false, 0, _state.ExcludedAppNameSet()),
+            stop: _platform.Vision.StopLiveBuffer,
+            log: _state.AppendLog);
 
         _pollTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
         _pollTimer.Tick += (_, _) => Poll();
@@ -258,6 +264,7 @@ internal sealed class LinuxBensonApplication : IOverlayHost, IOwnWindowsProvider
         _state.PropertyChanged += OnStateChanged;
 
         _wakeStt.IsTtsSpeaking = () => _tts.IsSpeaking;
+        _wakeStt.FollowReplies(_tts);
         _wakeStt.StopTtsRequested = _tts.Stop;
         _wakeStt.LiveDictationAcceptCheck = _ =>
         {
@@ -293,7 +300,7 @@ internal sealed class LinuxBensonApplication : IOverlayHost, IOwnWindowsProvider
         SensitiveSiteGuard.Shared.HiddenChanged += OnSensitiveSiteHiddenChanged;
 
         _platform.Input.DoubleEscapeAbort += OnKeyboardAbort;
-        _platform.Input.ManualWakeHotkey += () => _topBar.ToggleTypingMode();
+        _platform.Input.ManualWakeHotkey += OnTalkShortcut;
         _platform.Input.HumanMouseOverride += () => _orchestrator.PauseForUserTakeover();
         _platform.Input.CursorGlideFrame += pt => _state.ShowAgentCursor(pt, autoHideAfter: 0.70);
         _platform.Input.PushToTalkDown += () => _wakeStt.BeginPushToTalkCapture();
@@ -368,8 +375,9 @@ internal sealed class LinuxBensonApplication : IOverlayHost, IOwnWindowsProvider
         UpdatesInstallWhenIdle: !_platform.Session.IsWayland,
         InstallGnomeShortcuts: async () => (await GnomeShortcuts.InstallAsync(Environment.ProcessPath ?? "benson").ConfigureAwait(false)).Detail,
         RefusedShortcuts: RefusedShortcutsText,
+        OpenPersonaFile: () => new PersonaFile().OpenInDefaultEditor(_platform.Tools),
         PrivacyMaskingWarning: () => _masking.Warning(true),
-        PreviewVoice: () => _tts.Speak("Hi, I'm Benson. This is how replies will sound.", DarianVoiceChoice.Pico, false, _wakeStt.SetOutputSpeechMuted),
+        PreviewVoice: () => _tts.Speak("Hi, I'm Benson. This is how replies will sound.", DarianVoiceChoice.Pico, _wakeStt.SetOutputSpeechMuted),
         Quit: RequestQuit);
 
     public string PlatformSummary()
@@ -403,7 +411,7 @@ internal sealed class LinuxBensonApplication : IOverlayHost, IOwnWindowsProvider
         var refused = _platform.Input.RefusedHotkeys;
         if (refused.Count == 0)
             return _platform.Input.MonitorName is null ? "Global shortcuts are not available in this session; use desktop shortcuts below." : string.Empty;
-        var names = refused.Select(r => r == HotkeyId.CommandBar ? $"{_state.CommandBarHotkey.DisplayName()} (command bar)" : "the stop shortcut");
+        var names = refused.Select(r => r == HotkeyId.CommandBar ? $"{_state.CommandBarHotkey.DisplayName()} (talk to Benson)" : "the stop shortcut");
         return $"Another app already uses {string.Join(" and ", names)}. Benson still sees it, but so does that app. Pick another shortcut.";
     }
 
@@ -435,12 +443,20 @@ internal sealed class LinuxBensonApplication : IOverlayHost, IOwnWindowsProvider
 
     // ---------------- events ----------------
 
+    /// <summary>The shortcut talks first: again to stop, twice quickly to type (<see cref="TalkShortcut"/>).</summary>
+    private void OnTalkShortcut()
+    {
+        if (_wakeStt.ShortcutPressed(_topBar.IsTypingMode) is TalkShortcut.Act.OpenTyping or TalkShortcut.Act.CloseTyping)
+            _topBar.ToggleTypingMode();
+    }
+
     private void OnChannelCommand(string command)
     {
         Dispatcher.UIThread.Post(() =>
         {
             switch (command)
             {
+                case "talk": OnTalkShortcut(); break;
                 case "command-bar": _topBar.ToggleTypingMode(); break;
                 case "stop": _orchestrator.EmergencyStop(); break;
                 case "settings": _settings.ShowTab(0); break;
@@ -461,18 +477,17 @@ internal sealed class LinuxBensonApplication : IOverlayHost, IOwnWindowsProvider
         });
     }
 
-    private void OnReplySpeak(string text, bool allowBargeIn)
+    private void OnReplySpeak(string text)
     {
         var voice = _state.VoiceReplyChoice;
         if (voice == DarianVoiceChoice.Off) return;
-        _tts.Speak(text, voice, allowBargeIn, _wakeStt.SetOutputSpeechMuted, _wakeStt.SetTtsBargeInActive);
+        _tts.Speak(text, voice, _wakeStt.SetOutputSpeechMuted);
     }
 
     private void OnSessionSlept()
     {
-        _platform.Vision.StopLiveBuffer();
+        _liveScreen.Stop();
         _orchestrator.ClearSessionOnSleep();
-        _lastLiveBufferKey = string.Empty;
         SyncParakeetResidency();
         SyncStatusPillNow();
     }
@@ -483,6 +498,7 @@ internal sealed class LinuxBensonApplication : IOverlayHost, IOwnWindowsProvider
         {
             case nameof(AppState.Phase):
                 _platform.Vision.SetActingHighFps(_state.Phase == JarvisPhase.Acting);
+                SyncLiveVisionBuffer();
                 _tray?.Refresh();
                 break;
             case nameof(AppState.IsWakeListeningEnabled):
@@ -621,19 +637,7 @@ internal sealed class LinuxBensonApplication : IOverlayHost, IOwnWindowsProvider
 
     private void SyncLiveVisionBuffer()
     {
-        if (!_state.IsSessionAwake)
-        {
-            if (_lastLiveBufferKey.Length > 0)
-            {
-                _lastLiveBufferKey = string.Empty;
-                _platform.Vision.StopLiveBuffer();
-            }
-            return;
-        }
-        string key = _state.ExcludedPrivacyApps;
-        if (_lastLiveBufferKey == key) return;
-        _lastLiveBufferKey = key;
-        _platform.Vision.StartLiveBuffer(false, 0, _state.ExcludedAppNameSet());
+        _liveScreen.Sync(_state.IsSessionAwake, _state.Phase, settings: _state.ExcludedPrivacyApps);
     }
 
     private void SyncParakeetResidency()
@@ -878,6 +882,7 @@ internal sealed class LinuxBensonApplication : IOverlayHost, IOwnWindowsProvider
         try { _watcher.StopWatcher(silent: true); } catch { }
         try { _guide.Stop(completed: false); } catch { }
         try { _platform.Input.StopHardwareMonitor(); } catch { }
+        _liveScreen.Dispose();
         try { _platform.Vision.StopLiveBuffer(); } catch { }
         try { _earlybird.StopAndSuppress(); } catch { }
         try { _tray?.Dispose(); } catch { }

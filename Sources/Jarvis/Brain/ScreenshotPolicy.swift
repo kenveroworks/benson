@@ -153,7 +153,7 @@ public enum ScreenshotPolicy {
         guard navigationLeads.contains(where: { work.hasPrefix($0) }) else { return nil }
         let tokens = Set(work.split { !$0.isLetter && !$0.isNumber && $0 != "'" }.map(String.init))
         guard tokens.isDisjoint(with: deicticWords) else { return nil }
-        if commandWantsVision(work) { return nil }
+        if commandWantsVision(work) || SpokenPlaces.partOfPage(in: work) != nil { return nil }
         // A bare "open youtube" is handled locally; the model sees only commands with more to do.
         guard let target = WakeAndSTTManager.extractSpeculativeTarget(from: work) else { return nil }
         return target

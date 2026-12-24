@@ -166,6 +166,7 @@ public struct TaskStateLedger: Sendable, Equatable {
         PausePolicy.resumeNote,
         OutboundSendPolicy.notSentYetNote,
         TurnEffectPolicy.tryAnotherWayNote,
+        QuickAnswerPolicy.lookFirstNote,
         "Capturing requested screenshot...",
         "Handed this step to the deeper model.",
         "Re-running this step with deeper reasoning."

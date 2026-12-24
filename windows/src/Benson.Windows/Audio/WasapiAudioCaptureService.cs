@@ -239,7 +239,6 @@ public sealed class WasapiAudioCaptureService : IAudioCaptureService
     private string? _activeDeviceName;
     private bool _shouldBeRunning;
     private bool _isRunning;
-    private bool _voiceProcessingRequested;
     private int _reconnectAttempt;
     private int _consecutiveStartFailures;
     private bool _hasNotifiedCaptureFailure;
@@ -267,16 +266,6 @@ public sealed class WasapiAudioCaptureService : IAudioCaptureService
         get
         {
             lock (_lock) return _isRunning && !_disposed;
-        }
-    }
-
-    public bool IsVoiceProcessingEnabled
-    {
-        get
-        {
-            // Plain WASAPI shared capture does not perform hardware AEC.
-            // Keep requested flag tracked while truthfully reporting false so callers keep mute gating active.
-            lock (_lock) return false && _voiceProcessingRequested;
         }
     }
 
@@ -352,15 +341,6 @@ public sealed class WasapiAudioCaptureService : IAudioCaptureService
             _resampler.Reset();
         }
         DetachAndDispose(active, device);
-    }
-
-    public bool SetVoiceProcessingEnabled(bool enabled)
-    {
-        lock (_lock)
-        {
-            _voiceProcessingRequested = enabled;
-        }
-        return false;
     }
 
     private void ReopenCaptureForDeviceSwitch()

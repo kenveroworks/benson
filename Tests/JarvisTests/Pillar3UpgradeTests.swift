@@ -164,4 +164,18 @@ final class Pillar3UpgradeTests: XCTestCase {
             .drag(from: 4, to: 9)
         )
     }
+
+    /// "Go to YouTube and play ...": YouTube opens while the user still talks, and the search goes to that tab. A tab
+    /// that was there before keeps its page.
+    func testTheSearchGoesToTheTabOpenedAMomentAgo() {
+        func goesOn(_ from: String, _ to: String, _ output: String) -> Bool {
+            JarvisOrchestrator.mayNavigatePreOpenedTab(from: from, to: to, output: output)
+        }
+        let search = "https://www.youtube.com/results?search_query=lofi"
+        XCTAssertTrue(goesOn("https://youtube.com", search, "Opened https://youtube.com in existing Brave Browser window"))
+        XCTAssertTrue(goesOn("https://www.youtube.com", search, "Navigated active search/new tab to https://www.youtube.com in Brave Browser (no extra tab)"))
+        XCTAssertTrue(goesOn("https://github.com", "https://github.com/search?q=benson", "Opened https://github.com"))
+        XCTAssertFalse(goesOn("https://youtube.com", search, "Focused existing youtube.com tab in Brave Browser (reused, no duplicate tab)"))
+        XCTAssertFalse(goesOn("https://github.com", search, "Opened https://github.com"), "another site")
+    }
 }

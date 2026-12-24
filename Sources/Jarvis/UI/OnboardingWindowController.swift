@@ -1071,6 +1071,8 @@ struct OnboardingRootView: View {
 
                     wakePhraseRow
 
+                    callMeRow
+
                     if initialStep == 0 {
                         launchAtLoginRow
                     }
@@ -1228,6 +1230,40 @@ struct OnboardingRootView: View {
             }
             .padding(3)
             .background(Capsule().fill(p.segmentTrack))
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(p.surface)
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(p.border, lineWidth: 0.8))
+        )
+    }
+
+    /// Left empty, Benson uses no name. Also in Settings.
+    private var callMeRow: some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("What should I call you?")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(p.textPrimary)
+                Text("Your name, \"sir\", \"boss\", or leave it empty")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(p.textSecondary)
+            }
+            Spacer(minLength: 8)
+            TextField("Optional", text: $appState.callMe)
+                .textFieldStyle(.plain)
+                .font(.system(size: 12.5))
+                .foregroundStyle(p.textPrimary)
+                .padding(.horizontal, 11)
+                .frame(width: 128, height: 28)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(p.fieldBg)
+                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(p.border, lineWidth: 0.8))
+                )
+                .accessibilityLabel("What should I call you? Optional")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
@@ -1414,8 +1450,8 @@ struct OnboardingRootView: View {
                 )
                 tipRow(
                     icon: "command",
-                    headline: appState.commandShortcut.name ?? "Open the command bar from Benson’s menu",
-                    detail: "Type silently from the notch anytime"
+                    headline: appState.commandShortcut.name ?? "Type to Benson from its menu",
+                    detail: appState.commandShortcut.name == nil ? "When you would rather not talk" : "Press to talk without its name, twice to type"
                 )
                 tipRow(
                     icon: "stop.circle",

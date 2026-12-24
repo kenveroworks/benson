@@ -165,9 +165,6 @@ public sealed record VoiceLexicon
         [JsonPropertyName("emptyWakeListenMs")]
         public required int EmptyWakeListenMs { get; init; }
 
-        [JsonPropertyName("openSessionIdleSeconds")]
-        public required int OpenSessionIdleSeconds { get; init; }
-
         [JsonPropertyName("steeringContinuationGraceMs")]
         public required int SteeringContinuationGraceMs { get; init; }
 
@@ -193,7 +190,6 @@ public sealed record VoiceLexicon
                 && FallbackShortMs == other.FallbackShortMs
                 && FallbackTrailingMs == other.FallbackTrailingMs
                 && EmptyWakeListenMs == other.EmptyWakeListenMs
-                && OpenSessionIdleSeconds == other.OpenSessionIdleSeconds
                 && SteeringContinuationGraceMs == other.SteeringContinuationGraceMs
                 && SequenceEquals(InstantCommands, other.InstantCommands)
                 && SequenceEquals(InstantNavigationPrefixes, other.InstantNavigationPrefixes);
@@ -205,7 +201,6 @@ public sealed record VoiceLexicon
             hash.Add(Earlybird);
             hash.Add(Apple);
             hash.Add(TrailingContinuationMs);
-            hash.Add(OpenSessionIdleSeconds);
             hash.Add(SteeringContinuationGraceMs);
             return hash.ToHashCode();
         }
@@ -450,7 +445,6 @@ public sealed record VoiceLexicon
         && Endpoint.InstantNavigationPrefixes is not null
         && Endpoint.Earlybird.FourPlusWordsMs > 0
         && Endpoint.Apple.FourPlusWordsMs > 0
-        && Endpoint.OpenSessionIdleSeconds > 0
         && Locales.Values.All(p => p is not null && p.Stop is not null && p.Confirm is not null && p.Deny is not null && p.Yes is not null);
 
     public static VoiceLexicon? Decode(ReadOnlySpan<byte> utf8Json)
@@ -782,7 +776,6 @@ public sealed record VoiceLexicon
             FallbackShortMs = 1100,
             FallbackTrailingMs = 2500,
             EmptyWakeListenMs = 3800,
-            OpenSessionIdleSeconds = 60,
             SteeringContinuationGraceMs = 6000,
             InstantCommands =
             [

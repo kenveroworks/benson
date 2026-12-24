@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Net.Http;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using Benson.Core.Abstractions;
@@ -53,7 +54,8 @@ public sealed class SherpaParakeetStt : IParakeetStt
     private const int MinInputSamples = 3_200;
     private const int MinPaddedSamples = 18_400;
     private const int TrailingSilenceSamples = 1_600;
-    private const int MaxSamples = 240_000;
+    /// <summary>Longer than the recording kept, so a long command is heard whole.</summary>
+    private const int MaxSamples = 600_000;
 
     private static readonly TimeSpan TarListTimeout = TimeSpan.FromMinutes(2);
     private static readonly TimeSpan TarExtractTimeout = TimeSpan.FromMinutes(5);
@@ -762,53 +764,77 @@ public sealed class SherpaParakeetStt : IParakeetStt
         }
     }
 
-    public async Task<string> TranscribePcm16Async(short[] pcm16k, string wakeWord = "benson", CancellationToken ct = default)
+    public async Task<string> TranscribePcm16Async(short[] pcm16k, string wakeWord = "benson", CancellationToken ct = default) =>
+        CloudSttClient.CleanCloudTranscript((await TranscribeWordsAsync(pcm16k, ct).ConfigureAwait(false)).Text, wakeWord);
+
+    public async Task<HeardSpeech> TranscribeWordsAsync(short[] pcm16k, CancellationToken ct = default)
     {
         if (pcm16k is null || pcm16k.Length < MinInputSamples || !IsModelDownloaded)
         {
-            return string.Empty;
+            return HeardSpeech.Nothing;
         }
 
         var recognizer = await AcquireForTranscriptionAsync(ct).ConfigureAwait(false);
         if (recognizer is null)
         {
-            return string.Empty;
+            return HeardSpeech.Nothing;
         }
 
         try
         {
             float[] prepared = PrepareAudioForParakeet(pcm16k);
-            if (prepared.Length == 0) return string.Empty;
+            if (prepared.Length == 0) return HeardSpeech.Nothing;
 
-            string raw = await Task.Run(() =>
+            var heard = await Task.Run(() =>
             {
                 ct.ThrowIfCancellationRequested();
                 using var stream = recognizer.CreateStream();
                 stream.AcceptWaveform(16000, prepared);
                 recognizer.Decode(stream);
-                return stream.Result.Text ?? string.Empty;
+                var result = stream.Result;
+                return new HeardSpeech(
+                    CloudSttClient.CleanCloudTranscript(result.Text ?? string.Empty, string.Empty),
+                    RecognizedWord.FromTokens(result.Tokens, result.Timestamps, RecognizedWord.LengthsFromJson(ResultJson(stream))));
             }, ct).ConfigureAwait(false);
 
-            if (!string.IsNullOrWhiteSpace(raw))
+            if (heard.Text.Length > 0)
             {
                 lock (_stateLock) _lastLoggedError = null;
             }
-            return CloudSttClient.CleanCloudTranscript(raw, wakeWord);
+            return heard;
         }
         catch (OperationCanceledException)
         {
-            return string.Empty;
+            return HeardSpeech.Nothing;
         }
         catch (Exception ex)
         {
             LogErrorOnce("Parakeet decode failed (falling back)", ex);
-            return string.Empty;
+            return HeardSpeech.Nothing;
         }
         finally
         {
             ReleaseAfterTranscription();
         }
     }
+
+    /// <summary>
+    /// The result as the library writes it. The package's own Durations (1.12.20) reads the wrong place in memory and gives
+    /// nonsense; here they are right.
+    /// </summary>
+    private static string? ResultJson(OfflineStream stream)
+    {
+        IntPtr json = SherpaOnnxGetOfflineStreamResultAsJson(stream.Handle);
+        if (json == IntPtr.Zero) return null;
+        try { return Marshal.PtrToStringUTF8(json); }
+        finally { SherpaOnnxDestroyOfflineStreamResultJson(json); }
+    }
+
+    [DllImport("sherpa-onnx-c-api")]
+    private static extern IntPtr SherpaOnnxGetOfflineStreamResultAsJson(IntPtr stream);
+
+    [DllImport("sherpa-onnx-c-api")]
+    private static extern void SherpaOnnxDestroyOfflineStreamResultJson(IntPtr json);
 
     private async Task<OfflineRecognizer?> AcquireForTranscriptionAsync(CancellationToken ct)
     {

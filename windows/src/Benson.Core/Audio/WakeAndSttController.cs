@@ -1,6 +1,8 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using Benson.Core.Abstractions;
+using Benson.Core.Audio.TalkOver;
+using Benson.Core.Brain;
 using Benson.Core.Models;
 using Benson.Core.Networking;
 using Benson.Core.Security;
@@ -12,7 +14,7 @@ namespace Benson.Core.Audio;
 /// Full wake-word, open-session, VAD-gated Earlybird streaming, endpointing, live-scroll,
 /// live-dictation, push-to-talk smart dictation, and Parakeet (or system speech) refinement controller.
 /// </summary>
-public sealed class WakeAndSttController : IDisposable
+public sealed class WakeAndSttController : IReplyListener, IDisposable
 {
     private const int PreRollSamplesOnset = 9_600;       // 600 ms at 16 kHz
     private const int EarlybirdPreRollSamples = 8_800;   // 550 ms at 16 kHz
@@ -20,11 +22,11 @@ public sealed class WakeAndSttController : IDisposable
     private const int MaxGeminiAudioSamples = 160_000;   // 10 s at 16 kHz
     private const int MinSpeechClipSamples = 3_200;      // 200 ms at 16 kHz
     private const double EarlybirdIdleResetSeconds = 1.6;
-    private const double OpenSessionIdleSleepSeconds = 60.0;
     private const double ConfirmationArmDelaySeconds = 0.35;
     /// <summary>Long enough for the words after a short pause to reach the transcript ("yes, but not that one").</summary>
     private const double PlainYesSilenceSeconds = 0.7;
     private const double MessageAnswerSilenceSeconds = 0.8;
+    private const double SpokenAnswerSilenceSeconds = 0.35;
     private const double StopListeningCompletionWindowSeconds = 4.5;
     private const double ScrollFlowWindowSeconds = 10.0;
 
@@ -56,6 +58,12 @@ public sealed class WakeAndSttController : IDisposable
     private long _commandStartCursor;
     private long _lastSpeechOnsetCursor;
     private long _muteEndCursor;
+    /// <summary>From when on the microphone hears only the room's echo of a reply that is over, or somebody who already speaks.</summary>
+    private double _echoTailFrom = double.PositiveInfinity;
+    /// <summary>Where that recording begins, once there is some.</summary>
+    private long? _echoTailStart;
+    /// <summary>The speakers can be a little later than they say.</summary>
+    private const double EchoTailGuardSeconds = 0.05;
     private double _lastMeterUpdateAt = double.NegativeInfinity;
     private double _lastVoiceMeterUpdateAt = double.NegativeInfinity;
     private float _lastEmittedVoiceLevel;
@@ -76,9 +84,6 @@ public sealed class WakeAndSttController : IDisposable
     private bool _capturedViaManualTrigger;
     private bool _capturedViaPushToTalk;
     private PushToTalkMode _pttModeAtCapture = PushToTalkMode.Command;
-    private bool _isTtsBargeInActive;
-    private bool _voiceProcessingEnabled;
-    private bool _pendingDisableVoiceProcessing;
     private double _lastEmergencyStopAt = double.NegativeInfinity;
     private bool _hasFiredSpeculativeTarget;
     private bool _hasFiredSpeculativeDraft;
@@ -116,16 +121,22 @@ public sealed class WakeAndSttController : IDisposable
     private CancellationTokenSource? _silenceTimerCts;
     private CancellationTokenSource? _cloudRefineCts;
     private CancellationTokenSource? _steeringRefineCts;
-    private CancellationTokenSource? _idleSleepTimerCts;
+    private CancellationTokenSource? _openMicTimerCts;
+    private OpenMicWindow _openMic = new(0);
     private CancellationTokenSource? _bareWakeTimerCts;
     private CancellationTokenSource? _plainYesCts;
     /// <summary>Waits for what is said about a typed message to end. The live words so far, and where their sound starts.</summary>
     private CancellationTokenSource? _messageAnswerCts;
+    private CancellationTokenSource? _spokenAnswerCts;
     private string _messageAnswer = string.Empty;
     private double _messageAnswerChangedAt;
     private long _messageAnswerStart;
     private string? _pendingBareWakeKey;
+    /// <summary>When the user's last command or accepted correction was handed over, and what it said.</summary>
     private double _lastOwnCommandHandedOffAt;
+    private string _lastOwnWords = string.Empty;
+    /// <summary>When the words of the current capture began.</summary>
+    private double _captureBeganAt;
     private bool _hasReportedMicFailure;
     private string? _lastMicFailureDetail;
     private bool _hasActiveCloudRefine;
@@ -309,6 +320,8 @@ public sealed class WakeAndSttController : IDisposable
     public void ConfigureInputDevice(string? selectedDeviceId, bool preferBuiltInMicOverBluetooth)
     {
         var normalized = string.IsNullOrWhiteSpace(selectedDeviceId) ? null : selectedDeviceId.Trim();
+        // Another microphone hears the user at another level.
+        lock (_stateLock) _recentLevels.Clear();
         _capture.ConfigureInputDevice(normalized, preferBuiltInMicOverBluetooth);
     }
 
@@ -397,7 +410,7 @@ public sealed class WakeAndSttController : IDisposable
         if (!_appState.IsSessionAwake || _hasRunningTask()) return;
         lock (_stateLock)
         {
-            CancelAndDispose(ref _idleSleepTimerCts);
+            CancelAndDispose(ref _openMicTimerCts);
         }
         SleepRequested?.Invoke();
     }
@@ -516,7 +529,6 @@ public sealed class WakeAndSttController : IDisposable
 
     public void Stop()
     {
-        bool disableVp;
         bool shouldSetSleeping = false;
         lock (_stateLock)
         {
@@ -528,18 +540,16 @@ public sealed class WakeAndSttController : IDisposable
             CancelAndDispose(ref _silenceTimerCts);
             CancelAndDispose(ref _cloudRefineCts);
             CancelAndDispose(ref _steeringRefineCts);
-            CancelAndDispose(ref _idleSleepTimerCts);
+            CancelAndDispose(ref _openMicTimerCts);
             CancelAndDispose(ref _plainYesCts);
             CancelAndDispose(ref _messageAnswerCts);
+            CancelAndDispose(ref _spokenAnswerCts);
             CancelPendingBareWakeLocked();
             _hasActiveCloudRefine = false;
             _activeRefineId = Guid.NewGuid();
             _isCommittingCommand = false;
             ResetCaptureFieldsLocked();
-            _isTtsBargeInActive = false;
-            _pendingDisableVoiceProcessing = false;
-            disableVp = _voiceProcessingEnabled;
-            _voiceProcessingEnabled = false;
+            _saying.Clear();
             _lastLiveScrollDirection = null;
             _lastLiveScrollAt = double.NegativeInfinity;
             _lastProcessedTranscriptLength = 0;
@@ -552,6 +562,7 @@ public sealed class WakeAndSttController : IDisposable
             _hpf.Reset();
             _lastSpeechOnsetCursor = Math.Max(_muteEndCursor, _ring.LastCommittedCursor);
             _isMutedForTts = false;
+            ForgetEchoTailLocked();
             _earlybirdGateOpen = false;
             _earlybirdTrailingLeft = 0;
             _emittedIdleResetForSilence = false;
@@ -565,10 +576,7 @@ public sealed class WakeAndSttController : IDisposable
         _capture.AudioFrameCaptured16k -= OnAudioFrameCaptured16k;
         _windowsSpeech.TranscriptReceived -= OnWindowsTranscriptReceived;
 
-        if (disableVp)
-        {
-            try { _capture.SetVoiceProcessingEnabled(false); } catch { }
-        }
+        _talkOver.Stop();
 
         try { _earlybird.StopAndSuppress(); } catch { }
         try { _windowsSpeech.Stop(); } catch { }
@@ -632,10 +640,71 @@ public sealed class WakeAndSttController : IDisposable
         }
     }
 
-    public void TriggerManualListen()
+    public void TriggerManualListen() => StartManualCapture(asSteering: false);
+
+    private double _lastShortcutPress = double.NegativeInfinity;
+
+    /// <summary>
+    /// The shortcut was pressed (<see cref="TalkShortcut"/>). Listening starts or stops here; the caller opens or
+    /// closes its typing bar when the answer says so.
+    /// </summary>
+    public TalkShortcut.Act ShortcutPressed(bool isTyping)
+    {
+        double now = NowSeconds();
+        bool heldForMedia = IsOpenMicHeldForMedia?.Invoke() ?? false;
+        TalkShortcut.Situation situation;
+        lock (_stateLock)
+        {
+            bool isAddressed = _capturedViaWakeWord || _capturedViaManualTrigger || _capturedViaPushToTalk;
+            situation = new TalkShortcut.Situation(
+                IsTyping: isTyping,
+                CanListen: _lastMicFailureDetail is null,
+                IsAsking: _appState.Phase == JarvisPhase.Confirming,
+                IsHearingCommand: _isCommandActive && (isAddressed || _appState.Phase == JarvisPhase.Listening),
+                HasHeardWords: _latestCommandText.Length > 0,
+                IsOpenMicOn: _appState.IsSessionAwake && _appState.IsWakeListeningEnabled && !_appState.IsListeningPausedForLock && !heldForMedia,
+                SecondsSinceLastPress: now - _lastShortcutPress);
+        }
+        bool isWorking = _hasRunningTask();
+        situation = situation with
+        {
+            IsSpeaking = IsTtsSpeaking?.Invoke() == true,
+            IsOpenMicOn = situation.IsOpenMicOn && !isWorking
+        };
+        var act = TalkShortcut.Decide(situation);
+        // A third press starts over: it is not the second half of another double press.
+        _lastShortcutPress = act is TalkShortcut.Act.OpenTyping or TalkShortcut.Act.CloseTyping ? double.NegativeInfinity : now;
+        switch (act)
+        {
+            case TalkShortcut.Act.Listen:
+                if (situation.IsSpeaking) StopTtsRequested?.Invoke();
+                StartManualCapture(asSteering: isWorking);
+                break;
+            case TalkShortcut.Act.Finish:
+                // A moment for the last syllable.
+                lock (_stateLock)
+                {
+                    if (_isCommandActive) ResetSilenceCommitTimerLocked(140);
+                }
+                break;
+            case TalkShortcut.Act.StopListening:
+                // A running task goes on.
+                if (isWorking) CancelPendingCaptureForExternalCommand();
+                else EndOpenSessionNow();
+                break;
+            case TalkShortcut.Act.OpenTyping:
+                // The first of two presses had started to listen.
+                CancelPendingCaptureForExternalCommand();
+                if (_appState.Phase == JarvisPhase.Listening) _appState.Phase = JarvisPhase.Sleeping;
+                break;
+        }
+        return act;
+    }
+
+    private void StartManualCapture(bool asSteering)
     {
         _appState.IsSessionAwake = true;
-        ResetOpenSessionIdleTimer();
+        OpenMicUsed();
 
         bool running;
         lock (_stateLock) running = _isRunning;
@@ -648,7 +717,7 @@ public sealed class WakeAndSttController : IDisposable
         {
             events = ActivateCommandCaptureLocked(
                 initialCommand: string.Empty,
-                asSteering: false,
+                asSteering: asSteering,
                 viaWakeWord: false,
                 manualTrigger: true,
                 baseline: string.Empty);
@@ -670,7 +739,7 @@ public sealed class WakeAndSttController : IDisposable
         }
 
         _appState.IsSessionAwake = true;
-        ResetOpenSessionIdleTimer();
+        OpenMicUsed();
 
         bool running;
         lock (_stateLock) running = _isRunning;
@@ -713,6 +782,15 @@ public sealed class WakeAndSttController : IDisposable
 
     public void SetOutputSpeechMuted(bool muted)
     {
+        // Somebody began to speak while Benson was still speaking: their words count from the first one.
+        bool hasSpeaker = !muted && _talkOver.EndReply(_appState.Phase == JarvisPhase.Confirming);
+        if (muted) _playedBeforeReply = _appState.RequireWakeWordDuringMedia && (IsOpenMicHeldForMedia?.Invoke() ?? false);
+        if (!muted)
+        {
+            // The next reply starts at its usual volume, whoever was speaking when this one ended.
+            _voice?.SpeakSoftly(false);
+            lock (_stateLock) _saying.Clear();
+        }
         lock (_audioLock)
         {
             _isMutedForTts = muted;
@@ -720,13 +798,17 @@ public sealed class WakeAndSttController : IDisposable
             _lastResumeNotifyAt = double.NegativeInfinity;
             _earlybirdGateOpen = false;
             _earlybirdTrailingLeft = 0;
+            // Somebody who began to speak in the echo of the reply keeps their first word: the next command may reach back
+            // to where the reply ended. Who spoke over the reply itself is heard from there anyway.
+            long? tail = muted || hasSpeaker ? null : _echoTailStart;
+            ForgetEchoTailLocked();
             if (!muted)
             {
-                _hpf.Reset();
-                long cursor = _ring.MarkCommandCommitted();
+                if (tail is null) _hpf.Reset();
+                long cursor = _ring.MarkCommandCommitted(tail);
                 _muteEndCursor = cursor;
                 _lastSpeechOnsetCursor = cursor;
-                _lastEarlybirdFedCursor = cursor;
+                _lastEarlybirdFedCursor = _ring.WriteCursor;
                 _emittedIdleResetForSilence = false;
             }
             else
@@ -761,103 +843,170 @@ public sealed class WakeAndSttController : IDisposable
         {
             _windowsSpeech.ResetBuffer();
         }
+        if (hasSpeaker) _talkOver.GiveFloor(samples => IngestAudioFrame16k(samples, []));
     }
 
-    public bool SetTtsBargeInActive(bool active)
+    // MARK: - Talking over Benson
+
+    private readonly TalkOverMonitor _talkOver = new();
+    private ITtsPlayer? _voice;
+    /// <summary>What is being said now and what was said just before.</summary>
+    private readonly List<string> _saying = [];
+    /// <summary>Something else was playing through the speakers when Benson began to speak.</summary>
+    private bool _playedBeforeReply;
+    /// <summary>How loud the last few commands were: the user's usual level at this microphone.</summary>
+    private readonly Queue<float> _recentLevels = new();
+
+    /// <summary>
+    /// While <paramref name="voice"/> speaks, the microphone stays closed to everything but <see cref="TalkOverMonitor"/>,
+    /// which hears it together with what is played: somebody speaking to Benson over a reply cuts it off. A voice that
+    /// cannot tell what it plays never calls, and cannot be talked over.
+    /// </summary>
+    public void FollowReplies(ITtsPlayer voice)
     {
-        if (active)
+        _voice = voice;
+        voice.Listener = this;
+    }
+
+    void IReplyListener.OutputOpened() => _talkOver.OutputOpened();
+
+    void IReplyListener.Ended(double seconds)
+    {
+        lock (_audioLock)
         {
-            bool running;
-            bool alreadyEnabled;
-            lock (_stateLock)
-            {
-                running = _isRunning;
-                alreadyEnabled = _voiceProcessingEnabled;
-                if (!running) return false;
-                _pendingDisableVoiceProcessing = false;
-            }
-
-            if (!alreadyEnabled)
-            {
-                bool enabled = false;
-                try { enabled = _capture.SetVoiceProcessingEnabled(true); } catch { }
-                if (!enabled)
-                {
-                    _appState.AppendLog("TTS barge-in AEC unavailable; muting mic during speech");
-                    return false;
-                }
-                lock (_stateLock) _voiceProcessingEnabled = true;
-            }
-
-            bool usingEb;
-            lock (_stateLock)
-            {
-                _isTtsBargeInActive = true;
-                usingEb = _usingEarlybird;
-                _latestEarlybirdUpdate = null;
-                _lastProcessedTranscriptLength = 0;
-            }
-
-            _silero.Reset();
-            if (usingEb)
-            {
-                _earlybird.ResetStream();
-                ResetEarlybirdGate();
-            }
-            else
-            {
-                _windowsSpeech.ResetBuffer();
-            }
-            return true;
+            ForgetEchoTailLocked();
+            if (_isMutedForTts) _echoTailFrom = seconds + EchoTailGuardSeconds;
         }
-        else
-        {
-            bool disableNow = false;
-            bool shouldReset = false;
-            bool usingEb = false;
-            lock (_stateLock)
-            {
-                _isTtsBargeInActive = false;
-                if (_voiceProcessingEnabled)
-                {
-                    if (_isCommandActive)
-                    {
-                        _pendingDisableVoiceProcessing = true;
-                    }
-                    else
-                    {
-                        _pendingDisableVoiceProcessing = false;
-                        _voiceProcessingEnabled = false;
-                        disableNow = true;
-                    }
-                }
-                if (!_isCommandActive)
-                {
-                    shouldReset = true;
-                    usingEb = _usingEarlybird;
-                    _latestEarlybirdUpdate = null;
-                    _lastProcessedTranscriptLength = 0;
-                }
-            }
+    }
 
-            if (disableNow)
+    private void ForgetEchoTailLocked()
+    {
+        _echoTailFrom = double.PositiveInfinity;
+        _echoTailStart = null;
+    }
+
+    /// <summary>For tests: how much was recorded so far, and from where on a command may use it.</summary>
+    internal long RecordedSamples => _ring.WriteCursor;
+    internal long EarliestUsable { get { lock (_audioLock) return Math.Max(_muteEndCursor, _ring.LastCommittedCursor); } }
+
+    /// <summary>
+    /// The moment between a reply and the open microphone is recorded, and nothing listens to it: "Go to YouTube", said
+    /// right after a reply, was "to YouTube" without it.
+    /// </summary>
+    private void RecordEchoTail(float[] samples, short[] pcm16k, double seconds)
+    {
+        lock (_audioLock)
+        {
+            if (!_isMutedForTts || seconds < _echoTailFrom) return;
+            float[] heard = samples.Length > 0 ? samples.ToArray() : Array.ConvertAll(pcm16k, s => s / 32_768f);
+            if (heard.Length == 0) return;
+            if (_echoTailStart is null)
             {
-                try { _capture.SetVoiceProcessingEnabled(false); } catch { }
+                _hpf.Reset();
+                _echoTailStart = _ring.WriteCursor;
             }
-            if (shouldReset)
+            _hpf.ProcessInPlace(heard);
+            _ring.Append(Array.ConvertAll(heard, v => (short)Math.Clamp(MathF.Round(v * 32_768f), -32_768f, 32_767f)));
+        }
+    }
+
+    void IReplyListener.Played(ReadOnlySpan<float> samples, double seconds) => _talkOver.Played(samples, seconds);
+
+    /// <summary>The question on the confirmation card, while it waits for an answer.</summary>
+    private (bool IsOpen, PendingConfirmation? Question) OpenQuestion =>
+        _appState.Phase == JarvisPhase.Confirming ? (true, _appState.PendingConfirmation) : (false, null);
+
+    void IReplyListener.Speaking(string sentence)
+    {
+        lock (_audioLock) ForgetEchoTailLocked();
+        var question = OpenQuestion;
+        string saying;
+        float? usual;
+        lock (_stateLock)
+        {
+            if (!_isRunning) return;
+            if (_saying.Count > 1) _saying.RemoveAt(0);
+            _saying.Add(sentence);
+            saying = string.Join(' ', _saying);
+            usual = _recentLevels.Count == 0 ? null : _recentLevels.Order().ElementAt(_recentLevels.Count / 2);
+        }
+        var context = new TalkOverContext
+        {
+            WakeWord = _appState.WakeWord,
+            NeedsWakeWord = !_appState.IsSessionAwake || _playedBeforeReply,
+            IsConfirming = question.IsOpen,
+            Reply = saying,
+            UsualLevel = usual
+        };
+        _ = Task.Run(() =>
+        {
+            // Not loaded yet only the first time.
+            if (_earlybird.SharedModel() is not { } model) return;
+            lock (_audioLock)
             {
-                _silero.Reset();
-                if (usingEb)
-                {
-                    _earlybird.ResetStream();
-                    ResetEarlybirdGate();
-                }
-                else
-                {
-                    _windowsSpeech.ResetBuffer();
-                }
+                if (!_isMutedForTts) return;
             }
-            return false;
+            var openings = TalkOverPolicy.OpeningTokens(model.Tokenizer, context.WakeWord);
+            _talkOver.Listen(() => TalkOverPolicy.MakeStream(model, context.WakeWord, openings), e => HandleTalkOver(e, question));
+            _talkOver.Update(context);
+        });
+    }
+
+    /// <param name="question">The one that was open when Benson began to say what was spoken over.</param>
+    internal void HandleTalkOver(TalkOverEvent e, (bool IsOpen, PendingConfirmation? Question) question)
+    {
+        // The reply may have ended, or been stopped another way, since.
+        lock (_audioLock)
+        {
+            if (!_isMutedForTts) return;
+        }
+        if (_voice is not { } voice) return;
+        switch (e.Kind)
+        {
+            case TalkOverEventKind.Lower:
+                voice.SpeakSoftly(true);
+                break;
+            case TalkOverEventKind.Raise:
+                voice.SpeakSoftly(false);
+                break;
+            case TalkOverEventKind.Hush:
+                _appState.AppendLog("Spoken over: going quiet");
+                voice.GiveWay();
+                if (e.IsStop && (_hasRunningTask() || _appState.Phase == JarvisPhase.Confirming))
+                {
+                    // Everything ends here: the word is not to be heard a second time.
+                    _talkOver.Stop();
+                    lock (_stateLock) _lastEmergencyStopAt = NowSeconds();
+                    EmergencyStopRequested?.Invoke();
+                }
+                break;
+            case TalkOverEventKind.Quiet:
+                voice.ReopenMicrophone();
+                break;
+            case TalkOverEventKind.TakeOver when question != OpenQuestion:
+                // "Yes, do that", said just before the question came up, is no answer to it.
+                _talkOver.ForgetSpeech();
+                break;
+            case TalkOverEventKind.TakeOver:
+                _appState.AppendLog("Spoken over: listening");
+                _talkOver.ClaimFloor();
+                voice.GiveWay();
+                // They spoke to Benson in the middle of a conversation: no need to say its name first.
+                _appState.IsSessionAwake = true;
+                OpenMicUsed();
+                voice.ReopenMicrophone();
+                break;
+        }
+    }
+
+    internal void NoteLevel(ReadOnlySpan<short> command)
+    {
+        float level = TalkOverSession.Level(command);
+        if (level <= -70) return;
+        lock (_stateLock)
+        {
+            _recentLevels.Enqueue(level);
+            if (_recentLevels.Count > 5) _recentLevels.Dequeue();
         }
     }
 
@@ -868,6 +1017,7 @@ public sealed class WakeAndSttController : IDisposable
         {
             CancelAndDispose(ref _plainYesCts);
             CancelAndDispose(ref _messageAnswerCts);
+            CancelAndDispose(ref _spokenAnswerCts);
             _messageAnswer = string.Empty;
             _messageAnswerStart = _ring.WriteCursor;
             _confirmationArmedAt = NowSeconds() + ConfirmationArmDelaySeconds;
@@ -876,6 +1026,7 @@ public sealed class WakeAndSttController : IDisposable
         if (running)
         {
             BeginRecognitionSession();
+            HearSpokenAnswer();
         }
     }
 
@@ -920,19 +1071,12 @@ public sealed class WakeAndSttController : IDisposable
 
     public void ResetTranscriptBufferForIdle()
     {
-        bool disableVp = false;
         bool shouldReset = false;
         bool usingEb = false;
         lock (_stateLock)
         {
             if (!_isCommandActive)
             {
-                if (_pendingDisableVoiceProcessing && _voiceProcessingEnabled)
-                {
-                    _pendingDisableVoiceProcessing = false;
-                    _voiceProcessingEnabled = false;
-                    disableVp = true;
-                }
                 shouldReset = true;
                 usingEb = _usingEarlybird;
                 _latestEarlybirdUpdate = null;
@@ -940,10 +1084,6 @@ public sealed class WakeAndSttController : IDisposable
             }
         }
 
-        if (disableVp)
-        {
-            try { _capture.SetVoiceProcessingEnabled(false); } catch { }
-        }
         if (shouldReset)
         {
             _silero.Reset();
@@ -964,66 +1104,112 @@ public sealed class WakeAndSttController : IDisposable
                 _lastResumeNotifyAt = double.NegativeInfinity;
             }
         }
-
-        if (_appState.IsSessionAwake)
-        {
-            ResetOpenSessionIdleTimer();
-        }
     }
 
-    public void ResetOpenSessionIdleTimer()
+    /// <summary>Something was said to Benson, or a key or button started it: the time (<see cref="OpenMicWindow"/>) starts again.</summary>
+    internal void OpenMicUsed()
     {
-        int idleSeconds = CurrentPowerPolicy().OpenSessionIdleSeconds(
-            VoiceLexicon.Active.Endpoint.OpenSessionIdleSeconds);
-        if (idleSeconds <= 0) idleSeconds = (int)OpenSessionIdleSleepSeconds;
-
-        CancellationToken token;
         lock (_stateLock)
         {
-            if (_disposed) return;
-            CancelAndDispose(ref _idleSleepTimerCts);
-            var cts = new CancellationTokenSource();
-            _idleSleepTimerCts = cts;
-            token = cts.Token;
+            if (_openMicTimerCts is null) _openMic = new OpenMicWindow(NowSeconds());
+            _openMic.Used(NowSeconds());
         }
+        WatchOpenMic();
+    }
 
+    /// <summary>The rest of a command that already counted, or one that came another way.</summary>
+    public void OpenMicStillInUse()
+    {
+        bool isWatched;
+        lock (_stateLock)
+        {
+            isWatched = _openMicTimerCts is not null;
+            if (!isWatched) _openMic = new OpenMicWindow(NowSeconds());
+            _openMic.StillInUse(NowSeconds());
+        }
+        if (!isWatched) WatchOpenMic();
+    }
+
+    /// <summary>A sentence for someone else.</summary>
+    private void OpenMicHeardSideTalk()
+    {
+        lock (_stateLock) _openMic.HeardSideTalk();
+        WatchOpenMic(firstLookAfter: 0.5);
+    }
+
+    /// <summary>What just counted as use was for someone else after all: a helper or the model said so.</summary>
+    public void TakeBackOpenMicUse()
+    {
+        lock (_stateLock) _openMic.TakeBackUse();
+        WatchOpenMic(firstLookAfter: 0.5);
+    }
+
+    private const double OpenMicLookSeconds = 5.0;
+
+    private void WatchOpenMic(double firstLookAfter = OpenMicLookSeconds)
+    {
+        CancellationTokenSource timer;
+        lock (_stateLock)
+        {
+            CancelAndDispose(ref _openMicTimerCts);
+            if (_disposed || !_appState.IsSessionAwake) return;
+            timer = _openMicTimerCts = new CancellationTokenSource();
+        }
+        var token = timer.Token;
         _ = Task.Run(async () =>
         {
             try
             {
-                while (!token.IsCancellationRequested)
+                double wait = firstLookAfter;
+                while (true)
                 {
-                    await Task.Delay(TimeSpan.FromSeconds(idleSeconds), token).ConfigureAwait(false);
-                    if (token.IsCancellationRequested) return;
-                    if (!_appState.IsSessionAwake) return;
-
-                    bool commandActive;
-                    lock (_stateLock)
-                    {
-                        if (_disposed) return;
-                        commandActive = _isCommandActive;
-                    }
-
-                    if ((_appState.Phase is JarvisPhase.Sleeping or JarvisPhase.Error) &&
-                        !commandActive &&
-                        !_hasRunningTask() &&
-                        _appState.ReplyText is null)
-                    {
-                        _appState.IsSessionAwake = false;
-                        if (_appState.Phase == JarvisPhase.Error)
-                        {
-                            _appState.Phase = JarvisPhase.Sleeping;
-                        }
-                        ResetVoiceMeter();
-                        ShortAnswerWindow.Close();
-                        _appState.AppendLog($"Open session auto-slept after {idleSeconds}s idle");
-                        SessionSlept?.Invoke();
-                        return;
-                    }
+                    await Task.Delay(TimeSpan.FromSeconds(wait), token).ConfigureAwait(false);
+                    if (CloseOpenMicIfUnused(NowSeconds(), token)) return;
+                    wait = OpenMicLookSeconds;
                 }
             }
             catch (OperationCanceledException) { }
         }, token);
+    }
+
+    /// <summary>
+    /// Ends the open mic once Benson has not been used for as long as Settings says. Never while it works, asks,
+    /// answers or hears someone out. True when it is closed.
+    /// </summary>
+    internal bool CloseOpenMicIfUnused(double now, CancellationToken timer = default)
+    {
+        bool isBusy = _hasRunningTask() || IsTtsSpeaking?.Invoke() == true || _appState.ReplyText is not null ||
+                      _appState.Phase is JarvisPhase.Thinking or JarvisPhase.Acting or JarvisPhase.Confirming;
+        int minutes = _appState.OpenMicMinutes;
+        OpenMicWindow.Ending? ending;
+        lock (_stateLock)
+        {
+            timer.ThrowIfCancellationRequested();
+            if (_disposed || !_appState.IsSessionAwake)
+            {
+                CancelAndDispose(ref _openMicTimerCts);
+                return true;
+            }
+            if (isBusy)
+            {
+                _openMic.StillInUse(now);
+                return false;
+            }
+            if (_isCommandActive || _appState.Phase == JarvisPhase.Listening) return false;
+            ending = _openMic.EndingAt(now, minutes);
+            if (ending is null) return false;
+            CancelAndDispose(ref _openMicTimerCts);
+            _appState.IsSessionAwake = false;
+        }
+        if (_appState.Phase == JarvisPhase.Error) _appState.Phase = JarvisPhase.Sleeping;
+        ResetVoiceMeter();
+        ShortAnswerWindow.Close();
+        if (_appState.EnableChimes) _cues.Play(SoundCue.SessionClosed);
+        _appState.AppendLog(ending == OpenMicWindow.Ending.Silence
+            ? $"Standby: not used for {OpenMicWindow.Label(minutes)}"
+            : "Standby: the talk is with someone else");
+        SessionSlept?.Invoke();
+        return true;
     }
 
     public void ForceSleep()
@@ -1032,7 +1218,7 @@ public sealed class WakeAndSttController : IDisposable
         lock (_stateLock)
         {
             CancelAndDispose(ref _silenceTimerCts);
-            CancelAndDispose(ref _idleSleepTimerCts);
+            CancelAndDispose(ref _openMicTimerCts);
             CancelPendingBareWakeLocked();
             CancelAndDispose(ref _cloudRefineCts);
             CancelAndDispose(ref _steeringRefineCts);
@@ -1116,7 +1302,11 @@ public sealed class WakeAndSttController : IDisposable
                 if (thenSleep) _appState.IsSessionAwake = false;
             }
         }
-        if (!isAddressedSince) CancelPendingCaptureForExternalCommand();
+        if (!isAddressedSince)
+        {
+            CancelPendingCaptureForExternalCommand();
+            TakeBackOpenMicUse();
+        }
         ResetTranscriptBufferForIdle();
         if (isAddressedSince || !thenSleep) return;
         ResetVoiceMeter();
@@ -1126,7 +1316,7 @@ public sealed class WakeAndSttController : IDisposable
 
     /// <summary>
     /// Public entry point for deterministic unit testing of transcript routing, endpointing,
-    /// confirmation guard, barge-in, sleep, stop, and Earlybird guess speculation.
+    /// confirmation guard, sleep, stop, and Earlybird guess speculation.
     /// </summary>
     public void HandleTranscriptForTest(string text, bool isFinal, EarlybirdUpdate? ebUpdate = null)
     {
@@ -1170,11 +1360,26 @@ public sealed class WakeAndSttController : IDisposable
     private void OnAudioFrameCaptured16k(float[] samples, short[] pcm16k) =>
         HandleAudioFrame16k(samples, pcm16k);
 
-    public void HandleAudioFrame16k(float[] samples, short[] pcm16k)
+    public void HandleAudioFrame16k(float[] samples, short[] pcm16k) => HandleAudioFrame16k(samples, pcm16k, NowSeconds());
+
+    /// <param name="seconds">When the microphone heard it, by <see cref="IReplyListener.Clock"/>.</param>
+    internal void HandleAudioFrame16k(float[] samples, short[] pcm16k, double seconds)
     {
         samples ??= [];
         pcm16k ??= [];
+        RecordEchoTail(samples, pcm16k, seconds);
+        if (_talkOver.IsOn)
+        {
+            float[] heard = samples.Length > 0 ? samples.ToArray() : Array.ConvertAll(pcm16k, s => s / 32_768f);
+            if (_talkOver.Hear(heard, seconds)) return;
+        }
+        IngestAudioFrame16k(samples, pcm16k);
+    }
+
+    private void IngestAudioFrame16k(float[] samples, short[] pcm16k)
+    {
         if (samples.Length == 0 && pcm16k.Length == 0) return;
+        if (pcm16k.Length == 0) pcm16k = Array.ConvertAll(samples, v => (short)Math.Clamp(MathF.Round(v * 32_768f), -32_768f, 32_767f));
 
         bool muted;
         bool usingEb;
@@ -1452,7 +1657,7 @@ public sealed class WakeAndSttController : IDisposable
             if (confident.Count == 0) return;
 
             var predicted = _latestCommandText + " " + string.Join(' ', confident);
-            var target = VoiceCommandParsers.ExtractSpeculativeTarget(predicted);
+            var target = SpokenPlaces.TargetToPreOpen(predicted);
             if (target is not null)
             {
                 _hasFiredSpeculativeTarget = true;
@@ -1604,7 +1809,7 @@ public sealed class WakeAndSttController : IDisposable
         var events = new List<Action>();
         bool shouldResetSession = false;
         bool shouldCommit = false;
-        bool shouldResetIdleTimer = false;
+        bool isUse = false;
         bool playWakeChime = false;
         bool hideReply = false;
         bool setListeningPhase = false;
@@ -1646,28 +1851,6 @@ public sealed class WakeAndSttController : IDisposable
                 if (VoiceTurnPolicy.IsPlainYes(tailText, wakeWord, lex, PlainYesNeedsName)) AcceptPlainYesOnceAloneLocked();
                 else if (tailText.Any(char.IsLetter)) CancelAndDispose(ref _plainYesCts);
                 return;
-            }
-
-            // 1.2 TTS barge-in (only on explicit "stop" or direct wake word while TTS is speaking)
-            if (_isTtsBargeInActive && (IsTtsSpeaking?.Invoke() ?? true) && tailText.Length > 0)
-            {
-                bool bargeStop = VoiceTurnPolicy.IsExplicitStopIntent(tailText, wakeWord, lex);
-                bool bargeWake = VoiceTurnPolicy.ExtractAfterWakeWord(fullText, wakeWord, requireDirectAddress: true, lexicon: lex) is not null;
-                if (bargeStop || bargeWake)
-                {
-                    events.Add(() => StopTtsRequested?.Invoke());
-                    if (bargeStop)
-                    {
-                        _lastProcessedTranscriptLength = lower.Length;
-                        if (_appState.Phase is JarvisPhase.Acting or JarvisPhase.Thinking || _hasRunningTask())
-                        {
-                            _lastEmergencyStopAt = now;
-                            events.Add(() => EmergencyStopRequested?.Invoke());
-                        }
-                        shouldResetSession = _isRunning;
-                        goto Dispatch;
-                    }
-                }
             }
 
             // 1.5 Explicit multi-word sleep phrases (checked before stop words so "stop listening" sleeps)
@@ -1795,14 +1978,14 @@ public sealed class WakeAndSttController : IDisposable
                     {
                         if (ProcessLiveScrollPartialLocked(cmd, fullText, now, events))
                         {
-                            shouldResetIdleTimer = true;
+                            isUse = true;
                         }
                     }
 
                     if (!_isSteeringCapture && !_isLiveDictating && !_isLiveScrollingPure && !_hasFiredSpeculativeTarget &&
                         VoiceCommandParsers.IsEarlybirdConfidentForSpeculativePreOpen(_latestEarlybirdUpdate))
                     {
-                        var target = VoiceCommandParsers.ExtractSpeculativeTarget(cmd);
+                        var target = SpokenPlaces.TargetToPreOpen(cmd);
                         if (target is not null)
                         {
                             _hasFiredSpeculativeTarget = true;
@@ -1875,7 +2058,7 @@ public sealed class WakeAndSttController : IDisposable
                     }
                     var address = SpokenAddress.Heard(fullText, wakeWord, wokeBenson: !_appState.IsSessionAwake);
                     _appState.IsSessionAwake = true;
-                    shouldResetIdleTimer = true;
+                    isUse = true;
                     events.Add(() => WakeDetected?.Invoke());
                     events.AddRange(ActivateCommandCaptureLocked(
                         initialCommand: afterWake,
@@ -1892,13 +2075,11 @@ public sealed class WakeAndSttController : IDisposable
             var cleanOpenTail = WakeWordMatcher.TrimWhitespaceAndPunctuation(tailText);
             bool allowShortScrollCue = IsInScrollFlowLocked(now) && cleanOpenTail == "up";
             bool allowShortAnswer = ShortAnswerWindow.IsOpenNow && ShortAnswerWindow.IsShortAnswer(cleanOpenTail, lex);
-            bool ttsSpeaking = _isTtsBargeInActive && (IsTtsSpeaking?.Invoke() ?? true);
             bool heldForMedia = _appState.RequireWakeWordDuringMedia && (IsOpenMicHeldForMedia?.Invoke() ?? false);
             if (_appState.IsSessionAwake &&
                 !_isCommittingCommand &&
                 !_hasActiveCloudRefine &&
                 _appState.Phase != JarvisPhase.Confirming &&
-                !ttsSpeaking &&
                 !heldForMedia &&
                 tailText.Length > 0)
             {
@@ -1932,7 +2113,7 @@ public sealed class WakeAndSttController : IDisposable
         if (hideReply) _appState.HideReply();
         if (setListeningPhase) _appState.Phase = JarvisPhase.Listening;
         if (playWakeChime && _appState.EnableChimes) _cues.Play(SoundCue.Wake);
-        if (shouldResetIdleTimer && _appState.IsSessionAwake) ResetOpenSessionIdleTimer();
+        if (isUse && _appState.IsSessionAwake) OpenMicUsed();
         DispatchEvents(events);
         if (shouldResetSession) BeginRecognitionSession();
         if (shouldCommit) CommitCommand();
@@ -1948,6 +2129,7 @@ public sealed class WakeAndSttController : IDisposable
     {
         var events = new List<Action>();
         SetCommandActiveLocked(true);
+        _captureBeganAt = NowSeconds();
 
         if (viaWakeWord || manualTrigger || asSteering)
         {
@@ -1996,7 +2178,7 @@ public sealed class WakeAndSttController : IDisposable
             if (!_isLiveDictating && !_isLiveScrollingPure &&
                 VoiceCommandParsers.IsEarlybirdConfidentForSpeculativePreOpen(_latestEarlybirdUpdate))
             {
-                var target = VoiceCommandParsers.ExtractSpeculativeTarget(_latestCommandText);
+                var target = SpokenPlaces.TargetToPreOpen(_latestCommandText);
                 if (target is not null)
                 {
                     _hasFiredSpeculativeTarget = true;
@@ -2088,7 +2270,7 @@ public sealed class WakeAndSttController : IDisposable
                         address: SpokenAddress.Heard(transcript, _appState.WakeWord, wokeBenson: true));
                 }
 
-                ResetOpenSessionIdleTimer();
+                OpenMicUsed();
                 WakeDetected?.Invoke();
                 if (events is not null) DispatchEvents(events);
             }
@@ -2138,6 +2320,105 @@ public sealed class WakeAndSttController : IDisposable
             }
             catch (OperationCanceledException) { }
         }, token);
+    }
+
+    /// <summary>
+    /// The live words come from a small, quick model that often takes a lone "allow" for another word. So once something
+    /// was said and nothing has followed it, it is heard again: by the speech engine for whole sentences, and as one of
+    /// the expected answers (<see cref="SpokenAnswer"/>). An answer the live words already gave has closed the question by
+    /// then.
+    /// </summary>
+    private void HearSpokenAnswer()
+    {
+        var cts = new CancellationTokenSource();
+        CancellationToken token;
+        long asked;
+        lock (_stateLock)
+        {
+            _spokenAnswerCts = cts;
+            token = cts.Token;
+            asked = _messageAnswerStart;
+        }
+        double askedAt = NowSeconds();
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(ConfirmationArmDelaySeconds), token).ConfigureAwait(false);
+                if (_appState.PendingConfirmation is not { IsMessage: false } question) return;
+                double? speechBegan = null;
+                double heardUpTo = askedAt;
+                while (_appState.Phase == JarvisPhase.Confirming && ReferenceEquals(_appState.PendingConfirmation, question))
+                {
+                    await Task.Delay(80, token).ConfigureAwait(false);
+                    short[] all, word;
+                    double saidAt;
+                    lock (_audioLock)
+                    {
+                        double now = NowSeconds();
+                        saidAt = _vad.LastSpeechAtSeconds;
+                        // Benson reading its own question out says "allow" too.
+                        if (_isMutedForTts) (speechBegan, heardUpTo) = (null, now);
+                        if (_isMutedForTts || !_vad.HasSpeech || saidAt <= heardUpTo) continue;
+                        speechBegan ??= saidAt;
+                        if (now - saidAt < SpokenAnswerSilenceSeconds) continue;
+                        // From the question on, so that "I would not" before "allow it" still counts.
+                        long end = _ring.WriteCursor;
+                        all = _ring.ReadRange(Math.Max(asked, end - 8 * 16_000), end, _muteEndCursor);
+                        word = _ring.ReadRange(Math.Max(asked, end - (long)((now - speechBegan.Value + 0.5) * 16_000)), end, _muteEndCursor);
+                        (speechBegan, heardUpTo) = (null, saidAt);
+                    }
+                    bool isHeld = _appState.RequireWakeWordDuringMedia && (IsOpenMicHeldForMedia?.Invoke() ?? false);
+                    var lexicon = VoiceLexicon.Active;
+                    string heard = await HearAgainAsync(all, token).ConfigureAwait(false) ?? string.Empty;
+                    if (!isHeld && _usingEarlybird && word.Length <= (SpokenAnswer.LongestSeconds + 0.9) * 16_000 &&
+                        VoiceTurnPolicy.ConfirmationAnswer(heard, lexicon) is null &&
+                        !VoiceTurnPolicy.IsPlainYes(heard, _appState.WakeWord, lexicon) && _earlybird.SharedModel() is { } model)
+                        heard = SpokenAnswer.Hear(word, model, lexicon) ?? heard;
+                    if (await TakeSpokenAnswerAsync(heard, saidAt, isHeld, question, token).ConfigureAwait(false)) return;
+                }
+            }
+            catch (OperationCanceledException) { }
+        }, token);
+    }
+
+    /// <summary>True once <paramref name="heard"/> has settled the question.</summary>
+    private async Task<bool> TakeSpokenAnswerAsync(
+        string heard, double saidAt, bool isHeld, PendingConfirmation question, CancellationToken token)
+    {
+        string wakeWord = _appState.WakeWord;
+        var lexicon = VoiceLexicon.Active;
+        bool? answer = VoiceTurnPolicy.ConfirmationAnswer(heard, lexicon);
+        if (answer is null)
+        {
+            if (!VoiceTurnPolicy.IsPlainYes(heard, wakeWord, lexicon, PlainYesNeedsName))
+            {
+                if (heard.Any(char.IsLetter) && !isHeld)
+                    _appState.AppendLog($"Heard {VoiceTurnPolicy.AnswerForLog(heard)} at the question, which is neither allow nor deny");
+                return false;
+            }
+            // A "yes" counts once nothing has followed it, and never while something plays.
+            double left = PlainYesSilenceSeconds - (NowSeconds() - saidAt);
+            if (left > 0) await Task.Delay(TimeSpan.FromSeconds(left), token).ConfigureAwait(false);
+            lock (_audioLock)
+            {
+                if (_vad.LastSpeechAtSeconds > saidAt) return false;
+            }
+            if (isHeld) return false;
+            answer = true;
+        }
+        bool running;
+        lock (_stateLock)
+        {
+            if (token.IsCancellationRequested || _appState.Phase != JarvisPhase.Confirming ||
+                !ReferenceEquals(_appState.PendingConfirmation, question)) return true;
+            CancelAndDispose(ref _plainYesCts);
+            _lastProcessedTranscriptLength = 0;
+            running = _isRunning;
+        }
+        ConfirmationResolved?.Invoke(answer.Value);
+        if (running) BeginRecognitionSession();
+        return true;
     }
 
     /// <summary>
@@ -2334,9 +2615,11 @@ public sealed class WakeAndSttController : IDisposable
         string[] dictatedSnapshot;
         bool dictatedPrefixSnapshot;
         SpokenAddress? address;
+        double beganAt;
 
         lock (_stateLock)
         {
+            beganAt = _captureBeganAt;
             CancelAndDispose(ref _silenceTimerCts);
             address = CurrentAddressLocked();
             SetCommandActiveLocked(false);
@@ -2365,12 +2648,13 @@ public sealed class WakeAndSttController : IDisposable
             }
         }
 
-        bool needsGeminiAudio = fromOpenSession && _appState.HasGeminiDecisionKey;
+        bool needsGeminiAudio = fromOpenSession && _appState.UsesGoogleHelper;
         bool allowEarlybirdEmptyPtt = usedEarlybird && wasPtt;
         short[] pcmSnapshot = (!wasLiveDictating && (cmd.Length > 0 || allowEarlybirdEmptyPtt) &&
                                (_appState.SttMode != STTProviderMode.WindowsLocal || needsGeminiAudio))
             ? SnapshotCommandAudio()
             : [];
+        NoteLevel(pcmSnapshot.Length > 0 ? pcmSnapshot : SnapshotCommandAudio());
         MarkCommandCommitted();
         byte[]? wavForDecision = null;
         if (needsGeminiAudio && pcmSnapshot.Length >= MinSpeechClipSamples)
@@ -2384,7 +2668,7 @@ public sealed class WakeAndSttController : IDisposable
             if (!_hasRunningTask() && _appState.Phase == JarvisPhase.Listening)
                 _appState.Phase = JarvisPhase.Sleeping;
             _appState.AppendLog($"Live scrolled ($0): {cmd}");
-            if (_appState.IsSessionAwake) ResetOpenSessionIdleTimer();
+            if (_appState.IsSessionAwake) OpenMicUsed();
             if (isRunning) BeginRecognitionSession();
             return;
         }
@@ -2405,7 +2689,7 @@ public sealed class WakeAndSttController : IDisposable
             LiveDictationFinished?.Invoke();
             if (!_hasRunningTask()) _appState.Phase = JarvisPhase.Sleeping;
             _appState.AppendLog($"Live dictated ($0): {cmd}");
-            if (_appState.IsSessionAwake) ResetOpenSessionIdleTimer();
+            if (_appState.IsSessionAwake) OpenMicUsed();
             if (isRunning) BeginRecognitionSession();
             return;
         }
@@ -2432,11 +2716,6 @@ public sealed class WakeAndSttController : IDisposable
             SleepRequested?.Invoke();
             if (isRunning) BeginRecognitionSession();
             return;
-        }
-
-        if (_appState.IsSessionAwake)
-        {
-            ResetOpenSessionIdleTimer();
         }
 
         if (steering)
@@ -2483,7 +2762,7 @@ public sealed class WakeAndSttController : IDisposable
                         if (fromOpenSession && VoiceTurnPolicy.IsTrivialOpenSessionNoise(finalNote, wakeWord, allowShortAnswers: false))
                             return;
                         lock (_stateLock) _lastCommittedWavData = wavForDecision;
-                        DeliverSteeringNote(finalNote, fromOpenSession, address);
+                        DeliverSteeringNote(finalNote, fromOpenSession, address, beganAt);
                     }
                     finally
                     {
@@ -2497,7 +2776,7 @@ public sealed class WakeAndSttController : IDisposable
             else
             {
                 lock (_stateLock) _lastCommittedWavData = wavForDecision;
-                DeliverSteeringNote(cmd, fromOpenSession, address);
+                DeliverSteeringNote(cmd, fromOpenSession, address, beganAt);
             }
 
             if (!usedEarlybird && isRunning) BeginRecognitionSession();
@@ -2732,29 +3011,37 @@ public sealed class WakeAndSttController : IDisposable
         if (isRunning) BeginRecognitionSession();
     }
 
-    private void DeliverSteeringNote(string note, bool fromOpenSession, SpokenAddress? address)
+    /// <param name="beganAt">When the words began: a long sentence must not be too late because it took long to say.</param>
+    private void DeliverSteeringNote(string note, bool fromOpenSession, SpokenAddress? address, double beganAt)
     {
         double? sinceOwnCommand;
+        bool isRest;
         lock (_stateLock)
         {
             sinceOwnCommand = _lastOwnCommandHandedOffAt > 0.0
-                ? NowSeconds() - _lastOwnCommandHandedOffAt
+                ? Math.Max(0.0, beganAt - _lastOwnCommandHandedOffAt)
                 : null;
+            isRest = sinceOwnCommand is { } gap && UnfinishedSentence.IsRest(_lastOwnWords, gap);
         }
 
         if (fromOpenSession &&
             _appState.UseLocalAddresseeFilter &&
+            !isRest &&
             !OpenMicAddressee.AllowsSteering(note, sinceOwnCommand))
         {
             _appState.AppendLog($"Mid-task: ignored speech not addressed to Benson (say \"{_appState.WakeWord}\" to steer)");
+            OpenMicHeardSideTalk();
             return;
         }
 
         lock (_stateLock)
         {
             _lastOwnCommandHandedOffAt = NowSeconds();
+            _lastOwnWords = note;
             _lastCommittedAddress = address;
         }
+        if (fromOpenSession) OpenMicUsed();
+        else OpenMicStillInUse();
         _appState.AppendLog($"STT (steer): {note}");
         SteeringNoteReceived?.Invoke(note, fromOpenSession);
         // It belongs to these words only, whether or not anything asked for it.
@@ -2790,14 +3077,18 @@ public sealed class WakeAndSttController : IDisposable
                 VoiceTurnPolicy.ShouldDropOpenMicCommand(text, filterEnabled: _appState.UseLocalAddresseeFilter))
             {
                 _appState.AppendLog($"Open mic: ignored side conversation (say \"{_appState.WakeWord}\" to address Benson)");
+                OpenMicHeardSideTalk();
                 ResetPhaseToSleepingIfIdle();
                 return;
             }
 
             ShortAnswerWindow.Close();
+            if (openSession) OpenMicUsed();
+            else OpenMicStillInUse();
             lock (_stateLock)
             {
                 _lastOwnCommandHandedOffAt = NowSeconds();
+                _lastOwnWords = text;
                 _lastCommittedAddress = address;
             }
             CommandCommitted?.Invoke(text, openSession);
@@ -2845,7 +3136,11 @@ public sealed class WakeAndSttController : IDisposable
         }
     }
 
-    private async Task<(string Text, int LatencyMs, SpokenAddress? Address)?> TranscribeWithParakeetAsync(
+    /// <summary>
+    /// The voice pack on the whole command. With the wake word in it, the first pass finds where that ends, and the rest is
+    /// heard again on its own (see <see cref="WakeWordAudioCut"/>).
+    /// </summary>
+    internal async Task<(string Text, int LatencyMs, SpokenAddress? Address)?> TranscribeWithParakeetAsync(
         short[] pcm16k,
         string wakeWord,
         bool capturedViaWakeWord,
@@ -2856,12 +3151,23 @@ public sealed class WakeAndSttController : IDisposable
         long start = Stopwatch.GetTimestamp();
         try
         {
-            var raw = await _parakeet.TranscribePcm16Async(pcm16k, string.Empty, ct).ConfigureAwait(false);
+            var whole = await _parakeet.TranscribeWordsAsync(pcm16k, ct).ConfigureAwait(false);
+            string raw = whole.Text;
             if (ct.IsCancellationRequested || string.IsNullOrWhiteSpace(raw)) return null;
             var cleaned = CleanRefinedTranscript(raw, wakeWord, capturedViaWakeWord);
+            var address = capturedViaWakeWord ? null : SpokenAddress.HeardInFinalWording(raw, cleaned, wakeWord);
+            // Only a wake-word capture is cut after a name further in, behind side talk.
+            if (WakeWordAudioCut.CutSamples(whole.Words, wakeWord, pcm16k.Length, leadingOnly: !capturedViaWakeWord) is { } cut)
+            {
+                var rest = await _parakeet.TranscribeWordsAsync(pcm16k[cut..], ct).ConfigureAwait(false);
+                if (ct.IsCancellationRequested) return null;
+                string alone = CleanRefinedTranscript(rest.Text, wakeWord, capturedViaWakeWord: true);
+                string behindTheName = CleanRefinedTranscript(raw, wakeWord, capturedViaWakeWord: true);
+                cleaned = WakeWordAudioCut.LosesWords(alone, behindTheName) ? behindTheName : alone;
+            }
             if (cleaned.Length == 0) return null;
             int ms = (int)((Stopwatch.GetTimestamp() - start) * 1000.0 / Stopwatch.Frequency);
-            return (cleaned, ms, capturedViaWakeWord ? null : SpokenAddress.HeardInFinalWording(raw, cleaned, wakeWord));
+            return (cleaned, ms, address);
         }
         catch (OperationCanceledException)
         {

@@ -1774,7 +1774,7 @@ public enum JarvisPrompts {
             "escalate_deep": ["type": "boolean", "description": "True (with no actions) to re-run this step with deeper reasoning when it needs careful multi-step thinking."],
             "annotate": [
                 "type": "array",
-                "description": "Direct on-screen drawings in the active screenshot coordinate space. For box/highlight/underline: set (x, y) to top-left corner and (end_x, end_y) to bottom-right corner. For circle/label: (x, y) is center (width/height = diameter), or pass (x, y) and (end_x, end_y) for circle corners. For arrow/line: (x, y) is start, (end_x, end_y) is end. Provide ax_id, target_text, or end_target_text when available for exact snapping.",
+                "description": "Direct on-screen drawings in the active screenshot coordinate space. For box/highlight/underline: set (x, y) to top-left corner and (end_x, end_y) to bottom-right corner. For circle/label: (x, y) is center (width/height = diameter), or pass (x, y) and (end_x, end_y) for circle corners. For arrow/line: (x, y) is start, (end_x, end_y) is end. Provide ax_id, target_text, or end_target_text when available for exact snapping. Put a diagram where the screen is emptiest, with a title `label` above it. The words of a box are a separate `label` at its center, and an arrow runs from box to box, also back to an earlier one.",
                 "items": [
                     "type": "object",
                     "properties": [
@@ -1802,15 +1802,15 @@ public enum JarvisPrompts {
                     "properties": [
                         "op": [
                             "type": "string",
-                            "description": "`press {label, role?, near?}` finds a control by visible name (button, link, checkbox, radio, switch, tab, menu) via DOM/AX then OCR, working across screen changes in the same batch. `ax_set_value {id, text}` fills a text field, selects a `<select>` dropdown option by visible text, or toggles a checkbox/switch ('on'/'off'). `click`/`double_click`/`right_click`/`hover` take x,y or element `id`. `wait_for {text, timeout_ms?}` waits until text is visible. `read_text`, `find_files`, `read_file` read content; `reveal_in_finder`, `create_folder`, `move_file` handle safe Finder ops. Direct OS tools: `list_tabs`, `switch_tab`, `close_tab`, `list_windows`, `focus_window`, `arrange_window`, `list_shortcuts`, `run_shortcut`, `calendar_events`, `create_reminder`, `find_contact`, `open_system_settings`, and `mcp_call` (when local MCP servers are listed). `screen_history {seconds?}` attaches a recent filmstrip. `schedule` / `cancel_scheduled` run tasks later when asked. Batches run in order and stop on first failure.",
+                            "description": "`press {label, role?, near?}` finds a control by visible name (button, link, checkbox, radio, switch, tab, menu) via DOM/AX then OCR, working across screen changes in the same batch. `ax_set_value {id, text}` fills a text field, selects a `<select>` dropdown option by visible text, or toggles a checkbox/switch ('on'/'off'). `click`/`double_click`/`right_click`/`hover` take x,y or element `id`. `wait_for {text, timeout_ms?}` waits until text is visible. `read_text`, `find_files`, `read_file` read content; `reveal_in_finder`, `create_folder`, `move_file` handle safe Finder ops. Direct OS tools: `list_tabs`, `switch_tab`, `close_tab`, `list_windows`, `focus_window`, `arrange_window`, `list_shortcuts`, `run_shortcut`, `calendar_events`, `create_reminder`, `find_contact`, `open_system_settings`, and `mcp_call` (when local MCP servers are listed). `screen_history {seconds?}` attaches a recent filmstrip. `schedule` / `cancel_scheduled` run tasks later when asked. Look, click and type first: `applescript`, `shell` and `cdp_eval` are only for what that cannot do, or what would take many repeated steps. Batches run in order and stop on first failure.",
                             "enum": [
                                 "web_search", "fetch_url",
                                 "press", "wait_for", "read_text", "find_files", "read_file", "screen_history",
                                 "ax_press", "ax_set_value", "ax_menu", "ocr_click",
                                 "click", "hover", "double_click", "right_click", "drag", "scroll", "zoom",
                                 "type_text", "replace_selection", "hotkey", "key",
-                                "open_app", "open_url", "cdp_eval", "applescript", "shell",
-                                "clipboard_set", "wait_ms", "clear_drawings",
+                                "open_app", "close_app", "open_url", "cdp_eval", "applescript", "shell",
+                                "clipboard_set", "wait_ms", "clear_drawings", "move_drawings",
                                 "guide_steps", "watch_screen", "schedule", "cancel_scheduled",
                                 "list_tabs", "switch_tab", "close_tab",
                                 "list_windows", "focus_window", "arrange_window",
@@ -1837,7 +1837,8 @@ public enum JarvisPrompts {
                         "text": ["type": "string", "description": "Text to type (`type_text`, `ax_set_value`, `replace_selection`, `clipboard_set`) or visible text to wait for (`wait_for`)."],
                         "key": ["type": "string", "description": "Single key name for `key` (e.g. return, tab, escape, space, delete, up, down, left, right, or a character)."],
                         "keys": ["type": "array", "items": ["type": "string"], "description": "Modifier + key chord for `hotkey` (e.g. [\"cmd\", \"c\"], [\"cmd\", \"shift\", \"t\"])."],
-                        "target": ["type": "string", "description": "App name (`open_app`; 'Desktop' goes to the desktop, from full screen too), visible text (`ocr_click`), menu path (`ax_menu`), or tab/window target."],
+                        "target": ["type": "string", "description": "App name (`open_app`; 'Desktop' slides every window aside to show the desktop, as clicking the wallpaper does, from full screen too; `close_app`), visible text (`ocr_click`), menu path (`ax_menu`), or tab/window target."],
+                        "kind": ["type": "string", "enum": ["window"], "description": "`close_app`: only its front window, not the whole app."],
                         "url": ["type": "string", "description": "Full https:// URL for `open_url` or `fetch_url`."],
                         "path": ["type": "string", "description": "Absolute path or one starting with ~ (`read_file`, `reveal_in_finder`, `create_folder`, `move_file` source)."],
                         "destination": ["type": "string", "description": "`move_file`: destination file or folder path."],
@@ -1852,7 +1853,7 @@ public enum JarvisPrompts {
                         "seconds": ["type": "integer", "description": "`screen_history`: rolling lookback window in seconds (2 to 10, default 10)."],
                         "query": ["type": "string", "description": "Search query for `web_search` or `find_files`."],
                         "script": ["type": "string", "description": "AppleScript source for `applescript` or JavaScript expression for `cdp_eval`."],
-                        "command": ["type": "string", "description": "Shell command string for `shell` (runs with /bin/zsh)."],
+                        "command": ["type": "string", "description": "Shell command string for `shell` (runs with /bin/zsh). Never changes a system setting unless the user asked for that setting."],
                         "ms": ["type": "integer", "description": "Duration in milliseconds for `wait_ms` (prefer `wait_for` when waiting for UI text)."],
                         "label": ["type": "string", "description": "`press`: the visible name of the control. Other clicks: human label of the button for safety checks."],
                         "condition": ["type": "string", "description": "Local watcher condition (e.g. 'finished' or visible keyword to appear) for `watch_screen`."],

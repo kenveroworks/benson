@@ -262,6 +262,23 @@ public sealed class MessageAnswerTests
             risk, requireVoiceConfirmation: true, setPending: p => { if (p is not null) asked(p); }, setPhase: _ => { }, resetSttForConfirmation: () => { },
             playConfirmCue: () => { }, speakPrompt: _ => { }, stopTts: () => { }, log: _ => { });
 
+    /// <summary>What is said over a question is told apart from an answer by the card that is open while Benson asks it.</summary>
+    [Test]
+    public async Task TheCardIsOpenBeforeBensonAsks()
+    {
+        var gate = new SafetyGate();
+        PendingConfirmation? pending = null;
+        var phase = JarvisPhase.Sleeping;
+        (JarvisPhase, bool)? whenAsked = null;
+        bool isSent = await gate.RequestVerbalConfirmationAsync(
+            Risk("Lunch?", "")!, requireVoiceConfirmation: true, setPending: p => pending = p, setPhase: p => phase = p, resetSttForConfirmation: () => { },
+            playConfirmCue: () => { },
+            speakPrompt: _ => { whenAsked = (phase, pending?.IsMessage ?? false); Task.Run(() => gate.ResolveConfirmation(false)); },
+            stopTts: () => { }, log: _ => { });
+        Assert.That(whenAsked, Is.EqualTo((JarvisPhase.Confirming, true)));
+        Assert.That(isSent, Is.False);
+    }
+
     [TestCase("Lunch?", "Anna", 5, true, true)]
     [TestCase("Lunch?", "Anna", 61, true, false)]
     [TestCase("Lunch!", "Anna", 5, true, false)]

@@ -160,6 +160,32 @@ final class SettingsSnapshotTests: XCTestCase {
         }
     }
 
+    /// The Voice ID setup: reading, a recording that did not work, and done.
+    func testRenderVoiceIDSetupSnapshots() async throws {
+        guard let outDir = ProcessInfo.processInfo.environment["BENSON_SETTINGS_SNAPSHOT_DIR"], !outDir.isEmpty else {
+            throw XCTSkip("Set BENSON_SETTINGS_SNAPSHOT_DIR to render Settings snapshots.")
+        }
+        let folder = URL(fileURLWithPath: outDir, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.accessory)
+        for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+            let mode = appearance == .aqua ? "light" : "dark"
+            for (name, kept, voiced) in [("reading", 0, true), ("problem", 1, false), ("done", 2, true), ("extra", 4, true)] {
+                let microphone = FakeVoiceIDMicrophone(count: kept, hearsVoice: voiced)
+                let setup = VoiceIDSetup(wakePhrase: "Hey Benson", adding: true, tools: microphone.tools)
+                setup.record()
+                try await Task.sleep(for: .milliseconds(2_100))
+                if name == "problem" || name == "done" { await setup.said() }
+                let hosting = NSHostingView(rootView: VoiceIDSetupView(setup: setup, onClose: {}))
+                let size = hosting.fittingSize
+                hosting.sizingOptions = []
+                try render(hosting, size: size, appearance: appearance, to: folder.appendingPathComponent("voice-id-\(name)-\(mode).png"))
+                setup.close()
+            }
+        }
+    }
+
     private func render(_ view: NSView, size: NSSize, appearance: NSAppearance.Name, to url: URL) throws {
         let window = makeWindow(size: size, appearance: appearance, titled: true)
         window.titlebarAppearsTransparent = true

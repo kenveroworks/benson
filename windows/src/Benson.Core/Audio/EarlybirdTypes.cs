@@ -342,6 +342,22 @@ public sealed class EarlybirdTokenizer
 
     public static EarlybirdTokenizer Load(string tokenizerJsonPath) => new(tokenizerJsonPath);
 
+    /// <summary>The longest pieces that begin <paramref name="word"/> as the first word of something, in lower case and capitalized.</summary>
+    internal IEnumerable<int> OpeningTokenIds(string word)
+    {
+        string low = word.ToLowerInvariant();
+        foreach (string form in new[] { low, low.Length > 0 ? char.ToUpperInvariant(low[0]) + low[1..] : low })
+        {
+            for (string piece = "\u2581" + form; piece.Length > 2; piece = piece[..^1])
+            {
+                int id = Array.IndexOf(_idToToken, piece, Math.Min(3, _idToToken.Length));
+                if (id < 0) continue;
+                yield return id;
+                break;
+            }
+        }
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool IsStart(int tokenId) =>
         (uint)tokenId < (uint)_isWordStart.Length && _isWordStart[tokenId];

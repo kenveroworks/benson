@@ -39,7 +39,7 @@ public enum BatchExecutionPolicy {
     public static let screenChangingOps: Set<String> = [
         "click", "double_click", "right_click", "ocr_click", "press", "drag", "hover", "scroll",
         "type_text", "replace_selection", "hotkey", "key", "ax_press", "ax_set_value", "ax_menu",
-        "open_app", "open_url", "cdp_eval", "applescript", "shell", "wait_for"
+        "open_app", "close_app", "open_url", "cdp_eval", "applescript", "shell", "wait_for"
     ]
 
     public static func noEffectDetail(withinMs ms: Int) -> String {

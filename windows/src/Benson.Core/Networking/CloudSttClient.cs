@@ -17,13 +17,6 @@ public static class CloudSttClient
     private static readonly string[] JarvisNearMisses = ["jarvis's", "jarvis", "jarvas", "jarvus"];
 
     /// <summary>
-    /// Percentile-based automatic gain normalization with soft clipping for quiet/relaxed 16-bit PCM voice clips
-    /// (targets ~-18 dBFS active RMS, max +21.6 dB boost, ignores single-sample clicks/pops, never amplifies silence).
-    /// </summary>
-    public static short[] NormalizePcm16kForStt(short[] pcm16k) =>
-        SttAudioHelpers.NormalizePcm16k(pcm16k);
-
-    /// <summary>
     /// Converts 16-bit signed PCM samples to normalized <see langword="float"/> samples in <c>[-1.0, 1.0)</c>.
     /// </summary>
     public static float[] Pcm16ToNormalizedFloat(short[] pcm16k)

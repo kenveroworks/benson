@@ -28,6 +28,9 @@ public final class SpeakerVerifierController {
     public nonisolated static let defaultWindowSamples: Int = 160_000 // 10 s at 16 kHz (repeat-padded)
     public nonisolated static let defaultMaskFrames: Int = 589
     public nonisolated static let requiredEnrollmentPhrases: Int = 3
+    public nonisolated static let mostRecordings: Int = 10
+    /// An extra recording below this is someone else, or noise.
+    nonisolated static let differentVoiceSimilarity: Float = 0.30
     public nonisolated static let minimumEnforceDurationSeconds: Double = 1.2
     public nonisolated static let defaultSimilarityThreshold: Float = 0.52
     private nonisolated static let minimumClipSamples: Int = 8_000     // 0.5 s minimum for embedding extraction
@@ -52,6 +55,8 @@ public final class SpeakerVerifierController {
         var centroid: [Float]
         var sampleCount: Int
         var updatedAt: Date
+        /// Nil for a voice saved before extra recordings existed: three.
+        var recordings: Int?
     }
 
     private struct VoiceProfileStore: Codable, Sendable {
@@ -116,10 +121,6 @@ public final class SpeakerVerifierController {
 
     public func isEnrolled(deviceID: String) -> Bool {
         store.profiles[Self.normalizedDeviceID(deviceID)] != nil
-    }
-
-    public func pendingEnrollmentCount(deviceID: String = "default") -> Int {
-        pendingEnrollEmbeddings[Self.normalizedDeviceID(deviceID)]?.count ?? 0
     }
 
     private convenience init() {
@@ -413,46 +414,71 @@ public final class SpeakerVerifierController {
         return true
     }
 
-    /// Collects one enrollment phrase at a time (retaining only its 256-float embedding in memory,
-    /// never raw PCM). Completes and persists the per-device centroid on the 3rd valid phrase.
-    public func enrollSinglePhrase(
-        pcm16k: [Int16],
-        deviceID: String = "default"
-    ) async -> (enrolledCount: Int, completed: Bool) {
-        let key = Self.normalizedDeviceID(deviceID)
-        let currentCount = pendingEnrollEmbeddings[key]?.count ?? 0
+    public enum RecordingResult: Equatable, Sendable {
+        /// How many recordings the voice has now.
+        case kept(Int)
+        case differentVoice
+        case failed
+    }
 
+    /// Recordings the voice for this microphone has, those of an unfinished setup included.
+    public func recordingCount(deviceID: String = "default") -> Int {
+        let key = Self.normalizedDeviceID(deviceID)
+        if let unfinished = pendingEnrollEmbeddings[key] { return unfinished.count }
+        return store.profiles[key].map { $0.recordings ?? Self.requiredEnrollmentPhrases } ?? 0
+    }
+
+    /// The next recordings make a new voice. The saved one stays until the new one is complete.
+    public func startOver(deviceID: String = "default") {
+        pendingEnrollEmbeddings[Self.normalizedDeviceID(deviceID)] = []
+    }
+
+    public func forgetUnfinishedSetup(deviceID: String = "default") {
+        pendingEnrollEmbeddings.removeValue(forKey: Self.normalizedDeviceID(deviceID))
+    }
+
+    /// One more recording. Only its 256 numbers are kept, never the audio.
+    public func addRecording(pcm16k: [Int16], deviceID: String = "default") async -> RecordingResult {
         guard #available(macOS 15.0, *),
               pcm16k.count >= Self.minimumClipSamples,
               await ensureModelLoadedIfInstalled(),
-              let emb = await worker.extractEmbedding(pcm16k: pcm16k),
-              emb.count == Self.embeddingDim else {
-            return (currentCount, false)
+              let embedding = await worker.extractEmbedding(pcm16k: pcm16k) else {
+            return .failed
         }
+        return keep(embedding, deviceID: deviceID)
+    }
 
-        var list = pendingEnrollEmbeddings[key] ?? []
-        list.append(emb)
-
-        if list.count >= Self.requiredEnrollmentPhrases {
-            guard let centroid = Self.normalizedAverage(list) else {
-                return (currentCount, false)
+    /// The first three make the voice; each later one is averaged in, unless it is clearly someone else.
+    func keep(_ embedding: [Float], deviceID: String = "default") -> RecordingResult {
+        let key = Self.normalizedDeviceID(deviceID)
+        guard embedding.count == Self.embeddingDim, Self.hasNonZeroNorm(embedding) else { return .failed }
+        let centroid: [Float], count: Int
+        if var unfinished = pendingEnrollEmbeddings[key] {
+            unfinished.append(embedding)
+            count = unfinished.count
+            guard count >= Self.requiredEnrollmentPhrases else {
+                pendingEnrollEmbeddings[key] = unfinished
+                return .kept(count)
             }
-            store.profiles[key] = DeviceProfile(
-                centroid: centroid,
-                sampleCount: list.count,
-                updatedAt: Date()
-            )
-            pendingEnrollEmbeddings.removeValue(forKey: key)
-            let saved = persistStore()
-            let hasAnyProfile = !store.profiles.isEmpty
-        stateLock.withLock { $0.hasAnyProfile = hasAnyProfile }
-            onStateChanged?()
-            return (Self.requiredEnrollmentPhrases, saved)
+            guard let average = Self.normalizedAverage(unfinished) else { return .failed }
+            centroid = average
         } else {
-            pendingEnrollEmbeddings[key] = list
-            onStateChanged?()
-            return (list.count, false)
+            guard let saved = store.profiles[key]?.centroid else { return .failed }
+            count = recordingCount(deviceID: deviceID) + 1
+            guard count <= Self.mostRecordings else { return .failed }
+            guard Self.cosineSimilarity(embedding, saved) >= Self.differentVoiceSimilarity else { return .differentVoice }
+            centroid = Self.emaBlend(current: saved, sample: embedding, alpha: 1 / Float(count))
         }
+        let before = store.profiles[key]
+        store.profiles[key] = DeviceProfile(centroid: centroid, sampleCount: count, updatedAt: Date(), recordings: count)
+        guard persistStore() else {
+            store.profiles[key] = before
+            return .failed
+        }
+        pendingEnrollEmbeddings.removeValue(forKey: key)
+        stateLock.withLock { $0.hasAnyProfile = true }
+        onStateChanged?()
+        return .kept(count)
     }
 
     /// Removes the enrolled centroid (and any in-progress enrollment phrases) for `deviceID`,
@@ -546,8 +572,8 @@ public final class SpeakerVerifierController {
         return score >= threshold ? .accepted(score: score) : .rejected(score: score)
     }
 
-    /// Slowly adapts an existing device centroid (`alpha = 0.05` EMA) from an explicitly verified
-    /// utterance (e.g. Push-to-Talk or manual trigger).
+    /// Slowly adapts an existing device centroid (`alpha = 0.05` EMA) from what was said with Push-to-Talk or a manual
+    /// trigger. Anyone can press a button, and a video may be playing, so only a voice that passes counts.
     public func adaptFromVerifiedUtterance(pcm16k: [Int16], deviceID: String = "default") async {
         guard #available(macOS 15.0, *),
               isEnabled,
@@ -564,7 +590,7 @@ public final class SpeakerVerifierController {
             return
         }
 
-        let blended = Self.emaBlend(current: profile.centroid, sample: emb, alpha: 0.05)
+        guard let blended = Self.adapted(profile.centroid, by: emb, threshold: defaultThreshold) else { return }
         guard blended.count == Self.embeddingDim, Self.hasNonZeroNorm(blended) else {
             return
         }
@@ -573,6 +599,12 @@ public final class SpeakerVerifierController {
         profile.updatedAt = Date()
         store.profiles[key] = profile
         _ = persistStore()
+    }
+
+    /// Nil when `sample` is not the same voice.
+    nonisolated static func adapted(_ saved: [Float], by sample: [Float], threshold: Float) -> [Float]? {
+        guard cosineSimilarity(sample, saved) >= threshold else { return nil }
+        return emaBlend(current: saved, sample: sample, alpha: 0.05)
     }
 
     @available(macOS 15.0, *)
@@ -791,7 +823,8 @@ public final class SpeakerVerifierController {
             sanitized.profiles[normalizedDeviceID(key)] = DeviceProfile(
                 centroid: unit,
                 sampleCount: max(1, profile.sampleCount),
-                updatedAt: profile.updatedAt
+                updatedAt: profile.updatedAt,
+                recordings: profile.recordings
             )
         }
         return sanitized

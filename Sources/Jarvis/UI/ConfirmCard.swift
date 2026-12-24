@@ -66,6 +66,9 @@ struct ConfirmCopy: Equatable {
         if hasPreview, low.hasPrefix("run "), !low.hasPrefix("run shortcut"), summary.contains(":") {
             return ("Run this command?", true)
         }
+        if hasPreview, let tail = rest("open "), let end = tail.range(of: " and run:") {
+            return ("Open \(tail[..<end.lowerBound]) and run this?", true)
+        }
         if hasPreview, rest("schedule:") != nil { return ("Do this later, by itself?", false) }
         if hasPreview, let tail = rest("type into "), let colon = tail.firstIndex(of: ":") {
             return ("Type this into \(tail[..<colon])?", true)
@@ -179,7 +182,8 @@ struct ConfirmCard: View {
             if !copy.detail.isEmpty { detail.padding(.top, 14) }
             buttons.padding(.top, 18)
             if canSay {
-                Text(copy.isMessage ? "Say “yes”, or tell me what to change." : "Or just say “allow” or “deny”.")
+                // "Allow" is what the button says; on its own it is easily heard as "hello", so there is a second way.
+                Text(copy.isMessage ? "Say “yes”, or tell me what to change." : "Or just say “allow” or “go ahead”.")
                     .font(.system(size: 12))
                     .foregroundStyle(.white.opacity(0.55))
                     .frame(maxWidth: .infinity)

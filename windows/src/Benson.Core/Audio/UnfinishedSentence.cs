@@ -12,7 +12,7 @@ public static class UnfinishedSentence
     private static readonly HashSet<string> Pronouns = ["it", "this", "that", "these", "those", "he", "she", "they", "i", "you", "we"];
     /// <summary>Something has to follow these.</summary>
     private static readonly HashSet<string> Openers =
-        ["because", "while", "until", "unless", "than", "whether", "without", "between", "including", "include", "includes"];
+        ["because", "while", "until", "unless", "than", "whether", "without", "between", "including", "include", "includes", "called", "named", "titled"];
     private static readonly HashSet<string> SayForms =
         ["say", "says", "said", "saying", "tell", "tells", "told", "telling", "mention", "mentions", "mentioned", "mentioning"];
     private static readonly HashSet<string> AskingWords = ["what", "what's", "whats", "how", "how's", "why", "whatever"];

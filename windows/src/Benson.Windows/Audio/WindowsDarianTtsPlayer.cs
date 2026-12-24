@@ -13,7 +13,8 @@ namespace Benson.Windows.Audio;
 /// Local zero-idle-RAM TTS player with sentence-by-sentence streaming:
 /// - Splits full or streaming replies at sentence boundaries via <see cref="StreamingSentenceChunker"/>
 ///   so speech starts immediately on the first sentence without waiting for the whole reply.
-/// - Prefers bundled standalone <c>Helpers\darian-{pico,nano,clear}.exe</c> (<c>--raw -- &lt;text&gt;</c>,
+/// - Speaks with the four voices that come with Benson (<see cref="ParadeeVoice"/>).
+/// - Otherwise prefers bundled standalone <c>Helpers\darian-{pico,nano,clear}.exe</c> (<c>--raw -- &lt;text&gt;</c>,
 ///   24 kHz mono PCM, 8 s watchdog, 2,880,000-byte cap).
 /// - Falls back seamlessly to Windows OneCore <see cref="WinTts.SpeechSynthesizer"/>, then
 ///   <see cref="SapiTts.SpeechSynthesizer"/> when the Darian helper is not bundled or returns no audio.
@@ -34,6 +35,7 @@ public sealed class WindowsDarianTtsPlayer : ITtsPlayer
     private readonly Queue<string> _pendingSentences = new();
     private readonly StreamingSentenceChunker _replyChunker = new();
     private readonly ReplySpeaker _speaker;
+    private readonly ParadeeVoice _paradee;
 
     private CancellationTokenSource? _synthCts;
     private CancellationTokenSource? _unmuteCts;
@@ -51,8 +53,12 @@ public sealed class WindowsDarianTtsPlayer : ITtsPlayer
     private Action<bool>? _activeSetMicMuted;
     private bool _disposed;
 
-    public WindowsDarianTtsPlayer()
+    /// <summary>How fast to speak, asked for each sentence.</summary>
+    public Func<ReplyVoiceSpeed> Speed { get; set; } = () => ReplyVoiceSpeed.Normal;
+
+    public WindowsDarianTtsPlayer(Action<string>? log = null)
     {
+        _paradee = new ParadeeVoice(log: log);
         _speaker = new ReplySpeaker(() => Listener, PlaybackVolume);
     }
 
@@ -68,7 +74,9 @@ public sealed class WindowsDarianTtsPlayer : ITtsPlayer
     }
 
     public bool IsDarianBinaryAvailable(DarianVoiceChoice voice) =>
-        ResolveHelperPath(voice) is not null;
+        voice.IsParadee() ? _paradee.IsInstalled : ResolveHelperPath(voice) is not null;
+
+    public void WarmUp(DarianVoiceChoice voice) => _paradee.WarmUp(voice);
 
     /// <summary>
     /// Speaks a full reply sentence by sentence, interrupting any prior speech cleanly.
@@ -412,7 +420,13 @@ public sealed class WindowsDarianTtsPlayer : ITtsPlayer
     {
         try
         {
-            if (!forceSystemVoice)
+            // A sentence it cannot say is said by the system voice, and the next one is tried again.
+            if (voice.IsParadee() && await _paradee.SayAsync(sentence, voice, ct, Speed()).ConfigureAwait(false) is { Length: > 0 } said)
+            {
+                return DarianTextSanitizer.WrapPcm24kMonoInWav(System.Runtime.InteropServices.MemoryMarshal.AsBytes(said.AsSpan()).ToArray());
+            }
+
+            if (!forceSystemVoice && !voice.IsParadee())
             {
                 string? helperPath = ResolveHelperPath(voice);
                 if (helperPath is not null)
@@ -439,8 +453,8 @@ public sealed class WindowsDarianTtsPlayer : ITtsPlayer
 
             if (ct.IsCancellationRequested) return null;
 
-            return await SynthesizeWithWinRtAsync(sentence, voice, ct).ConfigureAwait(false)
-                   ?? SynthesizeWithSapi(sentence, voice);
+            return await SynthesizeWithWinRtAsync(sentence, voice, Speed(), ct).ConfigureAwait(false)
+                   ?? SynthesizeWithSapi(sentence, voice, Speed());
         }
         catch (OperationCanceledException)
         {
@@ -448,7 +462,7 @@ public sealed class WindowsDarianTtsPlayer : ITtsPlayer
         }
         catch
         {
-            return SynthesizeWithSapi(sentence, voice);
+            return SynthesizeWithSapi(sentence, voice, Speed());
         }
     }
 
@@ -706,7 +720,7 @@ public sealed class WindowsDarianTtsPlayer : ITtsPlayer
         }
     }
 
-    private static async Task<byte[]?> SynthesizeWithWinRtAsync(string text, DarianVoiceChoice voice, CancellationToken ct)
+    private static async Task<byte[]?> SynthesizeWithWinRtAsync(string text, DarianVoiceChoice voice, ReplyVoiceSpeed speed, CancellationToken ct)
     {
         try
         {
@@ -718,7 +732,7 @@ public sealed class WindowsDarianTtsPlayer : ITtsPlayer
                 DarianVoiceChoice.Nano => 1.04,
                 DarianVoiceChoice.Clear => 0.98,
                 _ => 1.0
-            };
+            } * speed.Factor();
 
             using var winStream = await synth.SynthesizeTextToStreamAsync(text).AsTask(ct).ConfigureAwait(false);
             using var netStream = winStream.AsStreamForRead();
@@ -777,7 +791,7 @@ public sealed class WindowsDarianTtsPlayer : ITtsPlayer
         }
     }
 
-    private static byte[]? SynthesizeWithSapi(string text, DarianVoiceChoice voice)
+    private static byte[]? SynthesizeWithSapi(string text, DarianVoiceChoice voice, ReplyVoiceSpeed speed)
     {
         try
         {
@@ -789,7 +803,7 @@ public sealed class WindowsDarianTtsPlayer : ITtsPlayer
                 DarianVoiceChoice.Nano => 0,
                 DarianVoiceChoice.Clear => 0,
                 _ => 0
-            };
+            } + speed switch { ReplyVoiceSpeed.Slower => -2, ReplyVoiceSpeed.Faster => 2, _ => 0 };
             using var ms = new MemoryStream();
             synth.SetOutputToWaveStream(ms);
             synth.Speak(text);
@@ -902,5 +916,6 @@ public sealed class WindowsDarianTtsPlayer : ITtsPlayer
         }
         StopInternal(unmuteImmediately: true, skipEchoTail: true);
         _speaker.Dispose();
+        _paradee.Dispose();
     }
 }

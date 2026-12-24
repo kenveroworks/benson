@@ -56,6 +56,7 @@ internal sealed class OpenRouterModelPickerControl : WpfControls.UserControl, ID
     private readonly WpfControls.Button _refreshButton;
     private readonly WpfControls.Border _warningBanner;
     private readonly WpfControls.TextBlock _warningText;
+    private readonly List<(string Id, WpfControls.Button Button)> _quickPicks = [];
     private readonly WpfControls.TextBox _searchBox;
     private readonly WpfControls.ListBox _listBox;
     private readonly WpfControls.TextBlock _captionText;
@@ -154,6 +155,27 @@ internal sealed class OpenRouterModelPickerControl : WpfControls.UserControl, ID
         _warningBanner.Visibility = Wpf.Visibility.Collapsed;
         root.Children.Add(_warningBanner);
 
+        // One press for the models Benson was measured with
+        var quickPicks = new WpfControls.WrapPanel { Margin = new Wpf.Thickness(0, 0, 0, 2) };
+        foreach (var pick in OpenRouterCatalog.QuickPicks)
+        {
+            var button = WpfHelpers.MakeModernButton(pick.Title, () => Choose(pick.Id), cornerRadius: 6, padding: new Wpf.Thickness(8, 2.5, 8, 2.5), fontSize: 10.5, toolTip: pick.Id);
+            button.Margin = new Wpf.Thickness(0, 0, 4, 4);
+            quickPicks.Children.Add(button);
+            _quickPicks.Add((pick.Id, button));
+        }
+        root.Children.Add(quickPicks);
+        root.Children.Add(new WpfControls.TextBlock
+        {
+            Text = OpenRouterCatalog.QuickPickNote,
+            FontFamily = WpfHelpers.UiFont,
+            FontSize = 10,
+            Foreground = WpfHelpers.TextMutedBrush,
+            Margin = new Wpf.Thickness(2, 0, 2, 6),
+            TextWrapping = Wpf.TextWrapping.Wrap
+        });
+        MarkQuickPick();
+
         // Search input
         var (searchContainer, searchBox, _) = WpfHelpers.MakeDarkTextBox(
             placeholder: "Search by name or model ID",
@@ -210,6 +232,7 @@ internal sealed class OpenRouterModelPickerControl : WpfControls.UserControl, ID
             _selectedIdText.Text = normalized;
             _selectedIdText.ToolTip = normalized;
             UpdateRowSelectionVisuals();
+            MarkQuickPick();
             UpdateWarningBanner();
         }
     }
@@ -282,14 +305,23 @@ internal sealed class OpenRouterModelPickerControl : WpfControls.UserControl, ID
         if (_suppressListSelection) return;
         if (_listBox.SelectedItem is not ModelRowItem picked) return;
 
-        if (!string.Equals(_selectedModelId, picked.Id, StringComparison.Ordinal))
+        Choose(picked.Id);
+    }
+
+    private void Choose(string id)
+    {
+        if (string.Equals(_selectedModelId, id, StringComparison.Ordinal)) return;
+        SelectedModelId = id;
+        SelectionChanged?.Invoke(id);
+    }
+
+    private void MarkQuickPick()
+    {
+        foreach (var (id, button) in _quickPicks)
         {
-            _selectedModelId = picked.Id;
-            _selectedIdText.Text = picked.Id;
-            _selectedIdText.ToolTip = picked.Id;
-            UpdateRowSelectionVisuals();
-            UpdateWarningBanner();
-            SelectionChanged?.Invoke(picked.Id);
+            bool isChosen = string.Equals(id, _selectedModelId, StringComparison.OrdinalIgnoreCase);
+            button.Background = isChosen ? WpfHelpers.AccentBlueTintBrush : WpfHelpers.HexBrush("#1CFFFFFF");
+            button.Foreground = isChosen ? WpfHelpers.HexBrush("#FF80CCFF") : WpfHelpers.TextPrimaryBrush;
         }
     }
 

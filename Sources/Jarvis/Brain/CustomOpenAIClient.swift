@@ -660,10 +660,12 @@ public final class CustomOpenAIClient: JarvisLLMClient, @unchecked Sendable {
         }
 
         let reasoningEnabled = payload.reasoningEffort != .lowest
+        let serviceTier = payload.openRouterRouting.serviceTier(endpointURL: endpointURL)
         var body: [String: Any] = [
             "model": payload.modelID,
             "messages": apiMessages,
-            "max_tokens": reasoningEnabled ? 4096 : 2048,
+            // Thinking counts as well, and DeepSeek has used 6,000 tokens for it.
+            "max_tokens": serviceTier != nil ? 16_384 : reasoningEnabled ? 4096 : 2048,
             "tools": [
                 [
                     "type": "function",
@@ -676,7 +678,8 @@ public final class CustomOpenAIClient: JarvisLLMClient, @unchecked Sendable {
             ],
             "tool_choice": toolChoice
         ]
-        if includeReasoningEffort, let effort = payload.reasoningEffort.customOpenAIValue(isLocal: isLocal) {
+        // Told nothing, DeepSeek thinks as long as its maker chose, which is long.
+        if includeReasoningEffort, let effort = payload.reasoningEffort.customOpenAIValue(isLocal: isLocal) ?? (serviceTier != nil ? "low" : nil) {
             body["reasoning_effort"] = effort
         }
         if disableReasoning {
@@ -688,6 +691,8 @@ public final class CustomOpenAIClient: JarvisLLMClient, @unchecked Sendable {
         if let provider = payload.openRouterRouting.providerObject(endpointURL: endpointURL) {
             body["provider"] = provider
         }
+        // The next fastest service takes over when the first has no room.
+        if let serviceTier { body["service_tier"] = serviceTier }
         return body
     }
 

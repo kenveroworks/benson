@@ -13,11 +13,37 @@ public static class OpenRouterCatalog
     public const string BaseUrl = "https://openrouter.ai/api/v1";
     public const string DefaultModel = "anthropic/claude-haiku-5.5";
     public const string DefaultDeepAnthropicModel = "anthropic/claude-sonnet-5.5";
+    /// <summary>DeepSeek V4.1 Flash of 14 December 2026. It takes pictures and calls tools.</summary>
+    public const string DeepSeekFlashModel = "deepseek/deepseek-v4.1-flash-1214";
     public const string AppTitle = "Benson";
     public const string AppReferer = "https://github.com/kenveroworks/benson";
 
     private const int MaxCatalogBytes = 16 * 1024 * 1024;
     private static readonly Uri ModelsEndpointUri = new($"{BaseUrl}/models");
+
+    /// <summary>A model that Settings offers with one press.</summary>
+    /// <param name="OnFastestService">OpenRouter is asked for the fastest service that runs the model, which costs more, and only among those that keep no data.</param>
+    public sealed record QuickPick(string Id, string Title, bool OnFastestService = false);
+
+    public static IReadOnlyList<QuickPick> QuickPicks { get; } =
+    [
+        new(DefaultModel, "Claude Haiku 5.5 (cheapest)"),
+        new(DeepSeekFlashModel, "DeepSeek V4.1 Flash (fastest)", OnFastestService: true)
+    ];
+
+    /// <summary>The only companies that may run the DeepSeek quick pick. OpenRouter's lists of 25 December 2026 (GET /providers,
+    /// GET /endpoints/zdr) name each of them as American, and as keeping no data. DeepSeek itself is not among them.</summary>
+    public static IReadOnlyList<string> FastestServices { get; } = ["fireworks", "baseten", "inference-net", "modal", "morph", "together"];
+
+    public const string QuickPickNote = "DeepSeek costs more per task. Zero data retention: it runs only at American companies that store nothing, never at DeepSeek itself.";
+
+    public static bool RunsOnFastestService(string? modelId) =>
+        QuickPicks.Any(p => p.OnFastestService && p.Id.Equals(modelId?.Trim(), StringComparison.OrdinalIgnoreCase));
+
+    public static bool IsOpenRouter(Uri? endpointUri) =>
+        endpointUri is { IsAbsoluteUri: true } uri &&
+        uri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase) &&
+        uri.Host.Equals("openrouter.ai", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// The charge OpenRouter reports for a request (<c>usage.cost</c>, in USD). Returns <see langword="null"/>
@@ -26,12 +52,7 @@ public static class OpenRouterCatalog
     /// </summary>
     public static double? ReportedCostUsd(JsonElement usage, Uri? endpointUri)
     {
-        if (endpointUri is null || !endpointUri.IsAbsoluteUri ||
-            !endpointUri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase) ||
-            !endpointUri.Host.Equals("openrouter.ai", StringComparison.OrdinalIgnoreCase))
-        {
-            return null;
-        }
+        if (!IsOpenRouter(endpointUri)) return null;
 
         if (usage.ValueKind != JsonValueKind.Object ||
             !usage.TryGetProperty("cost", out var cost) ||

@@ -17,6 +17,17 @@ public enum SwitchBackCommand {
         if ["the", "my"].contains(way.last) { way.removeLast() }
         return DesktopCommand.ways.contains(way.joined(separator: " "))
     }
+
+    /// Whether `command`, whole, asks to go back to the app called `app`: "go back to my terminal", "switch back to Slack".
+    public static func goesBack(to app: String, in command: String) -> Bool {
+        guard let words = DesktopCommand.bareWords(of: command), let name = DesktopCommand.bareWords(of: app), !name.isEmpty else { return false }
+        var way = words
+        if let last = way.last, apps.contains(last), name.last != last { way.removeLast() }
+        guard way.count > name.count, Array(way.suffix(name.count)) == name else { return false }
+        way.removeLast(name.count)
+        if ["the", "my"].contains(way.last) { way.removeLast() }
+        return (way.contains("back") || way.first == "return") && DesktopCommand.ways.contains(way.joined(separator: " "))
+    }
 }
 
 /// The apps in the order they were last in front, newest first, as Command-Tab has them.
@@ -39,6 +50,7 @@ struct AppOrder: Equatable, Sendable {
     }
 
     var beforeFront: pid_t? { pids.dropFirst().first }
+    var earlier: ArraySlice<pid_t> { pids.dropFirst() }
 }
 
 /// Remembers which app was in front before the one that is now, from what macOS reports.
@@ -71,8 +83,20 @@ public final class PreviousApp {
 
     /// The app before this one, or nil when there is none or it is hidden from Benson.
     public func app(excludedAppNames: Set<String>, privacyShieldEnabled: Bool) -> NSRunningApplication? {
-        guard let pid = order.beforeFront, let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated,
-              let name = app.localizedName else { return nil }
+        order.beforeFront.flatMap { allowed($0, excludedAppNames: excludedAppNames, privacyShieldEnabled: privacyShieldEnabled) }
+    }
+
+    /// The app that `command` asks to go back to by name, out of those that were in front earlier. With a website in
+    /// front only the last one: "go back to messages" can be a part of that site.
+    public func app(namedIn command: String, excludedAppNames: Set<String>, privacyShieldEnabled: Bool) -> NSRunningApplication? {
+        let isWebsiteInFront = SafetyGate.isBrowserApp(NSWorkspace.shared.frontmostApplication?.localizedName ?? "")
+        return order.earlier.prefix(isWebsiteInFront ? 1 : order.pids.count).lazy.compactMap {
+            self.allowed($0, excludedAppNames: excludedAppNames, privacyShieldEnabled: privacyShieldEnabled)
+        }.first { SwitchBackCommand.goesBack(to: $0.localizedName ?? "", in: command) }
+    }
+
+    private func allowed(_ pid: pid_t, excludedAppNames: Set<String>, privacyShieldEnabled: Bool) -> NSRunningApplication? {
+        guard let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated, let name = app.localizedName else { return nil }
         let bundleID = app.bundleIdentifier ?? ""
         if PrivacyAppPolicy.isSystemSecurityOrSelf(bundleID: bundleID) { return nil }
         if privacyShieldEnabled, PrivacyAppPolicy.isPrivacyBlocked(appName: name, bundleID: bundleID, userExcludedApps: excludedAppNames) { return nil }

@@ -76,7 +76,7 @@ final class TalkOverTests: XCTestCase {
                 case .lower: scene.setVolume(DarianTTSPlayer.softly, at: at + 512)
                 case .raise: scene.setVolume(1, at: at + 512)
                 case .hush, .takeOver: scene.setVolume(0, at: at + 512)
-                case .quiet, .ignored: break
+                case .quiet, .ignored, .kept: break
                 }
             }
         }
@@ -210,11 +210,49 @@ final class TalkOverTests: XCTestCase {
         XCTAssertEqual(judge("stop") { $0.needsWakeWord = true }, .quiet)
     }
 
-    func testNothingSaidOverAQuestionApprovesIt() {
-        for text in ["yes", "yes do it", "go ahead", "okay", "sure"] {
-            XCTAssertEqual(judge(text) { $0.isConfirming = true }, .ignore, text)
+    /// "Done" is said within a second, and what comes meanwhile is heard right after it instead of being lost.
+    func testWordsThatDoNotStopBensonAreHeardOnceItHasFinished() {
+        func waits(_ text: String, certainty: Float = 6, level: Float = -30, _ change: (inout TalkOverPolicy.Context) -> Void = { _ in }) -> Bool {
+            var context = TalkOverPolicy.Context()
+            context.usualLevel = -30
+            change(&context)
+            let words = text.split(separator: " ").map { EarlybirdWord(text: String($0), confidence: 0.5) }
+            return TalkOverPolicy.mayWait(.init(words: words, certainty: certainty, isOver: true, level: level), context)
         }
-        XCTAssertEqual(judge("no") { $0.isConfirming = true }, .takeOver)
+        for text in ["that's still not it", "it's a bit further down", "I meant the other one"] {
+            XCTAssertNotEqual(judge(text, sure: 0.5, level: -34), .takeOver, text)
+            XCTAssertTrue(waits(text, level: -34), text)
+        }
+        // Benson's own voice, somebody across the room, a cough, a question on the card, and a video.
+        XCTAssertFalse(waits("that's still not it", certainty: 3))
+        XCTAssertFalse(waits("that's still not it", level: -45))
+        XCTAssertFalse(waits("hm"))
+        XCTAssertFalse(waits("that's still not it") { $0.isConfirming = true })
+        XCTAssertFalse(waits("that's still not it") { $0.needsWakeWord = true })
+    }
+
+    /// "Allow", said before Benson has finished asking, counts. The words are heard again before they approve anything.
+    func testAnAnswerMayBeSaidOverTheQuestion() {
+        func answer(_ text: String, asking: String = "How does that look?", certainty: Float = 6, over: Bool = true, level: Float = -30,
+                    _ change: (inout TalkOverPolicy.Context) -> Void = { _ in }) -> TalkOverPolicy.Verdict {
+            judge(text, certainty: certainty, over: over, level: level) {
+                $0.isConfirming = true
+                $0.reply = asking
+                change(&$0)
+            }
+        }
+        for text in ["allow", "yes", "go ahead", "no", "deny"] { XCTAssertEqual(answer(text), .takeOver, text) }
+        XCTAssertEqual(answer("allow", asking: "Open Terminal?"), .takeOver)
+        // Benson's own voice, somebody further away, a sentence that goes on, or a longer one.
+        XCTAssertEqual(answer("allow", certainty: 2), .ignore)
+        XCTAssertEqual(answer("allow", level: -60), .ignore)
+        XCTAssertNotEqual(answer("yes", over: false), .takeOver)
+        XCTAssertEqual(answer("yes I told her that yesterday already"), .ignore)
+        // Something else is playing, or the question itself holds a word that approves.
+        XCTAssertEqual(answer("allow") { $0.needsWakeWord = true }, .ignore)
+        XCTAssertEqual(answer("allow", asking: "Say yes to allow it."), .ignore)
+        XCTAssertEqual(answer("allow", asking: ""), .ignore)
+        XCTAssertEqual(answer("no", asking: "Say yes to allow it."), .takeOver)
     }
 
     @MainActor

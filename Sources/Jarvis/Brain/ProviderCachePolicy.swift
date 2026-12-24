@@ -93,11 +93,12 @@ public enum ProviderCachePolicy {
 /// thinks at its own default before it calls the tool (a MiMo turn took 5.3 s to its first token), while
 /// Lowest means "no thinking" everywhere else (Haiku runs with a forced tool call). OpenRouter's unified
 /// `reasoning` object switches it off with `effort: "none"` (openrouter.ai/docs/use-cases/reasoning-tokens);
-/// a model whose reasoning is mandatory rejects that, and the client then drops it for that model.
+/// a model whose reasoning is mandatory rejects that, and the client then drops it for that model. The quick pick on the
+/// fastest service thinks a little instead (`reasoning_effort: "low"`), which is how it was measured.
 public enum OpenRouterReasoning {
     public static var offValue: [String: Any] { ["effort": "none"] }
 
     public static func disablesReasoning(payload: LLMRequestPayload, endpointURL: URL?, allowed: Bool) -> Bool {
-        allowed && payload.reasoningEffort == .lowest && ProviderCachePolicy.isOpenRouter(endpointURL)
+        allowed && payload.reasoningEffort == .lowest && ProviderCachePolicy.isOpenRouter(endpointURL) && !payload.openRouterRouting.fastestFirst
     }
 }

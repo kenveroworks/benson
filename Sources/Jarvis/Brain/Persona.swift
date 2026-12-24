@@ -54,7 +54,7 @@ public enum Persona: String, CaseIterable, Identifiable, Sendable {
     public static func prompt(_ persona: Persona, callMe: String, ownStyle: @autoclosure () -> String?) -> String? {
         var lines: [String] = []
         let name = cleanName(callMe)
-        if !name.isEmpty { lines.append("Call the user \"\(name)\" where it sounds natural, not in every reply.") }
+        if !name.isEmpty { lines.append("The user's name is \"\(name)\". Leave it out of replies unless it is needed.") }
         let style = (persona == .own ? ownStyle() : persona.style)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !style.isEmpty { lines.append(String(style.prefix(longestStyle))) }
         return lines.isEmpty ? nil : ([heading] + lines).joined(separator: "\n")

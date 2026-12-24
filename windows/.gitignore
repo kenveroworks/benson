@@ -24,6 +24,8 @@ resources/Darian/*.exe
 /models/
 /Models/
 *.onnx
+# The reply voices are part of the app.
+!/resources/voice/*.onnx
 *.tar.bz2
 
 # Secrets, certificates, and signing keys

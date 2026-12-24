@@ -10,7 +10,8 @@ public enum UnfinishedSentence {
     private static let pronouns: Set<String> = ["it", "this", "that", "these", "those", "he", "she", "they", "i", "you", "we"]
     /// Something has to follow these.
     private static let openers: Set<String> = [
-        "because", "while", "until", "unless", "than", "whether", "without", "between", "including", "include", "includes"
+        "because", "while", "until", "unless", "than", "whether", "without", "between", "including", "include", "includes",
+        "called", "named", "titled"
     ]
     private static let sayForms: Set<String> = [
         "say", "says", "said", "saying", "tell", "tells", "told", "telling", "mention", "mentions", "mentioned", "mentioning"

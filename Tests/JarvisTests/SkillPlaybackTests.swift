@@ -583,3 +583,67 @@ func XCTUnwrapAsync<T: Sendable>(_ value: @autoclosure () async throws -> T?, fi
     let result = try await value()
     return try XCTUnwrap(result, file: file, line: line)
 }
+
+/// A skill that starts a program in a terminal while another program is running there.
+@MainActor
+final class SkillTerminalTests: XCTestCase {
+    private final class Shell: SkillStage {
+        var busy: Bool
+        var opensWindow = true
+        var did: [String] = []
+        var front = "Finder"
+        init(busy: Bool) { self.busy = busy }
+        private var time = 0.0
+        func uptime() -> Double { time += 0.01; return time }
+        func frontApp() -> String { front }
+        func interruption() -> SkillInterruption? { nil }
+        func waitForResume() async -> Bool { true }
+        func waitForPrivateTyping() async -> Bool { true }
+        func find(_ target: SkillTarget) async -> SkillSighting { .missing }
+        func waitForChange(upToMs: Int) async -> Bool { time += Double(upToMs) / 1000; return false }
+        func settle(before op: String) async {}
+        func hasWindow(_ app: String) async -> Bool { front == app }
+        func pageHost() async -> String? { nil }
+        func pageLoaded() async -> Bool? { true }
+        func hasTextFocus() async -> Bool { true }
+        func terminalIsBusy() async -> Bool { busy }
+        func isVisible(_ text: String) async -> Bool { true }
+        func allowSite(_ host: String) {}
+        func perform(_ action: ActionStep) async -> SkillOutcome {
+            if action.op == "open_app" { front = action.target ?? "" }
+            if action.op == "hotkey", opensWindow { busy = false }
+            did.append([action.op, action.keys?.joined(separator: "+") ?? action.text ?? action.layout ?? action.target ?? action.key ?? ""].joined(separator: " "))
+            return .done
+        }
+        func say(_ command: String) async -> SkillOutcome { .done }
+    }
+
+    private func steps(_ typed: String) -> [SemanticStep] {
+        [SemanticStep(op: "open_app", target: "Terminal"), SemanticStep(op: "arrange_window", layout: "right", app: "Terminal"),
+         SemanticStep(op: "type_text", text: typed, app: "Terminal"), SemanticStep(op: "key", key: "return", app: "Terminal")]
+    }
+
+    func testABusyTerminalGetsANewWindowBeforeItIsArranged() async {
+        let shell = Shell(busy: true)
+        let run = await SkillRunner(steps: steps("codex"), stage: shell).run()
+        XCTAssertEqual(run.end, .finished)
+        XCTAssertEqual(shell.did, ["open_app Terminal", "hotkey cmd+n", "arrange_window right", "type_text codex", "key return"])
+    }
+
+    func testAFreeTerminalAndAMessageToTheAgentNeedNone() async {
+        let free = Shell(busy: false)
+        _ = await SkillRunner(steps: steps("claude"), stage: free).run()
+        XCTAssertFalse(free.did.contains("hotkey cmd+n"))
+        let message = Shell(busy: true)
+        _ = await SkillRunner(steps: steps("what is new in the project"), stage: message).run()
+        XCTAssertFalse(message.did.contains("hotkey cmd+n"), "it is meant for the program that runs there")
+    }
+
+    func testNothingIsTypedWhenNoFreeWindowComes() async {
+        let stuck = Shell(busy: true)
+        stuck.opensWindow = false
+        let run = await SkillRunner(steps: steps("cd app && claude"), stage: stuck).run()
+        XCTAssertEqual(run.end, .needsHelp(at: 1, why: "Terminal is busy with something else"))
+        XCTAssertFalse(stuck.did.contains { $0.hasPrefix("type_text") })
+    }
+}

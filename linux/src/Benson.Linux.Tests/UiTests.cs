@@ -5,6 +5,7 @@ using Avalonia.LogicalTree;
 using Avalonia.Themes.Fluent;
 using Benson.Core.Brain;
 using Benson.Core.Models;
+using Benson.Core.Networking;
 using Benson.Core.Security;
 using Benson.Core.State;
 using Benson.Linux.Platform.Audio;
@@ -289,6 +290,14 @@ public sealed class UiTests
             settings.Rebuild();
             Avalonia.Threading.Dispatcher.UIThread.RunJobs();
             Assert.That(settings.GetLogicalDescendants().OfType<TextBox>().Any(b => b.Text == state.OpenRouterModelId), Is.True);
+            foreach (var pick in OpenRouterCatalog.QuickPicks.Reverse())
+            {
+                settings.GetLogicalDescendants().OfType<Button>().Single(b => b.Content as string == pick.Title)
+                    .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                Assert.That(state.OpenRouterModelId, Is.EqualTo(pick.Id));
+                Assert.That(settings.GetLogicalDescendants().OfType<TextBox>().Any(b => b.Text == pick.Id), Is.True);
+            }
             state.ProviderChoice = LLMProviderChoice.Custom;
             settings.Rebuild();
             Avalonia.Threading.Dispatcher.UIThread.RunJobs();

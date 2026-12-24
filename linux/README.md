@@ -46,7 +46,7 @@ Benson asks during setup whether it may update itself after this. On Wayland it 
 | Package (Ubuntu and Debian names) | Adds |
 |---|---|
 | `tesseract-ocr` | Finding text on screen, OCR click targets, and masking keys and card numbers shown as text before a screenshot leaves the computer |
-| `speech-dispatcher` or `espeak-ng` | Spoken replies. You can talk over them when PulseAudio or PipeWire offers a monitor of the output, which it does by default; otherwise the microphone waits until the reply is over |
+| `speech-dispatcher` or `espeak-ng` | The desktop's own voice for spoken replies. Benson's two voices are bundled and need neither. You can talk over replies when PulseAudio or PipeWire offers a monitor of the output, which it does by default; otherwise the microphone waits until the reply is over |
 | `ffmpeg` | "Record my screen" (X11) |
 | `gstreamer1.0-pipewire` | Fast screen capture on Wayland (installed by default on Ubuntu) |
 | `xclip` or `wl-clipboard` | Clipboard access in `--mcp` and `--run` modes |
@@ -124,7 +124,7 @@ dotnet test src/Benson.Linux.Tests/Benson.Linux.Tests.csproj   # also runs on ma
   - `Platform/Vision`: the screen engine (live frame buffer, Privacy Shield masking, JPEG encoding with SkiaSharp, tesseract OCR, screen history).
   - `Platform/Input`: the input injector shared by both backends and the keysym map.
   - `Platform/Security`: API keys in the Secret Service keyring.
-  - `Platform/Audio`, `Platform/Tools`: microphone, chimes and speech through libpulse-simple, speech-dispatcher and eSpeak NG; apps, URLs, shell, clipboard, dark mode, screen recording.
+  - `Platform/Audio`, `Platform/Tools`: microphone, chimes and the bundled reply voices through libpulse-simple, the desktop's own voice through speech-dispatcher or eSpeak NG; apps, URLs, shell, clipboard, dark mode, screen recording.
   - `UI`: Avalonia windows for the top bar, reply card, overlays, settings and the tray.
   - `App`: the composition root, single-instance commands, `--self-test`.
 - `windows/src/Benson.Core` (`net9.0`): the shared core (orchestrator, LLM clients, SafetyGate, Privacy Shield, Earlybird decoder, wake and speech control, scheduler, MCP server, headless runner).
@@ -134,6 +134,8 @@ dotnet test src/Benson.Linux.Tests/Benson.Linux.Tests.csproj   # also runs on ma
 
 - **Benson:** [MIT License](../LICENSE)
 - **Earlybird-29M / Moonshine:** MIT License (`windows/resources/LICENSES/EARLYBIRD-LICENSE.txt`)
+- **Paradee-8M** reply voices, by Sahil Mahendrakar: Apache License 2.0 (`windows/resources/LICENSES/PARADEE-LICENSE.txt`)
+- **ONNX Runtime:** MIT License (`windows/resources/LICENSES/ONNXRUNTIME-LICENSE.txt`)
 - **sherpa-onnx:** Apache License 2.0 (`windows/resources/LICENSES/SHERPA-ONNX-LICENSE.txt`)
 - **Avalonia:** MIT License (`resources/LICENSES/AVALONIA-LICENSE.txt`)
 - **SkiaSharp:** MIT License (`resources/LICENSES/SKIASHARP-LICENSE.txt`); **HarfBuzz:** Old MIT License (`resources/LICENSES/HARFBUZZ-LICENSE.txt`)

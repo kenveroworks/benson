@@ -222,7 +222,7 @@ public static class VoiceCommandParsers
         "full screen", "fullscreen", "go full screen", "exit full screen", "captions on", "captions off", "toggle captions",
         "scroll down", "scroll up", "page down", "page up", "volume up", "volume down", "mute", "mute audio", "unmute", "unmute audio",
         "brightness up", "brightness down", "toggle dark mode", "dark mode on", "dark mode off", "light mode", "take a screenshot",
-        "voice off", "voice pico", "voice nano", "voice clear"
+        "voice off", "voice on", "voice system", "voice pico", "voice nano", "voice clear"
     };
 
     private static readonly string[] NavPrefixes =

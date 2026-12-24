@@ -180,6 +180,7 @@ internal sealed class SettingsWindow : Window
             case LLMProviderChoice.OpenRouter:
                 providerRows.Children.Add(UiKit.Row("Model", TextField(_state.OpenRouterModelId, v => _state.OpenRouterModelId = v),
                     "The OpenRouter model ID, for example anthropic/claude-haiku-5.5."));
+                providerRows.Children.Add(UiKit.Row("Quick pick", QuickPicks(), OpenRouterCatalog.QuickPickNote));
                 break;
             case LLMProviderChoice.Custom:
                 providerRows.Children.Add(UiKit.Row("Model", TextField(_state.CustomModelId, v => _state.CustomModelId = v), "The model ID your endpoint expects."));
@@ -338,6 +339,21 @@ internal sealed class SettingsWindow : Window
         return values.Order().Select(v => (v, SpendingGuard.FormatUsd(v)));
     }
 
+    private Control QuickPicks()
+    {
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        foreach (var pick in OpenRouterCatalog.QuickPicks)
+        {
+            bool isChosen = pick.Id.Equals(_state.OpenRouterModelId, StringComparison.OrdinalIgnoreCase);
+            row.Children.Add(UiKit.Button(pick.Title, () =>
+            {
+                _state.OpenRouterModelId = pick.Id;
+                Dispatcher.UIThread.Post(Rebuild);
+            }, primary: isChosen, tip: pick.Id));
+        }
+        return row;
+    }
+
     private static TextBox TextField(string value, Action<string> onCommit)
     {
         var box = new TextBox { Text = value, MinWidth = 260, FontSize = 12 };
@@ -422,10 +438,11 @@ internal sealed class SettingsWindow : Window
             new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { UiKit.Button("Retry microphone", _host.RetryMicrophone) } },
             _micStatus));
 
-        var voices = new (DarianVoiceChoice, string)[] { (DarianVoiceChoice.Off, "Off"), (DarianVoiceChoice.Pico, "System voice") };
+        var voices = CoreEnumExtensions.OfferedVoices.Select(v => (v, v.DisplayName())).ToArray();
         stack.Children.Add(UiKit.Section("Spoken replies",
-            UiKit.Row("Read replies aloud", UiKit.Combo(voices, _state.VoiceReplyChoice == DarianVoiceChoice.Off ? DarianVoiceChoice.Off : DarianVoiceChoice.Pico, v => _state.VoiceReplyChoice = v),
-                "Uses speech-dispatcher or eSpeak NG when installed."),
+            UiKit.Row("Read replies aloud", UiKit.Combo(voices, voices.Any(v => v.v == _state.VoiceReplyChoice) ? _state.VoiceReplyChoice : DarianVoiceChoice.Pico, v => _state.VoiceReplyChoice = v),
+                "The named voices run on this computer. System uses speech-dispatcher or eSpeak NG when installed."),
+            UiKit.Row("Voice speed", UiKit.Combo(Enum.GetValues<ReplyVoiceSpeed>().Select(s => (s, s.ToString())).ToArray(), _state.ReplyVoiceSpeed, s => _state.ReplyVoiceSpeed = s)),
             new StackPanel { Orientation = Orientation.Horizontal, Children = { UiKit.Button("Preview", _host.PreviewVoice) } }));
         return stack;
     }

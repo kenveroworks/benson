@@ -224,9 +224,8 @@ final class QuickAnswerAndCompletionTests: XCTestCase {
     func testPromptAnswersFromKnowledgeAndStaysQuietAfterActions() {
         let prompt = JarvisPrompts.systemPrompt
         XCTAssertTrue(prompt.contains("Answer from your own knowledge"))
-        XCTAssertTrue(prompt.contains("only for current or changing facts (news, prices, schedules, scores, recent releases)"))
-        XCTAssertTrue(prompt.contains("never for timeless knowledge"))
-        XCTAssertTrue(prompt.contains("never summarize or narrate a page or your progress unless asked"))
+        XCTAssertTrue(prompt.contains("only for current or changing facts (news, prices, scores)"))
+        XCTAssertTrue(prompt.contains("never summarize or narrate a page or progress unless asked"))
         XCTAssertFalse(prompt.contains("\u{2014}"))
         XCTAssertLessThan(prompt.count, 2500)
         let say = ((JarvisPrompts.executeBatchJSONSchema["properties"] as? [String: Any])?["say"] as? [String: Any])?["description"] as? String

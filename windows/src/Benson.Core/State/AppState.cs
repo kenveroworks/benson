@@ -589,6 +589,11 @@ public sealed class AppState : INotifyPropertyChanged
     public Persona Persona { get => Personas.Parse(_settings.Persona); set { if (Persona != value) { _settings.Persona = value.ToString(); Persist(); OnPropertyChanged(); } } }
     public string CallMe { get => _settings.CallMe ?? ""; set { var v = Personas.CleanName(value); if (CallMe != v) { _settings.CallMe = v; Persist(); OnPropertyChanged(); } } }
     public bool EnableChimes { get => _settings.EnableChimes; set { if (_settings.EnableChimes != value) { _settings.EnableChimes = value; Persist(); OnPropertyChanged(); } } }
+    /// <summary>"Voice on": the voice used last, else one of Benson's own, else the system's.</summary>
+    public DarianVoiceChoice VoiceToTurnOn(Func<DarianVoiceChoice, bool> isInstalled) =>
+        _settings.LastReplyVoice != DarianVoiceChoice.Off ? _settings.LastReplyVoice
+        : isInstalled(DarianVoiceChoice.Heart) ? DarianVoiceChoice.Heart : DarianVoiceChoice.Pico;
+
     public DarianVoiceChoice VoiceReplyChoice
     {
         get => _settings.VoiceReplyChoice;
@@ -596,11 +601,13 @@ public sealed class AppState : INotifyPropertyChanged
         {
             if (_settings.VoiceReplyChoice == value) return;
             _settings.VoiceReplyChoice = value;
+            if (value != DarianVoiceChoice.Off) _settings.LastReplyVoice = value;
             Persist();
             OnPropertyChanged();
             if (value == DarianVoiceChoice.Off) VoiceReplyDisabled?.Invoke();
         }
     }
+    public ReplyVoiceSpeed ReplyVoiceSpeed { get => _settings.ReplyVoiceSpeed; set { if (_settings.ReplyVoiceSpeed != value) { _settings.ReplyVoiceSpeed = value; Persist(); OnPropertyChanged(); } } }
     public bool BackgroundModeEnabled { get => _settings.BackgroundModeEnabled; set { if (_settings.BackgroundModeEnabled != value) { _settings.BackgroundModeEnabled = value; Persist(); OnPropertyChanged(); } } }
     /// <summary>The Hidden apps and sites list: app names and site hosts, comma separated. Privacy Shield is always
     /// on, so the list always applies; its sites are also hidden in the browser (see <see cref="SensitiveSiteGuard"/>).</summary>

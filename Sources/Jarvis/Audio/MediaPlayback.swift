@@ -475,6 +475,13 @@ final class AudioOutputProbe: @unchecked Sendable {
         }
     }
 
+    /// The sound is off or turned all the way down, so nobody hears a spoken reply.
+    static func isMacSilent() -> Bool {
+        guard let output = objectProperty(systemObject, kAudioHardwarePropertyDefaultOutputDevice) else { return true }
+        let device = describe(output)
+        return device.muted || device.volume.map { $0 < 0.01 } ?? false
+    }
+
     private static func describe(_ device: AudioObjectID) -> Device {
         Device(
             name: string(device, kAudioObjectPropertyName) ?? "",

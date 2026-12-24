@@ -354,6 +354,7 @@ public final class JarvisAppDelegate: NSObject, NSApplicationDelegate, NSPopover
             .sink { note in
                 let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
                 PreviousApp.shared.cameToFront(app)
+                InputClock.noteFrontChosen()
                 AppState.shared.handleWorkspaceAppChanged(activePID: app?.processIdentifier)
             }
             .store(in: &cancellables)
@@ -866,9 +867,18 @@ public final class JarvisAppDelegate: NSObject, NSApplicationDelegate, NSPopover
             && SpeechLanguagePlan.current.usesVoicePack
         parakeetUnloadTask?.cancel()
         parakeetUnloadTask = nil
-        switch ParakeetResidency.decide(isSessionAwake: isAwake, modeUsesParakeet: usesParakeet, power: .current) {
+        switch ParakeetResidency.decide(isSessionAwake: isAwake, modeUsesParakeet: usesParakeet, power: .current,
+                                        needsPreparing: ParakeetLocalSTT.shared.needsPreparing) {
         case .load:
-            ParakeetLocalSTT.shared.warmLoadIfInstalled()
+            let loading = ParakeetLocalSTT.shared.warmLoadIfInstalled()
+            guard !isAwake else { return }
+            // Only prepared: it leaves memory again like after any session.
+            parakeetUnloadTask = Task { @MainActor [weak self] in
+                await loading?.value
+                guard !Task.isCancelled, let self, !AppState.shared.isSessionAwake else { return }
+                self.parakeetUnloadTask = nil
+                self.syncParakeetResidency(isAwake: false, mode: AppState.shared.sttMode)
+            }
         case .unloadNow:
             ParakeetLocalSTT.shared.unloadFromMemory()
         case .unloadAfter(let seconds):

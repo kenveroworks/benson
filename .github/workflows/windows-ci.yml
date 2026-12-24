@@ -70,6 +70,13 @@ jobs:
           Write-Host $resp
           if ($resp -notmatch '"benson-windows"') { throw "Unexpected MCP response: $resp" }
 
+      - name: The reply voices speak (win-x64)
+        shell: pwsh
+        run: |
+          $said = & .\dist\Benson-win-x64\Benson.exe --voice-check | Out-String
+          Write-Host $said
+          if ($said -notmatch 'voices: ok') { throw "The voices do not work in the finished app." }
+
       # An old copy really becomes a new one here, and tampered, crashing and unusable updates are turned away.
       - name: Update rehearsal
         working-directory: .

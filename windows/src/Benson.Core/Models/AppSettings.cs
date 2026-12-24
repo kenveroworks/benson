@@ -37,6 +37,9 @@ public sealed class AppSettings
     /// <summary>Benson has asked about it (<c>UpdateText.Question</c>), which it does once. Not a setting.</summary>
     public bool UpdateQuestionAsked { get; set; } = false;
     public DarianVoiceChoice VoiceReplyChoice { get; set; } = DarianVoiceChoice.Off;
+    public ReplyVoiceSpeed ReplyVoiceSpeed { get; set; } = ReplyVoiceSpeed.Normal;
+    /// <summary>The voice "voice on" brings back. Not a setting.</summary>
+    public DarianVoiceChoice LastReplyVoice { get; set; } = DarianVoiceChoice.Off;
     public bool BackgroundModeEnabled { get; set; } = false;
     /// <summary>The Hidden apps and sites list: app names and site hosts, comma separated.</summary>
     public string ExcludedPrivacyApps { get; set; } = DefaultExcludedApps;

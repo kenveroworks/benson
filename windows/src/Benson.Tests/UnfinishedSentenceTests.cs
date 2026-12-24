@@ -21,6 +21,8 @@ public sealed class UnfinishedSentenceTests
     [TestCase("what I like about it most is that")]
     [TestCase("how they explained it was that")]
     [TestCase("what you should know is")]
+    [TestCase("I'd like a playlist called")]
+    [TestCase("make a new folder and have it named")]
     public void SentencesThatNeedMoreAreOpen(string text)
     {
         Assert.That(UnfinishedSentence.EndsOpen(text), Is.True);
@@ -42,6 +44,7 @@ public sealed class UnfinishedSentenceTests
     [TestCase("did he say that")]
     [TestCase("tell me what the weather is")]
     [TestCase("remind me who these people are")]
+    [TestCase("what is that song called")]
     public void CompleteSentencesAreNot(string text) => Assert.That(UnfinishedSentence.EndsOpen(text), Is.False);
 
     [Test]

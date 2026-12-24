@@ -145,6 +145,8 @@ final class BrowserControlGate: @unchecked Sendable {
     private let lock = NSLock()
     /// Questions macOS has not answered yet. A browser that was opened again is asked about again.
     private var open: Set<String> = []
+    /// Answered with yes, also when that came after the wait. A yes that is taken back later fails at once by itself.
+    private var allowed: Set<String> = []
     private var askedUser: Set<String> = []
 
     init(
@@ -161,12 +163,16 @@ final class BrowserControlGate: @unchecked Sendable {
     /// once, alongside). A script sent then only sits out its whole timeout.
     func mayControl(_ bundleID: String) -> Bool {
         let question = "\(bundleID) \(runningProcess(bundleID))"
+        if lock.withLock({ allowed.contains(question) }) { return true }
         guard lock.withLock({ open.insert(question).inserted }) else { return false }
         let answered = DispatchSemaphore(value: 0)
         let answer = StatusBox()
         DispatchQueue.global(qos: .userInitiated).async {
             answer.status = self.ask(bundleID, false)
-            _ = self.lock.withLock { self.open.remove(question) }
+            self.lock.withLock {
+                self.open.remove(question)
+                if answer.status == noErr { self.allowed.insert(question) }
+            }
             answered.signal()
         }
         guard answered.wait(timeout: .now() + patience) == .success else { return false }
@@ -190,6 +196,14 @@ private final class PrecompiledBrowserAppleScriptRunner: @unchecked Sendable {
 
     private let queue = DispatchQueue(label: "com.jarvis.applescript", qos: .userInitiated)
     private var compiledCache: [String: NSAppleScript] = [:]
+    private let whyLock = NSLock()
+    private var why: String?
+
+    /// Why the tabs could not be read the last time, in a few words.
+    var whyUnread: String? {
+        get { whyLock.withLock { why } }
+        set { whyLock.withLock { why = newValue } }
+    }
 
     private init() {}
 
@@ -291,8 +305,10 @@ private final class PrecompiledBrowserAppleScriptRunner: @unchecked Sendable {
     /// The addresses of all open tabs. `withTitles` also reads their titles and which one is in front, for a list of them.
     func fetchBulkTabSnapshot(browser: String, withTitles: Bool = false) async -> BulkTabSnapshot? {
         guard let kind = BrowserKind(rawValue: browser) else { return nil }
+        whyUnread = "it did not answer in time"
         return await onQueue(BulkTabSnapshot?.none) { cont in
             guard self.mayControl(kind) else {
+                self.whyUnread = "macOS has not said yet whether Benson may control it"
                 cont.resume(returning: nil)
                 return
             }
@@ -321,12 +337,14 @@ private final class PrecompiledBrowserAppleScriptRunner: @unchecked Sendable {
             end timeout
             """
             guard let script = self.compiledScript(cacheKey: "\(withTitles ? "titles" : "list"):\(kind.rawValue)", source: source) else {
+                self.whyUnread = "the question to it could not be prepared"
                 cont.resume(returning: nil)
                 return
             }
             var errDict: NSDictionary?
             let res = script.executeAndReturnError(&errDict)
             guard errDict == nil, res.numberOfItems >= 2 else {
+                self.whyUnread = "error \(errDict?[NSAppleScript.errorNumber] ?? "without a number")"
                 cont.resume(returning: nil)
                 return
             }
@@ -465,7 +483,8 @@ private final class PrecompiledBrowserAppleScriptRunner: @unchecked Sendable {
         }
     }
 
-    func openNewTabInExistingWindow(browser: String, targetURL: String, activateBrowser: Bool) async -> Bool {
+    /// `ownWindow`: in a new window instead, even when the browser has one.
+    func openNewTabInExistingWindow(browser: String, targetURL: String, activateBrowser: Bool, ownWindow: Bool = false) async -> Bool {
         guard let kind = BrowserKind(rawValue: browser) else { return false }
         return await onQueue(false) { cont in
             guard self.mayControl(kind) else {
@@ -518,10 +537,10 @@ private final class PrecompiledBrowserAppleScriptRunner: @unchecked Sendable {
                 """
             }
             let source = """
-            on openinexisting(targetURL, shouldActivate)
+            on openinexisting(targetURL, shouldActivate, ownWindow)
                 with timeout of 2 seconds
                     tell application "\(kind.rawValue)"
-                        if (count of windows) is 0 then
+                        if ownWindow is 1 or (count of windows) is 0 then
                             \(zeroWindowBody)
                         end if
                         set w to front window
@@ -549,7 +568,8 @@ private final class PrecompiledBrowserAppleScriptRunner: @unchecked Sendable {
                 lowercaseHandlerName: "openinexisting",
                 arguments: [
                     NSAppleEventDescriptor(string: targetURL),
-                    NSAppleEventDescriptor(int32: activateBrowser ? 1 : 0)
+                    NSAppleEventDescriptor(int32: activateBrowser ? 1 : 0),
+                    NSAppleEventDescriptor(int32: ownWindow ? 1 : 0)
                 ]
             )
             cont.resume(returning: out?.stringValue == "OPENED_IN_EXISTING")
@@ -961,6 +981,30 @@ public actor SystemToolsEngine {
         return ToolExecResult(ok: ok, output: ok ? "Opened \(normalized)" : "Failed to open \(normalized)")
     }
 
+    /// Opens a page in a new browser window of its own, so that it can sit beside the ones that are open.
+    /// `newWindow` asks the browser in front for an empty window, for browsers that can't be told directly.
+    public func openURLInOwnWindow(_ raw: String, newWindow: @Sendable () async -> Void) async -> ToolExecResult {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = trimmed.contains("://") ? trimmed : "https://\(trimmed)"
+        guard let url = URL(string: normalized), let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
+            return ToolExecResult(ok: false, output: "Blocked unsafe URL scheme: \(raw)")
+        }
+        OpenedSites.record(normalized, isHidden: SensitiveSiteGuard.shared.isHiddenSite(url: normalized))
+        await PreviousApp.shared.willOpenPage()
+        let browser = Self.preferredBrowserName()
+        if Self.isBrowserRunning(named: browser) {
+            if await PrecompiledBrowserAppleScriptRunner.shared.openNewTabInExistingWindow(
+                browser: browser, targetURL: normalized, activateBrowser: true, ownWindow: true
+            ) {
+                return ToolExecResult(ok: true, output: "Opened \(normalized) in its own \(browser) window")
+            }
+            // The page then opens in the window in front, which is the new one.
+            if await openApp(browser).ok { await newWindow() }
+        }
+        let ok = await Self.openURLWithConfiguration(url, activates: true, preferredBrowser: browser)
+        return ToolExecResult(ok: ok, output: ok ? "Opened \(normalized) in its own \(browser) window" : "Failed to open \(normalized)")
+    }
+
     /// Gracefully terminates a running macOS app (<5 ms, $0) via `NSRunningApplication.terminate()`,
     /// refusing to terminate Finder, Jarvis itself, or Privacy Shield protected apps.
     /// `onlyFrontWindow` presses that window's close button instead, so the app's other windows stay.
@@ -1024,24 +1068,39 @@ public actor SystemToolsEngine {
     /// Deterministic list of open browser tabs (CDP fast path, falling back to precompiled AppleScript).
     public func listBrowserTabs(allowAppleScript: Bool = true, cdpPort: Int? = nil) async -> ToolExecResult {
         let browser = Self.preferredBrowserName()
-        guard let tabs = await tabsNow(browser: browser, allowAppleScript: allowAppleScript, cdpPort: cdpPort) else {
-            return ToolExecResult(ok: false, output: "Could not read tabs from \(browser).")
+        guard let tabs = await tabsNow(browser: browser, allowAppleScript: allowAppleScript, cdpPort: cdpPort, again: true) else {
+            return Self.tabsUnread(browser)
         }
         listedTabs = tabs
         guard !tabs.isEmpty else { return ToolExecResult(ok: true, output: "No open tabs in \(browser).") }
         return ToolExecResult(ok: true, output: "OPEN TABS in \(browser) (\(tabs.count)); close_tab and switch_tab take the number:\n" + Self.tabLines(tabs, of: tabs))
     }
 
+    private nonisolated static func tabsUnread(_ browser: String) -> ToolExecResult {
+        let why = PrecompiledBrowserAppleScriptRunner.shared.whyUnread.map { " (\($0))" } ?? ""
+        return ToolExecResult(ok: false, output: "Could not read tabs from \(browser)\(why).")
+    }
+
     /// The tabs open now, or nil when the browser cannot be read. Bank, password manager and hidden sites are left out.
-    private func tabsNow(browser: String, allowAppleScript: Bool, cdpPort: Int?) async -> [BrowserTab]? {
+    /// `again`: a browser that is busy opening or closing a page is asked a second time a moment later.
+    private func tabsNow(browser: String, allowAppleScript: Bool, cdpPort: Int?, again: Bool = false) async -> [BrowserTab]? {
         if let port = cdpPort {
             let tabs = await listCDPTabs(port: Self.clampedPort(port))
             if !tabs.isEmpty {
                 return tabs.enumerated().map { BrowserTab(window: 0, index: $0 + 1, url: $1.url, title: $1.title, portID: $1.id) }
             }
         }
-        guard allowAppleScript, Self.isBrowserRunning(named: browser), Self.isScriptable(browser),
-              let snap = await PrecompiledBrowserAppleScriptRunner.shared.fetchBulkTabSnapshot(browser: browser, withTitles: true) else { return nil }
+        let runner = PrecompiledBrowserAppleScriptRunner.shared
+        guard allowAppleScript, Self.isBrowserRunning(named: browser), Self.isScriptable(browser) else {
+            runner.whyUnread = allowAppleScript ? "it is not open, or it does not let other apps read its tabs" : "scripts are switched off"
+            return nil
+        }
+        var read = await runner.fetchBulkTabSnapshot(browser: browser, withTitles: true)
+        if read == nil, again {
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            read = await runner.fetchBulkTabSnapshot(browser: browser, withTitles: true)
+        }
+        guard let snap = read else { return nil }
         return BrowserTabs.list(windows: snap.windows, titles: snap.titles, activeURL: snap.activeURL, activeIndex: snap.activeIndex) {
             SensitiveSiteGuard.shared.isHiddenSite(url: $0)
         }
@@ -1071,8 +1130,8 @@ public actor SystemToolsEngine {
         cdpPort: Int? = nil
     ) async -> ToolExecResult {
         let browser = Self.preferredBrowserName()
-        guard let tabs = await tabsNow(browser: browser, allowAppleScript: allowAppleScript, cdpPort: cdpPort) else {
-            return ToolExecResult(ok: false, output: "Could not switch tab matching \"\(query.prefix(60))\" in \(browser).")
+        guard let tabs = await tabsNow(browser: browser, allowAppleScript: allowAppleScript, cdpPort: cdpPort, again: true) else {
+            return Self.tabsUnread(browser)
         }
         let target: BrowserTab
         switch BrowserTabs.pick(query, now: tabs, listed: listedTabs) {
@@ -1112,8 +1171,13 @@ public actor SystemToolsEngine {
         cdpPort: Int? = nil
     ) async -> ToolExecResult {
         let browser = Self.preferredBrowserName()
-        guard let tabs = await tabsNow(browser: browser, allowAppleScript: allowAppleScript, cdpPort: cdpPort) else {
-            return ToolExecResult(ok: false, output: "Could not read tabs from \(browser).")
+        guard let tabs = await tabsNow(browser: browser, allowAppleScript: allowAppleScript, cdpPort: cdpPort, again: true) else {
+            return Self.tabsUnread(browser)
+        }
+        if let all = BrowserTabs.pickAll(query, now: tabs), !all.isEmpty {
+            var results: [ToolExecResult] = []
+            for tab in all { results.append(await close(tab, browser: browser, cdpPort: cdpPort)) }
+            return ToolExecResult(ok: results.allSatisfy(\.ok), output: results.map(\.output).joined(separator: "\n"))
         }
         let site = query.contains("://") ? URL(string: query)?.host ?? query : query
         var pick = BrowserTabs.pick(query, now: tabs, listed: listedTabs)
@@ -1123,7 +1187,7 @@ public actor SystemToolsEngine {
             return ToolExecResult(ok: false, output: "No open tab matching \"\(query.prefix(60))\" found in \(browser).")
         case .several(let several):
             listedTabs = tabs
-            return ToolExecResult(ok: false, output: "\(several.count) open tabs match, none closed. Use the number of the one that is meant:\n" + Self.tabLines(several, of: tabs))
+            return ToolExecResult(ok: false, output: "\(several.count) open tabs match, none closed. Send `close_tab` again with the number of the one that is meant as `target`, or 'all \(query.prefix(40))' for every one:\n" + Self.tabLines(several, of: tabs))
         case .one(let tab):
             return await close(tab, browser: browser, cdpPort: cdpPort)
         }

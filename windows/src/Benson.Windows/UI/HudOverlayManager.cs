@@ -1392,8 +1392,9 @@ public sealed class HudOverlayManager : IDisposable
                 }
                 _revealed = Math.Min(_fullText.Length, _revealed + 2);
                 ApplyVisibleSlice();
+                // The hidden text already has its full height: follow the words that are there, not the end of the empty space.
                 if (!_isHovered && _scrollViewer.ScrollableHeight > 0)
-                    _scrollViewer.ScrollToEnd();
+                    _scrollViewer.ScrollToVerticalOffset(_visibleText.DesiredSize.Height - _scrollViewer.ViewportHeight);
                 if (_revealed >= _fullText.Length)
                     _timer.Stop();
             };

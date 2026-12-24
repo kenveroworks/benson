@@ -51,6 +51,74 @@ final class DrawingsOnScreenTests: XCTestCase {
         XCTAssertTrue(second.contains(DrawingsOnScreen.bounds(there)))
     }
 
+    // MARK: What stays, and how long
+
+    private func sketch(_ labels: [String], x: Double = 200, y: Double = 200) -> [HUDDrawing] {
+        labels.enumerated().map { HUDDrawing(kind: .box, x: x, y: y + Double($0.offset) * 90, width: 180, height: 60, label: $0.element) }
+    }
+    private func mark(_ x: Double) -> HUDDrawing {
+        var out = HUDDrawing(kind: .circle, x: x, y: 500, label: "here")
+        out.isOnTarget = true
+        return out
+    }
+
+    func testALabelOrArrowsAreAddedToAPicture() {
+        let picture = sketch(["Read", "Listen", "Write"])
+        let label = HUDDrawing(kind: .label, x: 600, y: 100, label: "How to speak well")
+        let arrows = (0..<3).map { HUDDrawing(kind: .arrow, x: 290, y: 260 + Double($0) * 90, endX: 290, endY: 290 + Double($0) * 90) }
+        for sameTask in [true, false] {
+            XCTAssertEqual(DrawingsOnScreen.kept(picture, adding: [label], sameTask: sameTask), picture)
+            XCTAssertEqual(DrawingsOnScreen.kept(picture, adding: arrows, sameTask: sameTask), picture)
+            XCTAssertEqual(DrawingsOnScreen.kept(picture, adding: sketch(["Rest", "Repeat", "Teach"], x: 800), sameTask: sameTask), picture)
+        }
+    }
+
+    func testAPictureDrawnAgainOrOverAnotherTakesItsPlace() {
+        let picture = sketch(["Read", "Listen", "Write"])
+        XCTAssertEqual(DrawingsOnScreen.kept(picture, adding: sketch(["Read", "Listen", "Speak"], x: 900), sameTask: true), [], "The same one, moved")
+        XCTAssertEqual(DrawingsOnScreen.kept(picture, adding: sketch(["Sun", "Earth", "Moon"], x: 230), sameTask: false), [], "Another one in the same place")
+        // One box put right.
+        XCTAssertEqual(DrawingsOnScreen.kept(picture, adding: sketch(["Read aloud"]), sameTask: true), Array(picture.dropFirst()))
+    }
+
+    func testMarksGiveWayToTheNextOnes() {
+        XCTAssertEqual(DrawingsOnScreen.kept([mark(100)], adding: [mark(700)], sameTask: true), [])
+        XCTAssertEqual(DrawingsOnScreen.kept([mark(100), mark(300), mark(500)], adding: [mark(700)], sameTask: false), [])
+        let two = sketch(["One", "Two"])
+        XCTAssertEqual(DrawingsOnScreen.kept(two, adding: sketch(["Three"], x: 800), sameTask: true), two, "A picture that is still being drawn")
+        XCTAssertEqual(DrawingsOnScreen.kept(two, adding: sketch(["Three"], x: 800), sameTask: false), [])
+    }
+
+    func testAPictureStaysLongEnoughToRead() {
+        XCTAssertLessThan(DrawingsOnScreen.secondsToLook(at: [mark(100)]), 9)
+        XCTAssertGreaterThan(DrawingsOnScreen.secondsToLook(at: sketch(["Read", "Listen", "Write"])), 30)
+        let wordy = sketch(Array(repeating: "read something out loud every day", count: 8))
+        XCTAssertGreaterThan(DrawingsOnScreen.secondsToLook(at: wordy), 80)
+        XCTAssertLessThan(DrawingsOnScreen.secondsToLook(at: wordy + wordy + wordy), 125)
+    }
+
+    @MainActor func testAShortReplyDoesNotTakeAPictureAwaySooner() {
+        let state = AppState.shared
+        state.clearDrawings()
+        defer { state.clearDrawings(); state.dismissReply() }
+        let request = UUID()
+        state.draw(sketch(["Read", "Listen", "Write"]), for: request)
+        XCTAssertGreaterThan(state.secondsUntilDrawingsFade ?? 0, 29)
+        state.showReply("There you go.", autoHideAfter: 6, speak: false)
+        XCTAssertGreaterThan(state.secondsUntilDrawingsFade ?? 0, 29)
+        state.draw([HUDDrawing(kind: .label, x: 600, y: 100, label: "Every day")], for: request)
+        XCTAssertEqual(state.drawings.count, 4)
+        XCTAssertEqual(state.drawingsMadeBy, request)
+        state.clearEphemeralDrawings()
+        XCTAssertNil(state.secondsUntilDrawingsFade)
+        XCTAssertNil(state.drawingsMadeBy)
+    }
+
+    func testTheModelIsToldNotToDrawTheSameAgain() throws {
+        XCTAssertFalse(try XCTUnwrap(DrawingsOnScreen(diagram(), frame: nil, space: .pixels)).status.contains("don't draw them again"))
+        XCTAssertTrue(try XCTUnwrap(DrawingsOnScreen(diagram(), frame: nil, space: .pixels, justDrawn: true)).status.contains("don't draw them again"))
+    }
+
     func testAPromptOnlyHasItWhileSomethingIsDrawn() {
         func prompt(_ items: [HUDDrawing]) -> String {
             JarvisOrchestrator.composeTurnText(

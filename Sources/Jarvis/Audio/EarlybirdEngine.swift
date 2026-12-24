@@ -3144,6 +3144,9 @@ public final class EarlybirdLocalSTT {
         }
     }
 
+    /// Changes each time the recognizer starts over, so words it heard before that can be told from new ones.
+    var currentGeneration: UInt64 { streamGeneration }
+
     /// Immediately suppress any trailing partial callbacks from the current generation right as `commitCommand()` begins.
     public func suppressUpdatesForCurrentGeneration() {
         suppressedUpdateGeneration = streamGeneration

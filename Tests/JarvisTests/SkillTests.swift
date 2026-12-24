@@ -25,6 +25,7 @@ final class SkillLanguageTests: XCTestCase {
         case .edit(let name): return ("edit", name, nil)
         case .help: return ("help", nil, nil)
         case .doItFirst: return ("doItFirst", nil, nil)
+        case .start(let name): return ("start", name, nil)
         }
     }
 
@@ -374,7 +375,7 @@ final class SkillMakingTests: XCTestCase {
 
     func testNothingToSaveIsSaid() async {
         let reply = await say("save that as a skill called x ray")
-        XCTAssertEqual(reply, "There is nothing to save yet. Do the task first, then say \u{201C}save that as a skill\u{201D}.")
+        XCTAssertEqual(reply, "There is nothing to save yet. What should \u{201C}x ray\u{201D} do? Tell me the steps.")
         recorder.begin(command: "click the red dot")
         recorder.record(ActionStep(op: "click", x: 4, y: 5))
         recorder.finish(completed: true)
@@ -497,13 +498,24 @@ final class SkillSnapshotTests: XCTestCase {
         for _ in 0..<3 { store.recordFailure(id: old.id) }
         try picture(SkillsSettingsView(store: store, open: [morning.id]), height: 600, to: folder, name: "skills")
         try picture(SkillsSettingsView(isOn: .constant(false), store: store), height: 190, to: folder, name: "skills-off")
+
+        try picture(SkillEditorView(SkillDraft(), store: store) {}, width: 580, height: 330, to: folder, name: "editor-new")
+        var draft = SkillDraft(morning)
+        draft.steps += [
+            .init(.openSite, "chess.com", place: .right), .init(.type, "claude"), .init(.keys, "Return"),
+            .init(.words, "Play the song from the scene where he builds the suit, the official video if there is one, and turn the sound down a little")
+        ]
+        try picture(SkillEditorView(draft, store: store) {}, width: 580, height: 620, to: folder, name: "editor")
     }
 
     private func picture(_ view: SkillsSettingsView, height: CGFloat, to folder: URL, name: String) throws {
+        try picture(Form { view }.formStyle(.grouped).environmentObject(SettingsNavigator()), width: 640, height: height, to: folder, name: name)
+    }
+
+    private func picture(_ view: some View, width: CGFloat, height: CGFloat, to folder: URL, name: String) throws {
         for (mode, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
-            let form = Form { view }.formStyle(.grouped).environmentObject(SettingsNavigator())
-            let host = NSHostingView(rootView: form)
-            let frame = NSRect(x: 0, y: 0, width: 640, height: height)
+            let host = NSHostingView(rootView: view.background(Color(nsColor: .windowBackgroundColor)))
+            let frame = NSRect(x: 0, y: 0, width: width, height: height)
             let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
             window.appearance = NSAppearance(named: appearance)
             window.contentView = host

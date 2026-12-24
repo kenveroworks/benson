@@ -54,7 +54,7 @@ final class MemoryAndSkillsSwitchTests: XCTestCase {
         }
         for words in ["run my morning setup skill", "save that as a skill called note time", "what skills do I have"] {
             let reply = await say(words)
-            XCTAssertEqual(reply, "Skills are off. You can turn them on in Settings, under General.", words)
+            XCTAssertEqual(reply, "Skills are off. You can turn them on in Settings, under Skills.", words)
         }
         XCTAssertTrue(ran.isEmpty)
 

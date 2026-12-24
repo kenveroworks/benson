@@ -13,14 +13,14 @@ public enum WindowArranger {
     public enum Layout: String, Sendable, Equatable {
         case left, right, maximize
 
-        /// "left", "right half", "tile left", "full": what a model or a saved skill may write.
+        /// "left", "right half", "tile left", "full": what a model or a saved skill may write. Half without a side is the
+        /// left half.
         public init?(_ raw: String) {
-            switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().replacingOccurrences(of: "_", with: " ") {
-            case "left", "left half", "tile left", "snap left": self = .left
-            case "right", "right half", "tile right", "snap right": self = .right
-            case "max", "maximize", "maximise", "full", "fill", "zoom": self = .maximize
-            default: return nil
-            }
+            let words = Set(raw.lowercased().split { !$0.isLetter }.map(String.init))
+            if words.contains("left") { self = .left } else if words.contains("right") { self = .right }
+            else if words.contains("half") { self = .left }
+            else if !words.isDisjoint(with: ["max", "maximize", "maximise", "full", "fill", "zoom"]) { self = .maximize }
+            else { return nil }
         }
 
         /// Where the window belongs in `area`, the screen without the menu bar and the Dock.
@@ -47,10 +47,13 @@ public enum WindowArranger {
         public var frame: CGRect
         /// The window is in macOS full screen, or the screen in front still belongs to a full-screen app.
         public var isFullScreen: Bool
+        /// The window is in the Dock.
+        public var isMinimized: Bool
 
-        public init(frame: CGRect, isFullScreen: Bool = false) {
+        public init(frame: CGRect, isFullScreen: Bool = false, isMinimized: Bool = false) {
             self.frame = frame
             self.isFullScreen = isFullScreen
+            self.isMinimized = isMinimized
         }
     }
 
@@ -126,6 +129,15 @@ public enum WindowArranger {
     @MainActor
     public static func run(_ layout: Layout, on window: WindowActing) async -> Outcome {
         guard var now = await window.state() else { return .noWindow }
+        if now.isMinimized {
+            // In the Dock it takes a new frame without showing it, so it comes out first.
+            await window.bringBack()
+            for _ in 0..<20 where now.isMinimized {
+                await window.pause(seconds: 0.1)
+                if window.isInterrupted() { return .interrupted }
+                now = await window.state() ?? now
+            }
+        }
         let wasFullScreen = now.isFullScreen
         if wasFullScreen {
             guard await window.leaveFullScreen() else { return .stillFullScreen }
@@ -185,6 +197,8 @@ public enum WindowArranger {
 @MainActor
 public protocol WindowActing {
     func state() async -> WindowArranger.WindowState?
+    /// Out of the Dock.
+    func bringBack() async
     func leaveFullScreen() async -> Bool
     func visibleArea() async -> CGRect
     func place(_ frame: CGRect) async
@@ -236,7 +250,10 @@ struct LiveWindow: WindowActing {
                     if text(element, kAXRoleAttribute) == kAXWindowRole { return (Element(value: app), Element(value: element)) }
                 }
             }
-            return windows().first { text($0, kAXSubroleAttribute) == kAXStandardWindowSubrole }.map { (Element(value: app), Element(value: $0)) }
+            // With every window in the Dock, the app has no window in use, and theirs may not count as standard ones.
+            let all = windows()
+            return (all.first { text($0, kAXSubroleAttribute) == kAXStandardWindowSubrole } ?? all.first { isOn($0, kAXMinimizedAttribute) })
+                .map { (Element(value: app), Element(value: $0)) }
         }.value.map { LiveWindow(app: $0.0, window: $0.1, pid: pid) }
     }
 
@@ -245,18 +262,24 @@ struct LiveWindow: WindowActing {
         return await Task.detached(priority: .userInitiated) { () -> WindowArranger.WindowState? in
             AXUIElementSetMessagingTimeout(window.value, 0.4)
             guard let frame = Self.frame(window.value) else { return nil }
-            var ref: CFTypeRef?
-            let full = AXUIElementCopyAttributeValue(window.value, "AXFullScreen" as CFString, &ref) == .success && (ref as? Bool) == true
-            return .init(frame: frame, isFullScreen: full || SpaceProbe.isFullScreenSpaceInFront())
+            let full = Self.isOn(window.value, "AXFullScreen")
+            return .init(frame: frame, isFullScreen: full || SpaceProbe.isFullScreenSpaceInFront(), isMinimized: Self.isOn(window.value, kAXMinimizedAttribute))
+        }.value
+    }
+
+    func bringBack() async {
+        let window = self.window
+        await Task.detached(priority: .userInitiated) {
+            _ = AXUIElementSetAttributeValue(window.value, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+            _ = AXUIElementPerformAction(window.value, kAXRaiseAction as CFString)
         }.value
     }
 
     func leaveFullScreen() async -> Bool {
         let window = self.window
         return await Task.detached(priority: .userInitiated) {
-            var ref: CFTypeRef?
             // Another app's full-screen Space may be in front while this window is an ordinary one.
-            if AXUIElementCopyAttributeValue(window.value, "AXFullScreen" as CFString, &ref) == .success, (ref as? Bool) == true {
+            if Self.isOn(window.value, "AXFullScreen") {
                 return AXUIElementSetAttributeValue(window.value, "AXFullScreen" as CFString, kCFBooleanFalse) == .success
             }
             return AXUIElementPerformAction(window.value, kAXRaiseAction as CFString) == .success
@@ -311,6 +334,11 @@ struct LiveWindow: WindowActing {
     private nonisolated static func text(_ element: AXUIElement, _ attribute: String) -> String {
         var ref: CFTypeRef?
         return AXUIElementCopyAttributeValue(element, attribute as CFString, &ref) == .success ? (ref as? String ?? "") : ""
+    }
+
+    private nonisolated static func isOn(_ element: AXUIElement, _ attribute: String) -> Bool {
+        var ref: CFTypeRef?
+        return AXUIElementCopyAttributeValue(element, attribute as CFString, &ref) == .success && (ref as? Bool) == true
     }
 
     private nonisolated static func frame(_ window: AXUIElement) -> CGRect? {

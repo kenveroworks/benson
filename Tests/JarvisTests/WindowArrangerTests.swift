@@ -129,10 +129,25 @@ final class WindowArrangerTests: XCTestCase {
         XCTAssertFalse(window.log.contains("place"))
     }
 
+    // MARK: - In the Dock
+
+    func testAMinimizedWindowComesBackBeforeItIsArranged() async {
+        let window = FakeWindow(CGRect(x: 300, y: 200, width: 700, height: 500), area: area)
+        window.minimized = true
+        window.comesBackAfter = 4
+        let outcome = await WindowArranger.run(.right, on: window)
+        XCTAssertEqual(outcome, .arranged(leftFullScreen: false))
+        XCTAssertEqual(window.log.first, "bring back")
+        XCTAssertEqual(window.frame, WindowArranger.Layout.right.frame(in: area))
+        let open = FakeWindow(CGRect(x: 300, y: 200, width: 700, height: 500), area: area)
+        _ = await WindowArranger.run(.right, on: open)
+        XCTAssertFalse(open.log.contains("bring back"))
+    }
+
     // MARK: - The names
 
     func testTheSideMayBeWrittenInAnyUsualWay() {
-        for said in ["left", "Left half", "left_half", "tile left", " LEFT "] { XCTAssertEqual(WindowArranger.Layout(said), .left, said) }
+        for said in ["left", "Left half", "left_half", "tile left", " LEFT ", "left side", "half", "half screen"] { XCTAssertEqual(WindowArranger.Layout(said), .left, said) }
         for said in ["right", "right_half", "snap right"] { XCTAssertEqual(WindowArranger.Layout(said), .right, said) }
         for said in ["maximize", "maximise", "full", "fill"] { XCTAssertEqual(WindowArranger.Layout(said), .maximize, said) }
         for said in ["", "Slack", "top", "desktop", "leftover"] { XCTAssertNil(WindowArranger.Layout(said), said) }
@@ -165,7 +180,8 @@ final class WindowArrangerTests: XCTestCase {
         XCTAssertEqual(risk("1Password")?.hardBlocked, true)
         XCTAssertEqual(risk("Keychain Access")?.hardBlocked, true)
         XCTAssertEqual(risk("../../evil.app")?.hardBlocked, true)
-        XCTAssertEqual(risk("Terminal", web: true)?.hardBlocked, false)
+        XCTAssertNil(risk("Terminal", web: true))
+        XCTAssertEqual(risk("1Password", web: true)?.hardBlocked, true)
     }
 
     // MARK: - Skills
@@ -210,6 +226,10 @@ private final class FakeWindow: WindowActing {
     var step = CGSize(width: 1, height: 1)
     var system: ((CGRect) -> CGRect)?
     var stopsAfter = Double.infinity
+    /// In the Dock, and how many polls it takes to come out of it.
+    var minimized = false
+    var comesBackAfter = 0
+    private var comingBack = false
     private(set) var log: [String] = []
     private(set) var waited = 0.0
     private var leaving = false
@@ -231,7 +251,13 @@ private final class FakeWindow: WindowActing {
             if leaving { pollsSinceLeaving += 1 }
             if pollsSinceLeaving > polls { isFull = false }
         }
-        return .init(frame: frame, isFullScreen: isFull)
+        if comingBack { if comesBackAfter > 0 { comesBackAfter -= 1 } else { minimized = false } }
+        return .init(frame: frame, isFullScreen: isFull, isMinimized: minimized)
+    }
+
+    func bringBack() async {
+        log.append("bring back")
+        comingBack = true
     }
 
     func leaveFullScreen() async -> Bool {
@@ -244,7 +270,7 @@ private final class FakeWindow: WindowActing {
 
     func place(_ wanted: CGRect) async {
         log.append("place")
-        guard obeys else { return }
+        guard obeys, !minimized else { return }
         let was = frame
         let width = min(largest.width, max(smallest.width, (wanted.width / step.width).rounded(.down) * step.width))
         let height = min(largest.height, max(smallest.height, (wanted.height / step.height).rounded(.down) * step.height))

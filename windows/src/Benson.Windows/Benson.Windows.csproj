@@ -19,7 +19,7 @@
     <NoWarn>$(NoWarn);WFO0003</NoWarn>
     <ApplicationIcon Condition="Exists('../../resources/AppIcon.ico')">../../resources/AppIcon.ico</ApplicationIcon>
     <StartupObject>Benson.Windows.Program</StartupObject>
-    <Version>0.9.0</Version>
+    <Version>0.9.1</Version>
     <Product>Benson</Product>
     <Company>Kenvero Works</Company>
     <Description>Native Windows voice and vision desktop agent</Description>
@@ -37,13 +37,22 @@
     <PackageReference Include="System.Speech" Version="9.0.0" />
     <PackageReference Include="System.Drawing.Common" Version="9.0.0" />
     <PackageReference Include="org.k2fsa.sherpa.onnx" Version="1.12.20" />
+    <!-- Only the C# side: the library itself is the one sherpa-onnx brings along, 1.17.1. -->
+    <PackageReference Include="Microsoft.ML.OnnxRuntime.Managed" Version="1.17.1" />
   </ItemGroup>
 
   <ItemGroup>
+    <Content Include="../../resources/voice/*.*">
+      <Link>Resources/voice/%(Filename)%(Extension)</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+      <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
+    </Content>
     <Content Include="../../resources/Earlybird/**/*.*">
       <Link>Resources/Earlybird/%(RecursiveDir)%(Filename)%(Extension)</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+      <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
     </Content>
     <Content Include="../../resources/Shared/*.json">
       <Link>Resources/Shared/%(Filename)%(Extension)</Link>

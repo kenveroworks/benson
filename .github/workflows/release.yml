@@ -421,6 +421,13 @@ jobs:
           Write-Host $resp
           if ($resp -notmatch '"benson-windows"') { throw "Unexpected MCP response: $resp" }
 
+      - name: The reply voices speak (win-x64)
+        shell: pwsh
+        run: |
+          $said = & .\dist\Benson-win-x64\Benson.exe --voice-check | Out-String
+          Write-Host $said
+          if ($said -notmatch 'voices: ok') { throw "The voices do not work in the finished app." }
+
       # Installed copies ask a new version this before they switch to it, and never install one that answers wrong.
       - name: Check that installed copies would accept this version (win-x64)
         shell: pwsh
@@ -484,6 +491,9 @@ jobs:
           RESP="$(printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' | env -u DISPLAY -u WAYLAND_DISPLAY timeout 60 dist/Benson-linux-x64/Benson --mcp)"
           echo "$RESP"
           printf '%s' "$RESP" | grep -q '"benson-linux"'
+
+      - name: The reply voices speak (linux-x64)
+        run: env -u DISPLAY -u WAYLAND_DISPLAY timeout 120 dist/Benson-linux-x64/Benson --voice-check
 
       # Installed copies ask a new version this before they switch to it, and never install one that answers wrong.
       - name: Check that installed copies would accept this version (linux-x64)

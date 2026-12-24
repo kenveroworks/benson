@@ -380,6 +380,10 @@ final class VoiceTurnPolicyTests: XCTestCase {
         for choice in [DarianVoiceChoice.pico, .nano, .clear] {
             XCTAssertEqual(DarianTTSPlayer.resolvedEngine(for: choice, isDarianInstalled: none), .systemVoice)
         }
+        for choice in DarianVoiceChoice.allCases where choice.isParadee {
+            XCTAssertEqual(DarianTTSPlayer.resolvedEngine(for: choice, isDarianInstalled: none), .paradee(choice))
+            XCTAssertNil(choice.helperBinaryName)
+        }
         XCTAssertEqual(DarianTTSPlayer.resolvedEngine(for: .nano, isDarianInstalled: onlyNano), .darian(.nano))
         XCTAssertEqual(DarianTTSPlayer.resolvedEngine(for: .clear, isDarianInstalled: onlyNano), .systemVoice)
 
@@ -388,6 +392,69 @@ final class VoiceTurnPolicyTests: XCTestCase {
         XCTAssertEqual(DarianTTSPlayer.bestAvailableVoice(isDarianInstalled: onlyNano), .nano)
         XCTAssertTrue(DarianTTSPlayer.isInstalled(.system))
         XCTAssertTrue(DarianTTSPlayer.isInstalled(.off))
+    }
+
+    func testParadeeSamplesBecomeTheOnesBensonPlays() {
+        let data = ParadeeVoiceSpeaker.sixteenBit([0, 1, -1, 2, .nan, 0.5])
+        let values = data.withUnsafeBytes { Array($0.bindMemory(to: Int16.self)) }
+        XCTAssertEqual(values, [0, 32_767, -32_767, 32_767, 0, 16_384])
+    }
+
+    func testASpokenAnswerIsShownOnlyWhenThereIsSomethingToRead() {
+        let spokenOnly = [
+            "Your latest post has 312 views.",
+            "I couldn't find that file. Want me to look in Downloads?",
+            "It's 8:30.\nYour next meeting is at 10.",
+            "First I opened Notes - then Mail.",
+            "Sure! 2. That was easy.",
+        ]
+        for reply in spokenOnly { XCTAssertFalse(SpokenReplyPolicy.hasSomethingToRead(reply), reply) }
+        let shown = [
+            "It is at https://example.com/report.",
+            "Run `npm test` first.",
+            "You need:\n- milk\n- eggs",
+            "Do this:\n1. Open Mail\n2) Press Send",
+            "| Plan | Price |\n| Free | 0 |",
+            String(repeating: "A long answer. ", count: 50),
+        ]
+        for reply in shown { XCTAssertTrue(SpokenReplyPolicy.hasSomethingToRead(reply), reply) }
+
+        func needsText(button: Bool = false, error: Bool = false, silent: Bool = false) -> Bool {
+            SpokenReplyPolicy.needsText("Done.", hasButton: button, isError: error, isMacSilent: silent)
+        }
+        XCTAssertFalse(needsText())
+        XCTAssertTrue(needsText(button: true))
+        XCTAssertTrue(needsText(error: true))
+        XCTAssertTrue(needsText(silent: true))
+    }
+
+    func testParadeeSilenceIsCutAndLoudnessSet() {
+        let quiet = [Float](repeating: 0.001, count: 12_000)
+        let speech = [Float](repeating: 0.25, count: 4_800)
+        let ready = ParadeeVoiceSpeaker.readyToPlay(quiet + speech + quiet, gain: 2)
+        XCTAssertEqual(ready.count, 960 + 4_800 + 5_280)
+        XCTAssertEqual(ready[960], 0.5, accuracy: 0.001)
+        XCTAssertEqual(ParadeeVoiceSpeaker.readyToPlay(speech, gain: 1).count, speech.count)
+        XCTAssertTrue(ParadeeVoiceSpeaker.readyToPlay(quiet, gain: 2).isEmpty)
+        XCTAssertTrue(ParadeeVoiceSpeaker.readyToPlay([], gain: 2).isEmpty)
+    }
+
+    func testNumbersAreWrittenOutForTheVoice() {
+        let expected = [
+            "It costs $249 and leaves at 13:49.": "It costs two hundred forty-nine dollars and leaves at thirteen forty-nine.",
+            "You have 1,234 unread emails, 87% of them old.":
+                "You have one thousand two hundred thirty-four unread emails, 87 percent of them old.",
+            "v0.9.0 needs 12.5GB.": "version zero point nine point zero needs 12.5 GB.",
+            "At 9:05, 16:00 or 9:00.": "At nine oh five, sixteen hundred or nine o'clock.",
+            "It's 23°C, turn 90° left.": "It's 23 degrees Celsius, turn 90 degrees left.",
+            "Pages 10–20 of GPT-5.": "Pages 10 to 20 of GPT-five.",
+            "He paid $1.": "He paid one dollar.",
+        ]
+        for (text, words) in expected { XCTAssertEqual(NumbersInWords.written(text), words) }
+        // The voice reads these well by itself.
+        for text in ["At 3:30 PM.", "The 28th of December 2026.", "In the 1990s.", "Step 2. Then 3.5 more.", "Read and/or write."] {
+            XCTAssertEqual(NumbersInWords.written(text), text)
+        }
     }
 
     func testSpeakableSentencesAreCleanedAndBounded() {

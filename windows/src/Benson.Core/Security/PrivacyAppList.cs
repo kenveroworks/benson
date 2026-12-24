@@ -186,7 +186,7 @@ public sealed record PrivacyAppList
                 SystemPrompts =
                 [
                     "com.apple.securityagent", "com.apple.localauthentication.uiagent",
-                    "com.apple.coreservicesuiagent", "com.apple.keychainaccess"
+                    "com.apple.coreservicesuiagent", "com.apple.usernotificationcenter", "com.apple.keychainaccess"
                 ],
                 SensitiveApps = []
             },

@@ -168,7 +168,7 @@ public struct PrivacyAppList: Codable, Equatable, Sendable {
             "mac": Platform(
                 systemPrompts: [
                     "com.apple.securityagent", "com.apple.localauthentication.uiagent",
-                    "com.apple.coreservicesuiagent", "com.apple.keychainaccess"
+                    "com.apple.coreservicesuiagent", "com.apple.usernotificationcenter", "com.apple.keychainaccess"
                 ],
                 sensitiveApps: []
             ),

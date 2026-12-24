@@ -224,6 +224,40 @@ final class BrowserTabsTests: XCTestCase {
         XCTAssertEqual(BrowserTabs.pick("unknown.site", now: tabs, listed: tabs), .none)
     }
 
+    /// "Close the other X tab": the one in front stays, and "X" is the site, not every page with an x in it.
+    func testTheOtherTabAndSitesByTheirName() {
+        let open = BrowserTabs.list(
+            windows: [["https://example.com/index", "https://x.com/home", "https://www.netflix.com/browse", "https://x.com/explore", "https://github.com/a/b"]],
+            titles: [["Example", "Home / X", "Netflix", "Explore / X", "a/b: next steps"]], activeIndex: 2, isHidden: { _ in false }
+        )
+        for said in ["other X", "the other X tab", "other x.com", "Other X tab"] {
+            XCTAssertEqual(BrowserTabs.pick(said, now: open, listed: []), .one(open[3]), said)
+        }
+        XCTAssertEqual(BrowserTabs.pick("X", now: open, listed: []), .several([open[1], open[3]]))
+        XCTAssertEqual(BrowserTabs.pick("the netflix tab", now: open, listed: []), .one(open[2]))
+        XCTAssertEqual(BrowserTabs.pick("GitHub tab", now: open, listed: []), .one(open[4]))
+        XCTAssertEqual(BrowserTabs.pick("next steps", now: open, listed: []), .one(open[4]))
+        XCTAssertEqual(BrowserTabs.pick("4. [W1] \"Explore / X\" (https://x.com/explore)", now: open, listed: open), .one(open[3]))
+        XCTAssertEqual(BrowserTabs.pick("the other GitHub tab", now: open, listed: []), .one(open[4]), "it is not in front, so it is the one that is meant")
+        XCTAssertEqual(BrowserTabs.pick("other", now: open, listed: []), .none)
+        // A page that is called that.
+        let named = [BrowserTab(window: 1, index: 1, url: "https://films.site/a", title: "The Other Side of the Wind"), open[1]]
+        XCTAssertEqual(BrowserTabs.pick("the other side", now: named, listed: []), .one(named[0]))
+    }
+
+    /// "Close both X tabs" closes them at once, the last one first, as closing one moves those after it.
+    func testAllTabsOfOneNameCloseTogether() {
+        XCTAssertEqual(BrowserTabs.pickAll("all x.com", now: tabs), [tabs[2], tabs[0]])
+        XCTAssertEqual(BrowserTabs.pickAll("All home", now: tabs), [tabs[2], tabs[0]])
+        XCTAssertEqual(BrowserTabs.pickAll("all morning", now: tabs), [tabs[1]])
+        XCTAssertEqual(BrowserTabs.pickAll("all unknown.site", now: tabs), [])
+        XCTAssertEqual(BrowserTabs.pickAll("all bank", now: tabs), [], "hidden sites are never touched")
+        XCTAssertNil(BrowserTabs.pickAll("x.com", now: tabs), "one is meant, so nobody guesses which")
+        XCTAssertNil(BrowserTabs.pickAll("all", now: tabs), "never simply everything")
+        let named = [BrowserTab(window: 1, index: 1, url: "https://trips.site/", title: "All my trips"), tabs[1]]
+        XCTAssertNil(BrowserTabs.pickAll("all my trips", now: named))
+    }
+
     /// "Close 2 and 3" in one go: after the first one closes, number 3 has moved.
     func testANumberStillMeansTheSameTabAfterAnotherClosed() {
         let after = BrowserTabs.list(

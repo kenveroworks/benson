@@ -240,6 +240,7 @@ final class TalkOverRigTests: XCTestCase {
                     s.setVolume(0, at: k)
                 case .quiet: m.steps.append(Step(at: sec(k), event: "quiet"))
                 case .ignored(let text): m.steps.append(Step(at: sec(k), event: "ignored", heard: text))
+                case .kept: m.steps.append(Step(at: sec(k), event: "kept"))
                 case .takeOver:
                     m.steps.append(Step(at: sec(k), event: "takeOver"))
                     s.setVolume(0, at: k)
@@ -364,7 +365,7 @@ final class TalkOverRigTests: XCTestCase {
                     case .lower: live.setVolume(DarianTTSPlayer.softly)
                     case .raise: live.setVolume(1)
                     case .hush, .takeOver: live.setVolume(0)
-                    case .quiet, .ignored: break
+                    case .quiet, .ignored, .kept: break
                     }
                     manager.handleTalkOver(event)
                 }

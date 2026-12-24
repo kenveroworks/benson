@@ -482,6 +482,28 @@ final class BrowserPageActionTests: XCTestCase {
         XCTAssertTrue(gate.mayControl("com.brave.Browser"), "an answered question can be asked again")
     }
 
+    /// Closing a tab failed once because macOS took longer than half a second to say again what it had said before.
+    func testAYesCountsUntilTheBrowserIsOpenedAgain() {
+        let process = Tally(), asked = Tally(), slow = DispatchSemaphore(value: 0)
+        let gate = BrowserControlGate(
+            patience: 0.05,
+            ask: { _, _ in
+                if asked.add() == 1 { slow.wait() }
+                return noErr
+            },
+            runningProcess: { _ in pid_t(process.value) }
+        )
+        XCTAssertFalse(gate.mayControl("com.brave.Browser"), "no answer yet")
+        slow.signal()
+        let answered = Date().addingTimeInterval(5)
+        while !gate.mayControl("com.brave.Browser"), Date() < answered { Thread.sleep(forTimeInterval: 0.01) }
+        for _ in 0..<5 { XCTAssertTrue(gate.mayControl("com.brave.Browser")) }
+        XCTAssertEqual(asked.value, 1, "the late yes counts, and is not asked for again")
+        process.add()
+        XCTAssertTrue(gate.mayControl("com.brave.Browser"))
+        XCTAssertEqual(asked.value, 2, "a browser that was opened again is asked about again")
+    }
+
     func testTheUserIsAskedOnceForControl() {
         let prompted = expectation(description: "asked"), prompts = Tally()
         let gate = BrowserControlGate(ask: { _, promptingUser in

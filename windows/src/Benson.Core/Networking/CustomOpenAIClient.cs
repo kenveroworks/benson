@@ -532,7 +532,11 @@ public sealed class CustomOpenAIClient : IJarvisLLMClient
             }
             : JsonValue.Create("auto")!;
 
-        int maxTokens = payload.ReasoningEffort is ReasoningEffortLevel.High or ReasoningEffortLevel.Max ? 4096 : 2048;
+        bool isOpenRouter = OpenRouterCatalog.IsOpenRouter(ResolvedEndpointUrl(payload.CustomBaseUrl));
+        bool onFastestService = isOpenRouter && OpenRouterCatalog.RunsOnFastestService(payload.ModelId);
+        // On OpenRouter a model always thinks at least a little, which counts as well: DeepSeek has used 6,000 tokens for it.
+        int maxTokens = onFastestService ? 16384
+            : isOpenRouter || payload.ReasoningEffort is ReasoningEffortLevel.High or ReasoningEffortLevel.Max ? 4096 : 2048;
 
         var root = new JsonObject
         {
@@ -555,8 +559,22 @@ public sealed class CustomOpenAIClient : IJarvisLLMClient
             ["tool_choice"] = toolChoice
         };
 
-        if (includeReasoningEffort && payload.ReasoningEffort.CustomOpenAIValue(isLocal) is { } effort)
+        // A model that is told nothing thinks as long as its maker chose, often a lot, and Fast would be slow then.
+        // OpenRouter fits the word to the model, or leaves it out.
+        if (includeReasoningEffort && (payload.ReasoningEffort.CustomOpenAIValue(isLocal) ?? (isOpenRouter ? "low" : null)) is { } effort)
             root["reasoning_effort"] = effort;
+
+        // The next fastest service takes over when the first has no room. All of them are American and keep no data.
+        if (onFastestService)
+        {
+            root["service_tier"] = "ultrafast";
+            root["provider"] = new JsonObject
+            {
+                ["zdr"] = true,
+                ["data_collection"] = "deny",
+                ["only"] = new JsonArray([.. OpenRouterCatalog.FastestServices.Select(s => (JsonNode)s)])
+            };
+        }
 
         if (includeThinkingToggle && payload.ReasoningEffort == ReasoningEffortLevel.Lowest &&
             CoreEnumExtensions.SupportsThinkingToggle(payload.ModelId))

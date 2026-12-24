@@ -42,6 +42,8 @@ final class TalkOverMonitor: @unchecked Sendable {
     private var isListening = false
     private var isHandingOver = false
     private var hearsSpeech = false
+    private var hearsAnswer = false
+    private var hearsLater = false
     private var inbox: [(samples: [Float], position: Int64)] = []
     private var reference = ReplyReference()
     private var onEvent: (@Sendable (TalkOverSession.Event) -> Void)?
@@ -84,7 +86,14 @@ final class TalkOverMonitor: @unchecked Sendable {
     }
 
     func update(_ context: TalkOverPolicy.Context) {
-        queue.async { [self] in session?.context = context }
+        queue.async { [self] in
+            // What was being said when the question came up does not answer it.
+            if context.isConfirming, context.question != session?.context.question, !isGivingFloor {
+                session?.forget()
+                lock.withLock { (hearsAnswer, hearsLater) = (false, false) }
+            }
+            session?.context = context
+        }
     }
 
     /// The sound output was opened anew: what the microphone hears of it has to be found again.
@@ -98,6 +107,8 @@ final class TalkOverMonitor: @unchecked Sendable {
             isListening = false
             guard !isHandingOver else { return }
             hearsSpeech = false
+            hearsAnswer = false
+            hearsLater = false
             inbox.removeAll()
         }
         queue.async { [self] in
@@ -128,11 +139,12 @@ final class TalkOverMonitor: @unchecked Sendable {
         return isOwner
     }
 
-    /// Benson stops speaking. True: somebody had the floor or was still speaking, and their words come through
-    /// `giveFloor`. While a question is open, only an answer already recognized as one gets that far: what is undecided
-    /// may be a scrap of Benson reading out "say yes to allow", and must never answer it.
+    /// Benson stops speaking. True: somebody had the floor, was still speaking or had said something a moment ago
+    /// that waited for this, and their words come through `giveFloor`. While a question is open, what is undecided gets that far only when it is certainly a person's
+    /// (`hearsAnswer`): it may be a scrap of Benson reading out "say yes to allow", and must never answer it.
     func endReply(isConfirming: Bool) -> Bool {
-        guard isGivingFloor || (isUndecided && !isConfirming) else {
+        let (answers, later) = lock.withLock { (hearsAnswer, hearsLater) }
+        guard isGivingFloor || (isConfirming ? isUndecided && answers : isUndecided || later) else {
             stop()
             return false
         }
@@ -182,9 +194,11 @@ final class TalkOverMonitor: @unchecked Sendable {
             micAt = next.position + Int64(next.mic.count)
             if next.isPlaying { lastPlayed = micAt ?? 0 }
             let events = session?.process(mic: next.mic, played: next.played) ?? []
-            let undecided = session?.hearsSpeech ?? false
+            let undecided = session?.hearsSpeech ?? false, answering = session?.hearsAnswer ?? false, later = session?.hearsLater ?? false
             let handler = lock.withLock { () -> (@Sendable (TalkOverSession.Event) -> Void)? in
                 hearsSpeech = undecided
+                hearsAnswer = answering
+                hearsLater = later
                 return isListening ? onEvent : nil
             }
             for event in events { handler?(event) }
@@ -198,6 +212,7 @@ final class TalkOverMonitor: @unchecked Sendable {
             if !rest.isEmpty { sink(rest) }
             isHandingOver = false
             hearsSpeech = false
+            hearsLater = false
             return true
         }
         guard isDone else { return }

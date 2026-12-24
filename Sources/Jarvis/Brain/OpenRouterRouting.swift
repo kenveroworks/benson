@@ -12,6 +12,8 @@ import os
 /// - `sort: "latency"` tries the provider with the lowest time to first token first and turns off load
 ///   balancing. Benson's replies are short tool calls, so the first token matters more than tokens per second
 ///   (`sort: "throughput"`, which the `:nitro` suffix also selects). Benson sends the field and keeps the model ID.
+/// - `service_tier: "ultrafast"`, next to `provider`, tries the ultra-fast services of a model first, then the priority
+///   ones, then the usual ones (docs/guides/features/service-tiers). `sort` and `:nitro` never reach an ultra-fast one.
 /// - Chat Completions and the Anthropic-format Messages API take the same `provider` object.
 ///
 /// The rules, decided from OpenRouter's public lists (`OpenRouterModelPrivacy`), never from a failed request:
@@ -23,7 +25,10 @@ import os
 /// - Closed models with such an endpoint: `data_collection: "deny"` only, so `zdr` does not push them off their
 ///   maker's own servers.
 /// - Any other model: no `provider` object, OpenRouter's normal routing.
-/// - The DeepSeek V4.1 Flash (Dec) quick pick also asks for the provider that answers first.
+/// - The DeepSeek V4.1 Flash (Dec) quick pick: `service_tier: "ultrafast"`, always with `zdr` and
+///   `data_collection: "deny"`, and no `sort`. With the same 36 requests its first step came after 0.91 s, against 1.40 s
+///   with `sort: "latency"`, for a third less. Only this one: the ultra-fast services of others cost up to five times as much.
+///   `only` keeps it at the American companies of `fastestServices`, because Settings and the README promise that.
 /// - A model that already gets a `provider` object asks for the provider that answers first on its fast and
 ///   vision turns too (`preferringLatency`); a model with no `provider` object, such as Claude, stays without one.
 public struct OpenRouterRouting: Equatable, Sendable {
@@ -31,7 +36,7 @@ public struct OpenRouterRouting: Equatable, Sendable {
     public var denyDataCollection: Bool
     /// `zdr: true`.
     public var zeroRetention: Bool
-    /// `sort: "latency"`: the provider with the lowest time to first token first (the quick pick, every turn).
+    /// `service_tier: "ultrafast"`: the fastest service that runs the model (the quick pick, every turn).
     public var fastestFirst: Bool
     /// `sort: "latency"` for one request: set on fast and vision turns of a model that already has private
     /// routing (`preferringLatency`). Deep turns keep OpenRouter's normal order.
@@ -51,6 +56,10 @@ public struct OpenRouterRouting: Equatable, Sendable {
 
     public static let off = OpenRouterRouting()
 
+    /// The only companies that may run the DeepSeek quick pick. OpenRouter's lists of 25 December 2026 (`GET /providers`,
+    /// `GET /endpoints/zdr`) name each of them as American, and as keeping no data. DeepSeek itself is not among them.
+    public static let fastestServices = ["fireworks", "baseten", "inference-net", "modal", "morph", "together"]
+
     public var isOff: Bool { !denyDataCollection && !zeroRetention && !fastestFirst && !lowestLatencyFirst }
 
     /// The same routing asking for the provider that answers first, for short tool-calling turns.
@@ -67,32 +76,27 @@ public struct OpenRouterRouting: Equatable, Sendable {
         var provider: [String: Any] = [:]
         if zeroRetention { provider["zdr"] = true }
         if denyDataCollection { provider["data_collection"] = "deny" }
-        // Both ask for the provider that answers first: the quick pick always, other routed models on fast turns.
-        if fastestFirst || lowestLatencyFirst { provider["sort"] = "latency" }
-        return provider
+        if fastestFirst { provider["only"] = Self.fastestServices }
+        // Sorting would lead away from the fastest service.
+        if lowestLatencyFirst, !fastestFirst { provider["sort"] = "latency" }
+        return provider.isEmpty ? nil : provider
     }
 
-    /// The routing for `modelID`. `privacy` is what OpenRouter's lists said at the last refresh; without it
-    /// Benson falls back to what it knows about its own quick picks.
+    /// The `service_tier` for a request to `endpointURL`, or nil for the usual service.
+    public func serviceTier(endpointURL: URL?) -> String? {
+        fastestFirst && ProviderCachePolicy.isOpenRouter(endpointURL) ? "ultrafast" : nil
+    }
+
+    /// The routing for `modelID`. `privacy` is what OpenRouter's lists said at the last refresh.
     public static func automatic(modelID: String, privacy: OpenRouterModelPrivacy?) -> OpenRouterRouting {
         let model = modelID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !model.isEmpty, !OpenRouterCatalog.usesAnthropicMessagesAPI(modelID: model) else { return .off }
-        let pick = OpenRouterCatalog.quickPicks.first { $0.id == model }
-        var routing = OpenRouterRouting(fastestFirst: pick?.prefersFastestProvider ?? false)
-        let hasPrivateEndpoint: Bool
-        let openWeight: Bool
-        if let privacy {
-            hasPrivateEndpoint = privacy.zeroRetentionModelIDs.contains(model)
-            openWeight = privacy.openWeightModelIDs.contains(model)
-        } else {
-            hasPrivateEndpoint = pick?.isOpenWeightWithZeroRetention ?? false
-            openWeight = hasPrivateEndpoint
+        // Settings says of this one that it runs only where no data is kept, whatever the lists say.
+        if OpenRouterCatalog.quickPicks.contains(where: { $0.id == model && $0.prefersFastestProvider }) {
+            return OpenRouterRouting(denyDataCollection: true, zeroRetention: true, fastestFirst: true)
         }
-        if hasPrivateEndpoint {
-            routing.denyDataCollection = true
-            routing.zeroRetention = openWeight
-        }
-        return routing
+        guard let privacy, privacy.zeroRetentionModelIDs.contains(model) else { return .off }
+        return OpenRouterRouting(denyDataCollection: true, zeroRetention: privacy.openWeightModelIDs.contains(model))
     }
 
     /// True for OpenRouter's "no provider fits the routing" failures: a 404 such as "No endpoints found matching

@@ -339,7 +339,7 @@ public struct TaskStateLedger: Sendable, Equatable {
         user_said: \(clean(note))
         current_job: \(clean(currentGoal))
         completed_steps: \(completed.isEmpty ? "none" : completed.joined(separator: "; "))
-        If `user_said` adds something, keep going with `current_job` and do this too, in whichever order is quickest. If it corrects or replaces part of the job, change that part at once. Do not repeat completed steps. `done: true` only when everything the user still wants is done.
+        If `user_said` adds something, keep going with `current_job` and do this too, in whichever order is quickest. If it corrects or replaces part of the job, change that part at once. If it asks something, answer in `say` now and keep going. If it only thanks or praises, just keep going. Do not repeat completed steps. `done: true` only when everything the user still wants is done.
         """
     }
 

@@ -840,7 +840,8 @@ public static class OrchestratorHelpers
         ScreenFilmstrip? filmstrip = null,
         string? personaPrompt = null,
         bool openMic = false,
-        IReadOnlyList<string>? heardAside = null)
+        IReadOnlyList<string>? heardAside = null,
+        string? modelId = null)
     {
         var parts = new List<string>();
         if (command is not null)
@@ -875,6 +876,8 @@ public static class OrchestratorHelpers
         if (turn == 1)
         {
             var meta = $"OS: {HostPlatform.OsName} | DATE: {DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)} | SCREEN: {(int)screenSize.Width}x{(int)screenSize.Height} | DEFAULT BROWSER: {defaultBrowser} | SHELL/SCRIPTS: {shellAllowed.ToString().ToLowerInvariant()} | BACKGROUND MODE: {(backgroundMode ? "ON" : "OFF")} | PRIVACY SHIELD: {(privacyEnabled ? "ON" : "OFF")}";
+            // Models guess wrong about themselves: DeepSeek once said that it was Claude.
+            if (!string.IsNullOrEmpty(modelId)) meta += $" | AI MODEL YOU RUN ON: {modelId}";
             if (!string.IsNullOrEmpty(cursorPart)) meta += $" | {cursorPart}";
             parts.Add(meta);
             if (!string.IsNullOrWhiteSpace(memorySnippet))

@@ -102,8 +102,10 @@ public struct SafetyOutboundContext: Sendable, Equatable {
     public var userCommand: String
     /// What is typed into a terminal is sent right after, so the question is about sending it and one yes covers both.
     public var sendsNext: Bool = false
-    /// The user has just said yes to exactly the text that waits in the terminal in front.
+    /// The user has just said yes to exactly the text that waits in the terminal in front, or is typed there now.
     public var typedTextAllowed: Bool = false
+    /// What a saved skill types into the terminal this step opens, so that one question shows and covers both.
+    public var runsNext: String = ""
 
     public init(
         recentTypedText: String = "",
@@ -162,8 +164,8 @@ public struct SafetyOutboundContext: Sendable, Equatable {
 ///   unsafe URL schemes, and secret-bearing outbound URLs/queries
 /// - Uses a strict read-only allowlist for silent shell commands when untainted; confirms everything else
 /// - Normalizes quote/backslash/AppleScript continuation obfuscation before matching
-/// - Enforces persistent session web-taint gating across shell, AppleScript, CDP, Terminal typing,
-///   clipboard staging, Spotlight, and novel external `fetch_url` hosts
+/// - Asks only about what can do harm: sending, posting, buying, deleting, running code, carrying data to a place nobody
+///   asked for, closing what the user did not ask to close. Never about opening, moving or typing
 /// - Evaluates real OS-resolved AX element titles/apps/bundle IDs (not just LLM self-reported labels)
 @MainActor
 public final class SafetyGate {
@@ -280,8 +282,27 @@ public final class SafetyGate {
     /// Safe read-only commands allowed silently when the session is NOT web-tainted and no shell
     /// metacharacters (`|`, `;`, `&`, `>`, `<`, `$`, `` ` ``, `*`, `?`, `\n`) are present.
     private nonisolated static let silentReadOnlyShellBinaries: Set<String> = [
-        "ls", "pwd", "date", "uptime", "cal", "df", "sw_vers", "whoami", "echo", "wc", "which"
+        "ls", "pwd", "date", "uptime", "cal", "df", "sw_vers", "whoami", "echo", "wc", "which", "pgrep"
     ]
+
+    /// Whether a command does nothing but look something up: every part of it is one of the programs above, and what it
+    /// says goes nowhere but back to Benson. Output that is thrown away (`>/dev/null`) changes nothing either.
+    private nonisolated static func onlyLooksUp(_ cmd: String) -> Bool {
+        let kept = cmd.replacingOccurrences(
+            of: #"(?<=\s)(?:[12&]?>\s?/dev/null|2>&1)(?=\s|$|;)"#, with: " ", options: .regularExpression
+        )
+        // Quoted text that holds a separator is cut there too, and then a part does not start with a program that is known.
+        let parts = kept.replacingOccurrences(of: "&&", with: ";").replacingOccurrences(of: "||", with: ";")
+            .replacingOccurrences(of: "|", with: ";").split(separator: ";", omittingEmptySubsequences: false)
+        return parts.allSatisfy { part in
+            let norm = normalizeForInspection(String(part))
+            let program = norm.split(separator: " ").first.map(String.init) ?? ""
+            // What stands after `which` is only the name of a program, which it does not start.
+            return silentReadOnlyShellBinaries.contains(program)
+                && (program == "which" || !matchesDangerousShellPattern(norm: norm, rawLow: part.lowercased()))
+                && !part.unicodeScalars.contains { "&><$`*?\n\r".unicodeScalars.contains($0) }
+        }
+    }
 
     /// Symbol, pipe, and sensitive-path patterns matched as substrings (safe against shell obfuscation).
     private nonisolated static let dangerousShellSubstringPatterns: [String] = [
@@ -336,18 +357,13 @@ public final class SafetyGate {
         terminalApps.contains(app.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
     }
 
-    /// Whether the user's own command names the terminal a step would open. After web content Benson asks before it
-    /// opens one, because a page could be behind it; when the user just said "put my terminal on the right", they are.
-    /// Only opening is settled here: what is typed into the terminal is judged by its own rules.
-    nonisolated static func commandNamesTerminal(_ command: String, app: String) -> Bool {
-        guard isTerminalApp(app) else { return false }
-        let name = app.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().filter(\.isLetter)
-        let words = OutboundSendPolicy.words(command)
-        let named = words.indices.filter { i in
-            // "iTerm 2" may be heard as one word or two.
-            ["terminal", "terminals", name].contains(words[i].filter(\.isLetter))
-        }
-        return !named.isEmpty && !named.contains { OutboundSendPolicy.isHeldBack(words, at: $0) }
+    /// Whether the user's own command speaks of this file: by a word of its name, or by its kind ("the PDF").
+    nonisolated static func speaksOf(file path: String, in command: String) -> Bool {
+        let name = (path as NSString).lastPathComponent
+        let ofName = OutboundSendPolicy.words((name as NSString).deletingPathExtension.replacingOccurrences(of: "[^\\p{L}\\p{N}]+", with: " ", options: .regularExpression))
+            .filter { $0.count > 2 } + [(name as NSString).pathExtension.lowercased()].filter { !$0.isEmpty }
+        let said = Set(OutboundSendPolicy.words(command).map { $0.lowercased() })
+        return ofName.contains { said.contains($0.lowercased()) }
     }
 
     /// Cmd+Q: what it does is settled by whether the user asked to close the app in front.
@@ -521,16 +537,14 @@ public final class SafetyGate {
                 containsSecretRawOrDecoded(condition)
                 || matchesDangerousShellPattern(norm: condNorm, rawLow: condition.lowercased())
             )
-            if !thenCmd.isEmpty || webTainted || riskyCondition {
+            // Watching harms nothing, and each step of what follows is judged when it runs. But that command then counts as
+            // the user's own, so after web content it has to come from them.
+            let followsUnasked = !thenCmd.isEmpty && webTainted && !LocalScheduler.commandAsksForLater(outbound.userCommand)
+            if followsUnasked || riskyCondition {
                 let preview = !thenCmd.isEmpty ? thenCmd : condition
-                let reason: String
-                if webTainted {
-                    reason = "Screen watcher requested in web-tainted session"
-                } else if !thenCmd.isEmpty {
-                    reason = "Screen watcher includes a follow-up command"
-                } else {
-                    reason = "Screen watcher condition looks sensitive or privileged"
-                }
+                let reason = followsUnasked
+                    ? "Screen watcher includes a follow-up command"
+                    : "Screen watcher condition looks sensitive or privileged"
                 return SafetyRisk(
                     reason: reason,
                     summary: "Watch screen",
@@ -542,7 +556,8 @@ public final class SafetyGate {
             }
 
         case "schedule":
-            // A command that runs later, with nobody watching, is confirmed now. A plain reminder is not.
+            // Each step of a command that runs later is judged when it runs. But the command then counts as the user's own, so
+            // after web content it has to come from them.
             let later = (action.then_command ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let label = (action.label ?? action.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             if !later.isEmpty && matchesHardBlockedCredential(norm: normalizeForInspection(later), rawLow: later.lowercased()) {
@@ -561,16 +576,14 @@ public final class SafetyGate {
                     hardBlocked: true
                 )
             }
-            if !later.isEmpty || webTainted {
+            if !later.isEmpty, webTainted, !LocalScheduler.commandAsksForLater(outbound.userCommand) {
                 return SafetyRisk(
-                    reason: webTainted
-                        ? "Scheduling was requested after web or message content"
-                        : "This command will run later by itself",
-                    summary: later.isEmpty ? "Schedule a reminder" : "Schedule: \(later.prefix(48))",
-                    preview: String((later.isEmpty ? label : later).prefix(160)),
+                    reason: "Scheduling was requested after web or message content",
+                    summary: "Schedule: \(later.prefix(48))",
+                    preview: String(later.prefix(160)),
                     canAlwaysAllow: false,
-                    fullPayload: later.isEmpty ? label : later,
-                    ignoresGlobalToggle: webTainted
+                    fullPayload: later,
+                    ignoresGlobalToggle: true
                 )
             }
 
@@ -623,13 +636,18 @@ public final class SafetyGate {
                     hardBlocked: true
                 )
             }
+            // Opening an app harms nothing. What a saved skill runs in the terminal it opens may, and is asked about here,
+            // so that one question covers both.
+            let line = outbound.runsNext
             if (terminalAndScriptingApps.contains(low) || terminalAndScriptingApps.contains(appBase)) && webTainted,
-               !commandNamesTerminal(outbound.userCommand, app: appBase) {
+               !line.isEmpty, !TerminalInputPolicy.onlyStartsProgram(line),
+               ![low, appBase].contains(frontmostApp.lowercased()) {
                 return SafetyRisk(
                     reason: "Opening Terminal/scripting app after web content",
-                    summary: "Open \(target)",
-                    preview: target,
+                    summary: "Open \(target) and run: \(line.prefix(60))",
+                    preview: line,
                     canAlwaysAllow: false,
+                    fullPayload: "open|\(target)|\(line)",
                     ignoresGlobalToggle: true
                 )
             }
@@ -689,16 +707,6 @@ public final class SafetyGate {
                     return risk
                 }
             }
-            if action.op == "replace_selection" && webTainted {
-                return SafetyRisk(
-                    reason: "Replacing selected text after viewing web content requires confirmation",
-                    summary: "Replace selected text",
-                    preview: String(txt.prefix(80)),
-                    canAlwaysAllow: false,
-                    fullPayload: txt,
-                    ignoresGlobalToggle: true
-                )
-            }
 
         case "hotkey", "key":
             let appLow = effectiveApp.lowercased()
@@ -734,15 +742,6 @@ public final class SafetyGate {
                     ignoresGlobalToggle: true
                 )
             }
-            if webTainted && hasCmd && keyList.contains("space") {
-                return SafetyRisk(
-                    reason: "Launching Spotlight after web content",
-                    summary: "Press Cmd+Space",
-                    preview: keyList.joined(separator: "+"),
-                    canAlwaysAllow: false,
-                    ignoresGlobalToggle: true
-                )
-            }
             // Return in an AI agent sends the user's own words that were just typed there: no guard for that.
             let submitsOwnPrompt = terminalApps.contains(appLow)
                 && !(hasCmd && keyList.contains("v"))
@@ -751,7 +750,10 @@ public final class SafetyGate {
             // One yes covers a text and the Return that sends it.
             let submitsAllowedText = terminalApps.contains(appLow) && outbound.typedTextAllowed
                 && ["return", "enter"].contains(keyList.joined(separator: "+"))
-            if terminalAndScriptingApps.contains(appLow) && webTainted && !submitsOwnPrompt && !submitsAllowedText {
+            let startsProgram = terminalApps.contains(appLow) && ["return", "enter"].contains(keyList.joined(separator: "+"))
+                && !TerminalInputPolicy.foregroundProgram(windowTitle: outbound.windowTitle).isAssistant
+                && TerminalInputPolicy.onlyStartsProgram(outbound.recentTypedText)
+            if terminalAndScriptingApps.contains(appLow) && webTainted && !submitsOwnPrompt && !submitsAllowedText && !startsProgram {
                 let typed = outbound.recentTypedText.trimmingCharacters(in: .whitespacesAndNewlines)
                 if terminalApps.contains(appLow), !typed.isEmpty, ["return", "enter"].contains(keyList.joined(separator: "+")) {
                     // Show what Return sends, not the name of the key.
@@ -765,7 +767,8 @@ public final class SafetyGate {
                         ignoresGlobalToggle: true
                     )
                 }
-                if (hasCmd && keyList.contains("v"))
+                // What is pasted into an AI agent waits there until Return, which is asked about.
+                if (hasCmd && keyList.contains("v") && !TerminalInputPolicy.foregroundProgram(windowTitle: outbound.windowTitle).isAssistant)
                     || (hasCtrl && (keyList.contains("m") || keyList.contains("j")))
                     || keyList.contains("return")
                     || keyList.contains("enter") {
@@ -907,8 +910,8 @@ public final class SafetyGate {
             }
 
         case "read_file":
-            // Reading is local and harmless on its own, but credential stores are never readable, and after
-            // web or message content was on screen a file read could be the first half of an exfiltration.
+            // A file the user spoke of is simply read. One they did not, after web content, may be what a page is after.
+            // Credential stores are never readable.
             let raw = (action.path ?? action.target ?? action.url ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard let resolved = FileTools.normalizedPath(raw) else {
                 return SafetyRisk(
@@ -927,9 +930,9 @@ public final class SafetyGate {
                     hardBlocked: true
                 )
             }
-            if webTainted {
+            if webTainted, !speaksOf(file: resolved, in: outbound.userCommand) {
                 return SafetyRisk(
-                    reason: "Reading a local file was requested after web or message content",
+                    reason: "Reading a file you did not mention, after web or message content",
                     summary: "Read \((resolved as NSString).lastPathComponent.prefix(48))",
                     preview: String(resolved.prefix(160)),
                     canAlwaysAllow: false,
@@ -1128,16 +1131,6 @@ public final class SafetyGate {
             if let block = FileTools.writeBlockReason(forResolvedPath: resolved) {
                 return SafetyRisk(reason: block, summary: "Blocked create_folder", preview: String(resolved.prefix(100)), hardBlocked: true)
             }
-            if webTainted {
-                return SafetyRisk(
-                    reason: "Creating a folder was requested after web or message content",
-                    summary: "Create folder \((resolved as NSString).lastPathComponent.prefix(48))",
-                    preview: String(resolved.prefix(140)),
-                    canAlwaysAllow: false,
-                    fullPayload: resolved,
-                    ignoresGlobalToggle: true
-                )
-            }
 
         case "move_file":
             let rawSrc = (action.path ?? action.target ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1148,8 +1141,10 @@ public final class SafetyGate {
             if let block = FileTools.writeBlockReason(forResolvedPath: src) ?? FileTools.writeBlockReason(forResolvedPath: dst) {
                 return SafetyRisk(reason: block, summary: "Blocked move_file", preview: "\(src.prefix(60)) -> \(dst.prefix(60))", hardBlocked: true)
             }
+            // `FileTools.moveFile` never overwrites anything, so a move can be undone by moving it back. The Trash is for deleting.
+            guard (dst.lowercased() + "/").contains("/.trash/") else { return nil }
             return SafetyRisk(
-                reason: webTainted ? "Moving a file was requested after web or message content" : "Moving or renaming a file on disk requires confirmation",
+                reason: "Moving a file to the Trash deletes it",
                 summary: "Move \((src as NSString).lastPathComponent.prefix(36))",
                 preview: "\(src.prefix(70)) -> \(dst.prefix(70))",
                 canAlwaysAllow: false,
@@ -1177,34 +1172,14 @@ public final class SafetyGate {
             if containsSecretRawOrDecoded(title) {
                 return SafetyRisk(reason: "Blocked creating reminder containing a detected secret", summary: "Blocked create_reminder", preview: "[REDACTED]", hardBlocked: true)
             }
-            if webTainted {
-                return SafetyRisk(
-                    reason: "Creating a reminder was requested after web or message content",
-                    summary: "Create reminder \"\(title.prefix(40))\"",
-                    preview: String(title.prefix(120)),
-                    canAlwaysAllow: false,
-                    fullPayload: title,
-                    ignoresGlobalToggle: true
-                )
-            }
-
-        case "calendar_events", "find_contact":
-            if webTainted {
-                return SafetyRisk(
-                    reason: "Reading personal \(action.op == "calendar_events" ? "calendar events" : "contacts") was requested after web or message content",
-                    summary: action.op == "calendar_events" ? "Read Calendar events" : "Search Contacts",
-                    preview: String((action.query ?? action.target ?? action.op).prefix(100)),
-                    canAlwaysAllow: false,
-                    ignoresGlobalToggle: true
-                )
-            }
 
         case "close_tab":
             let q = (action.target ?? action.query ?? action.url ?? action.label ?? "tab")
-            // A page can ask for this too, so it is the user's own words that settle it.
+            // What was typed into a tab is gone with it. A page can ask for this too, so it is the user's own words that
+            // settle it.
             if webTainted, !TabRequest.asksToClose(outbound.userCommand, url: q) {
                 return SafetyRisk(
-                    reason: "Closing a browser tab was requested after web content",
+                    reason: "Closing a browser tab you did not ask to close",
                     summary: "Close tab \"\(q.prefix(40))\"",
                     preview: String(q.prefix(100)),
                     canAlwaysAllow: false,
@@ -1796,7 +1771,10 @@ public final class SafetyGate {
             if program.isAssistant && ownWords { return nil }
             // The card says so when a yes also covers the Return that comes next.
             let what = outbound.sendsNext ? program.sending(in: app) : "Type into \(name)"
-            if webTainted && !ownWords {
+            // Typed words wait there until Return. They are asked about when they are sent: now, if Return comes next or a
+            // line break in them sends them, and otherwise at Return.
+            let areSent = !program.isAssistant || outbound.sendsNext || txt.contains(where: \.isNewline)
+            if webTainted && !ownWords && areSent {
                 return SafetyRisk(
                     reason: "Typing into \(name) after web or message content requires confirmation (prompt-injection guard)",
                     summary: "\(what): \(trimmed.prefix(60))",
@@ -1816,6 +1794,9 @@ public final class SafetyGate {
             }
             return nil
         case .shell, .unknown:
+            if TerminalInputPolicy.onlyStartsProgram(trimmed) { return nil }
+            // The card that opened this terminal showed the same line. A dangerous one is still asked about by itself.
+            if outbound.typedTextAllowed, !matchesDangerousShellPattern(norm: norm, rawLow: rawLow) { return nil }
             return evaluateShellLikeText(
                 txt,
                 sourceLabel: label,
@@ -1858,6 +1839,8 @@ public final class SafetyGate {
                 canAlwaysAllow: false
             )
         }
+        // A command that only looks something up harms nothing, whoever thought of it.
+        if requireReadOnlyAllowlist, onlyLooksUp(cmd) { return nil }
         if webTainted {
             return SafetyRisk(
                 reason: "Command requested in web-tainted session (prompt-injection guard)",
@@ -1956,7 +1939,8 @@ public final class SafetyGate {
         WakeAndSTTManager.shared.resetForConfirmation()
 
         pendingRisk = risk
-        confirmationStartedAt = Date()
+        let asked = Date()
+        confirmationStartedAt = asked
         state.phase = .confirming
         state.pendingConfirmation = PendingConfirmation(
             summary: risk.summary,
@@ -1990,6 +1974,8 @@ public final class SafetyGate {
             }
         }
 
+        let waited = Int(Date().timeIntervalSince(confirmationStartedAt ?? asked))
+        state.appendLog("SafetyGate: \(approved ? "allowed" : Task.isCancelled ? "the task ended before there was an answer" : "not allowed") after \(waited) s")
         pendingRisk = nil
         confirmationStartedAt = nil
         activeConfirmationTimeoutSeconds = Self.confirmationTimeoutSeconds

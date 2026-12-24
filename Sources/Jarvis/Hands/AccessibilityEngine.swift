@@ -1637,6 +1637,25 @@ public final class AccessibilityEngine: @unchecked Sendable {
         return (appName, bundleID, title, role, pid, frame)
     }
 
+    /// Whether something at this point can scroll; nil when the app does not say (`ScrollAim.canScroll`).
+    func canScroll(at globalPoint: CGPoint) -> Bool? {
+        guard isTrusted(prompt: false), let start = liveElement(at: globalPoint)?.element else { return nil }
+        let deadline = ProcessInfo.processInfo.systemUptime + 0.15
+        var roles: [String] = [], node = start
+        while roles.count < 40 {
+            AXUIElementSetMessagingTimeout(node, 0.10)
+            let role = stringAttr(node, kAXRoleAttribute) ?? ""
+            roles.append(role)
+            if role == (kAXWindowRole as String) || ScrollAim.canScroll(roles: [role]) == true { break }
+            var parent: CFTypeRef?
+            guard ProcessInfo.processInfo.systemUptime < deadline,
+                  AXUIElementCopyAttributeValue(node, kAXParentAttribute as CFString, &parent) == .success,
+                  let next = Self.asAXElement(parent) else { break }
+            node = next
+        }
+        return ScrollAim.canScroll(roles: roles)
+    }
+
     /// The live element under a point, and the app it belongs to. No element when that app did not say.
     private func liveElement(at globalPoint: CGPoint) -> (element: AXUIElement?, pid: pid_t)? {
         let sysWide = AXUIElementCreateSystemWide()

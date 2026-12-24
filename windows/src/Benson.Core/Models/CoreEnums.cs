@@ -101,9 +101,24 @@ public enum ParakeetModelChoice
 public enum DarianVoiceChoice
 {
     Off,
+    /// <summary>The voice of the system. Pico, Nano and Clear speak with their own only where their helper is installed.</summary>
     Pico,
     Nano,
-    Clear
+    Clear,
+    /// <summary>These four come with Benson: see ParadeeVoice.</summary>
+    Heart,
+    Puck,
+    Isabella,
+    Fable
+}
+
+/// <summary>How fast Benson speaks its replies.</summary>
+[JsonConverter(typeof(JsonStringEnumConverter))]
+public enum ReplyVoiceSpeed
+{
+    Slower,
+    Normal,
+    Faster
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter))]
@@ -292,11 +307,42 @@ public static class CoreEnumExtensions
     public static string DisplayName(this DarianVoiceChoice voice) => voice switch
     {
         DarianVoiceChoice.Off => "Off",
-        DarianVoiceChoice.Pico => "Pico",
+        DarianVoiceChoice.Pico => "System",
         DarianVoiceChoice.Nano => "Nano",
         DarianVoiceChoice.Clear => "Clear",
+        DarianVoiceChoice.Heart => "Heart (American)",
+        DarianVoiceChoice.Puck => "Puck (American)",
+        DarianVoiceChoice.Isabella => "Isabella (British)",
+        DarianVoiceChoice.Fable => "Fable (British)",
         _ => voice.ToString()
     };
+
+    /// <summary>One of the four voices that come with Benson.</summary>
+    public static bool IsParadee(this DarianVoiceChoice voice) =>
+        voice is DarianVoiceChoice.Heart or DarianVoiceChoice.Puck or DarianVoiceChoice.Isabella or DarianVoiceChoice.Fable;
+
+    /// <summary>Times the normal pace.</summary>
+    public static float Factor(this ReplyVoiceSpeed speed) => speed switch
+    {
+        ReplyVoiceSpeed.Slower => 0.85f,
+        ReplyVoiceSpeed.Faster => 1.2f,
+        _ => 1f
+    };
+
+    /// <summary>Brings Benson's own voices to one pace, about 215 words a minute. Fable is slow by itself.</summary>
+    public static float NormalSpeed(this DarianVoiceChoice voice) => voice switch
+    {
+        DarianVoiceChoice.Fable => 1.25f,
+        DarianVoiceChoice.Heart => 1.06f,
+        DarianVoiceChoice.Isabella => 1.075f,
+        _ => 1f
+    };
+
+    public static bool IsBritish(this DarianVoiceChoice voice) => voice is DarianVoiceChoice.Isabella or DarianVoiceChoice.Fable;
+
+    /// <summary>What Settings offer, in order.</summary>
+    public static readonly DarianVoiceChoice[] OfferedVoices =
+        [DarianVoiceChoice.Off, DarianVoiceChoice.Pico, DarianVoiceChoice.Heart, DarianVoiceChoice.Fable];
 
     public static string? HelperBinaryName(this DarianVoiceChoice voice) => voice switch
     {

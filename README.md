@@ -57,12 +57,13 @@ https://github.com/user-attachments/assets/a097c641-787c-4eeb-92fe-eb5b4cdb278a
 - **Answers about your screen:** point at something and ask "what is this?"
 - **Shows you how:** draws on your screen and guides you step by step
 - **Tells you when it's done:** ask it to let you know when something on screen finishes
-- **Learns skills:** do a task once and say "save that as a skill called morning setup". After that, just say "Benson, morning setup" (Mac)
+- **Learns skills:** tell Benson what a skill should do, or do the task once and say "save that as a skill called morning setup". After that, just say "Benson, morning setup" (Mac)
 - **Runs your shortcuts:** say "when I say good morning, open Mail then open Calendar" once, then just say "good morning" (Mac)
 - **Does the basics for free:** opening apps, scrolling, dictation and undo use no AI credits
 - **Asks first:** you confirm before it deletes files, pays or sends a message it wrote, and you can say what to change
 - **Watches the cost:** it asks before paid models go over your daily limit
 - **Uses the AI you choose:** Claude, GPT or a model from OpenRouter, with your own key
+- **DeepSeek with zero data retention:** the DeepSeek quick pick (through OpenRouter) runs only at American companies that store nothing you send, never at DeepSeek itself
 - **Works with coding agents:** Claude Code, Cursor and Codex can use it to control your computer (MCP)
 
 ## Five things to try

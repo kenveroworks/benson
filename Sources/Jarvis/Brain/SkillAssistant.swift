@@ -26,6 +26,19 @@ public final class SkillAssistant {
     /// The skill that was last saved, run or changed, for "rename it" and "delete that skill".
     private var lastSkill: String?
 
+    /// The user is describing a skill, until this moment. "You open X" is then no order to open it.
+    private var talkUntil: Date?
+    public static let talkSeconds: TimeInterval = 90
+    /// The name the user gave for the skill they are about to describe.
+    private var wantedName: String?
+    /// Benson's last words asked about that skill, so the next words are the answer.
+    private var hasAsked = false
+    /// The words being worked on are that answer.
+    private var isAnswer = false
+    /// Skills made or changed by describing them, and when: these change again without a question.
+    private var described: [UUID: Date] = [:]
+    private static let describedSeconds: TimeInterval = 900
+
     public init(store: SkillStore = .shared, recorder: SkillRecorder = .shared) {
         self.store = store
         self.recorder = recorder
@@ -52,8 +65,11 @@ public final class SkillAssistant {
             // A saved name is an ordinary command now; only words that are plainly about skills get an answer.
             guard SkillLanguage.saysSkill(raw),
                   SkillLanguage.parse(raw, names: store.allSkills().map(\.name), wakeWord: wakeWord) != nil else { return nil }
-            return "Skills are off. You can turn them on in Settings, under General."
+            return Self.off
         }
+        let answers = isTalking && hasAsked
+        hasAsked = false
+        isAnswer = false
         let skills = store.allSkills()
         let intent = SkillLanguage.parse(raw, names: skills.map(\.name), wakeWord: wakeWord)
 
@@ -63,6 +79,15 @@ public final class SkillAssistant {
         }
 
         guard let intent else {
+            if answers {
+                if Self.isNo(raw) {
+                    stopTalking()
+                    return "OK, no new skill."
+                }
+                if let scope = SkillLanguage.workPointedAt(raw, wakeWord: wakeWord) { return await save(wantedName, scope, wakeWord: wakeWord) }
+                isAnswer = true
+                return nil
+            }
             // Automatic use, only for skills the user turned it on for.
             guard let skill = store.autoMatch(command: raw) else { return nil }
             return await start(skill, run: run)
@@ -91,12 +116,23 @@ public final class SkillAssistant {
             lastSkill = skill.name
             return "\(quoted(skill.name)): \(SkillText.summary(skill.steps, max: 8))."
         case .help: return Self.howTo
-        case .doItFirst: return "Show me once. Do the task, then say \u{201C}save that as a skill\u{201D}."
+        // What it should do is in the user's own words: the model turns them into steps (`saveDescribed`).
+        case .doItFirst: return nil
         case .edit(let name):
-            return "I can't change one step yet. Do the task the new way, then say \u{201C}save that as the \(name) skill\u{201D}."
+            lastSkill = name
+            return nil
 
-        case .save(let name, let scope): return await save(name, scope, wakeWord: wakeWord)
-        case .add(let name): return add(to: name)
+        case .save(let name, let scope):
+            // "Save that" is then what the user described. Had Benson done anything since, they would not be talking about it any more.
+            if isTalking, !answers { return nil }
+            return await save(name ?? wantedName, scope, wakeWord: wakeWord)
+        case .start(let name):
+            // Something was described already: the model knows what this one is about.
+            if isTalking, !answers { return nil }
+            return begin(name ?? wantedName, wakeWord: wakeWord)
+        case .add(let name):
+            if isTalking { return nil }
+            return add(to: name)
         case .rename(let old, let new): return await rename(old, to: new, wakeWord: wakeWord)
         case .delete(let name, let sure): return await delete(name, sure: sure)
         case .deleteAll: return await deleteAll(skills)
@@ -111,7 +147,8 @@ public final class SkillAssistant {
         }
     }
 
-    static let howTo = "Do a task once, then say \u{201C}save that as a skill called morning setup\u{201D}. After that, just say \u{201C}morning setup\u{201D}."
+    static let off = "Skills are off. You can turn them on in Settings, under Skills."
+    static let howTo = "Tell me its name and what it should do, or do a task once and say \u{201C}save that as a skill\u{201D}. After that, just say its name."
 
     private func quoted(_ name: String) -> String { "\u{201C}\(SkillText.short(name, 40))\u{201D}" }
 
@@ -126,6 +163,7 @@ public final class SkillAssistant {
 
     private func start(_ skill: BensonSkill, run: @MainActor (BensonSkill) async -> String) async -> String {
         lastSkill = skill.name
+        stopTalking()
         return await run(skill)
     }
 
@@ -136,10 +174,14 @@ public final class SkillAssistant {
         return text
     }
 
+    private static func isNo(_ raw: String) -> Bool {
+        let said = SkillText.words(raw).joined(separator: " ")
+        return !said.isEmpty && (VoiceLexicon.active.denyWords.contains(said)
+            || ["never mind", "nevermind", "forget it", "cancel", "stop", "no", "nothing"].contains(said))
+    }
+
     private func answer(_ raw: String, to about: Question, wakeWord: String) async -> String? {
-        let words = SkillText.words(raw)
-        let voice = VoiceLexicon.active
-        if !words.isEmpty, voice.denyWords.contains(words.joined(separator: " ")) || ["never mind", "nevermind", "forget it", "cancel", "stop", "no", "nothing"].contains(words.joined(separator: " ")) {
+        if Self.isNo(raw) {
             if case .save = about { return "OK, not saved." }
             return "OK, the name stays."
         }
@@ -152,28 +194,139 @@ public final class SkillAssistant {
         }
     }
 
+    // MARK: - Describing
+
+    /// Asks what a new skill should do. The answer is the start of its description.
+    private func begin(_ name: String?, wakeWord: String) -> String {
+        talkUntil = now().addingTimeInterval(Self.talkSeconds)
+        hasAsked = true
+        wantedName = nil
+        guard let name else { return "What should I call it, and what should it do?" }
+        if let old = store.lookupByName(name) {
+            wantedName = old.name
+            return "You already have \(quoted(old.name)). What should it do instead?"
+        }
+        if let problem = SkillNamePolicy.problem(with: name, wakeWord: wakeWord, shortcutTriggers: shortcutTriggers(), isInstalledApp: isInstalledApp) {
+            return problem.message(for: name)
+        }
+        wantedName = name
+        return "What should \(quoted(name)) do? Tell me the steps"
+            + (recorder.selection(.recent) == nil ? "." : ", or say \u{201C}what we just did\u{201D}.")
+    }
+
+    /// Benson asked what a new skill should do and waits for the answer, or is reading it now. It is no side talk then,
+    /// however little it sounds like a request ("Good morning.").
+    public var isBeingAnswered: Bool { isTalking && (hasAsked || isAnswer) }
+
+    /// People stop to think while they say what a skill should do, so a pause ends their turn later than usual.
+    public static let pauseWhileDescribingMs = 1_500
+    public func needsTime(_ partial: String, wakeWord: String = "benson") -> Bool {
+        guard isDescribing(partial) else { return false }
+        switch SkillLanguage.parse(partial, names: store.allSkills().map(\.name), wakeWord: wakeWord) {
+        case .start(nil), .doItFirst, .edit: return true
+        case .some: return false
+        case nil:
+            return !Self.isNo(partial) && !ShortAnswerWindow.isShortAnswer(partial) && !SkillRecorder.isAboutBenson(partial)
+                && SkillLanguage.workPointedAt(partial, wakeWord: wakeWord) == nil
+        }
+    }
+
+    /// Whether the user has just been talking about a skill.
+    public var isTalking: Bool { talkUntil.map { now() < $0 } ?? false }
+
+    /// These words are about making or changing a skill, or follow such words, so the model gets `SkillMaker.note`.
+    public func isDescribing(_ raw: String) -> Bool { store.isOn() && (isTalking || SkillLanguage.saysSkill(raw)) }
+
+    /// What the model has to know when the user describes a skill. Changes nothing.
+    public func note(for raw: String) -> String? {
+        isDescribing(raw) ? SkillMaker.note(skills: store.allSkills(), name: isTalking ? wantedName : nil) : nil
+    }
+
+    /// The user's words are on their way to the model.
+    public func heard(_ raw: String) {
+        if isDescribing(raw) { talkUntil = now().addingTimeInterval(Self.talkSeconds) }
+    }
+
+    /// While a skill is being described, what sounds like an instant command may be one of its steps. Only a few words
+    /// for Benson itself ("new session", "stop listening") are still taken at once.
+    public func leavesToModel(_ raw: String, wakeWord: String = "benson") -> Bool {
+        guard isDescribing(raw) else { return false }
+        let said = WakeAndSTTManager.stripLeadingWakeWord(in: raw, wakeWord: wakeWord) ?? raw
+        return SkillText.words(said).count > 4 || !SkillRecorder.isAboutBenson(said)
+    }
+
+    /// The user went on to something else: Benson did a task, or the session ended.
+    public func stopTalking() {
+        talkUntil = nil
+        wantedName = nil
+        hasAsked = false
+        isAnswer = false
+    }
+
+    public struct Made: Sendable, Equatable {
+        /// What Benson says: what was saved, or a question about it. Nil when the model has to send it again.
+        public var reply: String?
+        /// For the model.
+        public var detail: String
+    }
+
+    /// Saves what the user described. `said` are the user's own words of this session.
+    public func saveDescribed(
+        name rawName: String?, json: String?, said: [String], browser: String, wakeWord: String = "benson",
+        appName: (String) -> String = { $0 }
+    ) async -> Made {
+        guard store.isOn() else { return Made(reply: Self.off, detail: "not saved: skills are off") }
+        let given = (rawName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let wanted = isTalking ? wantedName ?? "" : ""
+        let name = given.isEmpty ? wanted : given
+        let old = store.lookupByName(name)
+        switch SkillMaker.steps(fromJSON: json ?? "", keeping: old?.steps ?? [], said: said, browser: browser, appName: appName) {
+        case .failure(let problem): return Made(reply: nil, detail: problem.detail)
+        case .success(let steps):
+            let selection = SkillRecorder.Selection(steps: steps, commands: [], leftOut: nil, numbers: [])
+            // The name comes from the user. One they never said may come from a page, so they see it first.
+            if !name.isEmpty, !SkillMaker.isNamed(name, in: said + [wanted]) {
+                let approved = await confirm(SafetyRisk(
+                    reason: "You have not said this name.", summary: "Save the skill \"\(SkillText.short(name, 40))\"",
+                    preview: SkillText.summary(steps, max: 8), canAlwaysAllow: false, ignoresGlobalToggle: true
+                ))
+                guard approved else { return Made(reply: "OK, not saved.", detail: "not saved: the user said no") }
+            }
+            let reply = name.isEmpty ? ask(.save(selection), "What should I call it?") : await save(selection, as: name, wakeWord: wakeWord)
+            let isSaved = question == nil && store.lookupByName(name)?.steps == steps
+            if isSaved { wantedName = nil }
+            return Made(reply: reply, detail: isSaved ? "saved \"\(name)\" with \(steps.count) steps; none of them was run" : "not saved yet: \(reply)")
+        }
+    }
+
     // MARK: - Making
 
     private func save(_ name: String?, _ scope: SkillScope, wakeWord: String) async -> String {
         guard let selection = recorder.selection(scope) else {
-            return "There is nothing to save yet. Do the task first, then say \u{201C}save that as a skill\u{201D}."
+            return "There is nothing to save yet. " + begin(name, wakeWord: wakeWord)
         }
         let canRepeat = selection.steps.contains { $0.op != "look" && $0.op != "secret" }
         guard canRepeat else {
             let why = selection.steps.first?.note ?? "nothing in it stays the same"
             return "I can't make a skill from that: \(why)."
         }
+        // It is what was done, not something the user will describe.
+        stopTalking()
         guard let name else { return ask(.save(selection), "What should I call it?") }
         return await save(selection, as: name, wakeWord: wakeWord)
     }
 
     private func save(_ selection: SkillRecorder.Selection, as name: String, wakeWord: String) async -> String {
+        // Nothing was done for a skill that was described.
+        let isDescribed = selection.numbers.isEmpty
         if let problem = SkillNamePolicy.problem(with: name, wakeWord: wakeWord, shortcutTriggers: shortcutTriggers(), isInstalledApp: isInstalledApp),
            store.lookupByName(name) == nil {
             return ask(.save(selection), problem.message(for: name))
         }
         let old = store.lookupByName(name)
-        if let old {
+        if isDescribed, let old, let at = described[old.id], now().timeIntervalSince(at) < Self.describedSeconds {
+            // The user is still telling Benson what it should be.
+        } else if let old {
             let approved = await confirm(SafetyRisk(
                 reason: "You already have this skill. The new steps take the place of the old ones.",
                 summary: "Replace the skill \"\(SkillText.short(old.name, 40))\"",
@@ -187,8 +340,13 @@ public final class SkillAssistant {
         guard let skill = store.saveSkill(name: name, steps: selection.steps, commands: selection.commands, replaceExisting: old != nil) else {
             return "I couldn't save \(quoted(name))."
         }
-        recorder.markSaved(selection)
         lastSkill = skill.name
+        if isDescribed {
+            described[skill.id] = now()
+            return "\(old == nil ? "Saved \(quoted(skill.name))" : "\(quoted(skill.name)) is now"): \(SkillText.summary(skill.steps, max: 8))."
+                + Self.warnings(skill.steps) + (old == nil ? " Say \(quoted(skill.name)) to run it." : "")
+        }
+        recorder.markSaved(selection)
         var reply = "Saved \(quoted(skill.name)): \(SkillText.summary(skill.steps))."
         reply += Self.warnings(skill.steps)
         if let left = selection.leftOut { reply += " Not in it, because it didn't finish: \(quoted(left))." }
@@ -198,7 +356,8 @@ public final class SkillAssistant {
     /// What a replay can't do by itself, said when the skill is saved.
     static func warnings(_ steps: [SemanticStep]) -> String {
         var out = ""
-        let looks = steps.enumerated().filter { $0.element.op == "look" }
+        // A step the user put in words is looked at by its nature: nothing to warn about.
+        let looks = steps.enumerated().filter { $0.element.op == "look" && $0.element.note != nil }
         if let first = looks.first {
             let why = first.element.note ?? "it has no fixed target"
             out += looks.count == 1

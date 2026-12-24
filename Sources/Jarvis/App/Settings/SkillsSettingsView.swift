@@ -1,12 +1,28 @@
 import SwiftUI
 
-/// The "Skills" section of the General page: every saved skill with its steps in plain words, and a way to rename it,
-/// delete it, or let it start by itself. Skills are made by voice, never here.
+/// The Skills page: what a skill is, and every saved one.
+struct SkillsSettingsPage: View {
+    @ObservedObject var appState: AppState
+
+    var body: some View {
+        SettingsForm(page: .skills) {
+            SkillsSettingsView(isOn: $appState.usesSkills)
+        }
+    }
+}
+
+/// Every saved skill with its steps in plain words, and a way to make, change and delete them, or let one start by itself.
 struct SkillsSettingsView: View {
     @Binding private var isOn: Bool
     private let store: SkillStore
     @State private var skills: [BensonSkill]
     @State private var open: Set<UUID>
+    @State private var editing: Editing?
+
+    private struct Editing: Identifiable {
+        let id = UUID()
+        let draft: SkillDraft
+    }
 
     init(isOn: Binding<Bool> = .constant(true), store: SkillStore = .shared, open: Set<UUID> = []) {
         _isOn = isOn
@@ -15,30 +31,55 @@ struct SkillsSettingsView: View {
         _open = State(initialValue: open)
     }
 
-    var body: some View {
+    @ViewBuilder var body: some View {
         Section {
             SettingsToggle(title: "Use skills", detail: detail, isOn: $isOn, entry: SettingsIndex.skills)
-            if isOn {
+                // Here because this row is always there: a skill made while the page is open shows up at once.
+                .onReceive(NotificationCenter.default.publisher(for: SkillStore.didChange)) { _ in reload() }
+                .sheet(item: $editing) { now in
+                    SkillEditorView(now.draft, store: store) {
+                        editing = nil
+                        reload()
+                    }
+                }
+        }
+        if isOn {
+            Section {
+                if skills.isEmpty {
+                    SettingLabel(title: "No skills yet", detail: "Make one here, or by talking to Benson.")
+                }
                 ForEach(skills) { skill in
-                    SkillSettingsRow(skill: skill, store: store, isOpen: binding(for: skill.id), onChange: reload)
+                    SkillSettingsRow(
+                        skill: skill, store: store, isOpen: binding(for: skill.id), onEdit: { editing = Editing(draft: SkillDraft(skill)) }, onChange: reload
+                    )
+                }
+                HStack {
+                    Spacer()
+                    Button("New Skill\u{2026}") { editing = Editing(draft: SkillDraft()) }
+                }
+            } header: {
+                Text("Your skills")
+            } footer: {
+                if !skills.isEmpty {
+                    Text("Say a skill\u{2019}s name to run it, or say what to change. Skills stay on your Mac, and risky steps still ask you first.")
+                        .foregroundStyle(.secondary)
                 }
             }
-        } header: {
-            Text("Skills")
-        } footer: {
-            if isOn, !skills.isEmpty {
-                Text("Say a skill\u{2019}s name to run it. Skills stay on your Mac, and risky steps still ask you first.")
-                    .foregroundStyle(.secondary)
+            Section("Or make one by talking") {
+                SettingLabel(
+                    title: "Describe it",
+                    detail: "\u{201C}Make a skill called morning setup. Open Slack on the left and my calendar on the right.\u{201D}"
+                )
+                SettingLabel(title: "Or show it once", detail: "Do the task by voice, then say \u{201C}save that as a skill called morning setup\u{201D}.")
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: SkillStore.didChange)) { _ in reload() }
     }
 
     private var detail: String {
         guard isOn else {
             return skills.isEmpty ? "Off. No task is kept or saved." : "Off. Your saved skills are kept, but none of them runs."
         }
-        return "Do a task once, then say \u{201C}save that as a skill called morning setup\u{201D}. After that, just say \u{201C}morning setup\u{201D}."
+        return "A few steps under one name. Say the name and Benson does them all."
     }
 
     private func reload() { skills = store.allSkills() }
@@ -52,12 +93,10 @@ private struct SkillSettingsRow: View {
     let skill: BensonSkill
     let store: SkillStore
     @Binding var isOpen: Bool
+    let onEdit: () -> Void
     let onChange: () -> Void
 
-    @State private var newName: String?
-    @State private var problem: String?
     @State private var asksToDelete = false
-    @FocusState private var nameFocused: Bool
     /// Lines the controls up with the name beside the disclosure arrow.
     private static let indent: CGFloat = 11.5
 
@@ -88,29 +127,10 @@ private struct SkillSettingsRow: View {
             )
             .padding(.leading, Self.indent)
 
-            if let name = newName {
-                HStack(spacing: 8) {
-                    TextField("Name", text: Binding(get: { name }, set: { newName = $0; problem = nil }))
-                        .labelsHidden()
-                        .textFieldStyle(.roundedBorder)
-                        .focused($nameFocused)
-                        .onSubmit(rename)
-                        .accessibilityLabel("New name for \(skill.name)")
-                    Button("Cancel", role: .cancel) { newName = nil; problem = nil }
-                    Button("Save", action: rename)
-                        .buttonStyle(.borderedProminent)
-                }
-                .padding(.leading, Self.indent)
-                if let problem { SettingsNote(text: problem, systemImage: "exclamationmark.triangle", tint: .orange) }
-            } else {
-                HStack(spacing: 8) {
-                    Spacer()
-                    Button("Rename\u{2026}") {
-                        newName = skill.name
-                        nameFocused = true
-                    }
-                    Button("Delete\u{2026}", role: .destructive) { asksToDelete = true }
-                }
+            HStack(spacing: 8) {
+                Spacer()
+                Button("Edit\u{2026}", action: onEdit)
+                Button("Delete\u{2026}", role: .destructive) { asksToDelete = true }
             }
         } label: {
             SettingLabel(title: skill.name, detail: detail, detailTint: skill.flaggedNeedsReview ? .orange : nil)
@@ -130,25 +150,7 @@ private struct SkillSettingsRow: View {
         var parts = [skill.steps.count == 1 ? "1 step" : "\(skill.steps.count) steps"]
         if skill.lookSteps > 0 { parts.append("looks at the screen for \(skill.lookSteps == 1 ? "one" : "\(skill.lookSteps)") of them") }
         if skill.useAutomatically { parts.append("starts by itself") }
-        if skill.flaggedNeedsReview { parts.append("needed help the last few times, so save it again") }
+        if skill.flaggedNeedsReview { parts.append("needed help the last few times, so check its steps") }
         return parts.joined(separator: ", ")
-    }
-
-    private func rename() {
-        guard let name = newName?.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
-        if SkillStore.normalizeName(name) != SkillStore.normalizeName(skill.name),
-           let found = SkillNamePolicy.problem(
-               with: name, wakeWord: AppState.shared.wakeWord, shortcutTriggers: JarvisShortcutStore.shared.allShortcuts().map(\.trigger)
-           ) {
-            problem = found.message(for: name)
-            return
-        }
-        switch store.renameSkill(from: skill.name, to: name) {
-        case .renamed:
-            newName = nil
-            onChange()
-        case .nameTaken: problem = "You already have a skill with that name."
-        case .notFound: problem = "That name can\u{2019}t be used."
-        }
     }
 }

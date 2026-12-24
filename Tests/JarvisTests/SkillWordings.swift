@@ -269,14 +269,14 @@ enum SkillWordings {
     automatic_off|morning setup||The morning setup skill keeps starting by itself. Stop it running automatically.
     automatic_off|invoice Anna||No more automatic for invoice Anna, I'll ask for it when I want it.
     save|||save it as a skill
-    save|tax folder||new skill called tax folder
+    start|tax folder||new skill called tax folder
     save|bug triage||save this as a skill named bug triage
-    save|desk reset||make a skill called desk reset
+    start|desk reset||make a skill called desk reset
     save|coffee run||turn this into a skill called coffee run
     save|lights out||save that skill as lights out
     save|playlist shuffle||make that my playlist shuffle skill
     save|||save this as a skill please Benson
-    save|clean inbox||create a skill called clean inbox
+    start|clean inbox||create a skill called clean inbox
     save|dinner plans||make it a skill, call it dinner plans
     save|site check||keep that as a skill named site check
     save|tweet draft||save the last thing as a skill called tweet draft
@@ -349,7 +349,7 @@ enum SkillWordings {
     automatic_off|morning setup||stop doing morning setup automatically
     automatic_off|focus mode||Focus mode came on by itself again. Turn off automatic for that skill.
     save|||save this skill
-    save|tidy up||make a skill named tidy up
+    start|tidy up||make a skill named tidy up
     save|morning email||save the last three things as a skill called morning email
     save|rent check||skill from that, call it rent check
     save|||save that as a new skill
@@ -361,7 +361,7 @@ enum SkillWordings {
     save|||create a skill for what we just did
     save|hotel search||let's save that as a skill named hotel search
     save|post to LinkedIn||save these two steps as a skill called post to LinkedIn
-    save|mute everything||make a new skill, name it mute everything
+    start|mute everything||make a new skill, name it mute everything
     save|lecture notes||turn what you just did into a skill called lecture notes
     save|payday||please save this as a skill called payday
     save|bedtime story||I want this saved as a skill called bedtime story

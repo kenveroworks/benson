@@ -173,25 +173,20 @@ final class SecurityUpgradeTests: XCTestCase {
             )
         )
 
-        // Follow-up command requires confirmation and cannot be remembered for session.
+        // Each step of what follows is judged when it runs.
+        XCTAssertNil(SafetyGate.evaluateRisk(for: makeStep(op: "watch_screen", condition: "host starts", thenCommand: "click Join"), webTainted: false))
+        // After web content a follow-up nobody asked for requires confirmation and cannot be remembered for session.
         let withFollowUp = try XCTUnwrap(
             SafetyGate.evaluateRisk(
                 for: makeStep(op: "watch_screen", condition: "host starts", thenCommand: "click Join"),
-                webTainted: false
+                webTainted: true
             )
         )
         XCTAssertFalse(withFollowUp.hardBlocked)
         XCTAssertFalse(withFollowUp.canAlwaysAllow)
 
-        // Passive watcher in a web-tainted session requires confirmation.
-        let taintedWatch = try XCTUnwrap(
-            SafetyGate.evaluateRisk(
-                for: makeStep(op: "watch_screen", condition: "build finishes"),
-                webTainted: true
-            )
-        )
-        XCTAssertFalse(taintedWatch.hardBlocked)
-        XCTAssertFalse(taintedWatch.canAlwaysAllow)
+        // Only watching harms nothing, also after web content.
+        XCTAssertNil(SafetyGate.evaluateRisk(for: makeStep(op: "watch_screen", condition: "build finishes"), webTainted: true))
 
         // Risky condition requires confirmation; credential reference is hard-blocked.
         XCTAssertNotNil(

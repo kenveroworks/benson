@@ -641,7 +641,8 @@ public sealed class JarvisOrchestrator : IDisposable
                     trimmed, null, 1, _tools.DefaultBrowserName(), desktop, new SizeD(1920, 1080),
                     null, frame, cursor, [], [], 0, null, _state.AllowShellCommands,
                     _state.BackgroundModeEnabled, _state.EnablePrivacyShield, null, _memory.LoadPromptSnippet(),
-                    coordinateSpace: route.CoordSpace, personaPrompt: PersonaPrompt(), openMic: mayBeSideTalk, heardAside: RecentAside());
+                    coordinateSpace: route.CoordSpace, personaPrompt: PersonaPrompt(), openMic: mayBeSideTalk, heardAside: RecentAside(),
+                    modelId: route.ModelIdFor(frame is not null ? ModelTier.Vision : ModelTier.Fast));
                 List<ConversationMessage> msgs;
                 lock (_lock) msgs = [.. _sessionMessages.Select(m => m.Clone()), new ConversationMessage(ConversationRole.User, turnText, imageBase64: b64, imageWidth: (int?)frame?.EncodedSize.Width, imageHeight: (int?)frame?.EncodedSize.Height)];
                 var draftTier = frame is not null ? ModelTier.Vision : ModelTier.Fast;
@@ -1200,6 +1201,8 @@ public sealed class JarvisOrchestrator : IDisposable
     public void SleepListening()
     {
         EmergencyStop();
+        // "Sleep" also means the words on the screen, read or not.
+        _state.DismissReply();
         _state.IsSessionAwake = false;
         _vision.PurgeSystemAudio();
         _forceSleepStt();
@@ -2104,6 +2107,9 @@ public sealed class JarvisOrchestrator : IDisposable
                     ? new SizeD(activeFrame.LogicalBounds.Width, activeFrame.LogicalBounds.Height)
                     : new SizeD(1920, 1080);
 
+                turnTier = (escalateDeep && _state.UseDeepEscalation)
+                    ? ModelTier.Deep
+                    : ((activeFrame is not null || activeFilmstrip is not null) ? ModelTier.Vision : ModelTier.Fast);
                 var turnText = OrchestratorHelpers.ComposeTurnText(
                     turn == 1 ? command : null,
                     turn == 1 ? preOpenedNote : null,
@@ -2130,11 +2136,9 @@ public sealed class JarvisOrchestrator : IDisposable
                     filmstrip: activeFilmstrip,
                     personaPrompt: turn == 1 ? PersonaPrompt() : null,
                     openMic: ignoreCouldBeHonored && triage is null,
-                    heardAside: turn == 1 && !skipTier0 ? RecentAside() : null);
+                    heardAside: turn == 1 && !skipTier0 ? RecentAside() : null,
+                    modelId: route.ModelIdFor(turnTier));
 
-                turnTier = (escalateDeep && _state.UseDeepEscalation)
-                    ? ModelTier.Deep
-                    : ((activeFrame is not null || activeFilmstrip is not null) ? ModelTier.Vision : ModelTier.Fast);
                 bool stuckNow = IdleTurnPolicy.CountsAsStuck(repetitionRecovery, observeStall, unchangedStreak, consecutiveFailedTurns);
                 if ((repetitionRecovery && !observeStall) || (stuckNow && !wasStuckTurn))
                     recoveryBumpCount++;
@@ -4409,7 +4413,13 @@ public sealed class JarvisOrchestrator : IDisposable
         if (low is "background mode on" or "enable background mode") { _state.BackgroundModeEnabled = true; _state.ShowReply("Background mode on.", 2.0); return true; }
         if (low is "background mode off" or "disable background mode") { _state.BackgroundModeEnabled = false; _state.ShowReply("Background mode off.", 2.0); return true; }
         if (low is "voice off" or "disable voice" or "mute voice" or "voice reply off") { _state.VoiceReplyChoice = DarianVoiceChoice.Off; _state.ShowReply("Voice replies off.", 2.0, false); return true; }
-        if (low is "voice on" or "enable voice" or "voice pico") { _state.VoiceReplyChoice = DarianVoiceChoice.Pico; _state.ShowReply("Voice: Pico.", 2.0); return true; }
+        if (low is "voice on" or "enable voice")
+        {
+            _state.VoiceReplyChoice = _state.VoiceToTurnOn(_tts.IsDarianBinaryAvailable);
+            _state.ShowReply($"Voice: {_state.VoiceReplyChoice.DisplayName()}.", 2.0);
+            return true;
+        }
+        if (low is "voice pico" or "voice system" or "use system voice") { _state.VoiceReplyChoice = DarianVoiceChoice.Pico; _state.ShowReply("Voice: System.", 2.0); return true; }
         if (low is "voice nano") { _state.VoiceReplyChoice = DarianVoiceChoice.Nano; _state.ShowReply("Voice: Nano.", 2.0); return true; }
         if (low is "voice clear") { _state.VoiceReplyChoice = DarianVoiceChoice.Clear; _state.ShowReply("Voice: Clear.", 2.0); return true; }
         if (low is "new session" or "fresh start" or "reset session" or "clear session" or "forget everything" or "clear memory") { ClearSession(); _state.ShowReply("Started a new session.", 2.0); return true; }

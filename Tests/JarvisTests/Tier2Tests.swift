@@ -359,6 +359,15 @@ final class Tier2Tests: XCTestCase {
             isMultiPartGoal: false, planDone: true, reusedExistingTab: false, turn: 1, maxTurns: 10,
             roiUnchanged: false, canRetryUnchangedClick: false
         ))
+        // "Open Sam's chat": the search in the newly opened app was typed before the model saw that app.
+        let search = [ActionStep(op: "open_app", target: "WhatsApp"), ActionStep(op: "hotkey", keys: ["cmd", "f"]), ActionStep(op: "type_text", text: "Sam")]
+        XCTAssertTrue(TurnEffectPolicy.finishedUnseen(actions: search, expect: nil, frontApp: "Finder"))
+        XCTAssertTrue(TurnEffectPolicy.finishedUnseen(actions: search, expect: "  ", frontApp: "Finder"))
+        XCTAssertFalse(TurnEffectPolicy.finishedUnseen(actions: search, expect: "Sam, online", frontApp: "Finder"), "checked after done")
+        XCTAssertFalse(TurnEffectPolicy.finishedUnseen(actions: search, expect: nil, frontApp: "whatsapp"), "it was in front already")
+        XCTAssertFalse(TurnEffectPolicy.finishedUnseen(actions: [search[0]], expect: nil, frontApp: "Finder"), "only opening stays fast")
+        XCTAssertFalse(TurnEffectPolicy.finishedUnseen(actions: [search[2]], expect: nil, frontApp: "Finder"))
+        XCTAssertFalse(TurnEffectPolicy.finishedUnseen(actions: [search[2], search[0]], expect: nil, frontApp: "Finder"))
         let clickType = [ActionStep(op: "click", x: 100, y: 200), ActionStep(op: "type_text", text: "hi")]
         XCTAssertFalse(JarvisOrchestrator.shouldForceObserveNext(
             actions: clickType, ranHover: false, ranNavigationOrSearch: false, anyActionFailed: false,

@@ -23,12 +23,22 @@ import os
 /// settle window starts when the app was actually acted on, not when the step began.
 public enum InputClock {
     private static let last = OSAllocatedUnfairLock<Double>(initialState: 0)
+    private static let chosen = OSAllocatedUnfairLock<Double>(initialState: 0)
 
-    public static func noteInput(at uptime: Double = ProcessInfo.processInfo.systemUptime) {
+    /// `movesOnly`: the input only moved the pointer or scrolled, which says nothing about which window is meant.
+    public static func noteInput(at uptime: Double = ProcessInfo.processInfo.systemUptime, movesOnly: Bool = false) {
         last.withLock { $0 = max($0, uptime) }
+        if !movesOnly { noteFrontChosen(at: uptime) }
     }
 
     public static var lastInputUptime: Double { last.withLock { $0 } }
+
+    /// An app came to the front, or Benson acted in the one that is there.
+    public static func noteFrontChosen(at uptime: Double = ProcessInfo.processInfo.systemUptime) {
+        chosen.withLock { $0 = max($0, uptime) }
+    }
+
+    public static var frontChosenUptime: Double { chosen.withLock { $0 } }
 }
 
 // MARK: - Settings
@@ -58,8 +68,12 @@ public struct SettleProfile: Sendable, Equatable {
     /// Whether "nothing changed" means the step had no effect (clicks and presses), or only that there was
     /// nothing to wait for (keys, typing, scrolling).
     public var judgesEffect: Bool
+    /// Whether the screen counts as quiet while only small patches keep changing in place, such as a spinner or a
+    /// clock. Not after a click or a page: there, a spinner means that something is still loading.
+    public var patchesMayMove = false
 
-    public init(quietMs: Int, firstChangeMs: Int, maxMs: Int, minMs: Int = 0, judgesEffect: Bool = false) {
+    public init(quietMs: Int, firstChangeMs: Int, maxMs: Int, minMs: Int = 0, judgesEffect: Bool = false, patchesMayMove: Bool = false) {
+        self.patchesMayMove = patchesMayMove
         self.quietMs = quietMs
         self.firstChangeMs = firstChangeMs
         self.maxMs = maxMs
@@ -78,8 +92,8 @@ public struct SettleProfile: Sendable, Equatable {
     public static let beforeKeys = SettleProfile(quietMs: 0, firstChangeMs: 40, maxMs: 120)
     /// Keys and shortcuts often change nothing visible (Cmd+S on a saved file), so silence is not a miss.
     public static let key = SettleProfile(quietMs: 90, firstChangeMs: 160, maxMs: 1000)
-    public static let typing = SettleProfile(quietMs: 70, firstChangeMs: 120, maxMs: 800)
-    public static let scroll = SettleProfile(quietMs: 100, firstChangeMs: 160, maxMs: 800)
+    public static let typing = SettleProfile(quietMs: 70, firstChangeMs: 120, maxMs: 800, patchesMayMove: true)
+    public static let scroll = SettleProfile(quietMs: 100, firstChangeMs: 160, maxMs: 800, patchesMayMove: true)
     /// Hover: controls that fade in (video scrubbers, tooltips).
     public static let hover = SettleProfile(quietMs: 90, firstChangeMs: 180, maxMs: 700)
     /// Before the next screenshot, after the batch ran. Capped at 350 ms after the step: a menu or window that
@@ -89,6 +103,7 @@ public struct SettleProfile: Sendable, Equatable {
     /// screenshot after opening: measured on TextEdit, System Settings and Safari, a fully quiet window came
     /// 0.4 to 0.7 s later than the old settle wait, so that wait stays (see `JarvisOrchestrator`).
     public static let navigation = SettleProfile(quietMs: 150, firstChangeMs: 1500, maxMs: 2000)
+    public static let openedApp = SettleProfile(quietMs: 150, firstChangeMs: 1500, maxMs: 2000, patchesMayMove: true)
     /// Switching to a tab that is already open.
     public static let tabSwitch = SettleProfile(quietMs: 90, firstChangeMs: 200, maxMs: 800)
 
@@ -100,7 +115,8 @@ public struct SettleProfile: Sendable, Equatable {
         case "type_text", "replace_selection", "ax_set_value": return .typing
         case "scroll": return .scroll
         case "hover": return .hover
-        case "open_app", "open_url": return .navigation
+        case "open_app": return .openedApp
+        case "open_url": return .navigation
         case "applescript", "shell", "cdp_eval": return .key
         default: return nil
         }
@@ -258,6 +274,25 @@ public enum SettleChangeClassifier {
         if sawPointer { return .pointer }
         if sawBackground { return .background }
         return .idle
+    }
+
+    /// The largest part of a window that still counts as a small patch.
+    public static let patchShare: CGFloat = 0.12
+
+    /// The changed rectangles that are small for the window they are in.
+    public static func patches(_ rects: [CGRect], windows: [CGRect]) -> [CGRect] {
+        rects.filter { r in
+            guard let window = windows.first(where: { $0.intersects(r) }) else { return false }
+            return r.width * r.height <= window.width * window.height * patchShare
+        }
+    }
+
+    /// Whether a frame changed nothing but small patches that had changed before (`seen`): a spinner, a clock, a counter.
+    public static func onlyPatchesAgain(_ rects: [CGRect]?, seen: [CGRect], windows: [CGRect]) -> Bool {
+        guard let rects, !seen.isEmpty, !windows.isEmpty else { return false }
+        let inside = rects.filter { r in r.width > 0 && r.height > 0 && windows.contains { $0.intersects(r) } }
+        return patches(inside, windows: windows).count == inside.count
+            && inside.allSatisfy { r in seen.contains { $0.insetBy(dx: -24, dy: -24).intersects(r) } }
     }
 
     /// Frames a region must change in, before a step, to count as already moving (a video or a spinner, not a
@@ -507,6 +542,8 @@ public final class SettleDetector: @unchecked Sendable {
     private static let historySeconds: Double = 8
     /// Frames before a step that define the regions already moving.
     private static let movingWindowSeconds: Double = 0.7
+    /// How long before a step a small patch may have changed last to be known already.
+    private static let patchMemorySeconds: Double = 1.5
 
     private init() {}
 
@@ -641,16 +678,26 @@ public final class SettleDetector: @unchecked Sendable {
     }
 
     /// The signals since `t0` for `mark`, in ms after `t0`.
-    private func signals(for mark: Mark, from t0: Double, pointerNow: CGPoint) -> (signals: [SettleSignal], ax: Int, px: Int) {
+    private func signals(for mark: Mark, from t0: Double, pointerNow: CGPoint, patchesMayMove: Bool = false) -> (signals: [SettleSignal], ax: Int, px: Int) {
         var path = [mark.pointer]
         if let a = mark.actionPoint { path.append(a) }
         path.append(pointerNow)
         // The app in front now: after a step that brought another app forward, the one left behind no longer counts.
         let frontNow = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0
-        let focus = Self.windowFrames(of: [frontNow > 0 ? frontNow : mark.pid])
+        let front = frontNow > 0 ? frontNow : mark.pid
+        let focus = Self.windowFrames(of: [front])
         lock.lock()
         let px = pixels.filter { $0.uptime > t0 }
-        let axs = axEvents.filter { $0.uptime > t0 && ($0.pid == mark.pid || mark.pid == 0) }
+        var axs = axEvents.filter { $0.uptime > t0 && ($0.pid == front || mark.pid == 0) }
+        let earlier = t0 - Self.patchMemorySeconds
+        var seen = patchesMayMove
+            ? pixels.filter { !$0.idle && $0.uptime <= t0 && $0.uptime > earlier }.flatMap { SettleChangeClassifier.patches($0.rects ?? [], windows: focus) }
+            : []
+        if patchesMayMove {
+            // An app says the same thing at every turn of its spinner: only the first time is news.
+            var names = Set(axEvents.filter { $0.pid == front && $0.uptime <= t0 && $0.uptime > earlier }.map(\.name))
+            axs = axs.filter { names.insert($0.name).inserted }
+        }
         let acts = activations.filter { $0.uptime > t0 && $0.pid != mark.pid }
         lock.unlock()
         var out: [SettleSignal] = []
@@ -661,13 +708,17 @@ public final class SettleDetector: @unchecked Sendable {
                 out.append(SettleSignal(ms: ms, kind: .idle))
                 continue
             }
-            let kind = SettleChangeClassifier.classify(
+            var kind = SettleChangeClassifier.classify(
                 rects: r.rects,
                 pointerPath: path,
                 background: mark.moving,
                 focus: focus,
                 streamShowsCursor: false
             )
+            if patchesMayMove {
+                if kind == .pixels, SettleChangeClassifier.onlyPatchesAgain(r.rects, seen: seen, windows: focus) { kind = .background }
+                seen += SettleChangeClassifier.patches(r.rects ?? [], windows: focus)
+            }
             if kind == .pixels { pixelCount += 1 }
             out.append(SettleSignal(ms: ms, kind: kind))
         }
@@ -712,7 +763,7 @@ public final class SettleDetector: @unchecked Sendable {
             let now = Self.now()
             let nowMs = Int(((now - t0) * 1000).rounded())
             let pointerNow = CGEvent(source: nil)?.location ?? mark.pointer
-            let (sigs, axCount, pxCount) = signals(for: mark, from: t0, pointerNow: pointerNow)
+            let (sigs, axCount, pxCount) = signals(for: mark, from: t0, pointerNow: pointerNow, patchesMayMove: profile.patchesMayMove)
             let decision = SettlePolicy.decide(signals: sigs, nowMs: nowMs, profile: profile)
             func outcome(_ r: SettleOutcome.Result, first: Int?) -> SettleOutcome {
                 SettleOutcome(result: r, waitedMs: max(0, Int(((Self.now() - callStart) * 1000).rounded())),

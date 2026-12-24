@@ -109,7 +109,7 @@ internal sealed class LinuxBensonApplication : IOverlayHost, IOwnWindowsProvider
     private readonly PulseAudioDevices _audioDevices = new();
     private readonly PulseAudioCaptureService _capture;
     private readonly LinuxSoundCuePlayer _cues;
-    private readonly LinuxTtsPlayer _tts = new();
+    private readonly LinuxTtsPlayer _tts;
     private readonly NoSystemSpeechEngine _systemSpeech = new();
     private readonly SherpaParakeetStt _parakeet;
     private readonly SherpaSileroVad _silero;
@@ -157,6 +157,7 @@ internal sealed class LinuxBensonApplication : IOverlayHost, IOwnWindowsProvider
 
         _capture = new PulseAudioCaptureService(_audioDevices, _state.AppendLog);
         _cues = new LinuxSoundCuePlayer(_state);
+        _tts = new LinuxTtsPlayer(_state.AppendLog) { Speed = () => _state.ReplyVoiceSpeed };
         _parakeet = new SherpaParakeetStt(_state.AppendLog);
         _parakeet.SetActiveModelChoice(_state.ParakeetModelChoice);
         _silero = new SherpaSileroVad(_state.AppendLog);
@@ -377,7 +378,7 @@ internal sealed class LinuxBensonApplication : IOverlayHost, IOwnWindowsProvider
         RefusedShortcuts: RefusedShortcutsText,
         OpenPersonaFile: () => new PersonaFile().OpenInDefaultEditor(_platform.Tools),
         PrivacyMaskingWarning: () => _masking.Warning(true),
-        PreviewVoice: () => _tts.Speak("Hi, I'm Benson. This is how replies will sound.", DarianVoiceChoice.Pico, _wakeStt.SetOutputSpeechMuted),
+        PreviewVoice: () => _tts.Speak("Hi, I'm Benson. This is how replies will sound.", _state.VoiceReplyChoice, _wakeStt.SetOutputSpeechMuted),
         Quit: RequestQuit);
 
     public string PlatformSummary()
@@ -400,7 +401,7 @@ internal sealed class LinuxBensonApplication : IOverlayHost, IOwnWindowsProvider
             ("Stop on mouse move, Esc twice", _platform.Input.HasGlobalMonitor ? "On" : "Not available on Wayland"),
             ("Key storage", _secrets.Keyring.IsAvailable() ? "Secret Service keyring" : "No keyring found"),
             ("Text recognition (OCR)", TesseractOcr.IsAvailable ? "tesseract" : "Not installed (sudo apt install tesseract-ocr)"),
-            ("Spoken replies", LinuxTtsPlayer.IsAvailable ? LinuxTtsPlayer.EngineName : "Not installed (speech-dispatcher)"),
+            ("Spoken replies", _tts.Describe(_state.VoiceReplyChoice)),
             ("Screen recording", _platform.Recorder.IsAvailable ? "ffmpeg" : "Needs ffmpeg on X11"),
             ("Overlay drawings", _overlays?.IsEnabled == true ? "On" : "Needs a compositor")
         ];
@@ -498,6 +499,7 @@ internal sealed class LinuxBensonApplication : IOverlayHost, IOwnWindowsProvider
         {
             case nameof(AppState.Phase):
                 _platform.Vision.SetActingHighFps(_state.Phase == JarvisPhase.Acting);
+                if (_state.Phase == JarvisPhase.Thinking) _tts.WarmUp(_state.VoiceReplyChoice);
                 SyncLiveVisionBuffer();
                 _tray?.Refresh();
                 break;

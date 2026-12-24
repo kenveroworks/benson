@@ -161,7 +161,7 @@ final class AgentCoreFileTests: XCTestCase {
         let path = try write("plan.txt", "hello")
         // A plain read in an untainted session needs no confirmation.
         XCTAssertNil(SafetyGate.evaluateRisk(for: ActionStep(op: "read_file", path: path), webTainted: false))
-        // After web or message content was on screen it asks, even with confirmations switched off.
+        // After web or message content was on screen it asks about a file the user did not speak of, even with confirmations switched off.
         let tainted = try XCTUnwrap(SafetyGate.evaluateRisk(for: ActionStep(op: "read_file", path: path), webTainted: true))
         XCTAssertFalse(tainted.hardBlocked)
         XCTAssertTrue(tainted.ignoresGlobalToggle)

@@ -4,11 +4,15 @@ import Darwin
 import Foundation
 
 /// Selectable voices for spoken replies: the macOS system voice (always available, zero download)
-/// and the local Darian models (MIT-licensed standalone C++17 binaries, 24 kHz mono, 0 MB RAM when
-/// idle). A Darian choice whose binary is not bundled falls back to the system voice.
+/// the Paradee voices (downloaded once, `ParadeeVoiceSpeaker`) and the local Darian models (MIT-licensed standalone
+/// C++17 binaries, 24 kHz mono, 0 MB RAM when idle). A voice that is not there falls back to the system voice.
 public enum DarianVoiceChoice: String, CaseIterable, Identifiable, Codable, Sendable {
     case off = "off"
     case system = "system"
+    case heart = "paradee-heart"
+    case puck = "paradee-puck"
+    case isabella = "paradee-isabella"
+    case fable = "paradee-fable"
     case pico = "pico"
     case nano = "nano"
     case clear = "clear"
@@ -19,6 +23,10 @@ public enum DarianVoiceChoice: String, CaseIterable, Identifiable, Codable, Send
         switch self {
         case .off: return "Off"
         case .system: return "System"
+        case .heart: return "Heart (American)"
+        case .puck: return "Puck (American)"
+        case .isabella: return "Isabella (British)"
+        case .fable: return "Fable (British)"
         case .pico: return "Pico"
         case .nano: return "Nano"
         case .clear: return "Clear"
@@ -27,7 +35,7 @@ public enum DarianVoiceChoice: String, CaseIterable, Identifiable, Codable, Send
 
     public var helperBinaryName: String? {
         switch self {
-        case .off, .system: return nil
+        case .off, .system, .heart, .puck, .isabella, .fable: return nil
         case .pico: return "darian-pico"
         case .nano: return "darian-nano"
         case .clear: return "darian-clear"
@@ -39,6 +47,7 @@ public enum DarianVoiceChoice: String, CaseIterable, Identifiable, Codable, Send
 public enum ReplyVoiceEngine: Equatable, Sendable {
     case silent
     case systemVoice
+    case paradee(DarianVoiceChoice)
     case darian(DarianVoiceChoice)
 }
 
@@ -139,9 +148,10 @@ public final class DarianTTSPlayer {
     private var replyChunker = StreamingSentenceChunker()
     private var isStreamingReply: Bool = false
     private var spokenCharsThisReply: Int = 0
-    private var activeDarianSentence: String?
+    /// Said by the system voice instead if its own voice gives no audio.
+    private var activeVoicedSentence: String?
     private var activeSystemSentence: String?
-    /// Set when the Darian helper produced no audio, so the rest of the reply uses the system voice.
+    /// Set when the chosen voice produced no audio, so the rest of the reply uses the system voice.
     private var forceSystemVoiceForReply: Bool = false
     /// The system voice gave no samples: it plays straight to the speakers from then on, and Benson cannot be talked
     /// over, because it does not know what the microphone hears of it.
@@ -193,10 +203,10 @@ public final class DarianTTSPlayer {
 
     /// True when `voice` can speak with its own engine (the system voice always can).
     public nonisolated static func isInstalled(_ voice: DarianVoiceChoice) -> Bool {
-        voice == .off || voice == .system || helperURL(for: voice) != nil
+        voice == .off || voice == .system || helperURL(for: voice) != nil || ParadeeVoiceSpeaker.isDownloaded(voice)
     }
 
-    /// The engine that will actually speak for `voice`: its Darian binary when bundled, otherwise
+    /// The engine that will actually speak for `voice`: Paradee, its Darian binary when bundled, otherwise
     /// the system voice, so a selected voice is never silent.
     public nonisolated static func resolvedEngine(
         for voice: DarianVoiceChoice,
@@ -205,6 +215,7 @@ public final class DarianTTSPlayer {
         switch voice {
         case .off: return .silent
         case .system: return .systemVoice
+        case .heart, .puck, .isabella, .fable: return .paradee(voice)
         case .pico, .nano, .clear: return isDarianInstalled(voice) ? .darian(voice) : .systemVoice
         }
     }
@@ -320,13 +331,19 @@ public final class DarianTTSPlayer {
             } else {
                 speakPastBenson(sentence)
             }
+        case .paradee(let choice):
+            isSentenceActive = true
+            activeVoicedSentence = sentence
+            _ = prepareNode()
+            beginSpeechSession(sentence)
+            startSentence(ParadeeVoiceSpeaker.shared.render(sentence, voice: choice))
         case .darian(let choice):
             guard let binaryURL = Self.helperURL(for: choice) else {
                 pendingSentences.removeAll()
                 return
             }
             isSentenceActive = true
-            activeDarianSentence = sentence
+            activeVoicedSentence = sentence
             _ = prepareNode()
             beginSpeechSession(sentence)
             let procBox = ActiveProcessBox()
@@ -463,7 +480,7 @@ public final class DarianTTSPlayer {
         pendingSentences.removeAll()
         isSentenceActive = false
         isStreamingReply = false
-        activeDarianSentence = nil
+        activeVoicedSentence = nil
         activeSystemSentence = nil
         forceSystemVoiceForReply = false
         replyChunker.reset()
@@ -711,12 +728,12 @@ public final class DarianTTSPlayer {
         if wasStandalone {
             scheduleStandaloneEngineIdleStop()
         }
-        if !didPlayAudio, let failed = activeDarianSentence, !forceSystemVoiceForReply {
-            // The Darian helper produced no audio: say this sentence, and the rest of the reply,
+        if !didPlayAudio, let failed = activeVoicedSentence, !forceSystemVoiceForReply {
+            // The chosen voice produced no audio: say this sentence, and the rest of the reply,
             // with the system voice so a selected voice is never silent.
             forceSystemVoiceForReply = true
             pendingSentences.insert(failed, at: 0)
-            AppState.shared.appendLog("Darian voice produced no audio; using the system voice")
+            AppState.shared.appendLog("The \(queueVoice.displayName) voice produced no audio; using the system voice")
         }
         if !didPlayAudio, let failed = activeSystemSentence {
             activeSystemSentence = nil
@@ -726,7 +743,7 @@ public final class DarianTTSPlayer {
             return
         }
         activeSystemSentence = nil
-        activeDarianSentence = nil
+        activeVoicedSentence = nil
         handleSentenceFinished(expectedGen: expectedGen, didPlayAudio: didPlayAudio)
     }
 

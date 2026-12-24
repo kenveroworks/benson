@@ -68,6 +68,8 @@ public static class Program
         }
         if (args.Contains("--voice-regression", StringComparer.Ordinal))
             return VoiceRegressionHarness.RunCommandLine(args);
+        if (args.Contains("--voice-check", StringComparer.Ordinal))
+            return Benson.Windows.Audio.ParadeeVoice.Check(Console.Out);
 
         // The program an update runs to install itself, and the question whether this version runs here at all.
         if (UpdateHelper.TryRun(args, Version, windows: false, selfCheck: CanLoadDrawingLibraries) is { } updateExit)

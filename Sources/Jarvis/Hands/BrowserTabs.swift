@@ -67,9 +67,61 @@ enum BrowserTabs {
             guard list.indices.contains(number - 1) else { return .none }
             return again(list[number - 1], now: now).map(Pick.one) ?? .none
         }
-        let onSite = now.filter { SystemToolsEngine.tabURLMatchesHost($0.url, targetHost: wanted) }
-        let found = onSite.isEmpty ? now.filter { $0.title.lowercased().contains(wanted) || $0.url.lowercased().contains(wanted) } : onSite
+        // "The other X tab": the one in front stays.
+        if wanted.hasPrefix("the ") || wanted.hasPrefix("other "), !now.contains(where: { $0.title.lowercased().contains(wanted) }) {
+            let isOther = wanted.hasPrefix("other ") || wanted.hasPrefix("the other ")
+            var name = wanted
+            for word in ["the ", "other "] where name.hasPrefix(word) { name.removeFirst(word.count) }
+            for word in [" tab", " tabs"] where name.hasSuffix(word) { name.removeLast(word.count) }
+            return pick(name, now: isOther ? now.filter { !$0.isActive } : now, listed: listed)
+        }
+        let found = named(wanted, in: now)
+        if found.isEmpty {
+            if wanted.hasSuffix(" tab") { return pick(String(wanted.dropLast(4)), now: now, listed: listed) }
+            // A whole line of the list instead of its number.
+            if let n = numberOfLine(wanted) { return pick(n, now: now, listed: listed) }
+        }
         return found.count > 1 ? .several(found) : found.first.map(Pick.one) ?? .none
+    }
+
+    /// The best kind of match there is: the address, the site's name ("X" is x.com, not every page with an x in it), whole
+    /// words of the title, and only then any part of either.
+    private static func named(_ wanted: String, in tabs: [BrowserTab]) -> [BrowserTab] {
+        let joined = wanted.filter { !$0.isWhitespace }
+        func words(_ text: String) -> String { " " + text.lowercased().split { !$0.isLetter && !$0.isNumber }.joined(separator: " ") + " " }
+        let phrase = words(wanted)
+        let ways: [(BrowserTab) -> Bool] = [
+            { SystemToolsEngine.tabURLMatchesHost($0.url, targetHost: wanted) },
+            { (URL(string: $0.url)?.host?.lowercased().split(separator: ".").dropLast() ?? []).contains { $0 == joined } },
+            { phrase.count > 2 && words($0.title).contains(phrase) },
+            { $0.title.lowercased().contains(wanted) || $0.url.lowercased().contains(wanted) }
+        ]
+        for way in ways {
+            let found = tabs.filter(way)
+            if !found.isEmpty { return found }
+        }
+        return []
+    }
+
+    /// "3" of `3. [W1] "Home" (example.com)`.
+    private static func numberOfLine(_ text: String) -> String? {
+        let digits = text.prefix { $0.isNumber }
+        let rest = text.dropFirst(digits.count)
+        return !digits.isEmpty && digits.count < 4 && rest.hasPrefix(".") ? String(digits) : nil
+    }
+
+    /// "all pyramid": every tab `target` fits, or nil when it does not ask for all of them. The last ones come first, as
+    /// closing a tab moves the ones after it along.
+    static func pickAll(_ target: String, now: [BrowserTab]) -> [BrowserTab]? {
+        let wanted = target.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard wanted.lowercased().hasPrefix("all ") else { return nil }
+        // A tab that is called that: "All my trips".
+        if case .one = pick(wanted, now: now, listed: []) { return nil }
+        switch pick(String(wanted.dropFirst(4)), now: now, listed: now) {
+        case .none: return []
+        case .one(let tab): return [tab]
+        case .several(let tabs): return tabs.sorted { ($0.window, $0.index) > ($1.window, $1.index) }
+        }
     }
 
     /// A tab from an earlier list, where it is now.

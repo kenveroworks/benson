@@ -183,6 +183,57 @@ public sealed class OpenRouterTests
         Assert.That(req.Headers.GetValues("HTTP-Referer").Single(), Is.EqualTo("https://github.com/kenveroworks/benson"));
     }
 
+    private static JsonElement ChatRequest(string model, ReasoningEffortLevel effort, string baseUrl = OpenRouterCatalog.BaseUrl)
+    {
+        var payload = new LLMRequestPayload(
+            SystemPrompt: "sys",
+            Messages: [new ConversationMessage(ConversationRole.User, "hi")],
+            ModelId: model,
+            ApiKey: "sk-or-v1-test",
+            Tier: ModelTier.Fast,
+            ReasoningEffort: effort,
+            CustomBaseUrl: baseUrl);
+        using var req = CustomOpenAIClient.BuildHttpRequest(payload, CustomOpenAIClient.ResolvedEndpointUrl(baseUrl)!, acceptSse: true);
+        return JsonDocument.Parse(req.Content!.ReadAsStringAsync().GetAwaiter().GetResult()).RootElement;
+    }
+
+    [TestCase(ReasoningEffortLevel.Lowest, "low")]
+    [TestCase(ReasoningEffortLevel.Medium, "medium")]
+    [TestCase(ReasoningEffortLevel.High, "high")]
+    public void DeepSeekFromTheQuickPick_AsksForTheFastestServiceThatKeepsNoData(ReasoningEffortLevel effort, string word)
+    {
+        var body = ChatRequest(OpenRouterCatalog.DeepSeekFlashModel, effort);
+        Assert.That(body.GetProperty("service_tier").GetString(), Is.EqualTo("ultrafast"));
+        Assert.That(body.GetProperty("provider").GetProperty("zdr").GetBoolean(), Is.True);
+        Assert.That(body.GetProperty("provider").GetProperty("data_collection").GetString(), Is.EqualTo("deny"));
+        var only = body.GetProperty("provider").GetProperty("only").EnumerateArray().Select(s => s.GetString()).ToList();
+        Assert.That(only, Is.EqualTo(OpenRouterCatalog.FastestServices).And.Contains("fireworks").And.Not.Contains("deepseek"));
+        Assert.That(body.GetProperty("provider").TryGetProperty("allow_fallbacks", out _), Is.False, "another service takes over when the fastest has no room");
+        Assert.That(body.GetProperty("reasoning_effort").GetString(), Is.EqualTo(word));
+        Assert.That(body.GetProperty("max_tokens").GetInt32(), Is.EqualTo(16384));
+    }
+
+    [TestCase("openai/gpt-6-luna")]
+    [TestCase("google/gemini-3.8-flash")]
+    [TestCase("deepseek/deepseek-v4.1-flash-1017")]
+    public void AnotherOpenRouterModel_GoesTheUsualWay_AndThinksLittleOnFast(string model)
+    {
+        var body = ChatRequest(model, ReasoningEffortLevel.Lowest);
+        Assert.That(body.TryGetProperty("service_tier", out _), Is.False, "the fastest service can cost many times more");
+        Assert.That(body.TryGetProperty("provider", out _), Is.False);
+        Assert.That(body.GetProperty("reasoning_effort").GetString(), Is.EqualTo("low"));
+        Assert.That(body.GetProperty("max_tokens").GetInt32(), Is.EqualTo(4096));
+    }
+
+    [Test]
+    public void AnotherEndpoint_GetsNoneOfOpenRoutersFields()
+    {
+        var body = ChatRequest(OpenRouterCatalog.DeepSeekFlashModel, ReasoningEffortLevel.Lowest, "https://llm.example.com/v1");
+        foreach (string field in new[] { "service_tier", "provider", "reasoning_effort" })
+            Assert.That(body.TryGetProperty(field, out _), Is.False, field);
+        Assert.That(body.GetProperty("max_tokens").GetInt32(), Is.EqualTo(2048));
+    }
+
     [Test]
     public void OpenRouterSecretAccountAndReadinessAreDistinctFromCustom()
     {

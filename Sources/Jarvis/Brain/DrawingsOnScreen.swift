@@ -9,7 +9,8 @@ struct DrawingsOnScreen: Equatable, Sendable {
     /// Every shape with its words. The words can come from the screen, so they are data to the model.
     let list: String
 
-    init?(_ items: [HUDDrawing], frame: CapturedFrame?, space: ModelCoordinateSpace) {
+    /// `justDrawn`: they were drawn for the request that is still being worked on.
+    init?(_ items: [HUDDrawing], frame: CapturedFrame?, space: ModelCoordinateSpace, justDrawn: Bool = false) {
         guard !items.isEmpty else { return nil }
         func at(_ p: CGPoint) -> String? {
             guard let frame else { return JarvisOrchestrator.formatModelPoint(p, space: .pixels) }
@@ -20,6 +21,7 @@ struct DrawingsOnScreen: Equatable, Sendable {
         status = "YOUR DRAWINGS ARE ON SCREEN; the screenshot leaves them out. "
             + (center.map { "Shapes: \(items.count), center: \($0). `move_drawings` with x, y puts that center there. " } ?? "Shapes: \(items.count), on another display. ")
             + "`clear_drawings` removes them. `annotate` adds to them; to change one, clear and draw again."
+            + (justDrawn ? " You drew them for this request and the user sees them: don't draw them again. If nothing is missing, `done: true`." : "")
         list = "YOUR DRAWINGS:\n" + items.prefix(40).map { item in
             let r = HUDDrawing.Kind.box == item.kind || item.kind == .highlight
             let from = at(CGPoint(x: item.x, y: item.y)) ?? "off screen"
@@ -28,6 +30,38 @@ struct DrawingsOnScreen: Equatable, Sendable {
             return [item.kind.rawValue, to.map { "\(from)-\($0)" } ?? from, item.colorHex, item.label.map { "\"\($0)\"" }]
                 .compactMap { $0 }.joined(separator: " ")
         }.joined(separator: "\n")
+    }
+
+    /// A drawing of its own (a diagram, a sketch), not a mark or two on something that is on screen.
+    static func isPicture(_ items: [HUDDrawing]) -> Bool { items.count { !$0.isOnTarget } >= 3 }
+
+    /// What stays of the drawings on screen when `new` ones are added. Marks give way to the next ones. A picture stays, so
+    /// that a label or some arrows can be added to it, unless the new one is drawn over it.
+    static func kept(_ old: [HUDDrawing], adding new: [HUDDrawing], sameTask: Bool) -> [HUDDrawing] {
+        guard isPicture(old) || (sameTask && !old.contains(where: \.isOnTarget)) else { return old.filter(\.persist) }
+        func words(_ item: HUDDrawing) -> String? {
+            [.arrow, .line, .underline].contains(item.kind) ? nil : item.label.map { $0.lowercased() }.flatMap { $0.isEmpty ? nil : $0 }
+        }
+        /// Two shapes with words in one place can't both be read.
+        func collide(_ a: HUDDrawing, _ b: HUDDrawing) -> Bool {
+            let one = HUDCanvasView.globalBoundingRect(for: a), other = HUDCanvasView.globalBoundingRect(for: b), both = one.intersection(other)
+            return !both.isNull && both.width * both.height > 0.3 * min(one.width * one.height, other.width * other.height)
+        }
+        let named = new.filter { words($0) != nil }
+        if isPicture(new) {
+            let again = Set(named.compactMap(words)).intersection(old.compactMap(words)).count >= 2
+            if again || old.contains(where: { o in words(o) != nil && named.contains { collide($0, o) } }) { return [] }
+        }
+        return old.filter { o in !new.contains { $0.kind == o.kind && words($0) != nil && words(o) != nil && collide($0, o) } }
+    }
+
+    /// Long enough to look at a mark, or to read a picture.
+    static func secondsToLook(at items: [HUDDrawing]) -> Double {
+        // Drawing takes a moment itself: the time to look at it starts after that.
+        let drawing = min(InkPage.longest, Double(items.count) * 0.4)
+        guard isPicture(items) else { return 8 + drawing }
+        let words = items.reduce(0) { $0 + ($1.label ?? "").split(whereSeparator: \.isWhitespace).count }
+        return min(120, max(30, 15 + Double(words) * 1.5)) + drawing
     }
 
     /// Around all of them, in points from the top left of the main display.
@@ -57,6 +91,7 @@ extension HUDDrawing {
         var out = HUDDrawing(id: id, kind: kind, x: x + d.dx, y: y + d.dy, endX: endX.map { $0 + d.dx }, endY: endY.map { $0 + d.dy },
                              width: width, height: height, label: label, colorHex: colorHex, persist: persist)
         out.isOnTarget = isOnTarget
+        out.fillsItsSize = fillsItsSize
         return out
     }
 }

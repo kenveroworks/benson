@@ -130,16 +130,19 @@ final class AgentCoreSchedulerTests: XCTestCase {
         scheduler.cancel()
     }
 
-    func testScheduledCommandsAreConfirmedAndRemindersAreNot() throws {
+    func testOnlyACommandNobodyAskedForIsConfirmedNow() throws {
         // A reminder with no command needs nothing.
         XCTAssertNil(SafetyGate.evaluateRisk(for: ActionStep(op: "schedule", label: "stretch", delay_s: 600)))
-        // A command that runs later is confirmed now.
-        let later = try XCTUnwrap(SafetyGate.evaluateRisk(for: ActionStep(op: "schedule", label: "email Sam", then_command: "email Sam the report", delay_s: 600)))
-        XCTAssertFalse(later.hardBlocked)
-        XCTAssertFalse(later.canAlwaysAllow)
-        // After web content, even a reminder is asked about, with confirmations off.
-        let tainted = try XCTUnwrap(SafetyGate.evaluateRisk(for: ActionStep(op: "schedule", label: "stretch", delay_s: 600), webTainted: true))
+        XCTAssertNil(SafetyGate.evaluateRisk(for: ActionStep(op: "schedule", label: "stretch", delay_s: 600), webTainted: true))
+        // Each step of a command that runs later is judged when it runs, so nothing is asked now.
+        let email = ActionStep(op: "schedule", label: "email Sam", then_command: "email Sam the report", delay_s: 600)
+        XCTAssertNil(SafetyGate.evaluateRisk(for: email))
+        // After web content it has to come from the user, because it then counts as theirs. This is asked with confirmations off too.
+        let tainted = try XCTUnwrap(SafetyGate.evaluateRisk(for: email, webTainted: true))
+        XCTAssertFalse(tainted.hardBlocked)
+        XCTAssertFalse(tainted.canAlwaysAllow)
         XCTAssertTrue(tainted.ignoresGlobalToggle)
+        XCTAssertNil(SafetyGate.evaluateRisk(for: email, webTainted: true, outbound: SafetyOutboundContext(userCommand: "email Sam the report in ten minutes")))
         // Credential-touching commands can never be scheduled.
         XCTAssertEqual(SafetyGate.evaluateRisk(for: ActionStep(op: "schedule", label: "x", then_command: "run security dump-keychain", delay_s: 600))?.hardBlocked, true)
 

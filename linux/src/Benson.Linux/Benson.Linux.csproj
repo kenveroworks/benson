@@ -8,7 +8,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <RootNamespace>Benson.Linux</RootNamespace>
     <AssemblyName>Benson</AssemblyName>
-    <Version>0.9.0</Version>
+    <Version>0.9.1</Version>
     <Product>Benson</Product>
     <Company>Kenvero Works</Company>
     <Description>Linux voice and vision desktop agent</Description>
@@ -36,12 +36,15 @@
     <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.24" />
     <PackageReference Include="Tmds.DBus.Protocol" Version="0.21.3" />
     <PackageReference Include="org.k2fsa.sherpa.onnx" Version="1.12.20" />
+    <!-- Only the C# side: the library itself is the one sherpa-onnx brings along, 1.17.1. -->
+    <PackageReference Include="Microsoft.ML.OnnxRuntime.Managed" Version="1.17.1" />
   </ItemGroup>
 
   <!-- Parakeet and Silero VAD are shared with the Windows app; the sources are portable C# over sherpa-onnx. -->
   <ItemGroup>
     <Compile Include="..\..\..\windows\src\Benson.Windows\Audio\SherpaParakeetStt.cs" Link="Shared\SherpaParakeetStt.cs" />
     <Compile Include="..\..\..\windows\src\Benson.Windows\Audio\SherpaSileroVad.cs" Link="Shared\SherpaSileroVad.cs" />
+    <Compile Include="..\..\..\windows\src\Benson.Windows\Audio\ParadeeVoice.cs" Link="Shared\ParadeeVoice.cs" />
   </ItemGroup>
 
   <ItemGroup>
@@ -49,6 +52,12 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Content Include="../../../windows/resources/voice/*.*">
+      <Link>Resources/voice/%(Filename)%(Extension)</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+      <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
+    </Content>
     <Content Include="../../../windows/resources/Earlybird/**/*.*">
       <Link>Resources/Earlybird/%(RecursiveDir)%(Filename)%(Extension)</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
@@ -61,7 +70,7 @@
       <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
       <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
     </Content>
-    <Content Include="../../../windows/resources/LICENSES/EARLYBIRD-LICENSE.txt;../../../windows/resources/LICENSES/SHERPA-ONNX-LICENSE.txt;../../../windows/resources/LICENSES/BOUNCYCASTLE-LICENSE.txt;../../resources/LICENSES/*.txt">
+    <Content Include="../../../windows/resources/LICENSES/EARLYBIRD-LICENSE.txt;../../../windows/resources/LICENSES/SHERPA-ONNX-LICENSE.txt;../../../windows/resources/LICENSES/BOUNCYCASTLE-LICENSE.txt;../../../windows/resources/LICENSES/PARADEE-LICENSE.txt;../../../windows/resources/LICENSES/ONNXRUNTIME-LICENSE.txt;../../resources/LICENSES/*.txt">
       <Link>Resources/LICENSES/%(Filename)%(Extension)</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>

@@ -27,7 +27,7 @@
   - **Parakeet TDT voice pack & Silero VAD** powered by **sherpa-onnx** (downloaded in the background after non-blocking onboarding or via Settings to `%LOCALAPPDATA%\Benson\Models`). Speech recognition picks itself: Earlybird hears the wake phrase and Parakeet transcribes commands, **English (v2)** (`~460 MB`) when the first Windows display language is English and **Multilingual (v3)** (`~640 MB`, 25 languages) otherwise.
   - **Microphone & lock-screen resilience:** Pick any input device in Settings; Benson prefers the built-in mic over Bluetooth headsets, holds open-mic handoff during speaker media playback, pauses on Windows lock/sleep and resumes on unlock/wake, and retries immediately if WASAPI capture drops.
   - **Windows Speech** hears everything when Earlybird assets are absent, and transcribes commands in a language the voice pack does not cover (Japanese, Chinese and others) when a Windows speech recognizer for it is installed.
-  - **Local voice replies:** Bundled native `darian-{pico,nano,clear}.exe` helpers (via `scripts/build_darian.ps1`) with automatic fallback to Windows OneCore / SAPI TTS. Talk over a reply to interrupt it: Benson takes its own voice out of what the microphone hears, so no echo cancellation has to be set up.
+  - **Local voice replies:** Two natural voices (Heart, American, and Fable, British, by Paradee) are bundled and run on this computer, with automatic fallback to Windows OneCore / SAPI TTS. Talk over a reply to interrupt it: Benson takes its own voice out of what the microphone hears, so no echo cancellation has to be set up.
   - **Headless voice regression harness:** Run `Benson.exe --voice-regression` against the bundled `resources/Shared/` lexicon and corpus.
 - **Accurate reading, clicking, and chat-safe typing:**
   - **Window text reader:** Reads visible text via UI Automation (`TextPattern`, `ValuePattern`, reading-order tree walk) with Browser CDP fallback and full Privacy Shield filtering.
@@ -89,6 +89,8 @@ dotnet run --project src/Benson.Windows/Benson.Windows.csproj -- --voice-regress
 - **Benson:** [MIT License](LICENSE)
 - **Earlybird-29M / Moonshine:** MIT License (`resources/LICENSES/EARLYBIRD-LICENSE.txt`)
 - **Darian Voice / CMU Dict:** MIT + BSD-2-Clause (`resources/LICENSES/DARIAN-LICENSE.txt`)
+- **Paradee-8M** reply voices, by Sahil Mahendrakar: Apache License 2.0 (`resources/LICENSES/PARADEE-LICENSE.txt`)
+- **ONNX Runtime:** MIT License (`resources/LICENSES/ONNXRUNTIME-LICENSE.txt`)
 - **sherpa-onnx:** Apache License 2.0 (`resources/LICENSES/SHERPA-ONNX-LICENSE.txt`)
 - **NAudio:** MIT License (`resources/LICENSES/NAUDIO-LICENSE.txt`)
 - **Bouncy Castle** (update signatures): MIT License (`resources/LICENSES/BOUNCYCASTLE-LICENSE.txt`)

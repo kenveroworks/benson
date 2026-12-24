@@ -31,7 +31,7 @@ public final class SkillRecorder {
     /// Commands closer together than this belong to one thing the user was doing.
     public static let maxGapSeconds: TimeInterval = 180
     public static let maxCommands = 15
-    public static let maxSteps = 60
+    public nonisolated static let maxSteps = 60
     private static let maxEntries = 60
 
     public private(set) var entries: [Entry] = []

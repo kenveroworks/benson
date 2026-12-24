@@ -35,13 +35,24 @@ enum TalkOverPolicy {
         var wakeWord = "benson"
         /// Something else is playing through the speakers, or the open mic is off: only the wake word and "stop" count.
         var needsWakeWord = false
-        /// Benson reads out a question on the confirmation card. "No" may be said over it. A yes may not: approving
-        /// takes a quiet moment, so that nothing Benson says can ever approve anything.
+        /// Benson reads out a question on the confirmation card. "No" may be said over it. A yes only when the speech is
+        /// certainly a person's and the question holds no word that could be one, so that nothing Benson says can ever
+        /// approve anything.
         var isConfirming = false
+        /// Which question that is: what was being said when it came up is no answer to it.
+        var question = ""
         /// What Benson is saying around now.
         var reply = ""
         /// How loud the user usually is at this microphone, from their earlier commands. Nil until there are some.
         var usualLevel: Float?
+
+        /// Nothing in what Benson reads out, or in what else is playing, could be taken for a yes.
+        var mayBeAnsweredOver: Bool {
+            let lexicon = VoiceLexicon.active
+            return isConfirming && !needsWakeWord && !reply.isEmpty
+                && WakeAndSTTManager.confirmationAnswer(in: reply, lexicon: lexicon) != true
+                && !VoiceHoldPolicy.words(reply).contains(where: lexicon.yesWords.contains)
+        }
     }
 
     /// Certainty from which the speech is a person's, not Benson's own: even in Benson's words, and even when the words
@@ -78,7 +89,13 @@ enum TalkOverPolicy {
         let addressee = OpenMicAddressee.assess(text)
         if wantsQuiet { return heard.isOver ? .quiet : .hush }
         if context.isConfirming {
-            return WakeAndSTTManager.confirmationAnswer(in: text, lexicon: VoiceLexicon.active) == false && words.count <= 4 ? .takeOver : no
+            guard words.count <= 4 else { return no }
+            let answer = WakeAndSTTManager.confirmationAnswer(in: text, lexicon: VoiceLexicon.active)
+            if answer == false { return .takeOver }
+            guard answer == true || WakeAndSTTManager.isPlainYes(text, wakeWord: context.wakeWord, lexicon: VoiceLexicon.active),
+                  heard.isOver, isCertain, !heard.isEarly, context.mayBeAnsweredOver,
+                  (context.usualLevel.map { $0 - heard.level } ?? 0) <= nearnessOfCommand else { return no }
+            return .takeOver
         }
         if VoiceHoldPolicy.addressesBenson(text, wakeWord: context.wakeWord) { return .takeOver }
         guard !context.needsWakeWord, addressee != .sideChatter else { return no }
@@ -95,6 +112,15 @@ enum TalkOverPolicy {
         // where the user usually speaks.
         guard heard.isOver, isCertain, words.count >= 3, let below else { return no }
         return below <= nearness ? .takeOver : no
+    }
+
+    /// Whether words that do not stop Benson are kept until it has finished: a person said them, about where the user
+    /// usually speaks from. "Done" takes a second, and what is said during it was most likely meant to come after it.
+    static func mayWait(_ heard: Heard, _ context: Context) -> Bool {
+        let words = VoiceHoldPolicy.words(heard.text)
+        guard !context.isConfirming, !context.needsWakeWord, words.count >= 2, heard.certainty >= certain,
+              !WakeAndSTTManager.looksLikeASRHallucinationLoop(heard.text) else { return false }
+        return (context.usualLevel.map { $0 - heard.level } ?? 0) <= nearnessOfCorrection
     }
 
     private static func likelier(_ confidence: Float, by bias: Float) -> Float {

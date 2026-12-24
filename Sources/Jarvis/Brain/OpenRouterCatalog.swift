@@ -14,27 +14,23 @@ public enum OpenRouterCatalog {
     public struct QuickPick: Identifiable, Equatable, Sendable {
         public let id: String
         public let title: String
-        /// Ask OpenRouter for the provider with the lowest time to first token (`sort: "latency"`).
+        /// OpenRouter is asked for the fastest service that runs the model, which costs more, and only among those that
+        /// keep no data.
         public let prefersFastestProvider: Bool
-        /// Open weights with no-retention endpoints that call tools (checked December 2026). Used for routing
-        /// only until OpenRouter's live lists have loaded.
-        public let isOpenWeightWithZeroRetention: Bool
 
-        public init(id: String, title: String, prefersFastestProvider: Bool = false, isOpenWeightWithZeroRetention: Bool = false) {
+        public init(id: String, title: String, prefersFastestProvider: Bool = false) {
             self.id = id
             self.title = title
             self.prefersFastestProvider = prefersFastestProvider
-            self.isOpenWeightWithZeroRetention = isOpenWeightWithZeroRetention
         }
     }
 
     public static let quickPicks: [QuickPick] = [
-        QuickPick(id: defaultModel, title: "Claude Haiku 5.5"),
+        QuickPick(id: defaultModel, title: "Claude Haiku 5.5 (cheapest)"),
         QuickPick(
             id: deepSeekFlashDecModel,
-            title: "DeepSeek V4.1 Flash (Dec)",
-            prefersFastestProvider: true,
-            isOpenWeightWithZeroRetention: true
+            title: "DeepSeek V4.1 Flash (fastest)",
+            prefersFastestProvider: true
         )
     ]
 

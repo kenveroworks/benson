@@ -60,6 +60,8 @@ public struct HUDDrawing: Identifiable, Sendable, Equatable {
     public let persist: Bool
     /// It marks something that was found on the screen, so it stays exactly there.
     var isOnTarget = false
+    /// The words of a label fill its width and height, instead of having the usual size.
+    var fillsItsSize = false
 
     public init(
         id: UUID = UUID(),
@@ -518,6 +520,10 @@ public final class AppState: ObservableObject {
 
     /// Shown ONLY when Jarvis asks a clarifying question, answers a factual question, explains a drawing, or hits an error.
     @Published public var replyText: String? = nil
+    /// The reply is heard and not shown as well (`SpokenReplyPolicy`).
+    @Published public private(set) var isReplyOnlySpoken = false
+    /// The reply as the card shows it.
+    var replyCardText: String? { isReplyOnlySpoken ? nil : replyText }
     /// Optional global macOS top-left coordinate to anchor the reply card beside a drawing or target.
     @Published public var replyAnchorPoint: CGPoint? = nil
     /// Optional global macOS top-left rect (focused input, modal, or last target) the unanchored reply card should avoid covering.
@@ -709,14 +715,26 @@ public final class AppState: ObservableObject {
     @Published public var enableChimes: Bool {
         didSet { UserDefaults.standard.set(enableChimes, forKey: "jarvis.enableChimes") }
     }
-    /// Spoken replies: Off, the macOS system voice, or a local Darian voice (0 MB RAM when Off or idle).
+    /// Spoken replies: Off, the macOS system voice, a Paradee voice or a local Darian voice.
     @Published public var voiceReplyChoice: DarianVoiceChoice {
         didSet {
             UserDefaults.standard.set(voiceReplyChoice.rawValue, forKey: "jarvis.voiceReplyChoice")
             if voiceReplyChoice == .off {
                 DarianTTSPlayer.shared.stop()
+                // "voice on" brings back the voice that was turned off.
+                if oldValue != .off { UserDefaults.standard.set(oldValue.rawValue, forKey: Self.lastReplyVoiceKey) }
             }
+            ParadeeVoiceSpeaker.shared.warmUp(voiceReplyChoice)
         }
+    }
+    @Published public var replyVoiceSpeed: ReplyVoiceSpeed {
+        didSet { UserDefaults.standard.set(replyVoiceSpeed.rawValue, forKey: "jarvis.replyVoiceSpeed") }
+    }
+    private static let lastReplyVoiceKey = "jarvis.lastReplyVoice"
+    /// The voice "voice on" turns on: the last one used, otherwise the best one there is.
+    var replyVoiceToTurnOn: DarianVoiceChoice {
+        let last = UserDefaults.standard.string(forKey: Self.lastReplyVoiceKey).flatMap(DarianVoiceChoice.init(rawValue:))
+        return last ?? DarianTTSPlayer.bestAvailableVoice()
     }
     /// The voice pack Benson uses, picked from the speech language (see `SpeechLanguagePlan`). Not a setting.
     @Published public var parakeetModelChoice: ParakeetModelChoice
@@ -867,6 +885,9 @@ public final class AppState: ObservableObject {
 
     private var replyHideTask: Task<Void, Never>?
     private var drawingFadeTask: Task<Void, Never>?
+    private var drawingsFadeAt: Date?
+    /// The request the drawings on screen were made for.
+    private(set) var drawingsMadeBy: UUID?
     private var cursorHideTask: Task<Void, Never>?
     private var undoChipHideTask: Task<Void, Never>?
     private var undoChipRemainingSeconds: Double = 4.2
@@ -896,6 +917,7 @@ public final class AppState: ObservableObject {
         self.callMe = defaults.string(forKey: Persona.callMeKey) ?? ""
         self.usesSkills = defaults.object(forKey: SkillStore.isOnKey) as? Bool ?? true
         self.voiceReplyChoice = DarianVoiceChoice(rawValue: defaults.string(forKey: "jarvis.voiceReplyChoice") ?? "") ?? .off
+        self.replyVoiceSpeed = ReplyVoiceSpeed(rawValue: defaults.string(forKey: "jarvis.replyVoiceSpeed") ?? "") ?? .normal
         self.isEarlybirdAvailable = EarlybirdLocalSTT.isAvailableOnDisk()
         self.backgroundModeEnabled = defaults.object(forKey: "jarvis.backgroundMode") as? Bool ?? false
         self.excludedPrivacyApps = defaults.string(forKey: "jarvis.excludedPrivacyApps") ?? AppState.defaultHiddenApps
@@ -985,6 +1007,8 @@ public final class AppState: ObservableObject {
         if phase != .acting, !liveStatusTarget.isEmpty {
             liveStatusTarget = ""
         }
+        // The voice loads while the model thinks, so the reply does not wait for it.
+        if phase == .thinking { ParadeeVoiceSpeaker.shared.warmUp(voiceReplyChoice) }
         if phase == .error {
             SoundCuePlayer.shared.play(.error)
             if errorPillLabel == nil { errorPillLabel = "Error" }
@@ -1250,7 +1274,14 @@ public final class AppState: ObservableObject {
     public func updateStreamingReply(_ text: String, anchor: CGPoint? = nil, avoidRect: CGRect? = nil) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        if replyText == nil || !isReplyStreaming {
+        let isNew = replyText == nil || !isReplyStreaming
+        // Once shown, a reply stays shown while the rest of it comes in.
+        if isNew || isReplyOnlySpoken {
+            isReplyOnlySpoken = voiceReplyChoice != .off && !SpokenReplyPolicy.needsText(
+                trimmed, hasButton: false, isError: false, isMacSilent: isNew && AudioOutputProbe.isMacSilent()
+            )
+        }
+        if isNew {
             if let rect = Self.replySamplingRect(for: anchor),
                let luma = ScreenVisionEngine.shared.regionLuminance(in: rect) {
                 self.replyUseLightSurface = Self.shouldUseLightReplyCard(backgroundLuminance: luma)
@@ -1277,7 +1308,8 @@ public final class AppState: ObservableObject {
     }
 
     private var isReplyHoverPaused: Bool = false
-    private var lastReplyReadTime: Double = 6.0
+    /// Until when somebody may still be reading the reply.
+    private var replyReadUntil: Date?
     private var demoTourTask: Task<Void, Never>?
     private var demoDrawingIDs: Set<UUID> = []
 
@@ -1301,7 +1333,7 @@ public final class AppState: ObservableObject {
             replyHideTask?.cancel()
             replyHideTask = nil
         } else if !isReplyStreaming, replyText != nil {
-            scheduleReplyAutoHide(after: max(3.5, min(6.0, lastReplyReadTime * 0.5)))
+            scheduleReplyAutoHide(after: max(3.5, replyReadUntil?.timeIntervalSinceNow ?? 0))
         }
     }
 
@@ -1309,6 +1341,8 @@ public final class AppState: ObservableObject {
         replyHideTask?.cancel()
         replyHideTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(max(1.0, seconds) * 1_000_000_000))
+            // Not before Benson has finished saying it.
+            while !Task.isCancelled, DarianTTSPlayer.shared.isSpeaking { try? await Task.sleep(for: .milliseconds(300)) }
             guard !Task.isCancelled, let self else { return }
             if self.pendingConfirmation == nil && !self.isReplyHoverPaused {
                 self.replyText = nil
@@ -1431,7 +1465,7 @@ public final class AppState: ObservableObject {
             )
             let demoItems = [circle, arrow, box]
             self.demoDrawingIDs = Set(demoItems.map(\.id))
-            self.addDrawings(demoItems, defaultFadeSeconds: 6.5)
+            self.addDrawings(demoItems, fadeAfter: 9)
 
             SoundCuePlayer.shared.play(.done)
             self.phase = .sleeping
@@ -1447,7 +1481,7 @@ public final class AppState: ObservableObject {
 
     public func showReply(
         _ text: String,
-        autoHideAfter seconds: Double? = 6.0,
+        autoHideAfter seconds: Double? = 0,
         speak: Bool = true,
         anchor: CGPoint? = nil,
         avoidRect: CGRect? = nil,
@@ -1507,6 +1541,11 @@ public final class AppState: ObservableObject {
         self.replyAvoidRect = avoidRect
         self.replyActionLabel = hasValidAction ? cleanedActionLabel : nil
         self.replyAction = hasValidAction ? resolvedAction : nil
+        self.isReplyOnlySpoken = speak && voiceReplyChoice != .off
+            && (isReplyOnlySpoken || !isStreamContinuation)
+            && !SpokenReplyPolicy.needsText(
+                trimmed, hasButton: hasValidAction, isError: isErrorReply, isMacSilent: AudioOutputProbe.isMacSilent()
+            )
         self.isReplyStreaming = false
         self.replyText = trimmed
         self.lastReplyText = trimmed
@@ -1527,8 +1566,9 @@ public final class AppState: ObservableObject {
         replyHideTask?.cancel()
         if let rawSeconds = seconds {
             let seconds = max(rawSeconds, minimumSeconds)
-            let readTime = max(seconds, min(14.0, Double(trimmed.count) * 0.045 + 2.5))
-            self.lastReplyReadTime = readTime
+            // `seconds` is the least a reply gets: the words themselves say how long they take to read.
+            let reading = ReadingTime.seconds(for: trimmed), readTime = max(seconds, reading)
+            self.replyReadUntil = Date().addingTimeInterval(reading)
             // Keep any active non-persistent annotations visible for the full duration of the reply card
             if drawings.contains(where: { !$0.persist }) {
                 scheduleEphemeralDrawingFade(after: readTime + 1.0)
@@ -1543,13 +1583,24 @@ public final class AppState: ObservableObject {
         lastReplyText = nil
     }
 
-    public func recallLastReply() {
+    /// Shows the last reply again, or says it again when spoken replies are on.
+    public func recallLastReply(aloud: Bool = false) {
         guard let last = lastReplyText, !last.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        showReply(last, speak: false)
+        showReply(last, speak: aloud)
+    }
+
+    /// The user says something new. A reply that there was no time to read yet stays until there was, or until the next
+    /// reply takes its place.
+    public func dismissReplyOnceRead() {
+        guard replyText != nil, !isReplyStreaming, let left = replyReadUntil?.timeIntervalSinceNow, left > 0.5 else { return dismissReply() }
+        ShortAnswerWindow.close()
+        DarianTTSPlayer.shared.stop()
+        if !isReplyHoverPaused { scheduleReplyAutoHide(after: left) }
     }
 
     public func dismissReply() {
         replyHideTask?.cancel()
+        replyReadUntil = nil
         isReplyHoverPaused = false
         isReplyStreaming = false
         replyText = nil
@@ -1561,7 +1612,15 @@ public final class AppState: ObservableObject {
         DarianTTSPlayer.shared.stop()
     }
 
-    public func addDrawings(_ items: [HUDDrawing], defaultFadeSeconds: Double = 8.0, ownerPID: pid_t? = nil) {
+    /// New drawings for a request. What was on screen stays when they add to it.
+    func draw(_ items: [HUDDrawing], for request: UUID?) {
+        let kept = DrawingsOnScreen.kept(drawings, adding: items, sameTask: request != nil && request == drawingsMadeBy)
+        if kept.isEmpty { clearDrawings() } else { drawings = kept }
+        drawingsMadeBy = request
+        addDrawings(items)
+    }
+
+    public func addDrawings(_ items: [HUDDrawing], fadeAfter seconds: Double? = nil, ownerPID: pid_t? = nil) {
         guard !items.isEmpty else { return }
         let ownPID = ProcessInfo.processInfo.processIdentifier
         let resolvedOwner = ownerPID ?? NSWorkspace.shared.frontmostApplication?.processIdentifier
@@ -1570,39 +1629,54 @@ public final class AppState: ObservableObject {
         }
         drawings.append(contentsOf: items)
         if items.contains(where: { !$0.persist }) {
-            // Drawing takes a moment itself: the time to look at it starts after that.
-            scheduleEphemeralDrawingFade(after: defaultFadeSeconds + min(InkPage.longest, Double(items.count) * 0.4))
+            scheduleEphemeralDrawingFade(after: seconds ?? DrawingsOnScreen.secondsToLook(at: drawings))
         }
     }
 
+    /// Only ever later than it was: a short reply beside a picture does not take it away sooner.
     private func scheduleEphemeralDrawingFade(after seconds: Double) {
         drawingFadeTask?.cancel()
+        drawingsFadeAt = max(drawingsFadeAt ?? .distantPast, Date().addingTimeInterval(max(1, seconds)))
         drawingFadeTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(max(1.0, seconds) * 1_000_000_000))
-            guard !Task.isCancelled, let self else { return }
-            self.drawings.removeAll { !$0.persist }
-            if self.drawings.isEmpty { self.drawingsOwnerPID = nil }
+            while let self, let end = self.drawingsFadeAt {
+                let left = end.timeIntervalSinceNow
+                // Something is being done, maybe to the drawing: it doesn't go in the middle of that.
+                let isBusy = [.thinking, .acting, .confirming].contains(self.phase)
+                if left <= 0, !isBusy { break }
+                try? await Task.sleep(nanoseconds: UInt64(max(left, isBusy ? 2 : 0.05) * 1_000_000_000))
+                if Task.isCancelled { return }
+            }
+            self?.clearEphemeralDrawings()
         }
     }
+
+    /// How long the drawings that go by themselves still have.
+    var secondsUntilDrawingsFade: Double? { drawingsFadeAt?.timeIntervalSinceNow }
 
     public func clearDrawings() {
         drawingFadeTask?.cancel()
         drawingFadeTask = nil
+        drawingsFadeAt = nil
         drawingsOwnerPID = nil
+        drawingsMadeBy = nil
         drawings.removeAll()
     }
 
     func moveDrawings(by d: CGVector) {
         drawings = drawings.map { $0.moved(by: d) }
         // Moved to be looked at: the time starts again.
-        if drawings.contains(where: { !$0.persist }) { scheduleEphemeralDrawingFade(after: 8) }
+        if drawings.contains(where: { !$0.persist }) { scheduleEphemeralDrawingFade(after: DrawingsOnScreen.secondsToLook(at: drawings)) }
     }
 
     public func clearEphemeralDrawings() {
         drawingFadeTask?.cancel()
         drawingFadeTask = nil
+        drawingsFadeAt = nil
         drawings.removeAll { !$0.persist }
-        if drawings.isEmpty { drawingsOwnerPID = nil }
+        if drawings.isEmpty {
+            drawingsOwnerPID = nil
+            drawingsMadeBy = nil
+        }
     }
 
     /// Auto-clears on-screen annotations when the app they were drawn on quits or loses focus (ignoring Benson itself).
@@ -1616,7 +1690,8 @@ public final class AppState: ObservableObject {
             clearDrawings()
             return
         }
-        if let activePID, activePID != ownPID, activePID != owner {
+        // A mark belongs to the app it points at. A picture of its own belongs to no app and stays for its time.
+        if let activePID, activePID != ownPID, activePID != owner, !DrawingsOnScreen.isPicture(drawings) {
             clearDrawings()
         }
     }
@@ -1673,7 +1748,7 @@ public final class AppState: ObservableObject {
     }
 
     public func showUndoChip(summary: String, durationSeconds: Double = 4.2) {
-        let dur = max(0.5, durationSeconds)
+        let dur = max(0.5, durationSeconds, ReadingTime.seconds(for: summary))
         undoChipHideTask?.cancel()
         undoChipHideTask = nil
         lastTaskUndoSummary = summary

@@ -10,6 +10,7 @@ extension SettingsPage {
         switch self {
         case .general: return Color(nsColor: .systemGray)
         case .voice: return Color(nsColor: .systemPink)
+        case .skills: return Color(nsColor: .systemPurple)
         case .modelAndKeys: return Color(nsColor: .systemIndigo)
         case .permissions: return Color(nsColor: .systemBlue)
         case .privacy: return Color(nsColor: .systemTeal)
@@ -110,7 +111,7 @@ struct SettingsToggle: View {
         Toggle(isOn: $isOn) {
             SettingLabel(title: title, detail: detail, detailTint: detailTint)
         }
-        .toggleStyle(.switch)
+        .toggleStyle(BensonSwitchStyle())
         .settingAnchor(entry)
     }
 }
@@ -131,7 +132,7 @@ struct SettingsToggleWithAccessory<Accessory: View>: View {
             HStack(spacing: 10) {
                 accessory()
                 Toggle(title, isOn: $isOn)
-                    .toggleStyle(.switch)
+                    .toggleStyle(BensonSwitchStyle())
                     .labelsHidden()
                     .disabled(!isToggleEnabled)
                     .accessibilityLabel(title)

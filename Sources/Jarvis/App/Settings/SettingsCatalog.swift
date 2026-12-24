@@ -4,6 +4,7 @@ import Foundation
 public enum SettingsPage: String, CaseIterable, Identifiable, Sendable {
     case general
     case voice
+    case skills
     case modelAndKeys
     case permissions
     case privacy
@@ -17,6 +18,7 @@ public enum SettingsPage: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .general: return "General"
         case .voice: return "Voice"
+        case .skills: return "Skills"
         case .modelAndKeys: return "Model & Keys"
         case .permissions: return "Permissions"
         case .privacy: return "Privacy & Safety"
@@ -31,6 +33,7 @@ public enum SettingsPage: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .general: return "gearshape.fill"
         case .voice: return "waveform"
+        case .skills: return "square.stack.3d.up.fill"
         case .modelAndKeys: return "key.fill"
         case .permissions: return "hand.raised.fill"
         case .privacy: return "lock.shield.fill"
@@ -45,6 +48,7 @@ public enum SettingsPage: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .general: return "Startup, shortcuts, updates and memory."
         case .voice: return "How Benson hears you and how it answers."
+        case .skills: return "Tasks Benson repeats when you say their name."
         case .modelAndKeys: return "The model Benson thinks with and the keys it uses."
         case .permissions: return "What macOS lets Benson do, and the browser extension."
         case .privacy: return "What Benson can see, and when it asks first."
@@ -95,7 +99,7 @@ public enum SettingsIndex {
     public static let pushToTalkMode = entry("general.pushToTalkMode", "Push-to-talk mode", .general, ["smart dictation", "voice command", "ptt"])
     public static let updateAutomatically = entry("general.updateAutomatically", "Update automatically", .general, ["auto update", "automatic updates", "install updates", "upgrade"])
     public static let updates = entry("general.updates", "Updates", .general, ["version", "release", "download", "new version", "github"])
-    public static let skills = entry("general.skills", "Skills", .general, ["saved skills", "macros", "repeat a task", "automation", "rename", "delete", "automatic", "turn off"])
+    public static let skills = entry("skills.useSkills", "Use skills", .skills, ["saved skills", "teach", "routine", "steps", "macros", "repeat a task", "automation", "new skill", "edit", "rename", "delete", "automatic", "turn off"])
     public static let callMe = entry("general.callMe", "What Benson calls you", .general, ["name", "sir", "ma'am", "boss", "nickname", "call me"])
     public static let persona = entry("general.persona", "Personality", .general, ["persona.md", "butler", "cheerful", "blunt", "character", "tone", "style", "jarvis"])
     public static let personalMemory = entry("general.personalMemory", "Personal memory", .general, ["memory.md", "remember", "instructions", "preferences", "clear", "turn off"])
@@ -111,7 +115,8 @@ public enum SettingsIndex {
     public static let voiceID = entry("voice.voiceID", "Voice ID", .voice, ["speaker verification", "speaker recognition", "my voice", "enroll", "record", "fingerprint"])
     public static let voicePack = entry("voice.voicePack", "Voice pack", .voice, ["speech recognition", "speech engine", "parakeet", "earlybird", "apple speech", "language", "languages", "download", "accuracy", "transcription", "speech detection", "silero"])
     public static let transcription = entry("voice.transcription", "Transcription", .voice, ["cloud", "hybrid", "on this mac", "openrouter", "elevenlabs", "scribe", "speech to text", "accuracy", "accurate", "private"])
-    public static let replyVoice = entry("voice.replyVoice", "Speak replies", .voice, ["reply voice", "spoken replies", "tts", "text to speech", "system voice", "darian", "speak"])
+    public static let replyVoice = entry("voice.replyVoice", "Reply voice", .voice, ["speak replies", "talk back", "voices", "spoken replies", "tts", "text to speech", "system voice", "paradee", "darian", "speak"])
+    public static let voiceSpeed = entry("voice.voiceSpeed", "Voice speed", .voice, ["speaking rate", "talk faster", "slower", "pace", "reply voice", "quick"])
     public static let soundChimes = entry("voice.chimes", "Sound chimes", .voice, ["sounds", "chime", "beep", "audio cues"])
     public static let microphone = entry("voice.microphone", "Microphone", .voice, ["input device", "mic", "audio input", "airpods", "bluetooth", "headset", "built-in mic", "call mode"])
     public static let echoCancellation = entry("voice.echoCancellation", "Echo cancellation", .voice, ["speech enhancer", "localvqe", "speakers", "music", "media", "aec"], advanced: true)
@@ -165,9 +170,11 @@ public enum SettingsIndex {
     /// Every entry, in page order. Settings added by other features append their own entries here.
     public static let all: [SettingsSearchEntry] = [
         launchAtLogin, commandBarShortcut, alwaysShowCommandBar, pushToTalk, pushToTalkMode,
-        updateAutomatically, updates, skills, callMe, persona, personalMemory, voiceShortcuts, thingsToTry, stopShortcut, rerunSetup, mcpServer,
+        updateAutomatically, updates, callMe, persona, personalMemory, voiceShortcuts, thingsToTry, stopShortcut, rerunSetup, mcpServer,
 
-        wakePhrase, keepListening, voiceID, voicePack, transcription, replyVoice, soundChimes, microphone, echoCancellation, rememberMacAudio,
+        wakePhrase, keepListening, voiceID, voicePack, transcription, replyVoice, voiceSpeed, soundChimes, microphone, echoCancellation, rememberMacAudio,
+
+        skills,
 
         provider, apiKey, openRouterSignIn, openRouterModel, customEndpoint, effort, clickCoordinates,
         numberedMarks, openAITerra, serverWebSearch, helperKeys,

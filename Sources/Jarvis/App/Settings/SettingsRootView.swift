@@ -54,6 +54,7 @@ struct SettingsRootView: View {
         switch page {
         case .general: GeneralSettingsPage(appState: appState, onRerunSetup: onRerunSetup)
         case .voice: VoiceSettingsPage(appState: appState)
+        case .skills: SkillsSettingsPage(appState: appState)
         case .modelAndKeys: ModelKeysSettingsPage(appState: appState)
         case .permissions: PermissionsSettingsPage(appState: appState)
         case .privacy: PrivacySettingsPage(appState: appState)

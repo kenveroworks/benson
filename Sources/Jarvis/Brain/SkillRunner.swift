@@ -69,6 +69,8 @@ public protocol SkillStage: AnyObject {
     /// Whether the page in front has loaded, nil when it can't be told.
     func pageLoaded() async -> Bool?
     func hasTextFocus() async -> Bool
+    /// The terminal window in front runs an agent or another program that would take what is typed for itself.
+    func terminalIsBusy() async -> Bool
     func isVisible(_ text: String) async -> Bool
     /// The user asked for this site when they made the skill, and again by running it.
     func allowSite(_ host: String)
@@ -76,6 +78,10 @@ public protocol SkillStage: AnyObject {
     func perform(_ action: ActionStep) async -> SkillOutcome
     /// Runs a built-in command in the user's words ("next tab").
     func say(_ command: String) async -> SkillOutcome
+}
+
+public extension SkillStage {
+    func terminalIsBusy() async -> Bool { false }
 }
 
 // MARK: - Running
@@ -124,6 +130,7 @@ public struct SkillRun: Sendable, Equatable {
 public final class SkillRunner {
     private let stage: SkillStage
     private let steps: [SemanticStep]
+    private var hasFreeTerminal = false
 
     /// How long a target may take to appear while the screen is still changing or a page is loading.
     static let longestWaitMs = 12_000
@@ -256,6 +263,7 @@ public final class SkillRunner {
         if Self.usesFrontApp.contains(step.op) {
             if let app = step.app, !app.isEmpty, let problem = await bringForward(app, after: previous) { return problem }
             if let previous, previous.op == "open_url", let url = previous.url { await waitForPage(url) }
+            if let app = step.app, let problem = await freeTerminal(app, for: i) { return problem }
         }
 
         switch step.op {
@@ -317,6 +325,23 @@ public final class SkillRunner {
         await until(withinMs) { await self.stage.isVisible(text) }
     }
 
+    /// "claude" typed where Claude runs already would be a message to it. So a skill that starts a program in a terminal
+    /// gets a new window when the one in front is busy, before that window is arranged or typed in.
+    private func freeTerminal(_ app: String, for i: Int) async -> Ready? {
+        guard !hasFreeTerminal, SafetyGate.isTerminalApp(app),
+              let typed = steps[i...].first(where: { $0.op == "type_text" && $0.app?.caseInsensitiveCompare(app) == .orderedSame }),
+              TerminalInputPolicy.startsProgram(typed.text ?? "") else { return nil }
+        _ = await until(Self.appWaitMs) { await self.stage.hasWindow(app) }
+        if await stage.terminalIsBusy() {
+            guard case .done = await stage.perform(ActionStep(op: "hotkey", keys: ["cmd", "n"])),
+                  await until(3_000, { await !self.stage.terminalIsBusy() }) else {
+                return stage.interruption() == nil ? .help("\(app) is busy with something else") : .interrupted
+            }
+        }
+        hasFreeTerminal = true
+        return nil
+    }
+
     /// Makes sure the step lands in the app it was made in. Nil when it is in front.
     private func bringForward(_ app: String, after previous: SemanticStep?) async -> Ready? {
         func isThere() -> Bool {
@@ -339,6 +364,15 @@ public final class SkillRunner {
         }
         if await until(Self.appWaitMs, { isThere() }) { return nil }
         return stage.interruption() == nil ? .help("\(app) did not come to the front") : .interrupted
+    }
+
+    /// What is typed first into the terminal that step `i` opens, when nothing but putting its window in place comes between.
+    static func terminalLine(after i: Int, in steps: [SemanticStep]) -> String? {
+        guard steps.indices.contains(i), steps[i].op == "open_app", let app = steps[i].target, SafetyGate.isTerminalApp(app),
+              let next = steps[(i + 1)...].first(where: { !["arrange_window", "wait_for"].contains($0.op) }),
+              next.op == "type_text", next.app?.caseInsensitiveCompare(app) == .orderedSame else { return nil }
+        let line = (next.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return line.isEmpty || line.contains(where: \.isNewline) ? nil : line
     }
 
     static func host(_ url: String?) -> String? {

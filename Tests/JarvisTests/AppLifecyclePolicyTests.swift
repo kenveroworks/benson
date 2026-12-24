@@ -106,6 +106,9 @@ final class AppLifecyclePolicyTests: XCTestCase {
         XCTAssertEqual(ParakeetResidency.decide(isSessionAwake: false, modeUsesParakeet: true, power: lowPower), .unloadNow)
         XCTAssertEqual(ParakeetResidency.decide(isSessionAwake: true, modeUsesParakeet: true, power: lowPower), .load)
         XCTAssertEqual(ParakeetResidency.decide(isSessionAwake: true, modeUsesParakeet: false, power: normal), .unloadNow)
+        // The first start of a new version prepares the model before anybody speaks.
+        XCTAssertEqual(ParakeetResidency.decide(isSessionAwake: false, modeUsesParakeet: true, power: lowPower, needsPreparing: true), .load)
+        XCTAssertEqual(ParakeetResidency.decide(isSessionAwake: false, modeUsesParakeet: false, power: normal, needsPreparing: true), .unloadNow)
     }
 
     // MARK: - Stale permissions after an update

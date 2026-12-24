@@ -76,6 +76,19 @@ public enum TerminalInputPolicy {
         return nil
     }
 
+    /// True for a line that starts one of these programs ("claude", "cd app && codex"), which only a shell can do.
+    static func startsProgram(_ line: String) -> Bool {
+        line.split { "&|;\n".contains($0) }.contains { command in
+            command.split(separator: " ").first.flatMap { kind(of: $0.lowercased()) } != nil
+        }
+    }
+
+    /// The line is the name of an AI agent or a language prompt and nothing else ("claude"): Return opens it, no more.
+    static func onlyStartsProgram(_ line: String) -> Bool {
+        let name = line.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return assistants.contains(name) || interpreters.contains(name)
+    }
+
     /// The program in front, read from the terminal's window title.
     public static func foregroundProgram(windowTitle: String) -> Program {
         let title = windowTitle.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -453,9 +453,30 @@ public final class ParakeetLocalSTT {
         state.parakeetStatusNote = label
     }
 
+    /// macOS prepares the model for the Neural Engine once for each version of Benson (and of macOS), the first time it is
+    /// loaded. That takes many seconds, so it happens when Benson starts and not at the first command.
+    private static let preparedKey = "jarvis.voicePackPreparedFor"
+    private static var hasTriedPreparing = false
+    private static var preparation: String {
+        let info = Bundle.main.infoDictionary ?? [:]
+        let app = "\(info["CFBundleShortVersionString"] ?? "") \(info["CFBundleVersion"] ?? "")"
+        return "\(app), \(ProcessInfo.processInfo.operatingSystemVersionString), \(activeChoice.rawValue)"
+    }
+
+    /// The model has not been loaded by this version yet.
+    var isUnprepared: Bool {
+        Self.isModelDownloaded() && UserDefaults.standard.string(forKey: Self.preparedKey) != Self.preparation
+    }
+
+    /// Whether to prepare it now. Tried once each time Benson starts.
+    public var needsPreparing: Bool { !Self.hasTriedPreparing && isUnprepared }
+
     /// Warm-load cached CoreML bundles onto the Neural Engine while the user starts speaking (~200–350 ms).
-    public func warmLoadIfInstalled() {
-        guard Self.isModelDownloaded(), !AppState.shared.isParakeetDownloading else { return }
+    @discardableResult
+    public func warmLoadIfInstalled() -> Task<Void, Never>? {
+        guard Self.isModelDownloaded(), !AppState.shared.isParakeetDownloading else { return nil }
+        Self.hasTriedPreparing = true
+        let preparation = Self.preparation
         warmLoadTask?.cancel()
         let version = Self.modelVersion
         warmLoadTask = Task { @MainActor [weak self] in
@@ -465,12 +486,17 @@ public final class ParakeetLocalSTT {
                 guard !Task.isCancelled else { return }
                 AppState.shared.isParakeetLoadedInRAM = loaded
                 AppState.shared.refreshMemoryUsage()
+                if loaded, UserDefaults.standard.string(forKey: Self.preparedKey) != preparation {
+                    UserDefaults.standard.set(preparation, forKey: Self.preparedKey)
+                    AppState.shared.appendLog("The voice pack is ready for this version")
+                }
             } catch is CancellationError {
                 return
             } catch {
                 AppState.shared.appendLog("Parakeet warm-load notice: \(error.localizedDescription)")
             }
         }
+        return warmLoadTask
     }
 
     /// Release all CoreML models & ANE arrays on 60s sleep, mode switch, or app quit (~45 MB idle RAM).

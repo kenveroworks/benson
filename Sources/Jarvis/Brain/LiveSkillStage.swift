@@ -70,6 +70,15 @@ final class LiveSkillStage: SkillStage {
         return await Task.detached(priority: .high) { AccessibilityEngine.shared.isFocusedElementTextInput() }.value
     }
 
+    func terminalIsBusy() async -> Bool {
+        lookedAt = uptime()
+        guard let front, SafetyGate.isTerminalApp(front.localizedName ?? "") else { return false }
+        switch TerminalInputPolicy.foregroundProgram(windowTitle: await orchestrator.skillWindowTitle(pid: front.processIdentifier)) {
+        case .assistant, .interpreter: return true
+        case .shell, .unknown: return false
+        }
+    }
+
     func isVisible(_ text: String) async -> Bool {
         lookedAt = uptime()
         return await orchestrator.skillSees(text, taskID: taskID)

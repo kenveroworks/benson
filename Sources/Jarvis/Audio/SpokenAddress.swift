@@ -35,6 +35,19 @@ public struct SpokenAddress: Equatable, Sendable {
         self.init(live: text, wakeWord: wakeWord, wokeBenson: false)
     }
 
+    private init(lead: String, name: String, wokeBenson: Bool) {
+        self.lead = lead
+        self.name = name
+        self.wokeBenson = wokeBenson
+    }
+
+    /// The same, right after other words to Benson: "you didn't mention", a breath, "Benson wrote this" is one sentence, and
+    /// only its first half tells who it is for.
+    func following(_ words: String) -> SpokenAddress {
+        let before = (words + " " + lead).split(whereSeparator: \.isWhitespace).suffix(Self.maxLeadWords)
+        return SpokenAddress(lead: before.joined(separator: " "), name: name, wokeBenson: wokeBenson)
+    }
+
     /// The sentence as it was said, with `command` (what follows the name) in its final wording.
     public func sentence(command: String) -> String {
         [lead, name, command].filter { !$0.isEmpty }.joined(separator: " ")

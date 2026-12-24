@@ -268,6 +268,9 @@ public interface ITtsPlayer : IDisposable
     void Speak(string text, DarianVoiceChoice voice, Action<bool>? setMicMuted = null);
     void Stop();
 
+    /// <summary>A reply is on its way: a voice that has to be loaded first gets ready.</summary>
+    void WarmUp(DarianVoiceChoice voice) { }
+
     /// <summary>Follows what is said, so that Benson can be talked over. A voice that cannot tell what it plays leaves it alone.</summary>
     IReplyListener? Listener { get => null; set { } }
 

@@ -52,7 +52,7 @@ public enum SkillStepBuilder {
 
     private static let ignoredOps: Set<String> = lookupOps.union([
         "zoom", "screen_history", "annotate", "draw", "clear_drawings", "move_drawings", "list_tabs", "list_windows", "list_shortcuts",
-        "wait_ms", "cancel_scheduled", "guide_steps"
+        "wait_ms", "cancel_scheduled", "guide_steps", "save_skill"
     ])
 
     static let fieldRoles: Set<String> = ["textfield", "textarea", "searchfield", "combobox", "field", "input", "securetextfield"]
@@ -77,7 +77,8 @@ public enum SkillStepBuilder {
         case "open_url":
             guard let url = clean(action.url ?? action.target) else { return .nothing }
             guard let safe = SkillSecrets.withoutSecrets(url: url) else { return .look("the address it opened holds a private code") }
-            return .step(SemanticStep(op: "open_url", url: safe, expect: expect, asked: context.siteWasAsked ? true : nil))
+            let side = clean(action.layout).flatMap { WindowArranger.Layout($0)?.rawValue }
+            return .step(SemanticStep(op: "open_url", url: safe, expect: expect, layout: side, asked: context.siteWasAsked ? true : nil))
 
         case "open_app", "close_app", "focus_window", "switch_tab", "close_tab", "open_system_settings", "ax_menu", "run_shortcut", "reveal_in_finder":
             guard let target = clean(action.target ?? action.path ?? action.label ?? action.query ?? action.url) else { return .nothing }
@@ -287,6 +288,9 @@ public enum SkillSecrets {
 
 /// Skills and their steps in plain words.
 public enum SkillText {
+    /// The most a step in the user's own words holds.
+    public static let longestWords = 400
+
     public static func words(_ text: String) -> [String] {
         text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
     }
@@ -301,7 +305,15 @@ public enum SkillText {
 
     public static func describe(_ step: SemanticStep) -> String {
         switch step.op {
-        case "open_url": return "Open \(site(step.url ?? ""))"
+        case "open_url":
+            let place: String
+            switch step.layout.flatMap({ WindowArranger.Layout($0) }) {
+            case .left: place = " in its own window on the left"
+            case .right: place = " in its own window on the right"
+            case .maximize: place = " in its own window"
+            case nil: place = ""
+            }
+            return "Open \(site(step.url ?? ""))\(place)"
         case "open_app":
             if let target = step.target, DesktopCommand.isDesktopTarget(target) { return "Go to the desktop" }
             return "Open \(step.target ?? "the app")"
@@ -337,7 +349,10 @@ public enum SkillText {
         case "instant":
             let said = short(step.command ?? "", 50)
             return said.prefix(1).uppercased() + said.dropFirst()
-        case "look": return "Look at the screen: \(step.note ?? "this step has no fixed target")"
+        case "look":
+            // A step the user described in words.
+            if step.note == nil, let words = step.command { return short(words.prefix(1).uppercased() + words.dropFirst(), longestWords) }
+            return "Look at the screen: \(step.note ?? "this step has no fixed target")"
         default: return step.op.replacingOccurrences(of: "_", with: " ")
         }
     }
@@ -346,7 +361,7 @@ public enum SkillText {
     public static func summary(_ steps: [SemanticStep], max: Int = 4) -> String {
         let shown = steps.filter { $0.op != "wait_for" && $0.op != "scroll" }
         let parts = shown.prefix(max).map { step -> String in
-            let text = describe(step)
+            let text = short(describe(step), 90)
             return text.prefix(1).lowercased() + text.dropFirst()
         }
         let more = shown.count - parts.count
@@ -384,7 +399,7 @@ public enum SkillText {
         return "Arrange the window (\(layout))"
     }
 
-    private static func keyNames(_ keys: [String]) -> String {
+    static func keyNames(_ keys: [String]) -> String {
         let names: [String: String] = [
             "cmd": "Command", "command": "Command", "ctrl": "Control", "control": "Control", "opt": "Option", "option": "Option",
             "alt": "Option", "shift": "Shift", "return": "Return", "enter": "Return", "escape": "Escape", "esc": "Escape",

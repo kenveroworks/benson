@@ -71,6 +71,9 @@ jobs:
           printf '%s' "$RESP" | grep -q '"benson-linux"'
           dist/Benson-linux-x64/Benson --version
 
+      - name: The reply voices speak (linux-x64)
+        run: env -u DISPLAY -u WAYLAND_DISPLAY timeout 120 dist/Benson-linux-x64/Benson --voice-check
+
       # An old copy really becomes a new one here, and tampered, crashing and unusable updates are turned away. The second
       # line does the swap with the real app.
       - name: Update rehearsal

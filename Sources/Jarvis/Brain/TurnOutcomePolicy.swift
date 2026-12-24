@@ -104,10 +104,12 @@ public enum IgnorePolicy {
         untrustedOrigin: Bool,
         command: String,
         wakeWord: String,
-        engagedRecently: Bool
+        engagedRecently: Bool,
+        answersBenson: Bool = false
     ) -> Bool {
-        guard fromOpenSession, turn == 1, !untrustedOrigin else { return false }
-        if engagedRecently { return false }
+        guard fromOpenSession, turn == 1, !untrustedOrigin, !answersBenson else { return false }
+        // What plainly reads as talk to somebody else may be just that, also in the middle of an exchange.
+        if engagedRecently, OpenMicAddressee.assess(command) != .sideChatter { return false }
         return !directlyAddressesBenson(command, wakeWord: wakeWord)
     }
 
@@ -118,7 +120,8 @@ public enum IgnorePolicy {
         untrustedOrigin: Bool,
         command: String,
         wakeWord: String,
-        engagedRecently: Bool
+        engagedRecently: Bool,
+        answersBenson: Bool = false
     ) -> Bool {
         planIgnore && ignoreCouldBeHonored(
             fromOpenSession: fromOpenSession,
@@ -126,7 +129,8 @@ public enum IgnorePolicy {
             untrustedOrigin: untrustedOrigin,
             command: command,
             wakeWord: wakeWord,
-            engagedRecently: engagedRecently
+            engagedRecently: engagedRecently,
+            answersBenson: answersBenson
         )
     }
 }

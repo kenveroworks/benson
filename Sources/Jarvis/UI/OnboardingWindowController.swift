@@ -1325,7 +1325,7 @@ struct OnboardingRootView: View {
             }
             Spacer(minLength: 8)
             Toggle(title, isOn: isOn)
-                .toggleStyle(.switch)
+                .toggleStyle(BensonSwitchStyle())
                 .labelsHidden()
                 .controlSize(.small)
                 .disabled(!enabled)
@@ -1346,7 +1346,7 @@ struct OnboardingRootView: View {
             }
             Spacer()
             Toggle("Launch at login", isOn: $launchAtLogin)
-            .toggleStyle(.switch)
+            .toggleStyle(BensonSwitchStyle())
             .labelsHidden()
             .controlSize(.small)
             .accessibilityLabel("Launch at login")

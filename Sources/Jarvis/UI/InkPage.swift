@@ -90,11 +90,33 @@ struct InkPage {
     static let titleSize: CGFloat = 31
     static let longest: Double = 2.6
 
+    /// The size of the letters that makes these words fill the space that was asked for.
+    static func letters(filling item: HUDDrawing, textSize: (String, CGFloat) -> CGSize) -> CGFloat? {
+        guard item.fillsItsSize, let text = item.label, !text.isEmpty else { return nil }
+        let z = textSize(text, 100)
+        guard z.width > 0, z.height > 0 else { return nil }
+        return min(400, max(12, 100 * min(item.width / z.width, item.height / z.height)))
+    }
+
     @MainActor static func textSize(_ text: String, _ size: CGFloat) -> CGSize {
         let font = NSFont(name: InkPen.handwriting, size: size) ?? .systemFont(ofSize: size, weight: .medium)
         let box = (text as NSString).boundingRect(
             with: CGSize(width: size * 13, height: 400), options: [.usesLineFragmentOrigin], attributes: [.font: font])
         return CGSize(width: ceil(box.width), height: ceil(box.height))
+    }
+
+    /// The label with the size its words take when they fill `room`.
+    @MainActor static func label(_ item: HUDDrawing, filling room: CGSize) -> HUDDrawing {
+        func sized(_ z: CGSize) -> HUDDrawing {
+            var out = HUDDrawing(id: item.id, kind: item.kind, x: item.x, y: item.y, width: z.width, height: z.height,
+                                 label: item.label, colorHex: item.colorHex, persist: item.persist)
+            out.isOnTarget = item.isOnTarget
+            out.fillsItsSize = true
+            return out
+        }
+        let asked = sized(room)
+        guard let text = item.label, let size = letters(filling: asked, textSize: textSize) else { return item }
+        return sized(textSize(text, size))
     }
 
     // MARK: - Layout
@@ -170,7 +192,7 @@ struct InkPage {
         let loose = isDiagram ? items.indices.filter { items[$0].kind == .label && !inBox.contains($0) && !(items[$0].label ?? "").isEmpty } : []
         let title = loose.filter { local(items[$0].x, items[$0].y).y < all.minY }.min { items[$0].y < items[$1].y }
         let named = HUDCanvasView.resolvedCalloutChipLayouts(
-            for: items.indices.filter { !inBox.contains($0) && !loose.contains($0) && items[$0].kind != .arrow && placed[$0]?.words != items[$0].label }.map { items[$0] }, in: screen, notchHeight: notchHeight)
+            for: items.indices.filter { !inBox.contains($0) && !items[$0].fillsItsSize && !loose.contains($0) && items[$0].kind != .arrow && placed[$0]?.words != items[$0].label }.map { items[$0] }, in: screen, notchHeight: notchHeight)
 
         // Words next to an arrow of a diagram ("yes", "every day") belong to it and move along with it.
         var namesArrow: [Int: Int] = [:]
@@ -179,6 +201,11 @@ struct InkPage {
             func away(_ k: Int) -> CGFloat { distance(p, toLineFrom: local(items[k].x, items[k].y), to: local(items[k].endX ?? items[k].x + 70, items[k].endY ?? items[k].y + 45)) }
             let near = items.indices.filter { items[$0].kind == .arrow && namesArrow[$0] == nil && (items[$0].label ?? "").isEmpty && away($0) < 72 }
             if let arrow = near.min(by: { away($0) < away($1) }) { namesArrow[arrow] = i }
+        }
+
+        func onScreen(_ p: CGPoint, _ z: CGSize) -> CGPoint {
+            CGPoint(x: min(max(p.x, z.width / 2 + 16), max(z.width / 2 + 16, screen.width - z.width / 2 - 16)),
+                    y: min(max(p.y, max(notchHeight, 26) + 20 + z.height / 2), screen.height - 20 - z.height / 2))
         }
 
         var looseWords: [Int] = []
@@ -224,6 +251,9 @@ struct InkPage {
                     draw(i, pen.line(route[0], route[route.count - 1]), "line", color, dark)
                 }
             case .label:
+                if !loose.contains(i), let size = letters(filling: item, textSize: textSize), let text = item.label {
+                    write(i, text, onScreen(local(item.x, item.y), textSize(text, size)), size, ink ?? main, dark)
+                }
                 if loose.contains(i) {
                     if !namesArrow.values.contains(i) { looseWords.append(i) }
                     continue
@@ -237,7 +267,7 @@ struct InkPage {
         // The title stands over the drawing with a line under it; other words keep their side of it, clear of every box.
         for i in looseWords {
             let text = items[i].label ?? "", dark = onDark(i), main = InkColor.main(onDark: dark), ink = InkColor.named(items[i].colorHex, onDark: dark)
-            let size = i == title ? titleSize : wordSize - 2, z = textSize(text, size)
+            let size = letters(filling: items[i], textSize: textSize) ?? (i == title ? titleSize : wordSize - 2), z = textSize(text, size)
             var p = local(items[i].x, items[i].y)
             if abs(p.x - all.midX) < screen.width * (i == title ? 0.16 : 0.05) { p.x = all.midX }
             if i == title {
@@ -246,8 +276,7 @@ struct InkPage {
                 p.y = max(p.y, below + 16 + z.height / 2)
                 below = p.y + z.height / 2
             }
-            p.x = min(max(p.x, z.width / 2 + 16), max(z.width / 2 + 16, screen.width - z.width / 2 - 16))
-            p.y = min(max(p.y, max(notchHeight, 26) + 20 + z.height / 2), screen.height - 20 - z.height / 2)
+            p = onScreen(p, z)
             write(i, text, p, size, i == title ? main : (ink ?? main), dark)
             if i == title {
                 var pen = InkPen(id: items[i].id, salt: 5)

@@ -293,7 +293,7 @@ struct ModelKeysSettingsPage: View {
                 }
             }
         } label: {
-            SettingLabel(title: "Quick pick", detail: "DeepSeek runs on the fastest provider that keeps no data.")
+            SettingLabel(title: "Quick pick", detail: "DeepSeek costs more per task. Zero data retention: it runs only at American companies that store nothing, never at DeepSeek itself.")
         }
     }
 

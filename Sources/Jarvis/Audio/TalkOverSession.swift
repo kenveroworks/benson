@@ -16,6 +16,8 @@ struct TalkOverSession {
         case takeOver
         /// Speech that was not for Benson has ended.
         case ignored(String)
+        /// Speech that may have been for Benson has ended. It is heard once Benson has finished: `hearsLater`.
+        case kept
     }
 
     /// Score from which somebody may be speaking, and below which they have stopped.
@@ -36,6 +38,8 @@ struct TalkOverSession {
     private static let end = 32
     private static let step = EarlybirdModel.stepSamples
     private static let longest = 20 * 16_000
+    /// What was said longer ago than this when Benson finishes is not taken up any more.
+    private static let keeping = 8 * 16_000
 
     private let makeStream: () -> EarlybirdStream?
     private(set) var listener: TalkOverListener
@@ -71,6 +75,8 @@ struct TalkOverSession {
     private var powers: [Float] = []
     /// Where the person's words begin that have not been taken yet, once they have the floor.
     private var floorFrom: Int?
+    /// Where speech begins that waits for Benson to finish.
+    private var keptFrom: Int?
 
     init(weights: TalkOverDetector.Weights, makeStream: @escaping () -> EarlybirdStream?) {
         listener = TalkOverListener(weights: weights)
@@ -80,9 +86,17 @@ struct TalkOverSession {
     /// Somebody seems to be speaking, and nothing is decided yet.
     var hearsSpeech: Bool { speech != nil }
     var hasFloor: Bool { floorFrom != nil }
+    /// Something said a moment ago is still to be heard.
+    var hearsLater: Bool { keptFrom != nil }
     var heard: TalkOverPolicy.Heard? {
         speech.map { .init(words: $0.words, certainty: $0.scores / Float(max(1, $0.loud)), isOver: $0.isFlushed, isEarly: $0.isEarly,
                               level: Self.level($0.power)) }
+    }
+
+    /// Somebody is answering the question Benson is reading out: certainly a person, whatever the words turn out to be.
+    var hearsAnswer: Bool {
+        guard context.mayBeAnsweredOver, let heard, !heard.isEarly else { return false }
+        return heard.certainty >= TalkOverPolicy.certain
     }
 
     private static func level(_ power: Float) -> Float { 10 * log10(power + 1e-12) }
@@ -99,8 +113,9 @@ struct TalkOverSession {
 
     /// Benson has finished speaking while somebody was: they have the floor, whatever they say.
     mutating func giveFloor() {
-        guard let s = speech else { return }
-        floorFrom = s.from
+        guard let from = keptFrom ?? speech?.from else { return }
+        floorFrom = max(from, cleanFrom)
+        keptFrom = nil
         speech = nil
         softSince = nil
         misses = 0
@@ -129,6 +144,7 @@ struct TalkOverSession {
         speech = nil
         softSince = nil
         floorFrom = nil
+        keptFrom = nil
         cleanFrom += clean.count
         clean = []
     }
@@ -161,7 +177,8 @@ struct TalkOverSession {
                 events += follow()
             }
         }
-        let extra = clean.count - (speech == nil && floorFrom == nil ? Self.before * TalkOverListener.block : Self.longest)
+        if let kept = keptFrom, cleanFrom + clean.count - kept > Self.keeping { keptFrom = nil }
+        let extra = clean.count - (speech == nil && floorFrom == nil && keptFrom == nil ? Self.before * TalkOverListener.block : Self.longest)
         if extra > 0 {
             clean.removeFirst(extra)
             cleanFrom += extra
@@ -236,10 +253,13 @@ struct TalkOverSession {
                 return [.takeOver]
             }
             speech = nil
-            guard softSince != nil else { return [.ignored(heard.text)] }
+            let isKept = TalkOverPolicy.mayWait(heard, context)
+            if isKept { keptFrom = keptFrom ?? s.from }
+            let end = isKept ? Event.kept : .ignored(heard.text)
+            guard softSince != nil else { return [end] }
             softSince = nil
             misses += 1
-            return [.raise, .ignored(heard.text)]
+            return [.raise, end]
         }
     }
 }

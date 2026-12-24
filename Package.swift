@@ -16,12 +16,9 @@ let package = Package(
         .library(name: "JarvisCore", targets: ["JarvisCore"])
     ],
     dependencies: [
-        // Pure ASR + VAD traits only (`traits: []` drops TTS, Diarizer & the 8 MB Rust xcframework).
-        // The `TTS` trait was tried for spoken replies and left out: it builds, but adds about 5 MB
-        // to the binary plus a 1 MB resource bundle, and every backend downloads its models on
-        // first use (PocketTTS English is about 550 MB). The macOS system voice already gives
-        // spoken replies with no download (Audio/SystemVoiceSpeaker.swift).
-        .package(url: "https://github.com/FluidInference/FluidAudio.git", from: "0.18.4", traits: []),
+        // ASR, VAD and the voices (`TTS`, for Paradee: Audio/ParadeeVoiceSpeaker.swift); no Diarizer and no 8 MB Rust
+        // xcframework. The default voice stays macOS's own, which needs no download.
+        .package(url: "https://github.com/FluidInference/FluidAudio.git", from: "0.18.7", traits: ["TTS"]),
         // Signed automatic updates (App/AppUpdater.swift, docs/auto-updates.md). 2.11 is the first version that can
         // refuse every update without a valid EdDSA signature, with no code-signing fallback.
         .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.11.0")

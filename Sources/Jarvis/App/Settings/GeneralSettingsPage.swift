@@ -102,8 +102,6 @@ struct GeneralSettingsPage: View {
                 }
             }
 
-            SkillsSettingsView(isOn: $appState.usesSkills)
-
             Section {
                 LabeledContent {
                     TextField("What Benson calls you", text: $appState.callMe, prompt: Text("Nothing"))

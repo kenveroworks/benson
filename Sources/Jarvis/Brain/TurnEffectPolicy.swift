@@ -57,6 +57,31 @@ public enum TurnEffectPolicy {
         case tryAnotherWay
     }
 
+    /// Steps that bring something in front that the model has not seen yet.
+    private static let opensSomething: Set<String> = ["open_app", "open_url"]
+
+    /// The steps after an app or page opened were planned before the model could see it, and nothing in the plan says
+    /// what should be on screen at the end: "open Sam's chat" that stops at the search is not done. One look settles it.
+    /// `frontApp`: the app that was in front when the model planned, which it did see.
+    public static func finishedUnseen(actions: [ActionStep], expect: String?, frontApp: String) -> Bool {
+        func isNamed(_ text: String?) -> Bool { !(text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        guard !isNamed(expect), let opened = actions.firstIndex(where: { step in
+            guard opensSomething.contains(step.op) else { return false }
+            return step.op != "open_app" || (step.target ?? step.label ?? "").caseInsensitiveCompare(frontApp) != .orderedSame
+        }) else { return false }
+        guard let last = actions[(opened + 1)...].last(where: { isJudged(op: $0.op) || typingOps.contains($0.op) }) else { return false }
+        return !isNamed(last.expect)
+    }
+
+    /// The plan ends with a scroll that was to get somewhere ("to the start of that message"), and nothing says what should
+    /// be there. "Scroll up a bit" is done once it has moved.
+    public static func scrolledUnseen(actions: [ActionStep], expect: String?, command: String) -> Bool {
+        func isNamed(_ text: String?) -> Bool { !(text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        guard let last = actions.last(where: { $0.op != "wait_ms" }), last.op == "scroll", !isNamed(expect), !isNamed(last.expect) else { return false }
+        return WakeAndSTTManager.parseLiveScroll(from: command, lastDirection: .down, inScrollFlow: true)?.isPureScroll != true
+    }
+
+    private static let typingOps: Set<String> = ["type_text", "ax_set_value"]
     static let clickOps: Set<String> = ["click", "double_click", "ocr_click", "press", "ax_press"]
     static let keyOps: Set<String> = ["key", "hotkey", "ax_menu"]
 

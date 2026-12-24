@@ -24,6 +24,8 @@ public enum SkillIntent: Sendable, Equatable {
     case help
     /// They described a new skill instead of showing it.
     case doItFirst
+    /// They want a new skill and have not said what it does. A nil name means they did not give one.
+    case start(String?)
 }
 
 /// Which of the recent commands a new skill is made from.
@@ -50,6 +52,10 @@ public enum SkillLanguage {
     private static let makeVerbs: Set<String> = [
         "save", "make", "create", "turn", "convert", "remember", "store", "record", "build", "learn", "memorize", "memorise",
         "capture", "register", "generate", "transform", "define", "bookmark", "preserve"
+    ]
+    /// These keep something that is there already. The others can also begin a new skill.
+    private static let keepVerbs: Set<String> = [
+        "save", "store", "remember", "record", "memorize", "memorise", "capture", "preserve", "bookmark"
     ]
     /// These make a skill only when they point at what was just done ("add that as a skill").
     private static let weakMakeVerbs: Set<String> = ["add", "put", "set", "keep", "take", "have", "be", "get", "write", "do", "call", "name", "use", "become", "needs", "need", "commit"]
@@ -514,6 +520,23 @@ public enum SkillLanguage {
             }
             return .save(name: name, scope: scope)
         }
+        if let i = intents.firstIndex(where: { if case .start? = $0 { return true } else { return false } }), case .start(var name)? = intents[i] {
+            guard sentences.indices.allSatisfy({ $0 == i || !sentences[$0].contains { quoting.subtracting(["say"]).contains($0.word) } }) else { return nil }
+            // What comes before may be a remark. What comes after it says what the skill is.
+            var left = sentences.indices.filter {
+                $0 != i && !($0 < i ? isRemark(sentences[$0][...], wakeWord: wakeWord) : trimmed(sentences[$0], wakeWord: wakeWord).isEmpty)
+            }
+            if name == nil, let k = left.first(where: { nameGiven(raw, trimmed(sentences[$0], wakeWord: wakeWord), rightAfter: $0 == i + 1) != nil }) {
+                name = nameGiven(raw, trimmed(sentences[k], wakeWord: wakeWord), rightAfter: k == i + 1)
+                left.removeAll { $0 == k }
+            }
+            // "Create a skill called tea break. Use what we just did."
+            if left.count == 1, let scope = workPointedAt(sentences[left[0]].map(\.word).joined(separator: " "), wakeWord: wakeWord) {
+                return .save(name: name, scope: scope)
+            }
+            // Anything else says what it should do.
+            return left.isEmpty ? .start(name) : .doItFirst
+        }
         if let i = intents.firstIndex(where: { if case .rename(_, to: nil)? = $0 { return true } else { return false } }), case .rename(let old, _)? = intents[i],
            let new = sentences.indices.filter({ $0 != i }).lazy.compactMap({ nameGiven(raw, trimmed(sentences[$0], wakeWord: wakeWord), rightAfter: $0 == i + 1) }).first {
             return .rename(old, to: new)
@@ -861,6 +884,12 @@ public enum SkillLanguage {
            let saved = savedName(matching: name, in: names) {
             return .add(to: saved)
         }
+        if !refersToWork {
+            // "A skill called tea break, you open Spotify": where the name ends is for the model to say.
+            if let range = nameRange, range.count > 4 || t[range].dropFirst().contains(where: \.afterPause) { return .doItFirst }
+            // "Make a skill called morning setup": nothing says that what was just done should be in it.
+            if !beforeWords.contains(where: keepVerbs.contains) { return .start(name) }
+        }
         let scopeWords = nameRange.map { r in t.indices.filter { !r.contains($0) }.map { t[$0].word } } ?? t.map(\.word)
         return .save(name: name, scope: scope(from: scopeWords + trailingScope(t, nameRange)))
     }
@@ -950,6 +979,20 @@ public enum SkillLanguage {
             return .everything
         }
         return .recent
+    }
+
+    /// Reads "what we just did" or "the last two things", said when Benson asked what a skill should do. Nil when the
+    /// words say anything else.
+    public static func workPointedAt(_ raw: String, wakeWord: String = "benson") -> SkillScope? {
+        let said = (WakeAndSTTManager.stripLeadingWakeWord(in: raw, wakeWord: wakeWord) ?? raw)
+            .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters))
+        let words = tokens(of: said).map(\.word)
+        // "My morning routine" names some work, it does not point at it.
+        let saysDone = !Set(words).isDisjoint(with: ["did", "done", "doing"])
+        guard saysDone || (words.contains { objectWords.contains($0) || $0 == "last" || $0 == "previous" }
+                           && words.allSatisfy { closed($0) || makeVerbs.contains($0) || weakMakeVerbs.contains($0) }),
+              case .save(nil, let scope)? = parse("save \(said) as a skill", names: [], wakeWord: wakeWord) else { return nil }
+        return scope
     }
 
     /// Reads the answer to "What should I call it?".

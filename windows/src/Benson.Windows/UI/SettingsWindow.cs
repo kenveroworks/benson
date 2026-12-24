@@ -121,7 +121,9 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
     private readonly WpfControls.Button _addVoicePackBtn;
     private readonly WpfControls.Button _removeParakeetBtn;
     private readonly WpfControls.TextBlock _parakeetNoteText;
-    private readonly Dictionary<DarianVoiceChoice, WpfControls.Button> _voiceButtons = [];
+    private WpfControls.ComboBox? _voiceCombo;
+    private WpfControls.ComboBox? _voiceSpeedCombo;
+    private WpfControls.Grid? _voiceSpeedRow;
     private readonly WpfControls.Button _voicePreviewBtn;
     private readonly WpfControls.TextBlock _voiceNoteText;
 
@@ -708,12 +710,13 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
             SyncSpeechStatus();
 
             var voice = _appState.VoiceReplyChoice;
-            foreach (var (choice, btn) in _voiceButtons)
-                ApplySegmentStyle(btn, choice == voice);
+            if (_voiceCombo is { } voiceCombo) SelectComboByTag(voiceCombo, voice);
+            if (_voiceSpeedCombo is { } speedCombo) SelectComboByTag(speedCombo, _appState.ReplyVoiceSpeed);
+            if (_voiceSpeedRow is { } speedRow) speedRow.Visibility = voice != DarianVoiceChoice.Off ? Wpf.Visibility.Visible : Wpf.Visibility.Collapsed;
             _voicePreviewBtn.Visibility = voice != DarianVoiceChoice.Off ? Wpf.Visibility.Visible : Wpf.Visibility.Collapsed;
-            if (voice != DarianVoiceChoice.Off && !_tts.IsDarianBinaryAvailable(voice))
+            if (voice is not (DarianVoiceChoice.Off or DarianVoiceChoice.Pico) && !_tts.IsDarianBinaryAvailable(voice))
             {
-                _voiceNoteText.Text = $"Using Windows SAPI fallback (place {voice.HelperBinaryName()} in Helpers\\ for Darian {voice.DisplayName()}).";
+                _voiceNoteText.Text = $"The {voice.DisplayName()} voice is missing from this copy of Benson, so it speaks with the Windows voice.";
                 _voiceNoteText.Visibility = Wpf.Visibility.Visible;
             }
             else
@@ -1578,20 +1581,19 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
             FontSize = 11.5,
             VerticalAlignment = Wpf.VerticalAlignment.Center
         });
-        var voiceWrap = MakeSegmentedContainer();
-        var voiceGrid = (WpfControls.Grid)voiceWrap.Child;
-        var voices = Enum.GetValues<DarianVoiceChoice>();
-        for (int i = 0; i < voices.Length; i++)
+        var voiceCombo = WpfHelpers.MakeDarkComboBox();
+        var offered = CoreEnumExtensions.OfferedVoices
+            .Concat(new[] { DarianVoiceChoice.Nano, DarianVoiceChoice.Clear }.Where(v => v == _appState.VoiceReplyChoice || _tts.IsDarianBinaryAvailable(v)));
+        foreach (var choice in offered)
+            voiceCombo.Items.Add(new WpfControls.ComboBoxItem { Content = choice.DisplayName(), Tag = choice });
+        SelectComboByTag(voiceCombo, _appState.VoiceReplyChoice);
+        voiceCombo.SelectionChanged += (_, _) =>
         {
-            voiceGrid.ColumnDefinitions.Add(new WpfControls.ColumnDefinition { Width = new Wpf.GridLength(1, Wpf.GridUnitType.Star) });
-            var vc = voices[i];
-            var btn = MakeSegmentButton(vc.DisplayName(), () => _appState.VoiceReplyChoice = vc, fontSize: 11);
-            WpfControls.Grid.SetColumn(btn, i);
-            voiceGrid.Children.Add(btn);
-            _voiceButtons[vc] = btn;
-        }
-        WpfControls.Grid.SetColumn(voiceWrap, 1);
-        vrRow.Children.Add(voiceWrap);
+            if (!_isSyncing && voiceCombo.SelectedItem is WpfControls.ComboBoxItem { Tag: DarianVoiceChoice picked }) _appState.VoiceReplyChoice = picked;
+        };
+        _voiceCombo = voiceCombo;
+        WpfControls.Grid.SetColumn(voiceCombo, 1);
+        vrRow.Children.Add(voiceCombo);
 
         voicePreviewBtn = WpfHelpers.MakeModernButton(
             content: "\uD83D\uDD0A",
@@ -1608,6 +1610,29 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
         WpfControls.Grid.SetColumn(voicePreviewBtn, 2);
         vrRow.Children.Add(voicePreviewBtn);
         stack.Children.Add(vrRow);
+
+        var speedRow = new WpfControls.Grid { Margin = new Wpf.Thickness(0, 6, 0, 0) };
+        speedRow.ColumnDefinitions.Add(new WpfControls.ColumnDefinition { Width = new Wpf.GridLength(68) });
+        speedRow.ColumnDefinitions.Add(new WpfControls.ColumnDefinition { Width = new Wpf.GridLength(1, Wpf.GridUnitType.Star) });
+        speedRow.Children.Add(new WpfControls.TextBlock
+        {
+            Text = "Voice speed",
+            FontSize = 11.5,
+            VerticalAlignment = Wpf.VerticalAlignment.Center
+        });
+        var speedCombo = WpfHelpers.MakeDarkComboBox();
+        foreach (var speed in Enum.GetValues<ReplyVoiceSpeed>())
+            speedCombo.Items.Add(new WpfControls.ComboBoxItem { Content = speed.ToString(), Tag = speed });
+        SelectComboByTag(speedCombo, _appState.ReplyVoiceSpeed);
+        speedCombo.SelectionChanged += (_, _) =>
+        {
+            if (!_isSyncing && speedCombo.SelectedItem is WpfControls.ComboBoxItem { Tag: ReplyVoiceSpeed picked }) _appState.ReplyVoiceSpeed = picked;
+        };
+        _voiceSpeedCombo = speedCombo;
+        _voiceSpeedRow = speedRow;
+        WpfControls.Grid.SetColumn(speedCombo, 1);
+        speedRow.Children.Add(speedCombo);
+        stack.Children.Add(speedRow);
 
         voiceNote = new WpfControls.TextBlock
         {

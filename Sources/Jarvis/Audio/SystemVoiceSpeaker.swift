@@ -269,7 +269,7 @@ public final class SystemVoiceSpeaker {
         if let voice = resolvedVoice(for: language ?? Locale.preferredLanguages.first ?? "en-US") {
             utterance.voice = voice
         }
-        utterance.rate = AVSpeechUtteranceDefaultSpeechRate
+        utterance.rate = AVSpeechUtteranceDefaultSpeechRate * AppState.shared.replyVoiceSpeed.systemRate
         utterance.volume = 0.92
         utterance.preUtteranceDelay = 0
         utterance.postUtteranceDelay = 0

@@ -34,6 +34,11 @@ public static class Program
             return VoiceRegressionHarness.RunCommandLine(args);
         }
 
+        if (args.Contains("--voice-check", StringComparer.Ordinal))
+        {
+            return Audio.ParadeeVoice.Check(Console.Out);
+        }
+
         if (args.Contains("--mcp", StringComparer.Ordinal))
         {
             return RunMcpServer();

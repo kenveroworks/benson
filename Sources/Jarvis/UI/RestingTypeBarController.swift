@@ -440,7 +440,7 @@ final class RestingTypeBarController {
             hasRunningTask: JarvisOrchestrator.shared.hasRunningTask,
             hasPendingConfirmation: appState.pendingConfirmation != nil,
             isDrivingPointer: appState.agentCursorPoint != nil,
-            isReplyShowing: appState.replyText != nil,
+            isReplyShowing: appState.replyCardText != nil,
             pillHasContent: blocking || openMic,
             pillSlotFrame: slot,
             pillVisibleFrame: visiblePill,

@@ -227,9 +227,10 @@ final class Pillar2UpgradeTests: XCTestCase {
         XCTAssertEqual(WindowArranger.Layout("maximize"), .maximize)
 
         // SafetyGate checks for new deterministic ops.
-        let moveRisk = SafetyGate.evaluateRisk(for: ActionStep(op: "move_file", path: "/tmp/a.txt", destination: "/tmp/b.txt"))
-        XCTAssertNotNil(moveRisk)
-        XCTAssertEqual(moveRisk?.hardBlocked, false)
+        // Nothing is ever overwritten, so a file can be moved back. Moving it to the Trash is deleting it.
+        XCTAssertNil(SafetyGate.evaluateRisk(for: ActionStep(op: "move_file", path: "/tmp/a.txt", destination: "/tmp/b.txt")))
+        let trashRisk = SafetyGate.evaluateRisk(for: ActionStep(op: "move_file", path: "/tmp/a.txt", destination: "~/.Trash/a.txt"))
+        XCTAssertEqual(trashRisk?.hardBlocked, false)
 
         let credMove = SafetyGate.evaluateRisk(for: ActionStep(op: "move_file", path: "/Users/me/.ssh/id_rsa", destination: "/tmp/stolen"))
         XCTAssertEqual(credMove?.hardBlocked, true)
@@ -243,7 +244,7 @@ final class Pillar2UpgradeTests: XCTestCase {
         XCTAssertEqual(mcpRisk?.hardBlocked, false)
 
         let calTainted = SafetyGate.evaluateRisk(for: ActionStep(op: "calendar_events", days: 3), webTainted: true)
-        XCTAssertNotNil(calTainted)
+        XCTAssertNil(calTainted, "looking at the calendar harms nothing")
         XCTAssertNil(SafetyGate.evaluateRisk(for: ActionStep(op: "calendar_events", days: 3), webTainted: false))
     }
 

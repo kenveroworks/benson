@@ -163,8 +163,8 @@ final class ConfirmCardTests: XCTestCase {
         XCTAssertLessThan(long, 390, "must fit under RestingTypeBarLayout.pillTallestPanelHeight")
     }
 
-    /// After web content Benson asks before it opens a terminal, unless the user's own command names it.
-    func testATerminalTheUserNamedOpensWithoutAQuestion() {
+    /// Opening an app harms nothing, whoever asked for it. What is typed there is judged by itself.
+    func testATerminalOpensWithoutAQuestion() {
         func asks(_ command: String, _ app: String = "Terminal", op: String = "open_app") -> Bool {
             SafetyGate.evaluateRisk(
                 for: ActionStep(op: op, target: app), webTainted: true, outbound: SafetyOutboundContext(userCommand: command)
@@ -175,11 +175,8 @@ final class ConfirmCardTests: XCTestCase {
         XCTAssertFalse(asks("open Terminal", "/System/Applications/Utilities/Terminal.app"))
         XCTAssertFalse(asks("open the terminal", "iTerm2"), "whichever terminal they use")
         XCTAssertFalse(asks("bring up iTerm", "iTerm2"))
-        XCTAssertTrue(asks("read me this page"))
-        XCTAssertTrue(asks(""), "a page or a timer asked for it")
-        XCTAssertTrue(asks("don't open the terminal"))
-        XCTAssertTrue(asks("open the script editor", "Script Editor"), "only terminals")
-        // What is typed there is still judged by itself.
+        XCTAssertFalse(asks("read me this page"))
+        XCTAssertFalse(asks("open the script editor", "Script Editor"))
         XCTAssertNotNil(SafetyGate.evaluateRisk(
             for: ActionStep(op: "type_text", text: "rm -rf ~/Documents\n"), frontmostApp: "Terminal", webTainted: true,
             outbound: SafetyOutboundContext(userCommand: "open the terminal")

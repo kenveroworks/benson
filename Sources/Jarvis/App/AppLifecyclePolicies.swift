@@ -61,9 +61,10 @@ public enum ParakeetResidency {
         case unloadAfter(seconds: Double)
     }
 
-    public static func decide(isSessionAwake: Bool, modeUsesParakeet: Bool, power: VoicePowerPolicy) -> Decision {
+    /// `needsPreparing`: this version of Benson has not loaded the model yet, and the first time takes many seconds.
+    public static func decide(isSessionAwake: Bool, modeUsesParakeet: Bool, power: VoicePowerPolicy, needsPreparing: Bool = false) -> Decision {
         guard modeUsesParakeet else { return .unloadNow }
-        if isSessionAwake { return .load }
+        if isSessionAwake || needsPreparing { return .load }
         let linger = power.parakeetLingerSeconds
         return linger > 0 ? .unloadAfter(seconds: linger) : .unloadNow
     }

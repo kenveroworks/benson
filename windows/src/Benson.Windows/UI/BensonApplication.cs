@@ -108,7 +108,7 @@ public sealed class BensonApplication : IOverlayHost, IDisposable
         _audioDevices = new WindowsAudioInputDevices();
         _capture = new WasapiAudioCaptureService(_state.AppendLog, _audioDevices);
         _cues = new WindowsSoundCuePlayer(_state);
-        _tts = new WindowsDarianTtsPlayer();
+        _tts = new WindowsDarianTtsPlayer(_state.AppendLog) { Speed = () => _state.ReplyVoiceSpeed };
         _windowsSpeech = new WindowsSpeechFallbackEngine();
         // Commands in a language the voice pack does not cover go to Windows Speech when it has that language.
         try { _state.SystemSpeechLanguages = _windowsSpeech.InstalledLanguages; } catch { }
@@ -889,6 +889,7 @@ public sealed class BensonApplication : IOverlayHost, IDisposable
         {
             case nameof(AppState.Phase):
                 _vision.SetActingHighFps(_state.Phase == JarvisPhase.Acting);
+                if (_state.Phase == JarvisPhase.Thinking) _tts.WarmUp(_state.VoiceReplyChoice);
                 SyncLiveVisionBuffer();
                 _tray.UpdatePhase(_state.Phase, _state.IsWakeListeningEnabled && !_state.IsListeningPausedForLock, _state.IsSessionAwake);
                 break;

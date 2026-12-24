@@ -54,6 +54,7 @@ struct AboutSettingsPage: View {
                 creditRow("Earlybird", detail: "Speech model by Sahil Mahendrakar, fine-tuned from Moonshine Tiny.", licence: "MIT")
                 creditRow("FluidAudio", detail: "On-device speech, voice detection and audio models by FluidInference.", licence: "Apache 2.0")
                 creditRow("Sparkle", detail: "Signed updates, by the Sparkle Project.", licence: "MIT")
+                creditRow("Paradee", detail: "Spoken reply voices by Sahil Mahendrakar, distilled from Kokoro.", licence: "Apache 2.0")
                 creditRow("Darian voices", detail: "Spoken reply voices by Austin Way, with the CMU Pronouncing Dictionary.", licence: "MIT")
                 if LocalClickModelSlot.creditLine != nil {
                     ForEach(LocalClickModelSlot.credits, id: \.name) { credit in

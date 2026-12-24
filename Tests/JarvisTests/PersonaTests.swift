@@ -14,6 +14,25 @@ final class PersonaTests: XCTestCase {
         )
     }
 
+    /// DeepSeek, asked what it is, said that it was Claude: nobody had told it.
+    func testTheModelIsToldWhichOneItIs() {
+        func text(turn: Int, model: String?) -> String {
+            JarvisOrchestrator.composeTurnText(
+                command: turn == 1 ? "which model are you" : nil, preOpenedNote: nil, turn: turn, defaultBrowser: "Safari",
+                desktop: DesktopContextSnapshot(
+                    appName: "Finder", bundleID: "com.apple.finder", pid: 1, windowTitle: "", windowFrame: .zero,
+                    screenSize: CGSize(width: 1_000, height: 800), elements: [], secureFieldRects: [], elapsedMs: 0),
+                cdpSummary: nil, frame: nil, cursorGlobal: .zero, previousResults: [], liveSteering: [], unchangedStreak: 0,
+                repetitionHint: nil, shellAllowed: false, backgroundMode: false, privacyEnabled: true, modelID: model
+            )
+        }
+        for model in ["deepseek/deepseek-v4.1-flash-1214", "claude-haiku-5-5", "gpt-6-luna", "qwen3-vl:8b"] {
+            XCTAssertTrue(text(turn: 1, model: model).contains("AI MODEL YOU RUN ON: \(model)"), model)
+            XCTAssertFalse(text(turn: 2, model: model).contains("AI MODEL"), "once per command is enough")
+        }
+        XCTAssertFalse(text(turn: 1, model: nil).contains("AI MODEL"))
+    }
+
     func testNothingIsSentUnlessSomethingWasChosen() {
         XCTAssertNil(Persona.prompt(.none, callMe: "", ownStyle: "Never read"))
         XCTAssertNil(Persona.prompt(.none, callMe: " \n ", ownStyle: "Never read"))
@@ -23,7 +42,7 @@ final class PersonaTests: XCTestCase {
 
     func testTheNameAndTheStyleWorkAloneAndTogether() throws {
         let name = try XCTUnwrap(Persona.prompt(.none, callMe: "Sir", ownStyle: nil))
-        XCTAssertTrue(name.contains("Call the user \"Sir\""))
+        XCTAssertTrue(name.contains("name is \"Sir\""))
         XCTAssertEqual(name.split(separator: "\n").count, 2)
         for persona in [Persona.butler, .cheerful, .blunt] {
             let both = try XCTUnwrap(Persona.prompt(persona, callMe: "Boss", ownStyle: "Never read"))

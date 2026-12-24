@@ -305,6 +305,46 @@ public final class SkillStore: @unchecked Sendable {
         }
     }
 
+    public enum EditResult: Sendable, Equatable { case saved(BensonSkill), nameTaken, full, failed }
+
+    /// Saves a skill written in Settings: a new one, or the one with this id under the name and steps it has now.
+    public func keep(id: UUID?, name: String, steps: [SemanticStep]) -> EditResult {
+        let clean = PrivacyRedactor.redactText(name)
+            .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"'.!?")))
+        let new = Self.normalizeName(clean)
+        guard !new.isEmpty, !steps.isEmpty else { return .failed }
+        return lock.withLock {
+            loadUnlockedIfNeeded()
+            let before = skills
+            let at = skills.firstIndex { $0.id == id }
+            guard !skills.enumerated().contains(where: { $0.offset != at && Self.normalizeName($0.element.name) == new }) else { return .nameTaken }
+            let index: Int
+            if let at {
+                let old = Self.normalizeName(skills[at].name)
+                skills[at].name = clean
+                skills[at].triggerPhrases = Array(Set(skills[at].triggerPhrases.filter { $0 != old } + [new])).sorted()
+                if skills[at].steps != steps {
+                    skills[at].steps = steps
+                    // What was said when it was made may name steps that are gone.
+                    skills[at].commands = nil
+                    skills[at].failureCount = 0
+                    skills[at].flaggedNeedsReview = false
+                }
+                index = at
+            } else {
+                // A new one, or one that was deleted while it was being changed.
+                guard skills.count < Self.maxSkills else { return .full }
+                skills.append(BensonSkill(name: clean, triggerPhrases: [new], steps: steps))
+                index = skills.count - 1
+            }
+            guard persistUnlocked() else {
+                skills = before
+                return .failed
+            }
+            return .saved(skills[index])
+        }
+    }
+
     @discardableResult
     public func setUseAutomatically(name: String, enabled: Bool) -> BensonSkill? {
         let norm = Self.normalizeName(name)

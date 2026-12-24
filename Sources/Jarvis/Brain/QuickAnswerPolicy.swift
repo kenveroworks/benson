@@ -254,6 +254,8 @@ public enum QuickAnswerPolicy {
                 return true
             case "that":
                 if next == nil { return true }
+                // "What that button does": it stands before the thing it points at.
+                if let prev, whWords.contains(prev) { return true }
                 if let next, deicticNouns.contains(next) { return true }
                 if let prev, ["does", "did", "is", "was", "about", "read", "explain", "translate", "summarize"].contains(prev),
                    let next, ["mean", "say", "says", "said"].contains(next) {
@@ -314,8 +316,13 @@ public enum QuickAnswerPolicy {
         if needsUserData(words) { return .task }
         if laterClauseActs(words) { return .task }
 
+        // "Could it be that I've used it all?", "Have I sent it?": about the user, and the answer may be on the screen.
+        if words.contains("i've") || words.contains("ive") { return .task }
+        if let i = words.firstIndex(of: "i"), i > 0, doneForms.contains(words[i - 1]) { return .task }
+
         // "Why haven't you written it?", "What did you click?": about what Benson did, not general knowledge.
-        if let you = words.firstIndex(of: "you"), you > 0, doneForms.contains(words[you - 1]) { return .task }
+        // "Why" about Benson itself ("why aren't you doing it?") always is.
+        if let you = words.firstIndex(of: "you"), you > 0, doneForms.contains(words[you - 1]) || (first == "why" && you == 2) { return .task }
 
         let second = words.count > 1 ? words[1] : ""
         if first == "tell" || first == "give" {
@@ -338,7 +345,8 @@ public enum QuickAnswerPolicy {
            ["know", "learn", "understand"].contains(words[min(3, words.count - 1)]) || words[1] == "wonder" {
             return .answer
         }
-        if raw.hasSuffix("?") { return .answer }
+        // It ends like a question but does not begin like one: often a request with something in front of it ("I missed
+        // that, can you show me again?"). What can't be placed keeps the normal path, with a look at the screen.
         return .task
     }
 }

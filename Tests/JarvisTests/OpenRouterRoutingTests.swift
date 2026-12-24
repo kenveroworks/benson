@@ -13,14 +13,15 @@ final class OpenRouterRoutingTests: XCTestCase {
         fetchedAt: Date()
     )
 
-    private func payload(model: String, baseURL: String?, routing: OpenRouterRouting = .off) -> LLMRequestPayload {
+    private func payload(model: String, baseURL: String?, routing: OpenRouterRouting = .off, effort: ReasoningEffortLevel = .lowest) -> LLMRequestPayload {
         var p = LLMRequestPayload(
             systemPrompt: "sys",
             messages: [ConversationMessage(role: .user, text: "open notes")],
             tier: .vision,
             modelID: model,
             apiKey: "or-test-key",
-            customBaseURL: baseURL
+            customBaseURL: baseURL,
+            reasoningEffort: effort
         )
         p.openRouterRouting = routing
         return p
@@ -68,12 +69,12 @@ final class OpenRouterRoutingTests: XCTestCase {
         XCTAssertEqual(OpenRouterRouting.automatic(modelID: deepSeek, privacy: lists), expected)
         XCTAssertEqual(OpenRouterRouting.automatic(modelID: " DeepSeek/DeepSeek-V4.1-Flash-1214 ", privacy: nil), expected,
                        "Known before the lists load")
-        // Once loaded, the live lists win: without a ZDR endpoint it keeps only the speed preference.
+        // Settings promises that it runs only where no data is kept, so a list without such a service changes nothing.
         let gone = OpenRouterModelPrivacy(zeroRetentionModelIDs: [], openWeightModelIDs: [deepSeek], fetchedAt: Date())
-        XCTAssertEqual(OpenRouterRouting.automatic(modelID: deepSeek, privacy: gone), OpenRouterRouting(fastestFirst: true))
+        XCTAssertEqual(OpenRouterRouting.automatic(modelID: deepSeek, privacy: gone), expected)
 
         let pick = OpenRouterCatalog.quickPicks.first { $0.id == deepSeek }
-        XCTAssertEqual(pick?.title, "DeepSeek V4.1 Flash (Dec)")
+        XCTAssertEqual(pick?.title, "DeepSeek V4.1 Flash (fastest)")
         XCTAssertEqual(OpenRouterCatalog.quickPicks.first?.id, OpenRouterCatalog.defaultModel)
     }
 
@@ -107,7 +108,7 @@ final class OpenRouterRoutingTests: XCTestCase {
     func testChatCompletionsSendsRoutingOnlyToOpenRouter() throws {
         let routing = OpenRouterRouting.automatic(modelID: deepSeek, privacy: lists)
         let on = payload(model: deepSeek, baseURL: OpenRouterCatalog.baseURL, routing: routing)
-        let expected: [String: AnyHashable] = ["zdr": true, "data_collection": "deny", "sort": "latency"]
+        let expected: [String: AnyHashable] = ["zdr": true, "data_collection": "deny", "only": OpenRouterRouting.fastestServices]
         XCTAssertEqual(provider(try chatBody(on)), expected)
 
         let url = try XCTUnwrap(CustomOpenAIClient.resolvedEndpointURL(from: OpenRouterCatalog.baseURL))
@@ -115,7 +116,8 @@ final class OpenRouterRoutingTests: XCTestCase {
             let req = try CustomOpenAIClient.shared.makeURLRequest(payload: on, endpointURL: url, streaming: streaming)
             let json = try XCTUnwrap(JSONSerialization.jsonObject(with: try XCTUnwrap(req.httpBody)) as? [String: Any])
             XCTAssertEqual(provider(json), expected)
-            XCTAssertEqual(json["model"] as? String, deepSeek, "No :nitro suffix; sort does the job")
+            XCTAssertEqual(json["model"] as? String, deepSeek, "No :nitro suffix, which never reaches the fastest service")
+            XCTAssertEqual(json["service_tier"] as? String, "ultrafast")
         }
 
         for base in ["http://localhost:11434/v1", "https://ai-gateway.vercel.sh/v1", "https://openrouter.ai.example.com/v1"] {
@@ -129,8 +131,46 @@ final class OpenRouterRoutingTests: XCTestCase {
         let url = URL(string: "https://openrouter.ai/api/v1/chat/completions")
         XCTAssertEqual(OpenRouterRouting(denyDataCollection: true).providerObject(endpointURL: url)?.count, 1)
         XCTAssertEqual(OpenRouterRouting(zeroRetention: true).providerObject(endpointURL: url)?["zdr"] as? Bool, true)
-        XCTAssertEqual(OpenRouterRouting(fastestFirst: true).providerObject(endpointURL: url)?["sort"] as? String, "latency")
+        XCTAssertEqual(OpenRouterRouting(lowestLatencyFirst: true).providerObject(endpointURL: url)?["sort"] as? String, "latency")
+        XCTAssertNil(OpenRouterRouting(lowestLatencyFirst: true).serviceTier(endpointURL: url))
+        XCTAssertEqual(OpenRouterRouting(fastestFirst: true).providerObject(endpointURL: url)?["only"] as? [String], OpenRouterRouting.fastestServices)
+        XCTAssertFalse(OpenRouterRouting.fastestServices.contains("deepseek"), "Settings says that nothing goes to DeepSeek itself")
+        XCTAssertEqual(OpenRouterRouting(fastestFirst: true).serviceTier(endpointURL: url), "ultrafast")
         XCTAssertNil(OpenRouterRouting.off.providerObject(endpointURL: url))
+    }
+
+    func testDeepSeekPickAsksForTheFastestServiceThatKeepsNoData() throws {
+        let url = try XCTUnwrap(CustomOpenAIClient.resolvedEndpointURL(from: OpenRouterCatalog.baseURL))
+        for (effort, word) in [(ReasoningEffortLevel.lowest, "low"), (.medium, "medium"), (.high, "high")] {
+            let p = payload(model: deepSeek, baseURL: OpenRouterCatalog.baseURL, routing: OpenRouterRouting.automatic(modelID: deepSeek, privacy: lists).preferringLatency, effort: effort)
+            XCTAssertFalse(OpenRouterReasoning.disablesReasoning(payload: p, endpointURL: url, allowed: true), "it thinks a little instead")
+            let body = try chatBody(p)
+            XCTAssertEqual(body["service_tier"] as? String, "ultrafast")
+            XCTAssertEqual(provider(body), ["zdr": true, "data_collection": "deny", "only": OpenRouterRouting.fastestServices], "sorting never reaches the fastest service")
+            XCTAssertEqual(body["reasoning_effort"] as? String, word)
+            XCTAssertNil(body["reasoning"])
+            XCTAssertEqual(body["max_tokens"] as? Int, 16_384)
+        }
+    }
+
+    func testOtherOpenRouterModelsGoTheUsualWay() throws {
+        // The fastest service of another model can cost many times more.
+        for model in ["openai/gpt-6-luna", "google/gemini-3.8-flash", "z-ai/glm-5.4", "deepseek/deepseek-v4.1-flash-1017"] {
+            let p = payload(model: model, baseURL: OpenRouterCatalog.baseURL, routing: OpenRouterRouting.automatic(modelID: model, privacy: lists), effort: .lowest)
+            let body = try chatBody(p)
+            XCTAssertNil(body["service_tier"], model)
+            XCTAssertNil(body["reasoning_effort"], model)
+            XCTAssertEqual(body["max_tokens"] as? Int, 2048, model)
+        }
+    }
+
+    func testAnotherEndpointGetsNoneOfOpenRoutersFields() throws {
+        for base in ["https://llm.example.com/v1", "https://ai-gateway.vercel.sh/v1", "https://openrouter.ai.example.com/v1"] {
+            let p = payload(model: deepSeek, baseURL: base, routing: OpenRouterRouting.automatic(modelID: deepSeek, privacy: lists), effort: .lowest)
+            let body = try chatBody(p)
+            for field in ["service_tier", "provider", "reasoning_effort", "reasoning"] { XCTAssertNil(body[field], "\(field) \(base)") }
+            XCTAssertEqual(body["max_tokens"] as? Int, 2048)
+        }
     }
 
     func testScreenshotPartsLeaveDetailToTheProvider() throws {

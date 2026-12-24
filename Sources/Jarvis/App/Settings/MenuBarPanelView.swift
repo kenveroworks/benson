@@ -276,7 +276,7 @@ public struct MenuBarPanelView: View {
             Spacer(minLength: 8)
 
             Toggle("Listening", isOn: $appState.isWakeListeningEnabled)
-                .toggleStyle(.switch)
+                .toggleStyle(BensonSwitchStyle())
                 .labelsHidden()
                 .controlSize(.small)
                 .accessibilityLabel("Listening")

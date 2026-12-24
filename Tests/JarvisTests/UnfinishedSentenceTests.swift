@@ -9,13 +9,14 @@ final class UnfinishedSentenceTests: XCTestCase {
         "write to Priya and say that", "my two favourite colours are", "the reason it failed was that", "I moved the meeting because",
         "send Leo a note saying the price includes", "the old one was faster than", "reply saying that we can come unless",
         "the files you need are", "message Dana and mention that", "Ask Claude whether",
+        "I'd like a playlist called", "make a new folder and have it named", "there's a book I read titled",
         "what we found out yesterday is that", "how they explained it was that", "what you should know is"
     ]
     private let complete = [
         "what is that", "who is that", "show me where it is", "yes it is", "don't say that", "why did you say that", "explain that",
         "open that", "is that", "what time is it", "tell me what the weather is", "how good is that", "click on that", "send Anna that",
         "I know who they are", "that is what it was", "did he say that", "play the next song", "remind me who these people are",
-        "delete that", "what I said", "what kind of dog is that", "how they did that", "what it is", "never say that", "are you sure about that", "find out where the nearest cafe is"
+        "delete that", "what I said", "what is that song called", "tell me how the file is named", "what kind of dog is that", "how they did that", "what it is", "never say that", "are you sure about that", "find out where the nearest cafe is"
     ]
 
     func testSentencesThatNeedMoreAreOpen() {

@@ -158,4 +158,16 @@ final class SwitchBackAndRepliesTests: XCTestCase {
             XCTAssertFalse(OpenMicAddressee.allowsSteering(said), said)
         }
     }
+
+    func testGoingBackToAnAppByItsName() {
+        for said in ["Go back to my terminal.", "switch back to Terminal", "back to the terminal", "go back to the terminal app"] {
+            XCTAssertTrue(SwitchBackCommand.goesBack(to: "Terminal", in: said), said)
+        }
+        XCTAssertTrue(SwitchBackCommand.goesBack(to: "Visual Studio Code", in: "go back to Visual Studio Code"))
+        // Another place, a part of a name, more than one step, and going forward.
+        for said in ["go back to the first one", "go back to my terminal and scroll up", "go back", "go back to terminal settings", "go to terminal"] {
+            XCTAssertFalse(SwitchBackCommand.goesBack(to: "Terminal", in: said), said)
+        }
+        XCTAssertFalse(SwitchBackCommand.goesBack(to: "Visual Studio Code", in: "go back to the code"))
+    }
 }

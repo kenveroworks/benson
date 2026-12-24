@@ -5,6 +5,7 @@ import SwiftUI
 /// rules pick themselves (see `SpeechLanguagePlan` and `AutomaticBehaviour.swift`).
 struct VoiceSettingsPage: View {
     @ObservedObject var appState: AppState
+    @ObservedObject private var paradee = ParadeeVoiceSpeaker.shared
     @EnvironmentObject private var navigator: SettingsNavigator
 
     private enum Field: Hashable {
@@ -234,7 +235,7 @@ struct VoiceSettingsPage: View {
 
     /// Voices that can speak with their own engine in this build, plus the current choice.
     private var selectableVoiceChoices: [DarianVoiceChoice] {
-        var list: [DarianVoiceChoice] = [.off, .system]
+        var list: [DarianVoiceChoice] = [.off, .system, .heart, .fable]
         for choice in [DarianVoiceChoice.pico, .nano, .clear] where DarianTTSPlayer.helperURL(for: choice) != nil {
             list.append(choice)
         }
@@ -248,13 +249,23 @@ struct VoiceSettingsPage: View {
         if appState.voiceReplyChoice == .system {
             return "The macOS system voice. For a more natural sound, add an Enhanced or Premium voice in Accessibility > Spoken Content."
         }
+        if appState.voiceReplyChoice.isParadee {
+            switch paradee.state {
+            case .downloading:
+                return "Downloading this voice. It is needed once; until then Benson speaks with the macOS system voice."
+            case .failed:
+                return "This voice could not be loaded, so Benson speaks with the macOS system voice. It tries again with the next reply."
+            case .idle, .ready:
+                return "Runs on this Mac. Text shows only when there is something to read, such as a link or a list."
+            }
+        }
         if appState.voiceReplyChoice != .off && DarianTTSPlayer.helperURL(for: appState.voiceReplyChoice) == nil {
             return "The \(appState.voiceReplyChoice.displayName) voice is not bundled in this build, so Benson speaks with the macOS system voice."
         }
         if appState.voiceReplyChoice == .off {
-            return "Benson answers in a card only."
+            return "Benson answers in text. Pick a voice to hear its replies."
         }
-        return "Benson reads its replies aloud with this voice."
+        return "Benson speaks its replies. Text shows only when there is something to read, such as a link or a list."
     }
 
     /// True when this build has no voice besides the system one, so spoken replies are a plain switch.
@@ -262,15 +273,26 @@ struct VoiceSettingsPage: View {
         selectableVoiceChoices.allSatisfy { $0 == .off || $0 == .system }
     }
 
+    private var isVoiceDownloading: Bool {
+        appState.voiceReplyChoice.isParadee && paradee.state == .downloading
+    }
+
     private var previewButton: some View {
         Button {
-            DarianTTSPlayer.shared.speak(
-                "Ready whenever you need me.",
-                voice: appState.voiceReplyChoice
-            )
+            let sample = "Ready whenever you need me."
+            if appState.voiceReplyChoice.isParadee {
+                paradee.preview(sample, voice: appState.voiceReplyChoice)
+            } else {
+                DarianTTSPlayer.shared.speak(sample, voice: appState.voiceReplyChoice)
+            }
         } label: {
-            Image(systemName: "speaker.wave.2.fill")
+            if isVoiceDownloading {
+                ProgressView().controlSize(.small)
+            } else {
+                Image(systemName: "speaker.wave.2.fill")
+            }
         }
+        .disabled(isVoiceDownloading)
         .help("Preview the \(appState.voiceReplyChoice.displayName) voice")
         .accessibilityLabel("Preview voice")
     }
@@ -312,6 +334,21 @@ struct VoiceSettingsPage: View {
                     SettingLabel(title: "Reply voice", detail: replyVoiceDetail)
                 }
                 .settingAnchor(SettingsIndex.replyVoice)
+            }
+
+            if appState.voiceReplyChoice != .off {
+                LabeledContent {
+                    Picker("Voice speed", selection: $appState.replyVoiceSpeed) {
+                        ForEach(ReplyVoiceSpeed.allCases) { Text($0.title).tag($0) }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .fixedSize()
+                    .accessibilityLabel("Voice speed")
+                } label: {
+                    SettingLabel(title: "Voice speed")
+                }
+                .settingAnchor(SettingsIndex.voiceSpeed)
             }
 
             SettingsToggle(

@@ -223,6 +223,21 @@ public sealed class OrchestratorUpgradeTests
         Assert.That(Text(true, turn: 2), Does.Not.Contain("OPEN MIC"));
     }
 
+    /// <summary>DeepSeek, asked what it is, said that it was Claude: nobody had told it.</summary>
+    [TestCase("deepseek/deepseek-v4.1-flash-1214")]
+    [TestCase("claude-haiku-5-5")]
+    [TestCase("qwen3-vl:8b")]
+    public void TheModelIsToldWhichOneItIs(string model)
+    {
+        string Text(int turn, string? id) => OrchestratorHelpers.ComposeTurnText(
+            turn == 1 ? "which model are you" : null, null, turn, "Chrome",
+            new AccessibilitySnapshot(100, "Chrome", "chrome.exe", "", null, [], []), new SizeD(1920, 1080), null, null,
+            new PointD(100, 100), [], [], 0, null, false, false, true, modelId: id);
+        Assert.That(Text(1, model), Does.Contain($"AI MODEL YOU RUN ON: {model}"));
+        Assert.That(Text(2, model), Does.Not.Contain("AI MODEL"), "once per command is enough");
+        Assert.That(Text(1, null), Does.Not.Contain("AI MODEL"));
+    }
+
     /// <summary>"Why haven't you written it?" after a sentence that was taken as side talk: the model has to know the sentence.</summary>
     [Test]
     public void WordsTakenAsSideTalkAreKnownForAWhile()

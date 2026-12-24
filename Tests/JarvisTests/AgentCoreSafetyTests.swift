@@ -288,7 +288,7 @@ final class AgentCoreSafetyTests: XCTestCase {
 
     func testInjectionGuardIsAskedEvenWithConfirmationsOff() throws {
         let tainted = try XCTUnwrap(SafetyGate.evaluateRisk(
-            for: ActionStep(op: "shell", command: "ls"),
+            for: ActionStep(op: "shell", command: "git push"),
             webTainted: true
         ))
         XCTAssertTrue(tainted.reason.contains("prompt-injection guard"))

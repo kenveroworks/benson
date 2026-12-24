@@ -59,7 +59,7 @@ Benson uses your own key, so you pay the model provider directly for what you us
 - Rough cost: about a tenth of a cent per step on Haiku 5.5, so most tasks cost less than a cent. That is an estimate from Anthropic's published prices; Benson shows the real running cost.
 - Opening apps and sites, scrolling, tab and window commands, dictation and your own shortcuts run on your computer and cost nothing.
 - Benson asks before paid models cost more than your daily limit ($5 unless you change it in Settings), and once within a single command that gets expensive.
-- **OpenAI** (`GPT-6 Luna`) and **OpenRouter** also work. For OpenRouter, save your [OpenRouter API key](https://openrouter.ai/settings/keys) and search the live model picker, which lists models with image input and tool calling and shows their prices (it defaults to `anthropic/claude-haiku-5.5`). Local and custom models are experimental.
+- **OpenAI** (`GPT-6 Luna`) and **OpenRouter** also work. For OpenRouter, save your [OpenRouter API key](https://openrouter.ai/settings/keys) and search the live model picker, which lists models with image input and tool calling and shows their prices (it defaults to `anthropic/claude-haiku-5.5`). **DeepSeek V4.1 Flash**, next to "Quick pick", is the fastest. With it, what you send has zero data retention: Benson lets OpenRouter pass it only to American companies that store nothing and do not train on it (Fireworks, Baseten, Inference.net, Modal, Morph and Together), never to DeepSeek itself. OpenRouter does not store it either, unless you switch on logging in your OpenRouter account. This goes for the quick pick, not for another DeepSeek model you search for. Local and custom models are experimental.
 
 ## Talking to Benson
 
@@ -89,7 +89,13 @@ Before Benson sends a message it wrote, it shows it to you and asks "How does th
 
 ### Skills (Mac)
 
-A skill repeats a task you already did. Do the task once, then say "save that as a skill called morning setup". From then on, say "Benson, morning setup". Benson saves one only when you ask, and it still asks before anything risky.
+A skill is a few steps under one name. Say "Benson, morning setup" and Benson does them all. There are three ways to make one:
+
+- **Describe it:** say "make a skill called morning setup". Benson asks what it should do, and you tell it the steps.
+- **Show it once:** do the task by voice, then say "save that as a skill called morning setup".
+- **Write it:** in Settings, under Skills, click New Skill. The same page shows every step of the skills you have, and Edit changes, adds, moves or removes them.
+
+Benson saves a skill only when you ask, and it still asks before anything risky.
 
 ## How to stop it
 

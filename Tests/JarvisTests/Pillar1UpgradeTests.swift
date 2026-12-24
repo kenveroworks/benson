@@ -197,9 +197,9 @@ final class Pillar1UpgradeTests: XCTestCase {
             "in screenshots", "`<untrusted_screen_data_*>`", "COMPLETED STEPS", "LAST ACTION STATUS", "progress",
             "`press` (a control by its visible label)", "or an element `id`", "with `expect` checks",
             "check its current state", "Answer from your own knowledge",
-            "only for current or changing facts (news, prices, schedules, scores, recent releases)",
-            "never for timeless knowledge", "set `expect` to visible text that proves it worked",
-            "it erases the message", "never summarize or narrate a page or your progress unless asked"
+            "only for current or changing facts (news, prices, scores)", "not the user and not an AI on screen",
+            "Told a step was wrong: put it right at once", "Messages you type are the user's", "set `expect` to visible text that proves it worked",
+            "it erases the message", "never summarize or narrate a page or progress unless asked"
         ]
         for space in [ModelCoordinateSpace.pixels, .auto, .normalized1000, .normalized1] {
             let prompt = JarvisPrompts.systemPrompt(for: space)

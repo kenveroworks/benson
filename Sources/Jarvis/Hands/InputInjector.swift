@@ -799,7 +799,9 @@ public final class InputInjector: @unchecked Sendable {
             tapState.withLock { $0.lastSyntheticKeyAt = now }
         }
         event.post(tap: .cghidEventTap)
-        InputClock.noteInput()
+        let movesOnly = event.type == .mouseMoved || event.type == .scrollWheel
+        if event.type == .mouseMoved { PointerHand.shared.noteOwnMove() }
+        InputClock.noteInput(movesOnly: movesOnly)
     }
 
     // MARK: - Mouse Actions (Distance-Scaled Real-Cursor Glide)

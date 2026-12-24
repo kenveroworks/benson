@@ -3,6 +3,21 @@ import Carbon
 import FluidAudio
 import Foundation
 
+extension Task where Failure == Never {
+    /// The value if it is there within `seconds`, otherwise nil. The task itself goes on.
+    func value(within seconds: Double) async -> Success? {
+        let (first, turn) = AsyncStream<Success?>.makeStream()
+        let waiting = Task<Void, Never> { turn.yield(await self.value); turn.finish() }
+        let limit = Task<Void, Never> {
+            try? await Task<Never, Never>.sleep(nanoseconds: UInt64(max(0, seconds) * 1_000_000_000))
+            if !Task<Never, Never>.isCancelled { turn.yield(nil); turn.finish() }
+        }
+        defer { waiting.cancel(); limit.cancel() }
+        for await value in first { return value }
+        return nil
+    }
+}
+
 // MARK: - Local recognition results
 
 /// One word the voice pack recognized, with where it sits in the clip (seconds from the clip's start) and the

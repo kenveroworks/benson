@@ -8,11 +8,11 @@ final class SwitchBackAndRepliesTests: XCTestCase {
     // MARK: Switch back
 
     func testTheWordsForTheAppBefore() {
-        for said in ["Switch back.", "switch back", "Benson, switch back please", "okay now switch back again", "can you switch back for me",
+        for said in ["Switch back.", "switch back", "Switchback.", "okay, switchback please", "Benson, switch back please", "okay now switch back again", "can you switch back for me",
                      "jump back", "go back to the last app", "switch to the previous app", "take me back to the other app", "Get back to my previous application"] {
             XCTAssertTrue(SwitchBackCommand.matches(said), said)
         }
-        for said in ["go back", "switch back to Slack", "switch back to my desktop", "switch back to the last tab", "switch to dark mode", "switch",
+        for said in ["go back", "switch back to Slack", "switchback to Slack", "show me the switchback", "switch back to my desktop", "switch back to the last tab", "switch to dark mode", "switch",
                      "back", "open the last app I downloaded", "the last app", "switch back and close this", "switch the last app off", "don't switch back"] {
             XCTAssertFalse(SwitchBackCommand.matches(said), said)
         }

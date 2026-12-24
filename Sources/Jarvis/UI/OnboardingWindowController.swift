@@ -1375,6 +1375,8 @@ struct OnboardingRootView: View {
         OnboardingWindowController.startMissingVoicePackDownloads(appState)
         if initialStep == 0 { applyLaunchAtLogin() }
         appState.hasCompletedOnboarding = true
+        // "Continue anyway" passed it by, and voice is what Benson is for.
+        if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined { requestMicPermission() }
         go(to: OnboardingStep.done)
     }
 

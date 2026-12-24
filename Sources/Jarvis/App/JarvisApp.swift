@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import Combine
 import SwiftUI
 
@@ -155,9 +156,6 @@ public final class JarvisAppDelegate: NSObject, NSApplicationDelegate, NSPopover
         SensitiveSiteGuard.shared.startMonitoring()
 
         Task {
-            // Skips Speech Recognition prompt when Earlybird is on disk (.earlybird/.parakeet)
-            // and starts listening once required audio permissions are granted.
-            _ = await WakeAndSTTManager.shared.requestPermissions()
             state.permissions.accessibility = AccessibilityEngine.shared.isTrusted(prompt: false)
             state.permissions.screenRecording = ScreenVisionEngine.shared.hasScreenRecordingPermission()
             state.refreshMemoryUsage()
@@ -178,11 +176,18 @@ public final class JarvisAppDelegate: NSObject, NSApplicationDelegate, NSPopover
                 isParakeetInstalled: state.isParakeetInstalled,
                 isSileroVADInstalled: state.isSileroVADInstalled
             )
-            if let startStep = OnboardingWindowController.autoPresentStep(
+            let startStep = OnboardingWindowController.autoPresentStep(
                 hasCompletedOnboarding: state.hasCompletedOnboarding,
                 needsSetup: needsSetup,
                 needsVoicePack: needsVoicePack
-            ) {
+            )
+            // Setup from its first page explains the microphone and asks for it there, not over its first window.
+            if startStep != 0 || AVCaptureDevice.authorizationStatus(for: .audio) != .notDetermined {
+                // Skips Speech Recognition prompt when Earlybird is on disk (.earlybird/.parakeet)
+                // and starts listening once required audio permissions are granted.
+                _ = await WakeAndSTTManager.shared.requestPermissions()
+            }
+            if let startStep {
                 try? await Task.sleep(nanoseconds: 250_000_000)
                 OnboardingWindowController.shared.show(startStep: startStep)
             } else {

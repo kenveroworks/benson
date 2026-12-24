@@ -577,6 +577,9 @@ public final class InputInjector: @unchecked Sendable {
         let currentNotch = tapState.withLock { $0.notchHotkey }
         registerCarbonNotchHotKey(currentNotch)
         registerCarbonAbortHotKey()
+        // Without either permission macOS would ask about "keystrokes from any application" here, before setup has said
+        // a word. Setup, Settings and every command call this again once one of them is given.
+        guard Self.hasInputMonitoringAccess() || AXIsProcessTrusted() else { return }
 
         lifecycleLock.lock()
         if eventTap != nil || isStartingTap {

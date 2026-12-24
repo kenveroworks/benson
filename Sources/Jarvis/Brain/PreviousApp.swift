@@ -10,7 +10,8 @@ public enum SwitchBackCommand {
     /// ("switch back to Slack") is an ordinary request to open it, and a plain "go back" is the page before.
     public static func matches(_ command: String) -> Bool {
         guard let words = DesktopCommand.bareWords(of: command) else { return false }
-        if words.count == 2, turning.contains(words[0]), words[1] == "back" { return true }
+        // Speech recognition also writes it as one word: "Switchback."
+        if turning.contains(where: { words.joined() == $0 + "back" }) { return true }
         guard words.count >= 4, let last = words.last, apps.contains(last), earlier.contains(words[words.count - 2]) else { return false }
         var way = Array(words.dropLast(2))
         if ["the", "my"].contains(way.last) { way.removeLast() }

@@ -66,12 +66,17 @@ final class LongReplyCardTests: XCTestCase {
         defer { window.close() }
         let end = try XCTUnwrap(scroll.documentView).frame.height - scroll.documentVisibleRect.height
         XCTAssertGreaterThan(end, 300)
-        wait(4.2)
-        XCTAssertGreaterThan(scroll.documentVisibleRect.minY, 40)
-        XCTAssertLessThan(scroll.documentVisibleRect.minY, end - 40)
-        _ = try brightPixels(host, name: "halfway")
-        wait(5)
-        XCTAssertEqual(scroll.documentVisibleRect.minY, end, accuracy: 2)
+        // Where it is at each moment, on a Mac that may be slow.
+        let start = ProcessInfo.processInfo.systemUptime
+        var steps: [Double] = []
+        while ProcessInfo.processInfo.systemUptime - start < 9 {
+            wait(0.2)
+            steps.append(scroll.documentVisibleRect.minY)
+            if steps.count == 20 { _ = try brightPixels(host, name: "halfway") }
+        }
+        XCTAssertTrue(steps.contains { $0 > 40 && $0 < end - 40 }, "it goes there step by step: \(steps)")
+        XCTAssertEqual(steps, steps.sorted(), "never back")
+        XCTAssertEqual(try XCTUnwrap(steps.last), end, accuracy: 2, "in the time the reader needs, however slow the Mac is")
         XCTAssertGreaterThan(try brightPixels(host, name: "end").lower, 1_000)
     }
 

@@ -1762,19 +1762,26 @@ struct TypewriterReplyCardView: View {
     /// A long reply starts at its beginning and moves on at the pace of a reader, who may have no hand on the mouse. It
     /// waits while the mouse is on it, and is left alone once the reader has scrolled it.
     private func scrollWhileRead(_ proxy: ScrollViewProxy) async {
-        let tick = 0.05
-        var elapsed = 0.0, setTo = 0.0
+        var elapsed = 0.0, before = 0.0, setTo = 0.0
+        var lastStep = ProcessInfo.processInfo.systemUptime
         proxy.scrollTo("long-reply-text", anchor: .top)
         while !Task.isCancelled {
-            try? await Task.sleep(nanoseconds: UInt64(tick * 1_000_000_000))
+            try? await Task.sleep(nanoseconds: 50_000_000)
+            // The time that really went by: a busy Mac takes longer for a step, and the reader does not wait for it.
+            let now = ProcessInfo.processInfo.systemUptime
+            let step = now - lastStep
+            lastStep = now
             if isHovered { continue }
             let room = longText.frame.height - Self.maxBodyHeight
             guard room > 0 else { continue }
-            if elapsed > 1, abs(-longText.frame.minY - setTo) > 6 { return }
-            elapsed += tick
+            // Between the last two places it is only on its way to the newer one.
+            let place = -longText.frame.minY
+            if elapsed > 1, place < before - 6 || place > setTo + 6 { return }
+            elapsed += step
             let down = ReadingTime.scrolled(
                 after: elapsed, of: secondsToRead, height: longText.frame.height, window: Self.maxBodyHeight)
             guard abs(down * room - setTo) >= 0.5 else { continue }
+            before = setTo
             setTo = down * room
             proxy.scrollTo("long-reply-text", anchor: UnitPoint(x: 0, y: down))
         }
@@ -1962,16 +1969,18 @@ struct TypewriterReplyCardView: View {
                 return
             }
             // New reply starts with first 2 chars; streaming updates and finalization smoothly
-            // continue from the current reveal point at ~200 chars/sec (2 chars / 10ms) with zero jump.
+            // continue from the current reveal point at ~200 chars/sec with zero jump, also on a busy Mac
+            // whose steps take longer.
             if !isContinuation {
                 revealedCount = min(total, 2)
             } else {
                 revealedCount = min(max(revealedCount, min(total, 2)), total)
             }
+            let first = revealedCount, start = ProcessInfo.processInfo.systemUptime
             while revealedCount < total {
                 try? await Task.sleep(nanoseconds: 10_000_000)
                 if Task.isCancelled { return }
-                revealedCount = min(total, revealedCount + 2)
+                revealedCount = min(total, first + Int(200 * (ProcessInfo.processInfo.systemUptime - start)))
             }
         }
     }

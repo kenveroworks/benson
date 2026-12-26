@@ -1156,8 +1156,11 @@ public sealed class HudOverlayManager : IDisposable
         {
             var root = new WpfControls.Grid
             {
-                Width = 1,
-                Height = 1,
+                // The cursor visuals are larger than a single DIP; allow WPF
+                // to arrange them without clipping the arrow at its origin.
+                Width = 40,
+                Height = 40,
+                ClipToBounds = false,
                 IsHitTestVisible = false
             };
 

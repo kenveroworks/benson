@@ -89,9 +89,9 @@ benson --quit
 For scripts and benchmarks, `benson --run` carries out one instruction with the normal agent loop on the current X11 or Wayland session, with no UI, no wake word and no onboarding, then prints a summary and exits.
 
 ```bash
-export BENSON_API_KEY=sk-ant-...          # required (except for a local custom endpoint)
-export BENSON_PROVIDER=anthropic          # anthropic, openai, openrouter or custom
-export BENSON_MODEL=claude-haiku-5-5      # optional
+export BENSON_API_KEY=sk-or-...           # required (except for a local custom endpoint)
+export BENSON_PROVIDER=openrouter         # openrouter, anthropic, openai or custom
+export BENSON_MODEL=deepseek/deepseek-v4.1-flash-1214   # DeepSeek V4.1 Flash, the best choice overall
 benson --run "Open the Downloads folder and rename report.pdf to q4.pdf" --max-turns 80 --json
 ```
 

@@ -60,7 +60,7 @@ Benson uses your own key, so you pay the model provider directly for what you us
 - Rough cost: about half a cent per command, measured over a night of normal use. Benson shows the real running cost.
 - Opening apps and sites, scrolling, tab and window commands, dictation and your own shortcuts run on your computer and cost nothing.
 - Benson asks before paid models cost more than your daily limit ($5 unless you change it in Settings), and once within a single command that gets expensive.
-- **Anthropic** (`Claude Haiku 5.5`, key at [console.anthropic.com/settings/keys](https://console.anthropic.com/settings/keys)) and **OpenAI** (`GPT-6 Luna`) also work. OpenRouter has a live model picker too, which lists models with image input and tool calling and shows their prices. Local and custom models are experimental.
+- **Anthropic** (`Claude Haiku 5.5`, key at [console.anthropic.com/settings/keys](https://console.anthropic.com/settings/keys)) is the second best choice, and **OpenAI** (`GPT-6 Luna`) works too. OpenRouter has a live model picker too, which lists models with image input and tool calling and shows their prices. Local and custom models are experimental.
 
 ## Talking to Benson
 

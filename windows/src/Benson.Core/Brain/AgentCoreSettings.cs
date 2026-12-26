@@ -29,15 +29,8 @@ public static class AgentCoreSettings
     public static bool EnableAnthropicWebSearch(AppSettings settings) =>
         settings?.EnableAnthropicWebSearch ?? false;
 
-    /// <summary>Always on.</summary>
-    public static bool SnapNearMissClicks(AppSettings settings) => true;
-
     /// <summary>Off: numbered marks are never drawn on screenshots.</summary>
     public static bool NumberedMarksForCustomModels(AppSettings settings) => false;
-
-    /// <summary>Part of Thorough: on exactly when effort is Thorough.</summary>
-    public static bool UseDeepEscalation(AppSettings settings) =>
-        settings is not null && settings.ReasoningEffort.Folded() == ReasoningEffortLevel.High;
 
     /// <summary>Always on.</summary>
     public static bool UseLocalAddresseeFilter(AppSettings settings) => true;
@@ -50,13 +43,6 @@ public static class AgentCoreSettings
 
     public static bool ListeningEnabled(AppSettings settings) =>
         settings?.ListeningEnabled ?? true;
-
-    /// <summary>Always "on this computer": the free local check, never the model check.</summary>
-    public static CompletionCheckSetting GetCompletionCheckSetting(AppSettings settings) => CompletionCheckSetting.Local;
-
-    public static bool VerifyCompletionLocally(AppSettings settings) => true;
-
-    public static bool ModelCompletionCheck(AppSettings settings) => false;
 
     public static StatusPillPlacement GetStatusPillPlacement(AppSettings settings) =>
         StatusPillPolicy.ParsePlacement(settings?.StatusPillPlacement);

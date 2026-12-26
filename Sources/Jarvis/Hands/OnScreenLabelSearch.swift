@@ -84,7 +84,10 @@ public enum OnScreenLabelSearch {
     /// The best place to press for a label: what stands alone most, then the nearest to `nearPoint`.
     public static func best(_ hits: [OCRHit], nearPoint: CGPoint?) -> OCRHit? {
         guard let top = hits.map(\.standing).max() else { return nil }
-        return PrivacyRedactor.selectBestOCRHit(hits.map { (hit: $0, isExact: $0.standing == top) }, nearPoint: nearPoint)
+        var best = PrivacyRedactor.selectBestOCRHit(hits.map { (hit: $0, isExact: $0.standing == top) }, nearPoint: nearPoint)
+        // Two buttons called "Edit" are two; a word in two sentences is no control at all.
+        if top == .alone { best?.sameNamed = hits.filter { $0.standing == top }.count - 1 }
+        return best
     }
 
     // MARK: - Standing
@@ -135,7 +138,7 @@ public enum OnScreenLabelSearch {
         return isUnspacedScript(before) || isUnspacedScript(after)
     }
 
-    private static func isUnspacedScript(_ c: Character) -> Bool {
+    static func isUnspacedScript(_ c: Character) -> Bool {
         guard let v = c.unicodeScalars.first?.value else { return false }
         return (0x0E00...0x0EFF).contains(v) || (0x3040...0x30FF).contains(v) || (0x3400...0x9FFF).contains(v)
     }

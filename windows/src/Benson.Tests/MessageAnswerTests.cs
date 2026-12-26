@@ -427,14 +427,78 @@ public sealed class MessageAnswerTests
     [CancelAfter(60_000)]
     public async Task ANoLeavesItUnsent()
     {
-        using var rig = Chat(new ChatAx(), TypeAndSend);
+        using var rig = Chat(new ChatAx(), Plan(true, ["type_text", "Lunch on Friday?"], ["key", "enter"]));
         rig.Say("Benson, message Anna and ask about lunch on Friday");
         await Question(rig);
         rig.Say("no, don't send it");
         await rig.Resting();
         Assert.That(rig.Input.Pressed, Is.Empty);
         Assert.That(rig.Questions, Is.EqualTo(1));
-        Assert.That(rig.Replies, Does.Contain("Okay, I didn\u2019t send it."));
+        Assert.That(rig.Replies, Is.EqualTo(new[] { "Okay, I didn\u2019t send it." }));
+        Assert.That(rig.Model.Bodies, Has.Count.EqualTo(1), "nothing is left to do");
+    }
+
+    private const string DeleteOldNotes = """{"say":"","actions":[{"op":"shell","command":"rm -r old-notes"}],"done":false}""";
+
+    /// <summary>"No" and "cancel" are about the one step. "Stop" is about everything.</summary>
+    [TestCase("no", true, true)]
+    [TestCase("cancel", true, true)]
+    [TestCase("stop", true, false)]
+    [TestCase("Benson, stop", true, false)]
+    [TestCase("no", false, true)]
+    [TestCase("cancel", false, true)]
+    [TestCase("stop", false, false)]
+    [CancelAfter(60_000)]
+    public async Task ANoIsAboutTheStep_AndStopAboutTheTask(string said, bool isMessage, bool goesOn)
+    {
+        using var rig = Chat(new ChatAx(), isMessage ? TypeAndSend : DeleteOldNotes, Saying("Nothing else is left.", Done));
+        rig.Say(isMessage ? "Benson, message Anna and ask about lunch on Friday" : "Benson, delete my old notes and tidy up the rest");
+        Assert.That((await Question(rig)).IsMessage, Is.EqualTo(isMessage));
+        rig.Say(said);
+        await rig.Resting();
+
+        Assert.That(rig.Input.Pressed, Is.Empty);
+        Assert.That(rig.Questions, Is.EqualTo(1));
+        Assert.That(rig.Model.Bodies, Has.Count.EqualTo(goesOn ? 2 : 1));
+        Assert.That(rig.Replies, Is.EqualTo(goesOn ? ["Nothing else is left."] : Array.Empty<string>()));
+        if (goesOn) Assert.That(rig.Model.Bodies.Last(), Does.Contain("The user said no to that step. It was not done.").And.Contain("CANCELLED by user"));
+        Assert.That(rig.Tasks.Single().Outcome, Is.EqualTo(goesOn ? TaskRunOutcome.Completed : TaskRunOutcome.Cancelled));
+    }
+
+    private static string Saying(string say, string plan)
+    {
+        var node = JsonNode.Parse(plan)!;
+        node["say"] = say;
+        return node.ToJsonString();
+    }
+
+    /// <summary>The question belongs on the card, over the message. As a reply it came when the message was gone.</summary>
+    [Test]
+    [CancelAfter(60_000)]
+    public async Task BensonAsksOnTheCard_AndNotOnceMoreWhenItIsSent()
+    {
+        using var rig = Chat(new ChatAx(), Saying("Shall I ask Anna about Friday like this?", Plan(true, ["type_text", "Lunch on Friday?"], ["key", "enter"])));
+        rig.Say("Benson, message Anna and ask about lunch on Friday");
+        var question = await Question(rig);
+        Assert.That(ConfirmCopy.For(question).Title, Is.EqualTo("Shall I ask Anna about Friday like this?"));
+        rig.Say("yes, send it");
+        await rig.Resting();
+        Assert.That(rig.Input.Pressed, Is.EqualTo(new[] { "enter" }));
+        Assert.That(rig.State.ReplyText ?? "", Does.Not.Contain("Shall I"));
+    }
+
+    [Test]
+    [CancelAfter(60_000)]
+    public async Task AfterTheYesNobodyAsksAgain()
+    {
+        using var rig = Chat(new ChatAx(), TypeAndSend, Saying("Shall I send it like this?", Plan(true, ["key", "enter"])));
+        rig.Say("Benson, message Anna and ask about lunch on Friday");
+        await Question(rig);
+        rig.Say("that's perfect");
+        await rig.Resting();
+        Assert.That(rig.Input.Pressed, Is.EqualTo(new[] { "enter" }));
+        Assert.That(rig.Questions, Is.EqualTo(1));
+        Assert.That(rig.State.ReplyText ?? "", Does.Not.Contain("Shall I"));
     }
 
     [TestCase(false)]

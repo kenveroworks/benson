@@ -7,6 +7,7 @@ using Benson.Core.Abstractions;
 using Benson.Core.Audio;
 using Benson.Core.Brain;
 using Benson.Core.Models;
+using Benson.Core.Networking;
 using Benson.Core.Security;
 using Benson.Core.State;
 
@@ -163,6 +164,14 @@ public static class HeadlessTaskRunner
             TurnLimitOverride = options.MaxTurns,
             WindowTextReader = platform.WindowTextReader
         };
+        using var trace = options.Trace ? new StreamWriter(Path.Combine(workDir, "trace.log")) { AutoFlush = true } : null;
+        if (trace is not null)
+        {
+            orchestrator.Trace = (what, details) =>
+            {
+                lock (trace) trace.WriteLine(string.Create(CultureInfo.InvariantCulture, $"{sw.Elapsed.TotalSeconds,8:F3} {what,-9} {details.ReplaceLineEndings("\n                   ")}"));
+            };
+        }
 
         var finished = new TaskCompletionSource<TaskRunSummary>(TaskCreationOptions.RunContinuationsAsynchronously);
         string? lastReply = null;
@@ -218,7 +227,8 @@ public static class HeadlessTaskRunner
                 try
                 {
                     result = await finished.Task.WaitAsync(timeoutCts.Token).ConfigureAwait(false);
-                    status = HeadlessRunReport.StatusFor(result.Outcome);
+                    // Benson goes on without a refused step, so the task may have come to its end with a part missing.
+                    status = HeadlessRunReport.StatusFor(result is { Outcome: TaskRunOutcome.Completed, DeclinedConfirmations: > 0 } ? TaskRunOutcome.Declined : result.Outcome);
                     detail = result.Detail;
                 }
                 catch (OperationCanceledException)
@@ -233,6 +243,7 @@ public static class HeadlessTaskRunner
         }
         finally
         {
+            orchestrator.Trace = null;
             orchestrator.TaskFinished -= OnFinished;
             state.PropertyChanged -= OnStateChanged;
             try { watcher.StopWatcher(silent: true); } catch { }
@@ -278,6 +289,7 @@ public static class HeadlessTaskRunner
         state.EnableChimes = false;
         state.RequireVoiceConfirmation = true;
         state.ProviderChoice = provider.Provider;
+        if (provider.Effort is { } effort) state.ReasoningEffort = effort.ToReasoningEffort();
 
         if (provider.Model is { } model)
         {
@@ -285,12 +297,10 @@ public static class HeadlessTaskRunner
             {
                 case LLMProviderChoice.Anthropic:
                     state.AnthropicFastModel = model;
-                    state.AnthropicDeepModel = model;
                     break;
                 case LLMProviderChoice.OpenAI:
                     state.OpenAIFastModel = model;
                     state.OpenAIVisionModel = model;
-                    state.OpenAIDeepModel = model;
                     break;
                 case LLMProviderChoice.OpenRouter:
                     state.OpenRouterModelId = model;

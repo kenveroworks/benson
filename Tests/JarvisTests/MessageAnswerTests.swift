@@ -31,6 +31,38 @@ final class MessageAnswerTests: XCTestCase {
         XCTAssertNotNil(try XCTUnwrap(risk("Shipping today", app: "Google Chrome", title: "Home / X", button: "Post all", said: "post shipping today on X")).message)
     }
 
+    /// Most messages only need "how does that look?". One that could hurt gets Allow and Deny.
+    func testWhichMessagesAreSensitive() throws {
+        let said = "message Anna in Messages that I will be there at noon"
+        func isSensitive(_ typed: String, said: String = said, app: String = "Messages", button: String? = nil, tainted: Bool = true) throws -> Bool {
+            try XCTUnwrap(risk(typed, app: app, button: button, said: said, tainted: tainted)).isSensitive
+        }
+        XCTAssertFalse(try isSensitive("I will be there at noon"))
+        XCTAssertFalse(try isSensitive("See you at 12:30, bus 45 or 101"))
+        XCTAssertTrue(try isSensitive("the code is 482913"))
+        XCTAssertFalse(try isSensitive("the code is 482913", said: "tell Anna the code is 482913"), "their own number")
+        XCTAssertTrue(try isSensitive("my card is 4111 1111 1111 1111"))
+        XCTAssertTrue(try isSensitive("Shipping today", said: "post shipping today on X", app: "Google Chrome", button: "Post"), "everyone can read a post")
+
+        // Nobody asked for a message, or for this app.
+        func afterAPage(asked: Bool) -> Bool? {
+            var context = SafetyOutboundContext(recentTypedText: "Hello", windowTitle: "Anna")
+            context.askedToSend = asked
+            return SafetyGate.evaluateRisk(for: ActionStep(op: "key", key: "return"), frontmostApp: "Messages", webTainted: true, outbound: context)?.isSensitive
+        }
+        XCTAssertEqual(afterAPage(asked: false), true)
+        XCTAssertEqual(afterAPage(asked: true), false)
+
+        // The model can ask for more care, never for less.
+        var step = ActionStep(op: "key", key: "return")
+        func marked(_ mark: Bool, _ typed: String) -> Bool? {
+            step.sensitive = mark
+            return SafetyGate.evaluateRisk(for: step, frontmostApp: "Messages", outbound: SafetyOutboundContext(recentTypedText: typed, windowTitle: "Anna"))?.isSensitive
+        }
+        XCTAssertEqual(marked(true, "I have to see a doctor"), true)
+        XCTAssertEqual(marked(false, "the code is 482913"), true)
+    }
+
     func testAPromptToAnAssistantAndOrdinaryButtonsAreNotMessages() {
         XCTAssertNil(risk("Explain the tides", app: "Google Chrome", title: "Gemini", button: "Send message", said: "ask Gemini to explain the tides", host: "gemini.google.com"))
         XCTAssertNil(risk("blue shoes", app: "Google Chrome", title: "Search", button: "Search", said: "search for blue shoes"))

@@ -29,14 +29,13 @@ struct GeneralSettingsPage: View {
             }
 
             Section("Shortcuts") {
-                Picker(selection: $appState.notchBarHotkey) {
-                    ForEach(NotchBarHotkey.allCases) { hotkey in
-                        Text(hotkey.displayName).tag(hotkey)
-                    }
-                } label: {
-                    SettingLabel(title: "Talk to Benson", detail: "Press to talk and again to stop. Press twice quickly to type instead.")
-                }
-                .settingAnchor(SettingsIndex.commandBarShortcut)
+                ShortcutRow(appState: appState, use: .onOff, title: "Turn Benson on or off",
+                            detail: "On, it listens at once and until you turn it off. Off, everything stops and the microphone is off, for its name too.",
+                            entry: SettingsIndex.onOffShortcut)
+                ShortcutRow(appState: appState, use: .mute, title: "Mute the microphone",
+                            detail: "While Benson is on. What it is doing goes on, and you can type.", entry: SettingsIndex.muteShortcut)
+                ShortcutRow(appState: appState, use: .talk, title: "Talk to Benson",
+                            detail: "Press to talk and again to stop. Press twice quickly to type instead.", entry: SettingsIndex.commandBarShortcut)
 
                 if let warning = appState.commandShortcut.warning {
                     SettingsNote(text: warning, systemImage: "exclamationmark.triangle.fill", tint: .orange)
@@ -44,7 +43,7 @@ struct GeneralSettingsPage: View {
 
                 SettingsToggle(
                     title: "Always show command bar",
-                    detail: "Keeps the compact type and voice bar at the top of the screen while idle. Click it to type. Drag it to move it; right-click it to put it back.",
+                    detail: "Keeps the compact type and voice bar at the top of the screen while Benson is idle, not while it is off. Click it to type. Drag it to move it; right-click it to put it back.",
                     isOn: $alwaysShowCommandBar,
                     entry: SettingsIndex.alwaysShowCommandBar
                 )
@@ -93,11 +92,24 @@ struct GeneralSettingsPage: View {
                     }
                 } else {
                     SettingsRow(
-                        title: UpdateText.statusTitle(appState.updateStatus, automatic: appState.updatesAutomatically),
-                        detail: UpdateText.statusDetail(appState.updateStatus, automatic: appState.updatesAutomatically),
+                        title: UpdateText.statusTitle(
+                            appState.updateStatus, automatic: appState.updatesAutomatically, updatedTo: appState.updatedToVersion
+                        ),
+                        detail: UpdateText.statusDetail(
+                            appState.updateStatus, automatic: appState.updatesAutomatically, current: currentVersion,
+                            hasReminders: !LocalScheduler.shared.items.isEmpty
+                        ),
                         entry: SettingsIndex.updates
                     ) {
-                        SettingsStatusBadge(text: versionString, tint: .secondary)
+                        switch appState.updateStatus {
+                        case .downloading, .installing:
+                            ProgressView().controlSize(.small)
+                        case .ready:
+                            Button(UpdateText.restart) { AppUpdater.shared.installNow() }
+                                .buttonStyle(.borderedProminent)
+                        case .idle, .refused, .manual:
+                            SettingsStatusBadge(text: versionString, tint: .secondary)
+                        }
                     }
                 }
             }
@@ -194,14 +206,8 @@ struct GeneralSettingsPage: View {
             SettingsAdvancedToggle(page: .general)
             if navigatorExpanded {
                 Section("Stop") {
-                    Picker(selection: $appState.abortHotkey) {
-                        ForEach(AbortHotkey.allCases) { hotkey in
-                            Text(hotkey.displayName).tag(hotkey)
-                        }
-                    } label: {
-                        SettingLabel(title: "Stop shortcut", detail: "Halts whatever Benson is doing. Esc twice and the Stop button always work too.")
-                    }
-                    .settingAnchor(SettingsIndex.stopShortcut)
+                    ShortcutRow(appState: appState, use: .stop, title: "Stop shortcut",
+                                detail: "Halts whatever Benson is doing. Esc twice and the Stop button always work too.", entry: SettingsIndex.stopShortcut)
                 }
                 Section("Setup") {
                     SettingsRow(
@@ -245,11 +251,8 @@ struct GeneralSettingsPage: View {
     @EnvironmentObject private var navigator: SettingsNavigator
     private var navigatorExpanded: Bool { navigator.isAdvancedExpanded(.general) }
 
-    private var versionString: String {
-        let info = Bundle.main.infoDictionary
-        let version = (info?["CFBundleShortVersionString"] as? String) ?? "dev"
-        return "Version \(version)"
-    }
+    private var currentVersion: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev" }
+    private var versionString: String { "Version \(currentVersion)" }
 
     private var launchAtLoginBinding: Binding<Bool> {
         Binding(

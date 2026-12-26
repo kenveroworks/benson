@@ -9,27 +9,17 @@ namespace Benson.Tests;
 public sealed class AgentCoreScreenshotTests
 {
     [Test]
-    public void TurnWantsScreenshot_DefaultsEveryTurnExceptPureNonVisual()
+    public void Width_IsSharpOnlyWhereThePictureHasToCarryTheTask()
     {
-        Assert.That(ScreenshotPolicy.TurnWantsScreenshot(pureNonVisual: false, everyTurn: true, appIsVisual: false, forced: false), Is.True);
-        Assert.That(ScreenshotPolicy.TurnWantsScreenshot(pureNonVisual: true, everyTurn: true, appIsVisual: true, forced: true), Is.False);
-        Assert.That(ScreenshotPolicy.TurnWantsScreenshot(pureNonVisual: false, everyTurn: false, appIsVisual: false, forced: false), Is.False);
-        Assert.That(ScreenshotPolicy.TurnWantsScreenshot(pureNonVisual: false, everyTurn: false, appIsVisual: true, forced: false), Is.True);
-        Assert.That(ScreenshotPolicy.TurnWantsScreenshot(pureNonVisual: false, everyTurn: false, appIsVisual: false, forced: true), Is.True);
+        Assert.That(ScreenshotPolicy.WidthFor(goesByPicture: false, "claude-haiku-5-5"), Is.EqualTo(1280));
+        Assert.That(ScreenshotPolicy.WidthFor(goesByPicture: true, "claude-haiku-5-5"), Is.EqualTo(1920));
+        Assert.That(ScreenshotPolicy.WidthFor(goesByPicture: true, "anthropic/claude-haiku-5.5"), Is.EqualTo(1920));
+        // Other models scale a larger picture down again.
+        Assert.That(ScreenshotPolicy.WidthFor(goesByPicture: true, "claude-sonnet-4-6"), Is.EqualTo(1280));
     }
 
     [Test]
-    public void CommandWantsVision_DetectsVisualAndReadingCues()
-    {
-        Assert.That(ScreenshotPolicy.CommandWantsVision("what's on my screen right now"), Is.True);
-        Assert.That(ScreenshotPolicy.CommandWantsVision("summarize this email"), Is.True);
-        Assert.That(ScreenshotPolicy.CommandWantsVision("who sent this message"), Is.True);
-        Assert.That(ScreenshotPolicy.CommandWantsVision("circle the export button"), Is.True);
-        Assert.That(ScreenshotPolicy.CommandWantsVision("open Calculator"), Is.False);
-    }
-
-    [Test]
-    public void HighResTierEstimationAndDimensions_StayWithinAnthropicLimits()
+    public void HighResTierAndTokenEstimates()
     {
         Assert.That(ScreenshotPolicy.SupportsHighResTier("claude-opus-4-7"), Is.True);
         Assert.That(ScreenshotPolicy.SupportsHighResTier("claude-sonnet-5-5"), Is.True);
@@ -44,27 +34,6 @@ public sealed class AgentCoreScreenshotTests
         Assert.That(ScreenshotPolicy.EstimatedBase64UploadBytes(0), Is.EqualTo(0));
         Assert.That(ScreenshotPolicy.EstimatedBase64UploadBytes(3), Is.EqualTo(4));
         Assert.That(ScreenshotPolicy.EstimatedBase64UploadBytes(4), Is.EqualTo(8));
-
-        SizeD[] displays =
-        [
-            new(1512, 982),
-            new(2560, 1440),
-            new(3440, 1440),
-            new(2732, 2048)
-        ];
-        foreach (var size in displays)
-        {
-            int maxW = ScreenshotPolicy.HighResMaxWidth(size);
-            int scaledH = (int)Math.Floor(maxW * (size.Height / size.Width));
-            Assert.That(maxW, Is.GreaterThanOrEqualTo(320));
-            Assert.That(Math.Max(maxW, scaledH), Is.LessThanOrEqualTo(ScreenshotPolicy.HighResMaxLongEdge));
-            Assert.That(
-                ScreenshotPolicy.EstimatedImageTokens(maxW, scaledH),
-                Is.LessThanOrEqualTo(ScreenshotPolicy.HighResMaxImageTokens));
-        }
-
-        // Standard 1512x982 stays native 1:1.
-        Assert.That(ScreenshotPolicy.HighResMaxWidth(new SizeD(1512, 982)), Is.EqualTo(1512));
     }
 
     [Test]
@@ -93,13 +62,9 @@ public sealed class AgentCoreScreenshotTests
         Assert.That(AgentCoreSettings.ScreenshotEveryTurn(defaults), Is.True);
         Assert.That(AgentCoreSettings.ConfirmSends(defaults), Is.True);
         Assert.That(AgentCoreSettings.GuardUnrequestedLinks(defaults), Is.True);
-        Assert.That(AgentCoreSettings.SnapNearMissClicks(defaults), Is.True);
         Assert.That(AgentCoreSettings.UseLocalAddresseeFilter(defaults), Is.True);
         Assert.That(AgentCoreSettings.PauseListeningWhenLocked(defaults), Is.True);
         Assert.That(AgentCoreSettings.ListeningEnabled(defaults), Is.True);
-        Assert.That(AgentCoreSettings.GetCompletionCheckSetting(defaults), Is.EqualTo(CompletionCheckSetting.Local));
-        Assert.That(AgentCoreSettings.VerifyCompletionLocally(defaults), Is.True);
-        Assert.That(AgentCoreSettings.ModelCompletionCheck(defaults), Is.False);
         Assert.That(AgentCoreSettings.GetStatusPillPlacement(defaults), Is.EqualTo(StatusPillPlacement.TopCenter));
     }
 }

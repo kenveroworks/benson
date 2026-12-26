@@ -3,7 +3,6 @@ import Foundation
 public enum OpenRouterCatalog {
     public static let baseURL = "https://openrouter.ai/api/v1"
     public static let defaultModel = "anthropic/claude-haiku-5.5"
-    public static let defaultDeepAnthropicModel = "anthropic/claude-sonnet-5.5"
     public static let appTitle = "Benson"
     public static let appReferer = "https://github.com/kenveroworks/benson"
     private static let cacheURL = URL.cachesDirectory.appending(path: "Benson/openrouter-models-v1.json")
@@ -17,11 +16,14 @@ public enum OpenRouterCatalog {
         /// OpenRouter is asked for the fastest service that runs the model, which costs more, and only among those that
         /// keep no data.
         public let prefersFastestProvider: Bool
+        /// What that service takes. OpenRouter's list of models has the price of the cheapest one.
+        public let fastestPrice: Pricing?
 
-        public init(id: String, title: String, prefersFastestProvider: Bool = false) {
+        public init(id: String, title: String, prefersFastestProvider: Bool = false, fastestPrice: Pricing? = nil) {
             self.id = id
             self.title = title
             self.prefersFastestProvider = prefersFastestProvider
+            self.fastestPrice = fastestPrice
         }
     }
 
@@ -30,22 +32,13 @@ public enum OpenRouterCatalog {
         QuickPick(
             id: deepSeekFlashDecModel,
             title: "DeepSeek V4.1 Flash (fastest)",
-            prefersFastestProvider: true
+            prefersFastestProvider: true,
+            fastestPrice: Pricing(promptPerToken: 0.375e-6, completionPerToken: 1.50e-6)
         )
     ]
 
     public static func usesAnthropicMessagesAPI(modelID: String) -> Bool {
         modelID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("anthropic/")
-    }
-
-    /// Deep-escalation target for OpenRouter models (mirrors direct Anthropic Haiku -> Sonnet escalation).
-    public static func deepModelID(for modelID: String, useDeepEscalation: Bool) -> String {
-        let trimmed = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard useDeepEscalation else { return trimmed }
-        if trimmed.lowercased() == defaultModel {
-            return defaultDeepAnthropicModel
-        }
-        return trimmed
     }
 
     public struct Pricing: Equatable, Sendable, Codable {
@@ -184,7 +177,7 @@ public enum OpenRouterCatalog {
             let inMods = entry.architecture?.inputModalities ?? []
             let outMods = entry.architecture?.outputModalities ?? []
             let params = entry.supportedParameters ?? []
-            let pricing = parsePricing(entry.pricing)
+            let pricing = quickPicks.first { $0.prefersFastestProvider && $0.id == entry.id }?.fastestPrice ?? parsePricing(entry.pricing)
             let displayName = (entry.name?.isEmpty == false ? entry.name! : entry.id)
 
             if inMods.contains("image"),

@@ -111,8 +111,23 @@ public sealed class PopoverMetricsState : INotifyPropertyChanged
 
 public sealed class CursorOverlayState : INotifyPropertyChanged
 {
+    private const int DrawnSize = 56, RememberedMs = 400;
+    private readonly List<(long At, PointD Point)> _drawn = [];
     private PointD? _agentCursorPoint;
     private int _agentCursorClickTick;
+
+    /// <summary>
+    /// Where the pointer was drawn a moment ago. Some systems have it in every picture of the screen, and there it is not
+    /// something that the app has done.
+    /// </summary>
+    public IReadOnlyList<RectD> RecentAreas()
+    {
+        lock (_drawn)
+        {
+            _drawn.RemoveAll(d => Environment.TickCount64 - d.At > RememberedMs);
+            return [.. _drawn.Select(d => d.Point).Concat(_agentCursorPoint is { } now ? [now] : []).Select(p => new RectD(p.X - DrawnSize / 2.0, p.Y - DrawnSize / 2.0, DrawnSize, DrawnSize))];
+        }
+    }
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -122,7 +137,11 @@ public sealed class CursorOverlayState : INotifyPropertyChanged
         set
         {
             if (_agentCursorPoint == value) return;
-            _agentCursorPoint = value;
+            lock (_drawn)
+            {
+                if (_agentCursorPoint is { } left) _drawn.Add((Environment.TickCount64, left));
+                _agentCursorPoint = value;
+            }
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(AgentCursorPoint)));
         }
     }
@@ -577,7 +596,6 @@ public sealed class AppState : INotifyPropertyChanged
             _settings.ReasoningEffort = v;
             Persist();
             OnPropertyChanged();
-            OnPropertyChanged(nameof(UseDeepEscalation));
         }
     }
     public string WakeWord { get => _settings.WakeWord; set { var v = string.IsNullOrWhiteSpace(value) ? "benson" : value.Trim(); if (_settings.WakeWord != v) { _settings.WakeWord = v; Persist(); OnPropertyChanged(); } } }
@@ -655,9 +673,7 @@ public sealed class AppState : INotifyPropertyChanged
     public AbortHotkey AbortHotkey { get => _settings.AbortHotkey; set { if (_settings.AbortHotkey != value) { _settings.AbortHotkey = value; Persist(); OnPropertyChanged(); } } }
     public string OpenAIFastModel { get => _settings.OpenAIFastModel; set { if (_settings.OpenAIFastModel != value) { _settings.OpenAIFastModel = value; Persist(); OnPropertyChanged(); } } }
     public string OpenAIVisionModel { get => _settings.OpenAIVisionModel; set { if (_settings.OpenAIVisionModel != value) { _settings.OpenAIVisionModel = value; Persist(); OnPropertyChanged(); } } }
-    public string OpenAIDeepModel { get => _settings.OpenAIDeepModel; set { if (_settings.OpenAIDeepModel != value) { _settings.OpenAIDeepModel = value; Persist(); OnPropertyChanged(); } } }
     public string AnthropicFastModel { get => _settings.AnthropicFastModel; set { if (_settings.AnthropicFastModel != value) { _settings.AnthropicFastModel = value; Persist(); OnPropertyChanged(); } } }
-    public string AnthropicDeepModel { get => _settings.AnthropicDeepModel; set { if (_settings.AnthropicDeepModel != value) { _settings.AnthropicDeepModel = value; Persist(); OnPropertyChanged(); } } }
     public string CustomBaseUrl
     {
         get => _settings.CustomBaseUrl;
@@ -759,14 +775,12 @@ public sealed class AppState : INotifyPropertyChanged
     public bool UseLocalAddresseeFilter => true;
     /// <summary>The System Audio Ear keeps the last 90 seconds.</summary>
     public int SystemAudioBufferSeconds => 90;
-    /// <summary>The last 3 screenshots stay in the conversation.</summary>
-    public int ScreenshotHistoryTurns => 3;
+    /// <summary>The last 2 screenshots stay in the conversation.</summary>
+    public int ScreenshotHistoryTurns => 2;
     /// <summary>Sending a message asks first exactly when risky actions do; content from the web or messages always asks.</summary>
     public bool ConfirmSends => RequireVoiceConfirmation;
     /// <summary>Always on: links to sites nobody asked for, opened after reading web content, ask first.</summary>
     public bool GuardUnrequestedLinks => true;
-    /// <summary>Part of Thorough: hard or stuck turns may go to the deep model. Fast and Balanced never do.</summary>
-    public bool UseDeepEscalation => ReasoningEffort.Folded() == ReasoningEffortLevel.High;
 
     // MARK: - Speech (picks itself)
 
@@ -1251,16 +1265,47 @@ public sealed class AppState : INotifyPropertyChanged
         }
     }
 
-    public void ShowAgentCursor(PointD pt, double autoHideAfter = 0.75)
+    /// <summary>The user has asked the system for less movement.</summary>
+    public bool KeepsStill { get; set; }
+
+    /// <summary>
+    /// Benson's pointer goes to a point, on the screen for everyone to see. It starts from where it is, else from
+    /// <paramref name="from"/>, where the user's own pointer is. Nothing waits for it.
+    /// </summary>
+    public void ShowAgentCursor(PointD pt, double autoHideAfter = 0.75, PointD? from = null)
     {
-        CursorOverlay.AgentCursorPoint = pt;
-        _cursorHideCts?.Cancel();
-        var cts = new CancellationTokenSource();
-        _cursorHideCts = cts;
+        CancellationTokenSource cts;
+        PointD start;
+        lock (_pointerLock)
+        {
+            // Already on its way there, or there.
+            if (_pointerTarget == pt && from is null && CursorOverlay.AgentCursorPoint is not null && _cursorHideCts is { IsCancellationRequested: false } && _pointerTravels) return;
+            _cursorHideCts?.Cancel();
+            _cursorHideCts = cts = new CancellationTokenSource();
+            start = CursorOverlay.AgentCursorPoint ?? from ?? pt;
+            _pointerTarget = pt;
+            _pointerTravels = true;
+        }
+        double takes = PointerJourney.DurationMs(start, pt, KeepsStill);
+        if (takes <= 0) CursorOverlay.AgentCursorPoint = pt;
         _ = Task.Run(async () =>
         {
             try
             {
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                while (clock.Elapsed.TotalMilliseconds < takes)
+                {
+                    CursorOverlay.AgentCursorPoint = PointerJourney.At(start, pt, clock.Elapsed.TotalMilliseconds / takes);
+                    await Task.Delay(PointerFrameMs, cts.Token).ConfigureAwait(false);
+                }
+                lock (_pointerLock)
+                {
+                    if (cts.IsCancellationRequested) return;
+                    _pointerTravels = false;
+                    CursorOverlay.AgentCursorPoint = pt;
+                }
+                // A press that came before the pointer did shows once it is there.
+                if (Interlocked.Exchange(ref _pressesToShow, 0) > 0) CursorOverlay.AgentCursorClickTick++;
                 await Task.Delay(TimeSpan.FromSeconds(autoHideAfter), cts.Token).ConfigureAwait(false);
                 if (!cts.IsCancellationRequested) CursorOverlay.AgentCursorPoint = null;
             }
@@ -1268,9 +1313,41 @@ public sealed class AppState : INotifyPropertyChanged
         });
     }
 
+    private const int PointerFrameMs = 12;
+    private readonly object _pointerLock = new();
+    private PointD? _pointerTarget;
+    private bool _pointerTravels;
+    private int _pressesToShow;
+
+    /// <summary>The user's own pointer moves with a click. Benson's is on its way already, so it only follows when it is not.</summary>
+    public void FollowPointer(PointD pt)
+    {
+        lock (_pointerLock) if (_pointerTravels) return;
+        ShowAgentCursor(pt, autoHideAfter: 0.70);
+    }
+
+    /// <summary>Something was pressed where the pointer is or goes to.</summary>
+    public void ShowAgentPress()
+    {
+        lock (_pointerLock)
+        {
+            if (_pointerTravels)
+            {
+                _pressesToShow = 1;
+                return;
+            }
+        }
+        CursorOverlay.AgentCursorClickTick++;
+    }
+
     public void HideAgentCursor()
     {
-        _cursorHideCts?.Cancel();
+        lock (_pointerLock)
+        {
+            _cursorHideCts?.Cancel();
+            _pointerTravels = false;
+            _pressesToShow = 0;
+        }
         CursorOverlay.AgentCursorPoint = null;
     }
 

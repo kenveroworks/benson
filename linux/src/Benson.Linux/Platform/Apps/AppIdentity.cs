@@ -1,3 +1,5 @@
+using Benson.Core.Security;
+
 namespace Benson.Linux.Platform.Apps;
 
 /// <summary>
@@ -137,6 +139,31 @@ public static class AppIdentity
         if (!string.IsNullOrWhiteSpace(wmClass)) return Prettify(wmClass);
         if (!string.IsNullOrWhiteSpace(processName)) return Prettify(processName);
         return string.Empty;
+    }
+
+    /// <summary>
+    /// Whether a window is one of an installed app's. The window's class says so. It also tells programs apart that run
+    /// in one process, such as the parts of an office suite, where the process and its name are the same for all.
+    /// </summary>
+    public static bool IsWindowOf(DesktopEntry entry, string? wmInstance, string? wmClass, string? processName, IReadOnlyList<DesktopEntry> entries)
+    {
+        if (IsClassOf(entry, wmInstance, wmClass)) return true;
+        if (DesktopEntries.Normalize(FriendlyName(wmInstance, wmClass, processName, entries)) == DesktopEntries.Normalize(entry.Name)) return true;
+        if (entries.Any(other => other.Id != entry.Id && IsClassOf(other, wmInstance, wmClass))) return false;
+
+        string process = DesktopEntries.Normalize(PrivacyAppPolicy.NormalizeProcessName(processName ?? string.Empty));
+        string program = DesktopEntries.Normalize(entry.ExecutableName);
+        return process.Length > 0 && program.Length > 0 && process.StartsWith(program, StringComparison.Ordinal);
+    }
+
+    private static bool IsClassOf(DesktopEntry entry, string? wmInstance, string? wmClass)
+    {
+        foreach (string? name in new[] { entry.StartupWmClass, Path.GetFileNameWithoutExtension(entry.Id) })
+        {
+            if (string.IsNullOrWhiteSpace(name)) continue;
+            if (name.Equals(wmClass, StringComparison.OrdinalIgnoreCase) || name.Equals(wmInstance, StringComparison.OrdinalIgnoreCase)) return true;
+        }
+        return false;
     }
 
     private static string Prettify(string raw)

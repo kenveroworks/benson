@@ -159,7 +159,7 @@ public enum IdleTurnPolicy {
     public static func isIdlePlan(_ plan: ModelPlanResponse) -> Bool {
         guard plan.actions.isEmpty, !plan.done else { return false }
         if plan.ignore { return true }
-        return !plan.need_screenshot && !plan.escalate_deep
+        return !plan.need_screenshot
     }
 
     /// Whether an idle plan ends the task right away. It does when the model wanted the words ignored, when it
@@ -186,16 +186,16 @@ public enum IdleTurnPolicy {
         return .proceed
     }
 
-    /// Stuck means Benson acted and it did not work: the same action repeated, the screen did not change after
-    /// acting, or actions kept failing. Re-checking or waiting without acting is a stall, which gets a hint but
-    /// no extra effort.
+    /// Stuck means that nothing works any more: the same steps over and over, a screen that stands still, or replies of
+    /// which no step worked. One or two failed tries are normal, because the model corrects itself at the next look.
+    /// Re-checking or waiting without acting is a stall, which gets a hint but no extra effort.
     public static func countsAsStuck(
         repetitionRecovery: Bool,
         observeStall: Bool,
         unchangedStreak: Int,
         consecutiveFailedTurns: Int
     ) -> Bool {
-        (repetitionRecovery && !observeStall) || unchangedStreak >= 2 || consecutiveFailedTurns >= 2
+        (repetitionRecovery && !observeStall) || unchangedStreak >= 3 || consecutiveFailedTurns >= 3
     }
 
     public static let stalledFallbackReply = "I'm not making progress here. Tell me what to try next."

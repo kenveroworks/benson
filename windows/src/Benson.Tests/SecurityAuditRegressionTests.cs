@@ -94,6 +94,11 @@ public sealed class SecurityAuditRegressionTests
         [
             @"C:\Windows\System32\c^m^d^k^e^y.exe /list",
             @"type %LOCALAPPDATA%\benson\memory.md",
+            @"dir %LOCALAPPDATA%\Google\Chrome",
+            @"Get-ChildItem ""$env:LOCALAPPDATA""\Microsoft\Edge",
+            @"Get-ChildItem ${env:APPDATA}\Mozilla\Firefox",
+            @"Join-Path $env:LOCALAPPDATA 'Google\Chrome\User Data' | Get-ChildItem",
+            @"dir %APPDATA%\Benson",
             "cat ~/.local/share/benson/memory.md",
             $"powershell -EncodedCommand {Convert.ToBase64String(Encoding.Unicode.GetBytes("cmdkey /list"))}",
             $"pwsh -enc {Convert.ToBase64String(Encoding.Unicode.GetBytes("vaultcmd /list"))}"
@@ -163,6 +168,30 @@ public sealed class SecurityAuditRegressionTests
         var r2 = new SafetyRisk("Delete item", "Delete", "file-b.txt");
         Assert.That(SafetyGate.RiskKey(r1), Is.Not.EqualTo(SafetyGate.RiskKey(r2)));
     }
+
+    [Test]
+    public void AKeyThatIsReadOffAPictureInPiecesIsBlackedOut()
+    {
+        // Made up. The pieces are 1 pixel apart, one letter was taken for a bracket.
+        static OcrLine Line(int gap) => new(
+            "KEY=ghp_7hTqWm3 RzKx9L]Vn2Y cDf5GsJp8A",
+            new RectD(0.1, 0.2, 0.3, 0.014), 0.3f,
+            [
+                new("KEY=ghp_7hTqWm3", new RectD(0.1, 0.2, 0.1, 0.014)),
+                new("RzKx9L]Vn2Y", new RectD(0.2 + gap / 1000.0, 0.2, 0.08, 0.014)),
+                new("cDf5GsJp8A", new RectD(0.28 + 2 * gap / 1000.0, 0.2, 0.08, 0.014))
+            ]);
+        var boxes = PrivacyRedactor.ComputeSecretRedactionBoxes([Line(gap: 1)], 1000, 1000);
+        Assert.That(boxes, Has.Count.EqualTo(1));
+        Assert.That(boxes[0].Contains(new PointD(390, 207)), Is.True);
+        Assert.That(PrivacyRedactor.ComputeSecretRedactionBoxes([Line(gap: 9)], 1000, 1000), Is.Empty, "three words are not one key");
+    }
+
+    [TestCase("risk-assessment-template-2026.xlsx")]
+    [TestCase("https://example.com/task-management-software-overview")]
+    [TestCase("disk-encryption-and-recovery")]
+    public void AWordThatEndsLikeAKeyBegins_IsNoKey(string text) =>
+        Assert.That(PrivacyRedactor.RedactText(text), Is.EqualTo(text));
 
     [Test]
     public void PrivacyRedactor_And_Sanitizers_HandleUnicodeWhitespacePgpAndClamping()
@@ -292,7 +321,6 @@ public sealed class SecurityAuditRegressionTests
         public HitTestResult? HitTestElement(PointD globalPoint) => null;
         public string? ReadSelectedTextIfSafe() => null;
         public bool IsFocusedElementTextInput() => false;
-        public string? CachedMenuSummary(int pid) => null;
         public ToolExecResult InvokeMenuItem(string query, int pid) => new(true, "ok");
         public PressOutcome BackgroundPress(PointD globalPoint) => PressOutcome.NotPressed;
         public ToolExecResult Press(int id, bool backgroundOnly = false) => new(true, "ok");
@@ -346,12 +374,10 @@ public sealed class SecurityAuditRegressionTests
         public void InvalidateBuffer() { }
         public void UpdateExcludedApps(IReadOnlySet<string> excludedAppNames) { }
         public ulong CurrentRingHash() => 0;
-        public ulong CurrentRoiHash(PointD center, int size = 160) => 0;
         public double? RegionLuminance(RectD logicalRect) => 0.5;
         public Task<CapturedFrame> CaptureActiveContextAsync(bool preferActiveWindow = false, int? frontmostPid = null, PointD? cursorGlobalPoint = null, bool privacyShieldEnabled = true, IReadOnlySet<string>? excludedAppNames = null, IReadOnlyList<RectD>? secureFieldGlobalRects = null, int maxWidth = 1280, int jpegQuality = 65, PointD? retinaCropCenter = null, SizeD? retinaCropSize = null, PointD? retryMarkerLogical = null, CancellationToken ct = default) =>
             Task.FromResult(new CapturedFrame([], new RectD(0, 0, 800, 600), new SizeD(800, 600), 0, 1, false, 0));
         public Task<CapturedFrame> ApplyMasksAndReencodeAsync(CapturedFrame baseFrame, IReadOnlyList<RectD> extraBlockedLogicalRects, IReadOnlyList<SoMBadge>? badges = null, PointD? retryMarkerLogical = null, int jpegQuality = 65, CancellationToken ct = default) => Task.FromResult(baseFrame);
-        public Task WaitForScreenSettleAsync(ulong baselineHash, int maxWaitMs = 1500, bool isHover = false, CancellationToken ct = default) => Task.CompletedTask;
         public Task<OcrHit?> FindTextOnScreenAsync(string query, bool privacyShieldEnabled = true, PointD? nearPoint = null, bool accurate = false, CancellationToken ct = default) => Task.FromResult<OcrHit?>(null);
         public short[] SnapshotSystemAudio16k(int? lastSeconds = null) => [];
         public void PurgeSystemAudio() { }

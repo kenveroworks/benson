@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Benson.Core.Models;
 
 namespace Benson.Core.Brain;
@@ -6,7 +7,7 @@ namespace Benson.Core.Brain;
 /// Pure rules for reasoning effort, thinking-aware token budgets, mid-conversation effort markers,
 /// and escalation reruns on Anthropic and reasoning-capable models.
 /// </summary>
-public static class TurnReasoningPolicy
+public static partial class TurnReasoningPolicy
 {
     /// <summary>
     /// Beta header for per-message effort (an effort-only <c>system</c> message inside <c>messages</c>).
@@ -14,7 +15,13 @@ public static class TurnReasoningPolicy
     public const string PerMessageEffortBeta = "mid-conversation-output-config-2026-07-01";
 
     public const string ToolCallNudge =
-        "Your last reply was plain text with no `execute_batch` call, so nothing ran. Call `execute_batch` now: continue with actions, or set done:true and put the message for the user in `say`.";
+        "Your last reply was plain text with no `execute_batch` call, so nothing ran. Call `execute_batch` now: continue with actions, or set more_steps:false and put the message for the user in `say`.";
+
+    public const string CutOffNote =
+        "Your last reply was longer than one reply can be. It was cut off, and nothing after the cut was done. Reply again and keep it short. Write a long text or script in parts, one in each reply.";
+
+    public const string NoStepsNote =
+        "Your last reply had a `plan` and no steps in `actions`, so nothing has been done. Send the steps now, or tell the user in `say` why there is nothing to do.";
 
     private static readonly string[] RejectForcedToolFamilies =
     [
@@ -75,9 +82,29 @@ public static class TurnReasoningPolicy
         return 0;
     }
 
+    [GeneratedRegex(@"(?:haiku|sonnet|opus|fable|mythos)-(\d{1,2})(?!\d)", RegexOptions.IgnoreCase)]
+    private static partial Regex Generation();
+
+    /// <summary>
+    /// Claude 5 and later think for a moment when they want to, unless a tool call is forced on them. At low effort that
+    /// takes a second for each reply. It is worth it: the task needs fewer looks, and is done right more often.
+    /// </summary>
+    public static bool ThinksByItself(string? modelId) => Generation().Match(modelId ?? string.Empty) is { Success: true } m && int.Parse(m.Groups[1].ValueSpan) >= 5;
+
+    /// <summary>
+    /// Whether the model is to act at once, without a thought first. On Fast that starts a second and a half sooner. A short
+    /// request is as often done right that way (149 runs: 139 against 141), while of the long ones, with several wishes or a
+    /// story around them, a third more come out right after a thought (24 of 47 against 32). A short one that still goes on
+    /// after some looks was not that simple either.
+    /// </summary>
+    /// <param name="request">All that the user has said for this task.</param>
+    public static bool ActsAtOnce(string? request, int look) => look <= PlainLooks && Vision.OnScreenLabelSearch.WordCount(request) <= PlainWords;
+
+    public const int PlainWords = 25;
+    public const int PlainLooks = 4;
+
     /// <summary>
     /// Effort levels where a forced tool call would throw away thinking the user asked for (Medium and up).
-    /// Low stays forced: that is the fast routine path.
     /// </summary>
     public static bool EffortAllowsThinking(string? token) =>
         EffortRank(token) >= EffortRank("medium");
@@ -89,26 +116,24 @@ public static class TurnReasoningPolicy
         string? modelId,
         string? effectiveEffortToken,
         bool forcedAuto = false,
-        bool serverWebSearch = false) =>
+        bool serverWebSearch = false,
+        bool actsAtOnce = false) =>
         forcedAuto
         || serverWebSearch
         || RejectsForcedToolChoice(modelId)
+        || (ThinksByItself(modelId) && !actsAtOnce)
         || EffortAllowsThinking(effectiveEffortToken);
 
     /// <summary>
     /// <c>max_tokens</c> for one Anthropic request. Thinking counts toward the limit, so a turn where thinking
-    /// can run gets room for it; forced-tool turns never think and keep the small fast budget.
+    /// can run gets room for it; a forced-tool turn never thinks, and only a long text or script needs its room.
     /// </summary>
     public static int AnthropicMaxTokens(string? effort, bool thinkingPossible)
     {
-        int rank = EffortRank(effort);
-        if (!thinkingPossible)
-            return rank >= EffortRank("high") ? 4096 : 2048;
-
-        return rank switch
+        if (!thinkingPossible) return 4096;
+        return EffortRank(effort) switch
         {
-            0 => 4096,
-            1 => 8192,
+            0 or 1 => 8192,
             2 => 16384,
             _ => 32000
         };
@@ -176,31 +201,7 @@ public static class TurnReasoningPolicy
     public static bool ShouldNudgeForToolCall(bool repliedWithoutTool, int turn, int nudgesSoFar) =>
         repliedWithoutTool && turn >= 2 && nudgesSoFar < 1;
 
-    /// <summary>
-    /// <c>escalate_deep</c> is only worth a second request when that request would actually differ:
-    /// a different model, a different effort level, or thinking switched on.
-    /// </summary>
-    public static bool ShouldRerunForEscalation(bool modelChanges, bool effortChanges, bool thinkingChanges) =>
-        modelChanges || effortChanges || thinkingChanges;
-
-    /// <summary>
-    /// Resolves the reasoning effort level for a turn, accounting for stuck/deep escalation without bumping
-    /// idle observation stalls.
-    /// </summary>
-    public static ReasoningEffortLevel ResolveTurnEffort(
-        ReasoningEffortLevel configured,
-        bool isStuck,
-        bool escalateDeep,
-        bool autoEffortBump,
-        int recoveryCount = 0,
-        int unchangedStreak = 0)
-    {
-        if (escalateDeep && configured < ReasoningEffortLevel.High)
-            return ReasoningEffortLevel.High;
-        if (!autoEffortBump || !isStuck)
-            return configured;
-        if (recoveryCount >= 2 || unchangedStreak >= 3)
-            return configured < ReasoningEffortLevel.High ? ReasoningEffortLevel.High : configured;
-        return configured < ReasoningEffortLevel.Medium ? ReasoningEffortLevel.Medium : configured;
-    }
+    /// <summary>The user's setting, and at least a thought when something went wrong.</summary>
+    public static ReasoningEffortLevel ResolveTurnEffort(ReasoningEffortLevel configured, bool hadTrouble) =>
+        hadTrouble && configured < ReasoningEffortLevel.Medium ? ReasoningEffortLevel.Medium : configured;
 }

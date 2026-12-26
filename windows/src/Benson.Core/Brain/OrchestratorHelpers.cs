@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
+using Benson.Core.Accessibility;
 using Benson.Core.Models;
 using Benson.Core.Security;
 using Benson.Core.Vision;
@@ -16,15 +17,6 @@ public static class OrchestratorHelpers
         "snippingtool", "snipping tool", "screenclippinghost", "screenshot",
         "soundrecorder", "voice recorder", "voice memos", "reminders",
         "taskmgr", "task manager", "activity monitor", "charmap", "notepad"
-    };
-
-    public static readonly HashSet<string> VisualFirstApps = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "whatsapp", "brave", "brave browser", "chrome", "google chrome", "arc", "safari",
-        "slack", "discord", "figma", "photoshop", "adobe photoshop", "telegram", "messages", "notion",
-        "visual studio code", "code", "vs code", "cursor", "spotify", "linear",
-        "obsidian", "firefox", "msedge", "edge", "microsoft edge", "preview", "photos", "zoom", "zoom.us",
-        "ms-teams", "teams", "microsoft teams", "outlook", "olk", "vivaldi", "opera"
     };
 
     public static readonly HashSet<string> InfoGatheringOps = new(StringComparer.Ordinal)
@@ -51,16 +43,6 @@ public static class OrchestratorHelpers
     {
         "brave", "brave browser", "chrome", "google chrome", "safari", "arc", "firefox", "mozilla firefox",
         "msedge", "edge", "microsoft edge", "orion", "vivaldi", "opera", "opera gx"
-    };
-
-    public static readonly HashSet<string> HighDetailApps = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "visual studio code", "code", "vs code", "cursor", "devenv", "visual studio", "rider", "xcode",
-        "figma", "photoshop", "adobe photoshop", "numbers", "excel", "microsoft excel",
-        "terminal", "windowsterminal", "windows terminal", "wt", "powershell", "pwsh", "cmd", "command prompt",
-        "iterm", "iterm2", "warp", "ghostty", "wezterm", "linear", "notion", "obsidian",
-        "calendar", "google calendar", "hxcalendarappimm", "mail", "outlook", "olk",
-        "excalidraw", "miro", "canva"
     };
 
     public static readonly HashSet<string> ExplicitOnlySingleWordTier0 = new(StringComparer.OrdinalIgnoreCase)
@@ -95,61 +77,6 @@ public static class OrchestratorHelpers
         return cues.Any(c => low.Contains(c, StringComparison.Ordinal));
     }
 
-    private static readonly string[] ExplicitPointerCues =
-    [
-        " under my cursor", " under the cursor", " under my mouse", " under the mouse",
-        " where my cursor", " where my mouse", " at my cursor", " at the cursor",
-        " pointing at", " hovering"
-    ];
-
-    private static readonly string[] WholeViewCues =
-    [
-        "this page", "this screen", "this window", "this tab", "this site", "this website",
-        "this app", "this view", "this feed", "this email", "this document", "this doc",
-        "this pdf", "this file", "this article", "this thread", "this chat", "this post",
-        "this tweet", "this video", "this table", "this list", "this sheet", "this chart",
-        "this graph", "this image", "this photo", "this screenshot", "this dashboard",
-        "this whole", "all of this", "the page", "the screen", "the window", "the whole",
-        "entire ", "going on here", "on here", "in here"
-    ];
-
-    private static readonly string[] DeicticCursorCues =
-    [
-        " right here", " click here", " tap here", " type here", " paste here",
-        " scroll here", " zoom here", " zoom in here",
-        " click this", " tap this", " press this", " double click this", " right click this",
-        " what is this", " what's this", " whats this", " who is this", " who's this", " whos this",
-        " circle this", " highlight this",
-        " this button", " this link", " this icon", " this one",
-        " that button", " that link", " that icon"
-    ];
-
-    public static bool LooksLikeCursorThisCommand(string text)
-    {
-        var normalized = (text ?? string.Empty).Replace('\u2019', '\'').ToLowerInvariant();
-        var low = " " + normalized + " ";
-        if (ExplicitPointerCues.Any(c => low.Contains(c, StringComparison.Ordinal))) return true;
-        if (WholeViewCues.Any(c => low.Contains(c, StringComparison.Ordinal))) return false;
-        return DeicticCursorCues.Any(c => low.Contains(c, StringComparison.Ordinal));
-    }
-
-    public static bool ShouldStartWithVision(string command)
-    {
-        if (ScreenshotPolicy.CommandWantsVision(command))
-            return true;
-        var low = (command ?? string.Empty).Replace('\u2019', '\'').ToLowerInvariant();
-        string[] cues =
-        [
-            "look", "see", "screen", "screenshot", "picture", "image", "photo", "video", "chart", "graph",
-            "icon", "button", "color", "colour", "draw", "circle", "arrow", "highlight", "point", "annotate",
-            "show me", "where is", "what is on", "what's on", "what's going on", "whats going on",
-            "describe", "explain this", "this page", "this screen", "this window", "this tab",
-            "read", "guide", "walk me through",
-            "click", "watch", "play", "like", "subscribe", "reply", "comment", "post", "tweet", "send"
-        ];
-        return cues.Any(c => low.Contains(c, StringComparison.Ordinal));
-    }
-
     public static bool CommandExplicitlyRequestedWatcher(string command)
     {
         var low = (command ?? string.Empty).ToLowerInvariant();
@@ -175,47 +102,6 @@ public static class OrchestratorHelpers
         return cues.Any(c => low.Contains(c, StringComparison.Ordinal));
     }
 
-    /// <summary>
-    /// Selects adaptive screenshot <c>maxWidth</c>: <c>1024</c> for routine turns,
-    /// keeping <c>1280</c> for annotations, tiny-text cues, retries/recovery, Retina/window crops,
-    /// and dense IDE/terminal/design apps.
-    /// </summary>
-    public static int RecommendedScreenshotMaxWidth(
-        string command,
-        string frontmostAppName,
-        bool isRetryOrRecovery,
-        bool hasRetinaCrop,
-        bool isWindowCrop,
-        bool highResEnabled = false,
-        string? modelId = null,
-        SizeD? displayLogicalSize = null)
-    {
-        if (highResEnabled && !hasRetinaCrop && ScreenshotPolicy.SupportsHighResTier(modelId) &&
-            displayLogicalSize is { Width: > 0, Height: > 0 } ds)
-        {
-            return ScreenshotPolicy.HighResMaxWidth(ds);
-        }
-        if (isRetryOrRecovery || hasRetinaCrop || isWindowCrop)
-            return 1280;
-        if (LooksLikeAnnotateCommand(command))
-            return 1280;
-        var low = (command ?? string.Empty).ToLowerInvariant();
-        string[] detailCues =
-        [
-            "tiny", "small text", "fine print", "exact pixel", "read every", "zoom",
-            "calendar", "date", "schedule", "spreadsheet", "table", "grid", "picker", "dropdown", "canvas"
-        ];
-        if (detailCues.Any(c => low.Contains(c, StringComparison.Ordinal)))
-            return 1280;
-        if (!string.IsNullOrWhiteSpace(frontmostAppName))
-        {
-            var normApp = PrivacyAppPolicy.NormalizeProcessName(frontmostAppName);
-            if (HighDetailApps.Contains(frontmostAppName.Trim()) || HighDetailApps.Contains(normApp))
-                return 1280;
-        }
-        return 1024;
-    }
-
     private static readonly string[] TrivialActionAckPrefixes =
     [
         "done", "ok", "okay", "sure", "got it", "here you go",
@@ -230,9 +116,11 @@ public static class OrchestratorHelpers
     {
         var trimmed = (text ?? string.Empty).Trim();
         if (trimmed.Length == 0) return true;
-        if (trimmed.Length >= 60) return false;
         var low = trimmed.ToLowerInvariant();
-        return TrivialActionAckPrefixes.Any(p => low.StartsWith(p, StringComparison.Ordinal));
+        if (!TrivialActionAckPrefixes.Any(p => low.StartsWith(p, StringComparison.Ordinal))) return false;
+        if (trimmed.Length < 60) return true;
+        // A longer one still says no more than that while it is one sentence that opens with "done".
+        return trimmed.Length < 120 && trimmed.AsSpan(0, trimmed.Length - 1).IndexOfAny(".!?\n") < 0 && (low.StartsWith("done", StringComparison.Ordinal) || low.StartsWith("got it", StringComparison.Ordinal));
     }
 
     /// <summary>
@@ -557,36 +445,12 @@ public static class OrchestratorHelpers
         var low = text.ToLowerInvariant();
         string[] errorCues = ["couldn't", "could not", "unable", "failed", "error", "need ", "please ", "which ", "sorry", "not found", "password", "blocked"];
         if (errorCues.Any(c => low.Contains(c, StringComparison.Ordinal))) return true;
+        // Written together with the steps, before their result: only an answer that was asked for.
         if (actionsRan)
             return CommandAsksForAnswer(userCommand) && !IsTrivialActionAcknowledgement(text);
-        if (taskChangedSomething && !taskRanInfoTool && !CommandAsksForAnswer(userCommand)) return false;
+        // After the work the model leaves `say` empty unless it has something to say, so only "I did it" is left out.
+        if (taskChangedSomething && !taskRanInfoTool && !CommandAsksForAnswer(userCommand)) return !IsTrivialActionAcknowledgement(text);
         return true;
-    }
-
-    public static bool ShouldForceObserveNext(
-        IReadOnlyList<ActionStep> actions,
-        bool ranHover,
-        bool ranNavigationOrSearch,
-        bool anyActionFailed,
-        bool isMultiPartGoal,
-        bool planDone,
-        bool reusedExistingTab,
-        int turn,
-        int maxTurns,
-        bool roiUnchanged = false,
-        bool canRetryUnchangedClick = true)
-    {
-        if (turn >= maxTurns) return false;
-        bool ranOutput = actions.Any(a => ObserveRequiredOps.Contains(a.Op));
-        bool retryMissedFinalClick = roiUnchanged
-            && canRetryUnchangedClick
-            && actions.Any(a => a.Op is "click" or "double_click" or "press")
-            && !actions.Any(a => a.Op is "type_text" or "ax_set_value" or "replace_selection" or "key" or "hotkey" or "open_app" or "open_url" or "scroll");
-        return ranHover
-               || anyActionFailed
-               || ranOutput
-               || retryMissedFinalClick
-               || (ranNavigationOrSearch && (isMultiPartGoal || !planDone) && !(reusedExistingTab && !isMultiPartGoal));
     }
 
     public static (int Streak, bool ClearLastClick) NextUnchangedScreenStreak(
@@ -635,13 +499,22 @@ public static class OrchestratorHelpers
             "ocr_click" => $"ocr_click:{(a.Target ?? string.Empty).ToLowerInvariant()}",
             "wait_for" => $"wait_for:{Truncate((a.Target ?? a.Condition ?? a.Expect ?? string.Empty).ToLowerInvariant(), 24)}",
             "read_text" => $"read_text:{(a.Target ?? a.Kind ?? "window").ToLowerInvariant()}",
-            "find_files" => $"find_files:{Truncate((a.Query ?? a.Target ?? string.Empty).ToLowerInvariant(), 24)}",
-            "read_file" => $"read_file:{Truncate((a.Path ?? a.Target ?? string.Empty).ToLowerInvariant(), 32)}",
             "schedule" => $"schedule:{a.DelaySeconds?.ToString(CultureInfo.InvariantCulture) ?? a.At ?? ""}",
             "cancel_scheduled" => $"cancel_scheduled:{Truncate((a.Target ?? a.Label ?? string.Empty).ToLowerInvariant(), 24)}",
-            _ => $"{a.Op}:{Truncate((a.Target ?? a.Url ?? a.Text ?? string.Empty).ToLowerInvariant(), 24)}"
+            _ => $"{a.Op}:{string.Join(' ', Does(a))}"
         }));
+
+        // All that a step says it does, but not what it is called: a command that was put right has the label of the first one.
+        // Without its command, its text or its place, any three commands and any three values would be the same step.
+        static IEnumerable<string> Does(ActionStep a) =>
+            new[] { a.Id?.ToString(CultureInfo.InvariantCulture), a.Target, a.Near, a.Path, a.Url, a.Query, a.Text, a.Script, a.Command, a.Condition, Spot(a.X, a.Y), Spot(a.EndX, a.EndY) }
+                .Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s!.Trim().ToLowerInvariant());
+
+        static string? Spot(double? x, double? y) => x is null && y is null ? null : $"{(int)Math.Round((x ?? 0) / 16.0)},{(int)Math.Round((y ?? 0) / 16.0)}";
     }
+
+    /// <summary>Reads, asks, looks closer or runs a command. That nothing on screen changed after it says nothing about it.</summary>
+    public static bool LeavesScreenAlone(string op) => InfoGatheringOps.Contains(op) || op is "zoom" or "say" or "pause" or "clipboard_set" or "schedule" or "cancel_scheduled";
 
     public static string? DetectRepetition(IReadOnlyList<string> recentSignatures)
     {
@@ -650,35 +523,16 @@ public static class OrchestratorHelpers
             recentSignatures[n - 1] == recentSignatures[n - 2] &&
             recentSignatures[n - 2] == recentSignatures[n - 3])
         {
-            return $"You repeated the same action ({recentSignatures[n - 1]}) 3 times in a row. Stop repeating it and try a completely different approach (keyboard shortcut, zoom, OCR click, or ask the user).";
+            return $"You did the same thing 3 times in a row ({Truncate(recentSignatures[n - 1], 120)}). If it brought nothing new, do not do it again: take another way (menu, keyboard, another app, `shell`).";
         }
         if (n >= 4 && !string.IsNullOrEmpty(recentSignatures[n - 1]) &&
             recentSignatures[n - 1] == recentSignatures[n - 3] &&
             recentSignatures[n - 2] == recentSignatures[n - 4] &&
             recentSignatures[n - 1] != recentSignatures[n - 2])
         {
-            return $"You are oscillating between ({recentSignatures[n - 2]}) and ({recentSignatures[n - 1]}). Break the loop with a different strategy.";
+            return $"You went back and forth between ({Truncate(recentSignatures[n - 2], 80)}) and ({Truncate(recentSignatures[n - 1], 80)}). If that brought nothing new, take another way.";
         }
         return null;
-    }
-
-    public static ReasoningEffortLevel EffectiveEffortForTurn(
-        ReasoningEffortLevel configured,
-        bool repetitionRecovery,
-        bool autoEffortBump = true,
-        int unchangedStreak = 0,
-        int recoveryCount = 0)
-    {
-        if (!autoEffortBump || (!repetitionRecovery && unchangedStreak < 2)) return configured;
-        if (recoveryCount >= 2 || unchangedStreak >= 3)
-        {
-            return configured is ReasoningEffortLevel.Lowest or ReasoningEffortLevel.Low or ReasoningEffortLevel.Medium
-                ? ReasoningEffortLevel.High
-                : configured;
-        }
-        return configured is ReasoningEffortLevel.Lowest or ReasoningEffortLevel.Low
-            ? ReasoningEffortLevel.Medium
-            : configured;
     }
 
     private static readonly TimeSpan SanitizeRegexTimeout = TimeSpan.FromSeconds(1);
@@ -801,6 +655,15 @@ public static class OrchestratorHelpers
             ? string.Create(CultureInfo.InvariantCulture, $"({pt.X:F3},{pt.Y:F3})")
             : $"({(int)Math.Round(pt.X)},{(int)Math.Round(pt.Y)})";
 
+    /// <summary>A place on screen in the numbers of the picture that the model has. It takes up points from everything it is told.</summary>
+    public static string TellPoint(CapturedFrame? frame, PointD at, ModelCoordinateSpace space)
+    {
+        if (frame is not { EncodedSize: { Width: > 0, Height: > 0 } size }) return FormatModelPoint(at, ModelCoordinateSpace.Pixels);
+        var there = frame.ToImagePoint(at.X, at.Y);
+        var (x, y) = ScaleImageToModel(there.X, there.Y, size.Width, size.Height, space);
+        return FormatModelPoint(new PointD(x, y), space);
+    }
+
     /// <summary>
     /// What the user just said while the task was running, next to the job it is about. The model decides whether it adds
     /// to the job, changes it or replaces it: only it knows what the words mean for this screen.
@@ -810,7 +673,7 @@ public static class OrchestratorHelpers
         LIVE USER STEERING (HIGHEST PRIORITY), said while you work:
         user_said: {said}
         current_job: {(string.IsNullOrWhiteSpace(job) ? "the USER COMMAND above" : job)}
-        If `user_said` adds something, keep going with `current_job` and do this too, in whichever order is quickest. If it corrects or replaces part of the job, change that part at once. Do not repeat completed steps. `done: true` only when everything the user still wants is done.
+        If `user_said` adds something, keep going with `current_job` and do this too, in whichever order is quickest. If it corrects or replaces part of the job, change that part at once. Do not repeat completed steps. `more_steps: false` only when everything the user still wants is done or in this reply.
         """;
 
     public static string ComposeTurnText(
@@ -830,7 +693,7 @@ public static class OrchestratorHelpers
         bool shellAllowed,
         bool backgroundMode,
         bool privacyEnabled,
-        IReadOnlyList<string>? extraUntrustedContext = null,
+        IReadOnlyList<string?>? extraUntrustedContext = null,
         string? memorySnippet = null,
         string? nonceOverride = null,
         ModelCoordinateSpace coordinateSpace = ModelCoordinateSpace.Pixels,
@@ -838,9 +701,11 @@ public static class OrchestratorHelpers
         string? extraTrustedNote = null,
         string? ocrTargetsBlock = null,
         ScreenFilmstrip? filmstrip = null,
+        string? completedSteps = null,
         string? personaPrompt = null,
         bool openMic = false,
         IReadOnlyList<string>? heardAside = null,
+        CapturedFrame? closeUp = null,
         string? modelId = null)
     {
         var parts = new List<string>();
@@ -893,6 +758,9 @@ public static class OrchestratorHelpers
             parts.Add(cursorPart);
         }
 
+        if (!string.IsNullOrEmpty(completedSteps))
+            parts.Add(completedSteps);
+
         if (liveSteering.Count > 0)
             parts.Add(SteeringNote(string.Join("; ", liveSteering), pinnedGoal));
 
@@ -903,7 +771,7 @@ public static class OrchestratorHelpers
         if (!string.IsNullOrEmpty(repetitionHint))
             parts.Add($"STRATEGY RECOVERY: {repetitionHint}");
         else if (unchangedStreak >= 2)
-            parts.Add("HINT: Screen pixels did not change across the last 2 turns. Try clicking exact visual coordinates, press(target), zoom(x,y), hover, ocr_click, or a keyboard shortcut.");
+            parts.Add("HINT: Nothing on screen changed in the last 2 turns. Try clicking exact visual coordinates, press(target), zoom(x,y), hover, ocr_click, or a keyboard shortcut.");
 
         var untrusted = new List<string>();
         if (previousResults.Count > 0)
@@ -912,7 +780,7 @@ public static class OrchestratorHelpers
             var safeResults = SanitizeUntrustedPayload(string.Join("\n", resultsLines));
             untrusted.Add("LAST ACTION RESULTS:\n" + safeResults);
         }
-        untrusted.Add(SanitizeUntrustedPayload(desktop.CompactPromptSummary(privacyEnabled, frame?.LogicalBounds, PromptCoordinateSize(frame, coordinateSpace))));
+        untrusted.Add(SanitizeUntrustedPayload(desktop.CompactPromptSummary(privacyEnabled, frame?.LogicalBounds, PromptCoordinateSize(frame, coordinateSpace), ControlList.Lines)));
         if (!string.IsNullOrWhiteSpace(ocrTargetsBlock))
             untrusted.Add(SanitizeUntrustedPayload(privacyEnabled ? PrivacyRedactor.RedactText(ocrTargetsBlock) : ocrTargetsBlock));
         if (!string.IsNullOrWhiteSpace(cdpSummary))
@@ -950,6 +818,7 @@ public static class OrchestratorHelpers
             if (frame.RedactedCount > 0)
                 shotLine += $" [Privacy Shield locally redacted {frame.RedactedCount} sensitive box(es).]";
             parts.Add(shotLine);
+            if (closeUp is not null) parts.Add(CloseUp.Note(closeUp, frame, coordinateSpace));
         }
         if (filmstrip is not null)
         {
@@ -1011,7 +880,7 @@ public static class OrchestratorHelpers
         "scroll" => "Scrolling",
         "web_search" => "Searching",
         "fetch_url" or "cdp_eval" or "zoom" or "screen_history" or "read_text" or "find_files" or "read_file" => "Reading",
-        "wait_ms" or "wait_for" => "Waiting",
+        "wait_ms" or "pause" or "wait_for" => "Waiting",
         _ => "Working"
     };
 

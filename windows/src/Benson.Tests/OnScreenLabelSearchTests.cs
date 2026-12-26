@@ -84,18 +84,4 @@ public sealed class OnScreenLabelSearchTests
         Assert.That(hit!.IsInsideLongerText, Is.True);
         Assert.That(PrivacyRedactor.SearchLines([Line("Delete account", 100)], "account", Screen, false)!.LabelText, Is.EqualTo("Delete account"));
     }
-
-    [Test]
-    public void BestOcrMatch_PutsAControlBeforeASentenceNearTheAnchor()
-    {
-        static OcrTextTarget Target(string text, double x, double y) =>
-            new(text, new RectD(x, y, text.Length * 7, 16), new PointD(x + text.Length * 3.5, y + 8));
-        var targets = new[]
-        {
-            Target("Billing", 40, 80),
-            Target("Update your card before the next invoice is due.", 40, 100),
-            Target("Quick Update", 600, 400)
-        };
-        Assert.That(TargetResolver.BestOcrMatch("Update", targets, near: "Billing")!.Target.Text, Is.EqualTo("Quick Update"));
-    }
 }

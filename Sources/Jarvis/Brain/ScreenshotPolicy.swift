@@ -10,6 +10,21 @@ public enum ScreenshotPolicy {
     public static let standardJPEGQuality: CGFloat = 0.74
     public static let highResJPEGQuality: CGFloat = 0.8
 
+    /// Width of the picture when it has to say what the list does not (rule 10).
+    public static let sharpMaxWidth = 1920
+    /// Fewer controls than this say too little about a window to go by the list alone.
+    static let thinList = 8
+
+    /// Whether the picture has to be sharper than usual: the list is missing or thin (in a browser, of the page), or the
+    /// last click missed, which is what happens with small targets, or the last reply changed nothing.
+    public static func needsSharpPicture(_ desktop: DesktopContextSnapshot, missedClick: Bool, unchangedScreen: Bool = false) -> Bool {
+        missedClick || unchangedScreen || (desktop.elements + desktop.alsoVisible).lazy.filter { !desktop.hasPage || desktop.pageIDs.contains($0.id) }.prefix(thinList).count < thinList
+    }
+
+    /// Whether a sharper picture can go to the model behind `route`. Claude models below the high-resolution tier shrink
+    /// it again, and then their coordinates no longer fit it.
+    static func takesSharpPicture(usesAnthropicClient: Bool, modelID: String) -> Bool { !usesAnthropicClient || supportsHighResTier(modelID: modelID) }
+
     /// Models on the high-resolution tier (Claude Opus 4.7 and every later model, per Anthropic's image limits).
     public static func supportsHighResTier(modelID: String) -> Bool {
         let m = modelID.lowercased()
@@ -102,11 +117,10 @@ public enum ScreenshotPolicy {
         fromBrowserExtension: Bool,
         interactiveElementCount: Int,
         forced: Bool,
-        hasExplicitZoom: Bool,
         hasFilmstrip: Bool,
         recovering: Bool
     ) -> Bool {
-        guard !forced, !hasExplicitZoom, !hasFilmstrip, !recovering else { return false }
+        guard !forced, !hasFilmstrip, !recovering else { return false }
         guard !commandRequiresVisualPixels(command) else { return false }
         return fromBrowserExtension && interactiveElementCount >= 4
     }

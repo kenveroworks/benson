@@ -7,6 +7,16 @@ namespace Benson.Tests;
 [TestFixture]
 public sealed class AgentCoreSafetyTests
 {
+    [TestCase("which"), TestCase("cal"), TestCase("df"), TestCase("uptime"), TestCase("wc"), TestCase("sw_vers"), TestCase("ver")]
+    public void WhatWindowsHasNoCommandForIsAskedAboutThere(string name)
+    {
+        Assert.That(SafetyGate.RunsSilently(name, onWindows: true), Is.False);
+        Assert.That(SafetyGate.RunsSilently(name, onWindows: false), Is.True);
+    }
+
+    [TestCase("dir"), TestCase("get-childitem"), TestCase("whoami"), TestCase("hostname"), TestCase("echo")]
+    public void WhatOnlyReadsRunsSilentlyOnWindows(string name) => Assert.That(SafetyGate.RunsSilently(name, onWindows: true), Is.True);
+
     [Test]
     public void ConfirmSends_UntaintedReturnCtrlEnterAndSendButton_RequireExplicitConfirmationAndIgnoreGlobalToggle()
     {
@@ -191,6 +201,7 @@ public sealed class AgentCoreSafetyTests
         Assert.That(SafetyGate.ShouldAsk(injectionGuard, confirmationsEnabled: false), Is.True);
         Assert.That(SafetyGate.ShouldAsk(hard, confirmationsEnabled: true), Is.False);
         Assert.That(hard.AutoProceedSeconds, Is.Null);
+        Assert.That((hard.Refusal, ordinary.Refusal), Is.EqualTo(("Blocked", "Blocked: Ordinary risk")), "the word is not said twice");
 
         var countdown = new SafetyRisk("Send", "Send", "hi", AutoProceedSeconds: 3.0, IgnoresGlobalToggle: true);
         var withRect = countdown.WithTargetRect(new RectD(10, 20, 30, 40));

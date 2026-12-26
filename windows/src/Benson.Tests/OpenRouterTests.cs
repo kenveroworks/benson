@@ -113,7 +113,7 @@ public sealed class OpenRouterTests
         // Strict HTTPS guard on custom/OpenRouter Messages API endpoints.
         Assert.That(AnthropicClient.ResolvedEndpointUrl("http://openrouter.ai/api/v1"), Is.Null);
         Assert.That(AnthropicClient.ResolvedEndpointUrl("http://localhost:8080/v1"), Is.Null);
-        Assert.That(AnthropicClient.ResolvedEndpointUrl("https://user:pass@openrouter.ai/api/v1"), Is.Null);
+        Assert.That(AnthropicClient.ResolvedEndpointUrl(new UriBuilder("https://openrouter.ai/api/v1") { UserName = "user", Password = "pass" }.ToString()), Is.Null);
         Assert.That(AnthropicClient.ResolvedEndpointUrl("https://openrouter.ai/api/v1?foo=bar"), Is.Null);
         Assert.That(AnthropicClient.ResolvedEndpointUrl("https://openrouter.ai/api/v1#frag"), Is.Null);
 
@@ -231,7 +231,7 @@ public sealed class OpenRouterTests
         var body = ChatRequest(OpenRouterCatalog.DeepSeekFlashModel, ReasoningEffortLevel.Lowest, "https://llm.example.com/v1");
         foreach (string field in new[] { "service_tier", "provider", "reasoning_effort" })
             Assert.That(body.TryGetProperty(field, out _), Is.False, field);
-        Assert.That(body.GetProperty("max_tokens").GetInt32(), Is.EqualTo(2048));
+        Assert.That(body.GetProperty("max_tokens").GetInt32(), Is.EqualTo(4096));
     }
 
     [Test]
@@ -276,7 +276,23 @@ public sealed class OpenRouterTests
     }
 
     [Test]
-    public void CatalogParsesPricingAndChatModelsAndDeepEscalation()
+    public void ThePriceOfAQuickPickIsThatOfTheServiceItRunsOn()
+    {
+        const string json = """
+        {"data":[
+            {"id":"deepseek/deepseek-v4.1-flash-1214","name":"DeepSeek V4.1 Flash","architecture":{"input_modalities":["text","image"],"output_modalities":["text"]},"supported_parameters":["tools"],"pricing":{"prompt":"0.00000002","completion":"0.0000001"}},
+            {"id":"deepseek/deepseek-v4.1","name":"DeepSeek V4.1","architecture":{"input_modalities":["text","image"],"output_modalities":["text"]},"supported_parameters":["tools"],"pricing":{"prompt":"0.0000000983","completion":"0.0000004"}}
+        ]}
+        """;
+        var models = OpenRouterCatalog.ParseCatalog(json).ChatModels;
+
+        Assert.That(models.Single(m => m.Id == OpenRouterCatalog.DeepSeekFlashModel).ChatPriceLabel, Is.EqualTo("$0.375/$1.50 /M"));
+        Assert.That(models.Single(m => m.Id == "deepseek/deepseek-v4.1").ChatPriceLabel, Is.EqualTo("$0.10/$0.40 /M"));
+        Assert.That(OpenRouterCatalog.QuickPicks.Where(p => p.OnFastestService).All(p => p.FastestPrice is not null), Is.True);
+    }
+
+    [Test]
+    public void CatalogParsesPricingAndChatModels()
     {
         const string json = """
         {"data":[
@@ -303,9 +319,5 @@ public sealed class OpenRouterTests
         Assert.That(
             catalog.ChatModels.Select(m => m.Id).ToArray(),
             Is.EqualTo(new[] { "openrouter/auto", "anthropic/claude-haiku-5.5", "free/vision", "google/gemini-image" }));
-
-        Assert.That(OpenRouterCatalog.ResolveDeepModelId("anthropic/claude-haiku-5.5", false), Is.EqualTo("anthropic/claude-haiku-5.5"));
-        Assert.That(OpenRouterCatalog.ResolveDeepModelId("anthropic/claude-haiku-5.5", true), Is.EqualTo("anthropic/claude-sonnet-5.5"));
-        Assert.That(OpenRouterCatalog.ResolveDeepModelId("openai/gpt-5", true), Is.EqualTo("openai/gpt-5"));
     }
 }

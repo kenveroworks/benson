@@ -3,8 +3,6 @@ using System.Globalization;
 using System.IO;
 using System.Net.Http;
 using System.Runtime.InteropServices;
-using System.Security.Cryptography;
-using System.Text;
 using Benson.Core.Abstractions;
 using Benson.Core.Audio;
 using Benson.Core.Models;
@@ -22,52 +20,17 @@ namespace Benson.Windows.Audio;
 /// </summary>
 public sealed class SherpaParakeetStt : IParakeetStt
 {
-    // Pinned lowercase hex SHA-256 of k2-fsa/sherpa-onnx asr-models int8 archives (v2 English-only and v3 multilingual).
-    private const bool RequireVerifiedSha256 = true;
-    public const string ExpectedV2ArchiveSha256 = "6fc4426b54aa549a0019b8a75b8dea59164e71790a37ac56a045ad57f915f714";
-    public const string ExpectedArchiveSha256 = "a2bc508667e1016024d4a335627c1f3d866a0b9e70a2279fed299b18e756e3d1";
+    private readonly record struct ModelSpec(ParakeetModelChoice Choice, int FeatureDim, string ShortName);
 
-    private const string V2ArchiveUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8.tar.bz2";
-    private const string V2ExpectedArchiveDir = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8";
-    private const string ArchiveUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2";
-    private const string ExpectedArchiveDir = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8";
+    private static ModelSpec GetSpec(ParakeetModelChoice choice) => choice == ParakeetModelChoice.EnglishV2
+        ? new(ParakeetModelChoice.EnglishV2, 128, "Parakeet v2")
+        : new(ParakeetModelChoice.MultilingualV3, 128, "Parakeet v3");
 
-    private readonly record struct ModelSpec(
-        ParakeetModelChoice Choice,
-        string Url,
-        string ExpectedDir,
-        string ExpectedSha256,
-        int FeatureDim,
-        string ShortName,
-        string SizeLabel);
-
-    private static ModelSpec GetSpec(ParakeetModelChoice choice) => choice switch
-    {
-        ParakeetModelChoice.EnglishV2 => new(
-            ParakeetModelChoice.EnglishV2, V2ArchiveUrl, V2ExpectedArchiveDir, ExpectedV2ArchiveSha256, 128, "Parakeet v2", "~460 MB"),
-        _ => new(
-            ParakeetModelChoice.MultilingualV3, ArchiveUrl, ExpectedArchiveDir, ExpectedArchiveSha256, 128, "Parakeet v3", "~640 MB")
-    };
-    private const long MaxArchiveBytes = 1_610_612_736L; // 1.5 GiB
-    private const int MaxRedirects = 5;
-    private const int MaxTarOutputBytes = 2 * 1024 * 1024; // 2 MiB
     private const int MinInputSamples = 3_200;
     private const int MinPaddedSamples = 18_400;
     private const int TrailingSilenceSamples = 1_600;
     /// <summary>Longer than the recording kept, so a long command is heard whole.</summary>
     private const int MaxSamples = 600_000;
-
-    private static readonly TimeSpan TarListTimeout = TimeSpan.FromMinutes(2);
-    private static readonly TimeSpan TarExtractTimeout = TimeSpan.FromMinutes(5);
-
-    private static readonly HashSet<string> AllowedDownloadHosts = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "github.com",
-        "objects.githubusercontent.com",
-        "release-assets.githubusercontent.com"
-    };
-
-    private static string[] RequiredFiles => BensonPaths.ParakeetRequiredFiles;
 
     private readonly object _stateLock = new();
     private readonly SemaphoreSlim _downloadGate = new(1, 1);
@@ -178,9 +141,7 @@ public sealed class SherpaParakeetStt : IParakeetStt
         }
 
         ModelSpec spec = GetSpec(ActiveModelChoice);
-        string expectedDirSlash = spec.ExpectedDir + "/";
         string modelsDir = BensonPaths.ModelsDirectory;
-        string tempArchive = Path.Combine(modelsDir, $"parakeet-tdt-{Guid.NewGuid():N}.tar.bz2.tmp");
         string stagingDir = Path.Combine(modelsDir, $".staging-{Guid.NewGuid():N}");
         try
         {
@@ -192,186 +153,23 @@ public sealed class SherpaParakeetStt : IParakeetStt
                 return true;
             }
 
-            string tarExe = ResolveSystemTar();
-            if (string.IsNullOrEmpty(tarExe) || !File.Exists(tarExe))
-            {
-                status?.Report(OperatingSystem.IsWindows()
-                    ? "Windows tar.exe was not found in the system directory."
-                    : "tar was not found in /usr/bin or /bin.");
-                return false;
-            }
-
-            Directory.CreateDirectory(modelsDir);
-            status?.Report($"Downloading {spec.ShortName} int8 ({spec.SizeLabel})...");
-
-            using var handler = new HttpClientHandler { AllowAutoRedirect = false };
-            using var http = new HttpClient(handler) { Timeout = TimeSpan.FromMinutes(20) };
-            using var resp = await GetWithAllowlistedRedirectsAsync(http, spec.Url, ct).ConfigureAwait(false);
-            resp.EnsureSuccessStatusCode();
-
-            long? totalBytes = resp.Content.Headers.ContentLength;
-            if (totalBytes is > MaxArchiveBytes)
-            {
-                status?.Report("Parakeet archive exceeds the 1.5 GB size limit.");
-                return false;
-            }
-
-            long downloaded = 0;
-            long lastReportTick = Environment.TickCount64;
-            byte[] buffer = new byte[131_072];
-            string computedSha256;
-
-            using (var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
-            {
-                await using (var src = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false))
-                await using (var dst = new FileStream(tempArchive, FileMode.Create, FileAccess.Write, FileShare.None, 131_072, useAsync: true))
-                {
-                    int read;
-                    while ((read = await src.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
-                    {
-                        downloaded += read;
-                        if (downloaded > MaxArchiveBytes)
-                        {
-                            status?.Report("Parakeet download exceeded the 1.5 GB size limit.");
-                            return false;
-                        }
-                        hasher.AppendData(buffer, 0, read);
-                        await dst.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
-
-                        long now = Environment.TickCount64;
-                        if (now - lastReportTick >= 350)
-                        {
-                            lastReportTick = now;
-                            double mb = downloaded / (1024.0 * 1024.0);
-                            if (totalBytes is > 0)
-                            {
-                                double totalMb = totalBytes.Value / (1024.0 * 1024.0);
-                                int pct = (int)Math.Clamp((downloaded * 100.0) / totalBytes.Value, 0, 100);
-                                status?.Report(string.Format(CultureInfo.InvariantCulture, "Downloading Parakeet... {0}% ({1:F0}/{2:F0} MB)", pct, mb, totalMb));
-                            }
-                            else
-                            {
-                                status?.Report(string.Format(CultureInfo.InvariantCulture, "Downloading Parakeet... {0:F0} MB", mb));
-                            }
-                        }
-                    }
-                }
-                computedSha256 = Convert.ToHexString(hasher.GetHashAndReset()).ToLowerInvariant();
-            }
-
-            if (downloaded == 0)
-            {
-                status?.Report("Parakeet download was empty.");
-                return false;
-            }
-
-            string expectedSha256 = spec.ExpectedSha256.Trim();
-            if (expectedSha256.Length > 0)
-            {
-                if (!string.Equals(computedSha256, expectedSha256, StringComparison.OrdinalIgnoreCase))
-                {
-                    status?.Report($"Parakeet archive SHA-256 mismatch (got {computedSha256}).");
-                    return false;
-                }
-            }
-#pragma warning disable CS0162
-            else if (RequireVerifiedSha256)
-            {
-                status?.Report($"Parakeet archive SHA-256 is not pinned (got {computedSha256}); refusing unverified download.");
-                return false;
-            }
-            else
-            {
-                Trace.TraceWarning($"SherpaParakeetStt: ExpectedArchiveSha256 is empty; skipping SHA-256 verification for downloaded archive (SHA-256: {computedSha256}).");
-                status?.Report($"Warning: Parakeet SHA-256 verification skipped (unpinned; got {computedSha256}).");
-            }
-#pragma warning restore CS0162
-
-            status?.Report("Verifying Parakeet archive contents...");
-            var listResult = await RunProcessCappedAsync(
-                tarExe,
-                ["-tvjf", tempArchive],
-                TarListTimeout,
-                MaxTarOutputBytes,
-                ct).ConfigureAwait(false);
-
-            if (!listResult.Started)
-            {
-                status?.Report("Failed to launch tar.exe to inspect Parakeet archive.");
-                return false;
-            }
-            if (listResult.TimedOut)
-            {
-                status?.Report("Timed out inspecting Parakeet archive.");
-                return false;
-            }
-            if (listResult.OutputTruncated)
-            {
-                status?.Report("Parakeet archive listing exceeded the 2 MB safety limit.");
-                return false;
-            }
-            if (listResult.ExitCode != 0)
-            {
-                status?.Report($"Parakeet archive inspection failed (exit {listResult.ExitCode}): {listResult.Stderr.Trim()}");
-                return false;
-            }
-            if (!ValidateTarListing(listResult.Stdout, spec.ExpectedDir, out string validationError))
-            {
-                status?.Report($"Parakeet archive rejected: {validationError}");
-                return false;
-            }
-
-            status?.Report($"Extracting {spec.ShortName} model files...");
             Directory.CreateDirectory(stagingDir);
-            var extractArgs = new List<string> { "--no-same-owner", "--no-same-permissions", "-xjf", tempArchive, "-C", stagingDir };
-            foreach (string req in RequiredFiles)
+            status?.Report($"Downloading {spec.ShortName} int8 ({spec.Choice.ApproxDownloadLabel()})...");
+            var files = VoicePackFiles.For(spec.Choice);
+            long all = files.Sum(f => f.Bytes), before = 0, reportedAt = Environment.TickCount64;
+            using var handler = new HttpClientHandler { AllowAutoRedirect = false };
+            using var http = new HttpClient(handler);
+            foreach (var file in files)
             {
-                extractArgs.Add(expectedDirSlash + req);
-            }
-            var extractResult = await RunProcessCappedAsync(
-                tarExe,
-                extractArgs,
-                TarExtractTimeout,
-                MaxTarOutputBytes,
-                ct).ConfigureAwait(false);
-
-            if (!extractResult.Started)
-            {
-                status?.Report("Failed to launch tar.exe to extract Parakeet archive.");
-                return false;
-            }
-            if (extractResult.TimedOut)
-            {
-                status?.Report("Timed out extracting Parakeet archive.");
-                return false;
-            }
-            if (extractResult.OutputTruncated)
-            {
-                status?.Report("Parakeet extraction output exceeded the 2 MB safety limit.");
-                return false;
-            }
-            if (extractResult.ExitCode != 0)
-            {
-                status?.Report($"Parakeet extraction failed (exit {extractResult.ExitCode}): {extractResult.Stderr.Trim()}");
-                return false;
-            }
-
-            string stagedModelDir = Path.Combine(stagingDir, spec.ExpectedDir);
-            if (!Directory.Exists(stagedModelDir) ||
-                (File.GetAttributes(stagedModelDir) & FileAttributes.ReparsePoint) != 0)
-            {
-                status?.Report("Parakeet archive did not extract the expected model directory.");
-                return false;
-            }
-
-            foreach (string file in RequiredFiles)
-            {
-                var fi = new FileInfo(Path.Combine(stagedModelDir, file));
-                if (!fi.Exists || fi.Length == 0 || (fi.Attributes & FileAttributes.ReparsePoint) != 0)
+                await file.FetchAsync(http, Path.Combine(stagingDir, file.Name), arrived =>
                 {
-                    status?.Report($"Parakeet extracted file missing or invalid: {file}");
-                    return false;
-                }
+                    if (Environment.TickCount64 - reportedAt < 350) return;
+                    reportedAt = Environment.TickCount64;
+                    status?.Report(string.Format(
+                        CultureInfo.InvariantCulture, "Downloading Parakeet... {0}% ({1:F0}/{2:F0} MB)",
+                        (before + arrived) * 100 / all, (before + arrived) / 1048576.0, all / 1048576.0));
+                }, ct).ConfigureAwait(false);
+                before += file.Bytes;
             }
 
             string targetDir = BensonPaths.ParakeetModelDirectoryFor(spec.Choice);
@@ -383,7 +181,7 @@ public sealed class SherpaParakeetStt : IParakeetStt
             }
             try
             {
-                Directory.Move(stagedModelDir, targetDir);
+                Directory.Move(stagingDir, targetDir);
             }
             catch
             {
@@ -404,8 +202,8 @@ public sealed class SherpaParakeetStt : IParakeetStt
             bool ok = CheckModelsExistOnDisk(spec.Choice);
             lock (_stateLock) _downloadedCache[spec.Choice] = ok;
             status?.Report(ok
-                ? $"{spec.ShortName} ready (SHA-256: {computedSha256})."
-                : $"{spec.ShortName} extracted files failed verification.");
+                ? $"{spec.ShortName} ready."
+                : $"{spec.ShortName} download failed.");
             return ok;
         }
         catch (OperationCanceledException)
@@ -422,299 +220,9 @@ public sealed class SherpaParakeetStt : IParakeetStt
         }
         finally
         {
-            try { if (File.Exists(tempArchive)) File.Delete(tempArchive); } catch { }
             try { if (Directory.Exists(stagingDir)) Directory.Delete(stagingDir, recursive: true); } catch { }
             try { _downloadGate.Release(); } catch (ObjectDisposedException) { }
         }
-    }
-
-    private readonly record struct ProcessRunResult(
-        bool Started,
-        int ExitCode,
-        string Stdout,
-        string Stderr,
-        bool TimedOut,
-        bool OutputTruncated);
-
-    private static bool IsAllowedDownloadUri(Uri uri) =>
-        uri.IsAbsoluteUri &&
-        string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) &&
-        string.IsNullOrEmpty(uri.UserInfo) &&
-        uri.IsDefaultPort &&
-        AllowedDownloadHosts.Contains(uri.Host);
-
-    private static async Task<HttpResponseMessage> GetWithAllowlistedRedirectsAsync(
-        HttpClient http,
-        string initialUrl,
-        CancellationToken ct)
-    {
-        if (!Uri.TryCreate(initialUrl, UriKind.Absolute, out var currentUri) || !IsAllowedDownloadUri(currentUri))
-        {
-            throw new InvalidOperationException("Download URL is not permitted.");
-        }
-
-        for (int hop = 0; hop <= MaxRedirects; hop++)
-        {
-            using var req = new HttpRequestMessage(HttpMethod.Get, currentUri);
-            var resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
-            int code = (int)resp.StatusCode;
-            if (code is 301 or 302 or 303 or 307 or 308)
-            {
-                var location = resp.Headers.Location;
-                resp.Dispose();
-                if (location is null)
-                {
-                    throw new InvalidOperationException("Redirect response missing Location header.");
-                }
-                if (hop == MaxRedirects)
-                {
-                    throw new InvalidOperationException("Too many HTTP redirects while downloading model.");
-                }
-                var nextUri = location.IsAbsoluteUri ? location : new Uri(currentUri, location);
-                if (!IsAllowedDownloadUri(nextUri))
-                {
-                    throw new InvalidOperationException($"Blocked redirect to disallowed host: {nextUri.Host}");
-                }
-                currentUri = nextUri;
-                continue;
-            }
-            return resp;
-        }
-
-        throw new InvalidOperationException("Too many HTTP redirects while downloading model.");
-    }
-
-    // Only the OS copy of tar is used, never one found on PATH. The Linux app shares this file.
-    private static string ResolveSystemTar()
-    {
-        if (OperatingSystem.IsWindows())
-        {
-            string systemDir = Environment.GetFolderPath(Environment.SpecialFolder.System);
-            return string.IsNullOrEmpty(systemDir) ? string.Empty : Path.Combine(systemDir, "tar.exe");
-        }
-        foreach (string candidate in new[] { "/usr/bin/tar", "/bin/tar" })
-        {
-            if (File.Exists(candidate)) return candidate;
-        }
-        return string.Empty;
-    }
-
-    private static async Task<ProcessRunResult> RunProcessCappedAsync(
-        string fileName,
-        IReadOnlyList<string> arguments,
-        TimeSpan timeout,
-        int maxOutputBytes,
-        CancellationToken ct)
-    {
-        var psi = new ProcessStartInfo
-        {
-            FileName = fileName,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true
-        };
-        foreach (string arg in arguments)
-        {
-            psi.ArgumentList.Add(arg);
-        }
-
-        using var proc = Process.Start(psi);
-        if (proc is null)
-        {
-            return new ProcessRunResult(false, -1, string.Empty, string.Empty, false, false);
-        }
-
-        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        linkedCts.CancelAfter(timeout);
-
-        Task<(string Text, bool Truncated)> stdoutTask = ReadStreamCappedAsync(proc.StandardOutput.BaseStream, maxOutputBytes, proc, linkedCts.Token);
-        Task<(string Text, bool Truncated)> stderrTask = ReadStreamCappedAsync(proc.StandardError.BaseStream, maxOutputBytes, proc, linkedCts.Token);
-
-        bool timedOut = false;
-        try
-        {
-            await proc.WaitForExitAsync(linkedCts.Token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-            try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
-            if (ct.IsCancellationRequested) throw;
-            timedOut = true;
-        }
-
-        string stdout = string.Empty;
-        string stderr = string.Empty;
-        bool outTrunc = false;
-        bool errTrunc = false;
-        try
-        {
-            await Task.WhenAll(stdoutTask, stderrTask).WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
-            (stdout, outTrunc) = stdoutTask.Result;
-            (stderr, errTrunc) = stderrTask.Result;
-        }
-        catch
-        {
-            if (stdoutTask.IsCompletedSuccessfully) (stdout, outTrunc) = stdoutTask.Result;
-            if (stderrTask.IsCompletedSuccessfully) (stderr, errTrunc) = stderrTask.Result;
-        }
-
-        int exitCode = -1;
-        try { if (proc.HasExited) exitCode = proc.ExitCode; } catch { }
-        return new ProcessRunResult(true, exitCode, stdout, stderr, timedOut, outTrunc || errTrunc);
-    }
-
-    private static async Task<(string Text, bool Truncated)> ReadStreamCappedAsync(
-        Stream stream,
-        int maxBytes,
-        Process proc,
-        CancellationToken ct)
-    {
-        using var ms = new MemoryStream();
-        byte[] buf = new byte[16_384];
-        bool truncated = false;
-        try
-        {
-            int read;
-            while ((read = await stream.ReadAsync(buf, ct).ConfigureAwait(false)) > 0)
-            {
-                if (ms.Length + read > maxBytes)
-                {
-                    int remaining = maxBytes - (int)ms.Length;
-                    if (remaining > 0) ms.Write(buf, 0, remaining);
-                    truncated = true;
-                    try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
-                    break;
-                }
-                ms.Write(buf, 0, read);
-            }
-        }
-        catch
-        {
-        }
-        return (Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length), truncated);
-    }
-
-    private static bool ValidateTarListing(string listing, string expectedArchiveDir, out string error)
-    {
-        string expectedArchiveDirSlash = expectedArchiveDir + "/";
-        var seenFiles = new HashSet<string>(StringComparer.Ordinal);
-        bool sawAnyEntry = false;
-
-        using var reader = new StringReader(listing);
-        string? rawLine;
-        while ((rawLine = reader.ReadLine()) is not null)
-        {
-            if (string.IsNullOrWhiteSpace(rawLine)) continue;
-            sawAnyEntry = true;
-
-            char modeChar = rawLine[0];
-            if (modeChar is 'l' or 'h')
-            {
-                error = $"disallowed link entry ({modeChar})";
-                return false;
-            }
-            if (modeChar is not ('-' or 'd'))
-            {
-                error = $"disallowed entry type '{modeChar}'";
-                return false;
-            }
-
-            if (!TryExtractTarEntryPath(rawLine, out string entryPath))
-            {
-                error = "unrecognized tar listing entry";
-                return false;
-            }
-
-            if (entryPath.StartsWith("./", StringComparison.Ordinal))
-                entryPath = entryPath[2..];
-
-            if (entryPath.Length == 0 ||
-                entryPath.StartsWith('/') ||
-                entryPath.StartsWith('\\') ||
-                entryPath.Contains("..", StringComparison.Ordinal) ||
-                entryPath.Contains(':') ||
-                entryPath.Contains('\\') ||
-                entryPath.Contains('\0'))
-            {
-                error = $"unsafe entry path '{entryPath}'";
-                return false;
-            }
-
-            if (modeChar == 'd')
-            {
-                if (!string.Equals(entryPath, expectedArchiveDirSlash, StringComparison.Ordinal) &&
-                    !string.Equals(entryPath, expectedArchiveDir, StringComparison.Ordinal) &&
-                    !entryPath.StartsWith(expectedArchiveDirSlash, StringComparison.Ordinal))
-                {
-                    error = $"unexpected directory '{entryPath}'";
-                    return false;
-                }
-                continue;
-            }
-
-            if (!entryPath.StartsWith(expectedArchiveDirSlash, StringComparison.Ordinal))
-            {
-                error = $"unexpected file path '{entryPath}'";
-                return false;
-            }
-
-            string fileName = entryPath[expectedArchiveDirSlash.Length..];
-            if (RequiredFiles.Contains(fileName, StringComparer.Ordinal))
-            {
-                seenFiles.Add(fileName);
-            }
-        }
-
-        if (!sawAnyEntry || seenFiles.Count != RequiredFiles.Length)
-        {
-            error = "missing one or more required model files";
-            return false;
-        }
-
-        error = string.Empty;
-        return true;
-    }
-
-    private static bool TryExtractTarEntryPath(string line, out string entryPath)
-    {
-        entryPath = string.Empty;
-        var spans = new List<(int Start, int Length)>(10);
-        int i = 0;
-        int len = line.Length;
-        while (i < len && spans.Count < 10)
-        {
-            while (i < len && (line[i] == ' ' || line[i] == '\t')) i++;
-            if (i >= len) break;
-            int start = i;
-            while (i < len && line[i] != ' ' && line[i] != '\t') i++;
-            spans.Add((start, i - start));
-        }
-
-        if (spans.Count >= 6)
-        {
-            string tok1 = line.Substring(spans[1].Start, spans[1].Length);
-            string tok2 = line.Substring(spans[2].Start, spans[2].Length);
-            if (tok1.Contains('/') && long.TryParse(tok2, NumberStyles.None, CultureInfo.InvariantCulture, out _))
-            {
-                entryPath = line[spans[5].Start..];
-                return entryPath.Length > 0;
-            }
-        }
-
-        if (spans.Count >= 9)
-        {
-            string tok1 = line.Substring(spans[1].Start, spans[1].Length);
-            string tok4 = line.Substring(spans[4].Start, spans[4].Length);
-            if (long.TryParse(tok1, NumberStyles.None, CultureInfo.InvariantCulture, out _) &&
-                long.TryParse(tok4, NumberStyles.None, CultureInfo.InvariantCulture, out _))
-            {
-                entryPath = line[spans[8].Start..];
-                return entryPath.Length > 0;
-            }
-        }
-
-        return false;
     }
 
     public Task UnloadFromMemoryAsync()

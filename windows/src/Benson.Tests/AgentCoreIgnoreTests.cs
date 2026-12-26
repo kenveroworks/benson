@@ -134,11 +134,11 @@ public sealed class AgentCoreIgnoreTests
         Assert.That(IdleTurnPolicy.ObserveOnlyVerdict(5, planHasNoActions: false), Is.EqualTo(IdleTurnVerdict.Proceed));
         Assert.That(IdleTurnPolicy.ObserveOnlyVerdict(IdleTurnPolicy.MaxWaitOnlyTurns, planHasNoActions: false), Is.EqualTo(IdleTurnVerdict.Finish));
 
-        // Observe stalls never count as stuck (no effort escalation).
-        Assert.That(IdleTurnPolicy.CountsAsStuck(repetitionRecovery: true, observeStall: true, unchangedStreak: 0, consecutiveFailedTurns: 0), Is.False);
-        Assert.That(IdleTurnPolicy.CountsAsStuck(repetitionRecovery: true, observeStall: false, unchangedStreak: 0, consecutiveFailedTurns: 0), Is.True);
-        Assert.That(IdleTurnPolicy.CountsAsStuck(repetitionRecovery: false, observeStall: false, unchangedStreak: 2, consecutiveFailedTurns: 0), Is.True);
-        Assert.That(IdleTurnPolicy.CountsAsStuck(repetitionRecovery: false, observeStall: false, unchangedStreak: 0, consecutiveFailedTurns: 2), Is.True);
+        // One or two tries that did not work are no reason to change anything.
+        Assert.That(IdleTurnPolicy.CountsAsStuck(repeatsItself: false, unchangedStreak: 2, consecutiveFailedTurns: 2), Is.False);
+        Assert.That(IdleTurnPolicy.CountsAsStuck(repeatsItself: true, unchangedStreak: 0, consecutiveFailedTurns: 0), Is.True);
+        Assert.That(IdleTurnPolicy.CountsAsStuck(repeatsItself: false, unchangedStreak: 3, consecutiveFailedTurns: 0), Is.True);
+        Assert.That(IdleTurnPolicy.CountsAsStuck(repeatsItself: false, unchangedStreak: 0, consecutiveFailedTurns: 3), Is.True);
     }
 
     [Test]

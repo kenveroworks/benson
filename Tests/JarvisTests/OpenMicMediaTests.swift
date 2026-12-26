@@ -158,7 +158,9 @@ final class OpenMicMediaTests: XCTestCase {
         XCTAssertNil(address("so now we install the package"))
         XCTAssertNil(WakeAndSTTManager.openMicAddress(in: "play my discover Benson weekly", wakeWord: "benson", isHeldForMedia: true))
         XCTAssertEqual(WakeAndSTTManager.openMicAddress(in: "Benson pause", wakeWord: "benson", isHeldForMedia: true), "pause")
-        XCTAssertNotNil(WakeAndSTTManager.openMicAddress(in: "see you Benson open mail", wakeWord: "benson", isHeldForMedia: false))
+        XCTAssertNil(WakeAndSTTManager.openMicAddress(in: "see you Benson open mail", wakeWord: "benson", isHeldForMedia: false))
+        XCTAssertEqual(WakeAndSTTManager.openMicAddress(in: "okay, Benson, open mail", wakeWord: "benson", isHeldForMedia: false), "open mail")
+        XCTAssertEqual(WakeAndSTTManager.openMicAddress(in: "Benson", wakeWord: "benson", isHeldForMedia: false), "")
     }
 
     /// A muted or paused video keeps its stream open. Benson knows it is silent once sound has come through before,
@@ -208,11 +210,9 @@ final class OpenMicMediaTests: XCTestCase {
             ("Open Chrome, no, Benson, open Safari", "open Safari")
         ]
         for (heard, command) in cases {
-            for viaWakeWord in [false, true] {
-                XCTAssertEqual(
-                    TranscriptHelpers.cleanRefinedTranscript(heard, wakeWord: "Benson", capturedViaWakeWord: viaWakeWord), command
-                )
-            }
+            XCTAssertEqual(TranscriptHelpers.cleanRefinedTranscript(heard, wakeWord: "Benson", capturedViaWakeWord: true), command)
+            // While Benson listens, what came before the name was heard too, and stays.
+            XCTAssertEqual(TranscriptHelpers.cleanRefinedTranscript(heard, wakeWord: "Benson", capturedViaWakeWord: false), heard)
             XCTAssertEqual(
                 WakeAndSTTManager.addressingWakeRange(in: heard, wakeWord: "Benson") == nil, heard == command, heard
             )
@@ -307,6 +307,18 @@ final class OpenMicMediaTests: XCTestCase {
         XCTAssertEqual(history.intervals.last, PlaybackInterval(start: 29.8, app: "b"), "it began after the last look")
         XCTAssertTrue(history.record(playing: false, app: nil, now: 100))
         XCTAssertEqual(history.intervals.count, 1, "only the last minute is kept")
+    }
+
+    /// Each look used to wrap the one before it, and Benson ran out of stack after some 5,000 of them.
+    func testLookingForHoursTakesNoMoreStack() {
+        let monitor = MediaPlaybackMonitor(look: { .init(playing: false) })
+        let done = expectation(description: "looked")
+        DispatchQueue(label: "looks", qos: .userInitiated).async {
+            for i in 0..<30_000 { monitor.tick(now: Double(i) * 0.2) }
+            done.fulfill()
+        }
+        wait(for: [done], timeout: 30)
+        XCTAssertFalse(monitor.isPlaying)
     }
 
     func testTheMonitorReportsChangesAndForgetsWhenItStops() {

@@ -209,7 +209,7 @@ public enum WindowTextReader {
         }
         let assembled = assemble(fragments, maxChars: maxChars)
         guard !assembled.text.isEmpty else {
-            return ReadResult(ok: false, text: "This PDF has no text layer (it may be a scan). Use the screenshot instead.", source: "pdf")
+            return ReadResult(ok: false, text: "That PDF has no text in it, only pictures (a scan, for example). Open it and look at the pages.", source: "pdf")
         }
         let cutShort = assembled.truncated || pagesRead < doc.pageCount
         return ReadResult(ok: true, text: assembled.text, source: "pdf", truncated: cutShort)

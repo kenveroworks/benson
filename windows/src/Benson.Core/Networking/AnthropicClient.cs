@@ -44,8 +44,6 @@ public sealed class AnthropicClient : IJarvisLLMClient
 
     private static readonly Uri DefaultEndpointUri = new("https://api.anthropic.com/v1/messages");
 
-    private static readonly string[] EffortOrder = ["low", "medium", "high", "xhigh", "max"];
-
     private static readonly object RuntimeFlagsLock = new();
     private static bool _perMessageEffortDisabled;
     private static bool _serverWebSearchDisabled;
@@ -180,39 +178,6 @@ public sealed class AnthropicClient : IJarvisLLMClient
             ForcedToolChoiceRejectedModels.Add(m);
     }
 
-    public static int EffortRank(string? effort)
-    {
-        string low = (effort ?? string.Empty).Trim().ToLowerInvariant();
-        for (int i = 0; i < EffortOrder.Length; i++)
-        {
-            if (EffortOrder[i] == low)
-                return i;
-        }
-        return 0;
-    }
-
-    public static bool EffortAllowsThinking(string? effort) =>
-        EffortRank(effort) >= EffortRank("medium");
-
-    /// <summary>
-    /// Computes thinking-aware <c>max_tokens</c>: when adaptive thinking can run, grants 4096/8192/16384/32000;
-    /// forced-tool turns never think and keep 2048/4096.
-    /// </summary>
-    public static int AnthropicMaxTokens(string? effort, bool thinkingPossible)
-    {
-        int rank = EffortRank(effort);
-        if (!thinkingPossible)
-            return rank >= EffortRank("high") ? 4096 : 2048;
-
-        return rank switch
-        {
-            0 => 4096,
-            1 => 8192,
-            2 => 16384,
-            _ => 32000
-        };
-    }
-
     public static bool UsesServerWebSearch(LLMRequestPayload payload, RequestOptions options)
     {
         bool isDirectAnthropic = string.IsNullOrWhiteSpace(payload.CustomBaseUrl);
@@ -311,7 +276,7 @@ public sealed class AnthropicClient : IJarvisLLMClient
                 return payload.TopLevelEffortToken!;
         }
 
-        return payload.ReasoningEffort.AnthropicValue(payload.ModelId, payload.Tier);
+        return payload.ReasoningEffort.AnthropicValue();
     }
 
     public static string EffectiveEffort(
@@ -351,11 +316,8 @@ public sealed class AnthropicClient : IJarvisLLMClient
         string? effortInEffect = null)
     {
         string activeEffort = effortInEffect ?? EffectiveEffort(payload, options);
-        return options.ForceAutoToolChoice
-            || payload.ToolChoiceAuto == true
-            || UsesServerWebSearch(payload, options)
-            || ModelRejectsForcedToolChoice(payload.ModelId)
-            || EffortAllowsThinking(activeEffort);
+        bool forcedAuto = options.ForceAutoToolChoice || payload.ToolChoiceAuto == true || ModelRejectsForcedToolChoice(payload.ModelId);
+        return TurnReasoningPolicy.ShouldUseAutoToolChoice(payload.ModelId, activeEffort, forcedAuto, UsesServerWebSearch(payload, options), payload.ActsAtOnce);
     }
 
     public static string? BetaHeaderValue(JsonObject body)
@@ -555,6 +517,9 @@ public sealed class AnthropicClient : IJarvisLLMClient
         var opts = options ?? new RequestOptions();
         var normalized = NormalizeAlternatingMessages(payload.Messages);
         int cacheIdx = normalized.Count >= 1 ? normalized.Count - 1 : -1;
+        // Older looks lose their pictures, which changes those messages for every later request. What lies before the first
+        // picture stays as it is, so it is cached on its own.
+        int settledIdx = normalized.FindIndex(m => m.HasImage) - 1;
         bool emitEffortMessages = opts.PerMessageEffort &&
                                   !PerMessageEffortDisabled &&
                                   SupportsPerMessageEffort(payload.ModelId);
@@ -584,7 +549,7 @@ public sealed class AnthropicClient : IJarvisLLMClient
                 effortInEffect = effectiveMarker;
             }
 
-            // Strictly order blocks as [text, image] so text prefixes cache cleanly across turns.
+            // Strictly order blocks as [text, images] so text prefixes cache cleanly across turns.
             var blocks = new JsonArray
             {
                 new JsonObject
@@ -594,7 +559,7 @@ public sealed class AnthropicClient : IJarvisLLMClient
                 }
             };
 
-            if (msg.ResolvedImageBase64() is { Length: > 0 } b64)
+            foreach (string b64 in msg.PicturesBase64())
             {
                 blocks.Add(new JsonObject
                 {
@@ -608,7 +573,7 @@ public sealed class AnthropicClient : IJarvisLLMClient
                 });
             }
 
-            if (idx == cacheIdx)
+            if (idx == cacheIdx || idx == settledIdx)
             {
                 blocks[^1]!.AsObject()["cache_control"] = new JsonObject { ["type"] = "ephemeral" };
             }
@@ -624,7 +589,7 @@ public sealed class AnthropicClient : IJarvisLLMClient
         bool offerServerSearch = UsesServerWebSearch(payload, opts);
         string activeEffort = effortInEffect ?? effort;
         bool autoToolChoice = ResolvedAutoToolChoice(payload, opts, activeEffort);
-        int maxTokens = AnthropicMaxTokens(activeEffort, thinkingPossible: autoToolChoice);
+        int maxTokens = payload.Room(TurnReasoningPolicy.AnthropicMaxTokens(activeEffort, thinkingPossible: autoToolChoice));
 
         JsonObject toolChoice = autoToolChoice
             ? new JsonObject
@@ -733,7 +698,7 @@ public sealed class AnthropicClient : IJarvisLLMClient
                     imageBase64: takeNewImage ? msg.ResolvedImageBase64() : last.ResolvedImageBase64(),
                     imageWidth: takeNewImage ? msg.ImageWidth : last.ImageWidth,
                     imageHeight: takeNewImage ? msg.ImageHeight : last.ImageHeight,
-                    effortMarker: msg.EffortMarker ?? last.EffortMarker);
+                    effortMarker: msg.EffortMarker ?? last.EffortMarker) { CloseUpBase64 = takeNewImage ? msg.CloseUpBase64 : last.CloseUpBase64 };
             }
             else
             {
@@ -785,7 +750,7 @@ public sealed class AnthropicClient : IJarvisLLMClient
                 JsonElement? stopDetails = root.TryGetProperty("stop_details", out var sd) && sd.ValueKind == JsonValueKind.Object
                     ? sd
                     : null;
-                throw LLMClientException.Refusal(RefusalExplanation(stopDetails));
+                throw LLMClientException.Refusal(RefusalExplanation(stopDetails), CategoryOf(stopDetails));
             }
 
             if (!root.TryGetProperty("content", out var content) || content.ValueKind != JsonValueKind.Array)
@@ -903,7 +868,7 @@ public sealed class AnthropicClient : IJarvisLLMClient
 
         var sseDecoder = new SseLineDecoder();
         var scanner = new StreamingActionScanner();
-        var sayScanner = onSayDelta is not null ? new StreamingSayScanner() : null;
+        var sayScanner = onSayDelta is not null ? new StreamingSayScanner(payload.HoldsHowTo) : null;
         var ignoreScanner = onIgnoreKnown is not null ? new StreamingIgnoreFlagScanner() : null;
         var toolJsonBuffer = new StringBuilder(512);
         var textBuffer = new StringBuilder(256);
@@ -1052,7 +1017,7 @@ public sealed class AnthropicClient : IJarvisLLMClient
                                     details = dd;
                                 else if (ev.TryGetProperty("stop_details", out var ed) && ed.ValueKind == JsonValueKind.Object)
                                     details = ed;
-                                throw LLMClientException.Refusal(RefusalExplanation(details));
+                                throw LLMClientException.Refusal(RefusalExplanation(details), CategoryOf(details));
                             }
                         }
                         break;
@@ -1191,10 +1156,12 @@ public sealed class AnthropicClient : IJarvisLLMClient
             return string.Empty;
         if (TryGetString(d, "explanation") is { Length: > 0 } exp)
             return exp;
-        if (TryGetString(d, "category") is { Length: > 0 } cat)
+        if (CategoryOf(details) is { Length: > 0 } cat)
             return $"Category: {cat}.";
         return string.Empty;
     }
+
+    private static string? CategoryOf(JsonElement? details) => details is { ValueKind: JsonValueKind.Object } d ? TryGetString(d, "category") : null;
 
     private static ModelPlanResponse? TryParsePlanJsonDirect(string text)
     {

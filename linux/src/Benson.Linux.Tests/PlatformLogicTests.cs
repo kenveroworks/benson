@@ -113,6 +113,28 @@ public sealed class DesktopEntryTests
     public void FriendlyNamesMatchWhatThePoliciesExpect(string process, string instance, string cls, string expected) =>
         Assert.That(AppIdentity.FriendlyName(instance, cls, process, Catalog()), Is.EqualTo(expected));
 
+    private static readonly DesktopEntry[] Office =
+    [
+        new("libreoffice-startcenter.desktop", "/x", "LibreOffice", null, "libreoffice %U", null, "libreoffice-startcenter", ["Office"], [], false, false),
+        new("libreoffice-impress.desktop", "/x", "LibreOffice Impress", null, "libreoffice --impress %U", null, "libreoffice-impress", ["Office"], [], false, false),
+        new("libreoffice-calc.desktop", "/x", "LibreOffice Calc", null, "libreoffice --calc %U", null, "libreoffice-calc", ["Office"], [], false, false)
+    ];
+
+    // All parts of the office suite run in the one process "soffice.bin", so only the window's class tells them apart.
+    [TestCase("LibreOffice Impress", "libreoffice-impress", true)]
+    [TestCase("LibreOffice Impress", "libreoffice-calc", false)]
+    [TestCase("LibreOffice Calc", "libreoffice-calc", true)]
+    [TestCase("LibreOffice", "libreoffice-calc", true)]
+    public void AnOpenDocumentIsAWindowOfTheAppThatShowsIt(string app, string windowClass, bool expected) =>
+        Assert.That(AppIdentity.IsWindowOf(Office.Single(e => e.Name == app), "libreoffice", windowClass, "soffice.bin", Office), Is.EqualTo(expected));
+
+    [TestCase("org.gnome.Nautilus.desktop", "org.gnome.Nautilus", "org.gnome.Nautilus", "nautilus", true)]
+    [TestCase("org.gnome.Terminal.desktop", "gnome-terminal-server", "Gnome-terminal", "gnome-terminal-server", true)]
+    [TestCase("code.desktop", "code", "Code", "code", true)]
+    [TestCase("code.desktop", "org.gnome.Nautilus", "org.gnome.Nautilus", "nautilus", false)]
+    public void AWindowBelongsToTheAppItsClassNames(string id, string instance, string windowClass, string process, bool expected) =>
+        Assert.That(AppIdentity.IsWindowOf(Catalog().Single(e => e.Id == id), instance, windowClass, process, Catalog()), Is.EqualTo(expected));
+
     [Test]
     public void FriendlyNameFallsBackToTheDesktopEntryThenTheWindowClass()
     {
@@ -154,6 +176,16 @@ public sealed class AtspiTests
             Assert.That(Benson.Core.Brain.TargetResolver.IsInteractive(AtspiRoles.Classify(role, false).Role), Is.True, role);
     }
 
+    [TestCase("panel", "What it cost", 0, true, true)]       // a slide in the side bar
+    [TestCase("canvas", "june.pdf", 0, true, true)]          // a file among icons
+    [TestCase("panel", "", 0, true, false)]                  // a picture being edited
+    [TestCase("panel", "Toolbar", 0, false, false)]
+    [TestCase("panel", "Slides", 3, true, false)]            // it has the entries in it
+    [TestCase("document frame", "Slides", 0, true, false)]
+    [TestCase("scroll pane", "Files", 0, true, false)]
+    public void WhatAProgramDrawsItselfIsAnEntryWhenItCanBeChosen(string role, string name, int parts, bool canBeChosen, bool isEntry) =>
+        Assert.That(AtspiRoles.IsDrawnEntry(role, name, parts, canBeChosen), Is.EqualTo(isEntry));
+
     [TestCase("org.freedesktop.DBus.Error.UnknownObject", true)]
     [TestCase("org.freedesktop.DBus.Error.UnknownMethod", true)]
     [TestCase("org.freedesktop.DBus.Error.ServiceUnknown", true)]
@@ -187,6 +219,20 @@ public sealed class AtspiTests
         Assert.That(AtspiRoles.DialogPartOf("entry", editable: true, multiLine: false), Is.EqualTo(DialogPart.Other));
     }
 
+    [TestCase("12", "0.55\"", 12)]
+    [TestCase("0.00\"", "0.55\"", 0)]
+    [TestCase("-1.5 cm", "2.00 cm", -1.5)]
+    [TestCase("80%", "100 %", 80)]
+    [TestCase("1.5 CM", "2.00 cm", 1.5)]
+    [TestCase("1 cm", "0.55\"", null, Description = "the app reckons it over, once it is typed")]
+    [TestCase("1/2\"", "0.55\"", null)]
+    [TestCase("1,5 cm", "2,00 cm", null)]
+    [TestCase("1,000", "500", null)]
+    [TestCase("80%", null, null)]
+    [TestCase("", "5", null)]
+    [TestCase("Automatic", "5", null)]
+    public void TheNumberOfASpinField(string value, string? shown, double? number) => Assert.That(LinuxAccessibilityEngine.NumberFor(value, shown), Is.EqualTo(number));
+
     [Test]
     public void PicksThePressAction()
     {
@@ -195,6 +241,28 @@ public sealed class AtspiTests
         Assert.That(AtspiRoles.PickPressAction(["customize"]), Is.EqualTo(0));
         Assert.That(AtspiRoles.PickPressAction([]), Is.EqualTo(-1));
     }
+
+    [Test]
+    public void ToPressAnEntryOfAListIsOneClickAndNotTwo()
+    {
+        Assert.That(AtspiRoles.PickPressAction(["expand or contract", "edit", "activate"], isEntry: true), Is.EqualTo(-1), "it is clicked with the pointer then");
+        Assert.That(AtspiRoles.PickPressAction(["activate", "click"], isEntry: true), Is.EqualTo(1));
+        Assert.That(AtspiRoles.PickPressAction(["open", "menu"], isEntry: true), Is.EqualTo(-1), "a file among icons");
+        Assert.That(AtspiRoles.IsEntryOfAList("Cell"), Is.True);
+        Assert.That(AtspiRoles.IsEntryOfAList("MenuItem"), Is.False);
+    }
+
+    [TestCase("menu item", "menu", true)]
+    [TestCase("radio menu item", "menu", true)]
+    [TestCase("list item", "list box", true)]
+    [TestCase("table cell", "table", true)]
+    [TestCase("menu", "menu", true, Description = "a submenu")]
+    [TestCase("menu", "combo box", false, Description = "the list itself")]
+    [TestCase("menu", "panel", false)]
+    [TestCase("panel", "menu", false, Description = "a group of them")]
+    [TestCase("separator", "menu", false)]
+    public void WhatCanBeChosenInAListIsKnownFromWhatIsAroundIt(string role, string around, bool isEntry) =>
+        Assert.That(AtspiRoles.IsEntry(role, around), Is.EqualTo(isEntry));
 
     [Test]
     public void StateBitsSpanBothWords()
@@ -505,7 +573,7 @@ public sealed class LinuxPromptTests
     public void LinuxPromptNamesLinuxKeysAndStaysLean()
     {
         string p = Benson.Core.Networking.JarvisPrompts.SystemPrompt;
-        Assert.That(p, Does.Contain("Linux desktop agent"));
+        Assert.That(p, Does.Contain("lives on this Linux computer"));
         Assert.That(p, Does.Contain("Super"));
         Assert.That(p, Does.Contain("Ctrl+Shift+V"));
         Assert.That(p, Does.Contain("AT-SPI"));
@@ -513,7 +581,7 @@ public sealed class LinuxPromptTests
         Assert.That(p, Does.Not.Contain("\u2014"));
         Assert.That(p, Does.Not.Contain("\u2013"));
         Assert.That(p, Does.Contain("check its current state"));
-        Assert.That(p.Length, Is.LessThanOrEqualTo(2500));
+        Assert.That(p.Length, Is.LessThanOrEqualTo(4500));
         Assert.That(Benson.Core.Networking.JarvisPrompts.ExecuteBatchToolDescription, Does.Contain("Linux"));
         Assert.That(Benson.Core.Networking.JarvisPrompts.GetExecuteBatchSchemaNode().ToJsonString(), Does.Not.Contain("UIA"));
     }

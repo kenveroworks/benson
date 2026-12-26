@@ -337,6 +337,8 @@ public enum TopBarFormPolicy {
         public var isHeldOpen: Bool = false
         public var isDragging: Bool = false
         public var isReplyShowing: Bool = false
+        /// The microphone is muted, or the bar says something.
+        public var hasNote: Bool = false
         public var isMenuBarPanelOpen: Bool = false
         public var spot: TopBarSpot = .topCenter
         public var hasNotch: Bool = false
@@ -375,7 +377,7 @@ public enum TopBarFormPolicy {
         case .typing, .working, .undoChip, .ready(isOpenMic: true):
             return true
         case .ready(isOpenMic: false):
-            return inputs.isReplyShowing || inputs.isDragging
+            return inputs.isReplyShowing || inputs.isDragging || inputs.hasNote
         case .hidden:
             return false
         }

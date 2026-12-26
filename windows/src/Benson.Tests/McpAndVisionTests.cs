@@ -29,7 +29,6 @@ public sealed class McpAndVisionTests
         public DialogFacts? DialogWithKeyboard(bool bySpace = false) => Dialog;
         public string? ReadSelectedTextIfSafe() => null;
         public bool IsFocusedElementTextInput() => false;
-        public string? CachedMenuSummary(int pid) => null;
         public ToolExecResult InvokeMenuItem(string query, int pid) => new(true, "ok");
         public PressOutcome BackgroundAnswer { get; init; } = PressOutcome.NotPressed;
         public PressOutcome BackgroundPress(PointD globalPoint) => BackgroundAnswer;
@@ -86,12 +85,10 @@ public sealed class McpAndVisionTests
         public void InvalidateBuffer() { }
         public void UpdateExcludedApps(IReadOnlySet<string> excludedAppNames) { }
         public ulong CurrentRingHash() => 0;
-        public ulong CurrentRoiHash(PointD center, int size = 160) => 0;
         public double? RegionLuminance(RectD logicalRect) => 0.5;
         public Task<CapturedFrame> CaptureActiveContextAsync(bool preferActiveWindow = false, int? frontmostPid = null, PointD? cursorGlobalPoint = null, bool privacyShieldEnabled = true, IReadOnlySet<string>? excludedAppNames = null, IReadOnlyList<RectD>? secureFieldGlobalRects = null, int maxWidth = 1280, int jpegQuality = 65, PointD? retinaCropCenter = null, SizeD? retinaCropSize = null, PointD? retryMarkerLogical = null, CancellationToken ct = default) =>
             Task.FromResult(new CapturedFrame([0xFF, 0xD8, 0xFF], new RectD(0, 0, 1920, 1080), new SizeD(1280, 720), 42, 5, false, 0));
         public Task<CapturedFrame> ApplyMasksAndReencodeAsync(CapturedFrame baseFrame, IReadOnlyList<RectD> extraBlockedLogicalRects, IReadOnlyList<SoMBadge>? badges = null, PointD? retryMarkerLogical = null, int jpegQuality = 65, CancellationToken ct = default) => Task.FromResult(baseFrame);
-        public Task WaitForScreenSettleAsync(ulong baselineHash, int maxWaitMs = 1500, bool isHover = false, CancellationToken ct = default) => Task.CompletedTask;
         public Task<OcrHit?> FindTextOnScreenAsync(string query, bool privacyShieldEnabled = true, PointD? nearPoint = null, bool accurate = false, CancellationToken ct = default) => Task.FromResult<OcrHit?>(null);
         public short[] SnapshotSystemAudio16k(int? lastSeconds = null) => [];
         public void PurgeSystemAudio() { }

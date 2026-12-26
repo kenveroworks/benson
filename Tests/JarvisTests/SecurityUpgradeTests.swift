@@ -141,6 +141,26 @@ final class SecurityUpgradeTests: XCTestCase {
         )
     }
 
+    /// "Benson wants to control Notes: Don't Allow, Allow" is for the user alone, in every way Benson has to press.
+    func testTheQuestionOfMacOSAboutAPermissionIsNeverAnswered() {
+        let asking = "com.apple.UserNotificationCenter"
+        XCTAssertTrue(PrivacyAppPolicy.isSystemSecurityOrSelf(bundleID: asking), "its window is neither read nor in the picture")
+        let steps = [
+            makeStep(op: "click", x: 100, y: 100), ActionStep(op: "press", target: "Allow"), ActionStep(op: "press", target: "OK"), ActionStep(op: "ax_press", id: 1),
+            ActionStep(op: "ocr_click", target: "Allow"), ActionStep(op: "key", key: "return"), ActionStep(op: "hotkey", keys: ["cmd", "a"]), ActionStep(op: "type_text", text: " ")
+        ]
+        // The window lies over the app in front, and the point or the button belongs to it.
+        for step in steps {
+            for shield in [true, false] {
+                let risk = SafetyGate.evaluateRisk(
+                    for: step, frontmostApp: "Notes", frontmostBundleID: "com.apple.Notes", targetElementTitle: "Allow", targetAppName: "UserNotificationCenter", targetBundleID: asking,
+                    excludedAppNames: [], privacyShieldEnabled: shield
+                )
+                XCTAssertEqual(risk?.hardBlocked, true, "over Notes: \(step.op), shield \(shield)")
+            }
+        }
+    }
+
     func testScrollIncludedInUIOps() {
         let secScroll = SafetyGate.evaluateRisk(
             for: makeStep(op: "scroll", dy: -5),

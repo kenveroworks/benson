@@ -1,11 +1,12 @@
 import AppKit
 import SwiftUI
 
-/// "Keep Benson up to date automatically?", in setup and in `UpdateQuestionWindowController`.
+/// "Keep Benson up to date", with the switch for it, in setup and in `UpdateQuestionWindowController`.
 struct UpdateQuestionView: View {
     let markSize: CGFloat
     let onAnswer: (Bool) -> Void
 
+    @State private var isOn = true
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
@@ -38,9 +39,16 @@ struct UpdateQuestionView: View {
 
             Spacer(minLength: 24)
 
-            VStack(spacing: 10) {
-                button(UpdateQuestion.yes, foreground: p.primaryFg, background: p.primaryBg) { onAnswer(true) }
-                button(UpdateQuestion.no, foreground: p.primaryMutedFg, background: p.primaryMutedBg) { onAnswer(false) }
+            VStack(spacing: 14) {
+                Toggle(UpdateText.switchTitle, isOn: $isOn)
+                    .toggleStyle(BensonSwitchStyle())
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(p.textPrimary)
+                    .padding(.horizontal, 14)
+                    .frame(height: 46)
+                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(p.surface))
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(p.border))
+                button(UpdateQuestion.goOn, foreground: p.primaryFg, background: p.primaryBg) { onAnswer(isOn) }
             }
         }
     }

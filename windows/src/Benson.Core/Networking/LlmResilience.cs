@@ -354,6 +354,8 @@ public readonly record struct LlmRetryDecision(bool ShouldRetry, double DelaySec
 public static class LlmRetryPolicy
 {
     public const int MaxRetries = 2;
+    /// <summary>A limit per minute is over after some seconds. Waiting for that is better than giving up a task halfway.</summary>
+    public const int RateLimitRetries = 4;
     public const double MaxHonoredRetryAfterSeconds = 10.0;
     public const double BaseBackoffSeconds = 0.5;
     public const double MaxBackoffSeconds = 8.0;
@@ -464,6 +466,9 @@ public static class LlmRetryPolicy
         return false;
     }
 
+    public static int MostRetries(Exception error) =>
+        LlmErrorClassifier.KindOf(error) == LlmErrorKind.RateLimited ? RateLimitRetries : MaxRetries;
+
     /// <summary>
     /// Computes the retry decision for a failed attempt (<paramref name="attempt"/> = 0 on first failure,
     /// <paramref name="jitter"/> in <c>[0, 1]</c>).
@@ -475,7 +480,7 @@ public static class LlmRetryPolicy
         bool emittedOutput,
         double jitter = 0.5)
     {
-        if (emittedOutput || attempt >= MaxRetries || !IsTransient(error, hint))
+        if (emittedOutput || attempt >= MostRetries(error) || !IsTransient(error, hint))
             return LlmRetryDecision.Fail;
 
         if (hint?.RetryAfterSeconds is { } retryAfter)
@@ -698,6 +703,13 @@ public static class LlmErrorClassifier
             return (null, null, null);
         }
     }
+
+    /// <summary>
+    /// Asked once more, the next reply is nearly always fine: this one could not be read, or a filter took the plan in it
+    /// for the model's own thoughts. That says nothing about what the user wants, unlike any other refusal.
+    /// </summary>
+    public static bool IsWorthAskingAgain(Exception error) =>
+        error is LLMClientException { Kind: LLMClientErrorKind.Refusal, ErrorType: "reasoning_extraction" } || KindOf(error) == LlmErrorKind.InvalidOutput;
 
     public static LlmErrorKind KindOf(Exception error)
     {
@@ -999,16 +1011,9 @@ public sealed record LlmFallbackTarget(
     string ApiKey,
     string? CustomBaseUrl,
     string FastModel,
-    string VisionModel,
-    string DeepModel)
+    string VisionModel)
 {
-    public string ModelIdFor(ModelTier tier) => tier switch
-    {
-        ModelTier.Fast => FastModel,
-        ModelTier.Vision => VisionModel,
-        ModelTier.Deep => DeepModel,
-        _ => FastModel
-    };
+    public string ModelIdFor(ModelTier tier) => tier == ModelTier.Vision ? VisionModel : FastModel;
 
     /// <summary>
     /// Re-addresses the conversation to this fallback provider, dropping provider-specific effort/search flags.
@@ -1031,7 +1036,10 @@ public sealed record LlmFallbackTarget(
             ToolChoiceAuto: payload.ToolChoiceAuto,
             TopLevelEffortToken: null,
             OnServerSearchStarted: payload.OnServerSearchStarted,
-            OnIgnoreKnown: payload.OnIgnoreKnown);
+            OnIgnoreKnown: payload.OnIgnoreKnown,
+            HoldsHowTo: payload.HoldsHowTo,
+            MoreRoom: payload.MoreRoom,
+            ActsAtOnce: payload.ActsAtOnce);
     }
 }
 
@@ -1078,7 +1086,7 @@ public sealed class ResilientLlmClient : IJarvisLLMClient
         string kind = LlmErrorClassifier.KindOf(error).ToString();
         _onNotice?.Invoke(string.Create(
             CultureInfo.InvariantCulture,
-            $"{_primaryLabel} {kind}: retry {attempt} of {LlmRetryPolicy.MaxRetries} in {delay:F1}s"));
+            $"{_primaryLabel} {kind}: retry {attempt} of {LlmRetryPolicy.MostRetries(error)} in {delay:F1}s"));
     }
 
     /// <inheritdoc />

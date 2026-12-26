@@ -122,6 +122,8 @@ public struct CapturedFrame: Sendable {
     public let retryMarkerInImage: CGPoint?
     /// Milliseconds spent in Vision OCR / Privacy redaction during capture (0 on cached/skipped OCR).
     public let ocrRedactMs: Int
+    /// macOS asked the user something when the picture was taken. The user may have answered since. See `SystemQuestion`.
+    var showsSystemQuestion = false
 
     public init(
         jpegData: Data,
@@ -184,6 +186,28 @@ public struct CapturedFrame: Sendable {
     }
 
     public func toLogicalPoint(modelX: Double, modelY: Double, space: ModelCoordinateSpace) -> CGPoint {
+        let rawPoint = whereItIs(modelX: modelX, modelY: modelY, space: space)
+        guard encodedSize.width > 0, encodedSize.height > 0, logicalBounds.width > 0, logicalBounds.height > 0 else { return rawPoint }
+        let clampedX = min(max(rawPoint.x, logicalBounds.minX), logicalBounds.maxX - 1)
+        let clampedY = min(max(rawPoint.y, logicalBounds.minY), logicalBounds.maxY - 1)
+        return CGPoint(x: clampedX, y: clampedY)
+    }
+
+    /// Why nothing is done at a point that the picture does not have: the mouse would stop at its edge, and click what is
+    /// there. nil when the point is in it.
+    func outside(_ x: Double?, _ y: Double?, space: ModelCoordinateSpace) -> String? {
+        guard let x, let y, x.isFinite, y.isFinite, encodedSize.width > 0, encodedSize.height > 0, logicalBounds.width > 0, logicalBounds.height > 0,
+              !logicalBounds.insetBy(dx: -2, dy: -2).contains(whereItIs(modelX: x, modelY: y, space: space)) else { return nil }
+        let size = switch space {
+        case .normalized1000: CGSize(width: 1000, height: 1000)
+        case .normalized1: CGSize(width: 1, height: 1)
+        case .auto, .pixels: encodedSize
+        }
+        return "nothing done: (\(x.formatted(.number.grouping(.never))),\(y.formatted(.number.grouping(.never)))) is outside the picture, which is \(Int(size.width)) wide and \(Int(size.height)) high"
+    }
+
+    /// A point of the model on the screen, also when it lies outside the picture.
+    private func whereItIs(modelX: Double, modelY: Double, space: ModelCoordinateSpace) -> CGPoint {
         guard encodedSize.width > 0, encodedSize.height > 0 else {
             return toLogicalPoint(imageX: modelX, imageY: modelY)
         }
@@ -221,10 +245,7 @@ public struct CapturedFrame: Sendable {
         case .auto, .pixels:
             rawPoint = toLogicalPoint(imageX: modelX, imageY: modelY)
         }
-        guard logicalBounds.width > 0, logicalBounds.height > 0 else { return rawPoint }
-        let clampedX = min(max(rawPoint.x, logicalBounds.minX), logicalBounds.maxX - 1)
-        let clampedY = min(max(rawPoint.y, logicalBounds.minY), logicalBounds.maxY - 1)
-        return CGPoint(x: clampedX, y: clampedY)
+        return rawPoint
     }
 
     public func toModelPoint(imagePoint: CGPoint, space: ModelCoordinateSpace) -> CGPoint {
@@ -273,6 +294,8 @@ public struct OCRHit: Sendable {
     public let confidence: Float
     /// Whether the text stands alone like a control's label or is a word inside a longer text.
     public let standing: LabelStanding
+    /// How many other places on screen show this label just as clearly.
+    public var sameNamed = 0
     /// The whole label when it says more than the words searched for ("Save as…" for "Save").
     public let label: String
 
@@ -639,6 +662,13 @@ public final class ScreenVisionEngine: @unchecked Sendable {
                 && lastFrameConfirmedUnchanged
                 && latestRawHash == hash
         }
+    }
+
+    /// Whether the screen that shows `frame` has more pixels than went into it.
+    static func hasMorePixels(than frame: CapturedFrame) -> Bool {
+        var id = CGDirectDisplayID(), count: UInt32 = 0
+        guard CGGetDisplaysWithRect(frame.logicalBounds, 1, &id, &count) == .success, count > 0, let mode = CGDisplayCopyDisplayMode(id), mode.width > 0 else { return false }
+        return frame.logicalBounds.width * CGFloat(mode.pixelWidth) / CGFloat(mode.width) > frame.encodedSize.width + 1
     }
 
     /// Computes aspect-preserving integer output pixel dimensions so `SCStreamConfiguration.scalesToFit = true`
@@ -1819,7 +1849,7 @@ public final class ScreenVisionEngine: @unchecked Sendable {
     // MARK: - Capture Context (Lazy Zero-Copy Ring-Buffer Fast-Path + 1:1 Retina Crop + Cold Fallback)
 
     /// Capture either the active display (lazy zero-copy ring-buffer hit when warm!), an active window crop,
-    /// OR a crisp 1:1 Retina crop around `retinaCropCenter` (on retries / explicit `zoom` / cursor `"this"` queries).
+    /// OR a crisp 1:1 Retina crop around `retinaCropCenter` (cursor `"this"` queries).
     public func captureActiveContext(
         preferActiveWindow: Bool = false,
         frontmostPID: pid_t? = nil,
@@ -1828,13 +1858,13 @@ public final class ScreenVisionEngine: @unchecked Sendable {
         cursorGlobalPoint: CGPoint? = nil,
         retryClickGlobalPoint: CGPoint? = nil,
         retinaCropCenter: CGPoint? = nil,
-        retinaCropSize: CGSize? = nil,
         somBadges: [SoMBadge] = [],
         privacyShieldEnabled: Bool = true,
         excludedAppNames: Set<String> = [],
         secureFieldGlobalRects: [CGRect] = [],
         maxWidth: Int = 1280,
-        jpegQuality: CGFloat = ScreenshotPolicy.standardJPEGQuality
+        jpegQuality: CGFloat = ScreenshotPolicy.standardJPEGQuality,
+        realPixels: Bool = false
     ) async throws -> CapturedFrame {
         let clock = ContinuousClock()
         let start = clock.now
@@ -2243,17 +2273,11 @@ public final class ScreenVisionEngine: @unchecked Sendable {
         var isSingleWindowCapture = false
         var sourceRectInDisplay: CGRect? = nil
 
-        // Crisp 1:1 Retina local crop (default 640x640, or custom `zoom` width/height) when explicitly requested
+        // Crisp 1:1 Retina local crop
         if let center = retinaCropCenter {
             let targetDisplay = content.displays.first(where: { $0.frame.contains(center) }) ?? content.displays[0]
             let df = targetDisplay.frame
-            let reqW = retinaCropSize.map { min(max($0.width, 200), 1200) } ?? 640.0
-            let reqH = retinaCropSize.map { min(max($0.height, 160), 900) } ?? 640.0
-            let cropW = min(reqW, df.width)
-            let cropH = min(reqH, df.height)
-            let originX = min(max(df.minX, center.x - cropW / 2.0), df.maxX - cropW)
-            let originY = min(max(df.minY, center.y - cropH / 2.0), df.maxY - cropH)
-            let globalCrop = CGRect(x: originX, y: originY, width: cropW, height: cropH)
+            let globalCrop = CloseUp.within(CGRect(x: center.x - 320, y: center.y - 320, width: 640, height: 640), df)
             selectedFilter = SCContentFilter(display: targetDisplay, excludingApplications: blockedApps, exceptingWindows: [])
             logicalBounds = globalCrop
             sourceRectInDisplay = CGRect(
@@ -2359,7 +2383,7 @@ public final class ScreenVisionEngine: @unchecked Sendable {
         } else {
             let sz = Self.aspectPreservingPixelSize(
                 logicalSize: logicalBounds.size,
-                pointPixelScale: 1.0,
+                pointPixelScale: realPixels ? CGFloat(filter.pointPixelScale) : 1.0,
                 maxWidth: CGFloat(maxWidth),
                 maxLongEdge: CGFloat(max(maxWidth, 1280))
             )
@@ -2467,6 +2491,37 @@ public final class ScreenVisionEngine: @unchecked Sendable {
             cursorInImage: cursorInImage,
             retryMarkerInImage: retryMarkerInImage,
             id: frameID
+        )
+    }
+
+    /// A part of the screen larger than it is there, see `CloseUp`. The newest picture that is kept stays that of the whole.
+    func captureCloseUp(of part: CGRect, privacyShieldEnabled: Bool, excludedAppNames: Set<String>, secureFieldGlobalRects: [CGRect]) async throws -> CapturedFrame {
+        let started = ContinuousClock.now
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        guard let display = content.displays.first(where: { $0.frame.contains(CGPoint(x: part.midX, y: part.midY)) }) ?? content.displays.first else { throw VisionError.noDisplay }
+        let shown = CloseUp.within(part, display.frame), larger = CloseUp.scale(shown.size)
+        let config = SCStreamConfiguration()
+        config.sourceRect = shown.offsetBy(dx: -display.frame.minX, dy: -display.frame.minY)
+        config.width = max(2, Int((shown.width * larger).rounded()))
+        config.height = max(2, Int((shown.height * larger).rounded()))
+        config.showsCursor = false
+        config.scalesToFit = true
+        config.colorSpaceName = CGColorSpace.sRGB
+        let blocked = Self.computeBlockedApplications(from: content.applications, privacyShieldEnabled: privacyShieldEnabled, excludedAppNames: excludedAppNames)
+        var picture = try await SCScreenshotManager.captureImage(contentFilter: SCContentFilter(display: display, excludingApplications: blocked, exceptingWindows: []), configuration: config)
+        let size = CGSize(width: picture.width, height: picture.height)
+        var hidden = 0
+        if privacyShieldEnabled {
+            let redacted = PrivacyRedactor.redactImageWithObservations(picture)
+            let secret = Self.mapGlobalRectsToBottomLeftImagePixels(secureFieldGlobalRects, logicalBounds: shown, encodedSize: size)
+            picture = secret.isEmpty ? redacted.image : Self.renderOverlays(on: redacted.image, blockedRects: secret, retryCrosshairTopLeft: nil, somBadgesTopLeft: [])
+            hidden = redacted.redactedCount + secret.count
+        }
+        guard let jpeg = Self.encodeJPEG(picture, quality: ScreenshotPolicy.highResJPEGQuality) else { throw VisionError.encodeFailed }
+        let took = started.duration(to: .now).components
+        return CapturedFrame(
+            jpegData: jpeg, logicalBounds: shown, encodedSize: size, dHash: Self.computeDHash(picture),
+            captureMs: Int(took.seconds * 1000 + took.attoseconds / 1_000_000_000_000_000), isWindowCrop: true, redactedCount: hidden, cursorInImage: nil
         )
     }
 
@@ -3209,6 +3264,10 @@ public final class ScreenVisionEngine: @unchecked Sendable {
         allowAccurateFallback: Bool = true,
         asLabel: Bool = false
     ) async throws -> OCRHit? {
+        // A press looks only in the windows of the app in front: the same word is often on screen in another one.
+        let allows: (@Sendable (CGPoint) -> Bool)? = asLabel
+            ? AccessibilityEngine.shared.placesOf(app: NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0)
+            : nil
         /// What the quick passes found inside longer text, used when nothing better turns up.
         var insideText: OCRHit?
         func settles(_ hit: OCRHit) -> Bool {
@@ -3250,7 +3309,8 @@ public final class ScreenVisionEngine: @unchecked Sendable {
                     logicalBounds: m.logicalBounds,
                     privacyShieldEnabled: privacyShieldEnabled,
                     nearPoint: cursor,
-                    asLabel: asLabel
+                    asLabel: asLabel,
+                    allows: allows
                 ), settles(hit) {
                     return hit
                 }
@@ -3261,7 +3321,8 @@ public final class ScreenVisionEngine: @unchecked Sendable {
                 privacyShieldEnabled: privacyShieldEnabled,
                 nearPoint: cursor,
                 recognitionLevel: .fast,
-                asLabel: asLabel
+                asLabel: asLabel,
+                allows: allows
             ), settles(hit) {
                 return hit
             }
@@ -3282,7 +3343,8 @@ public final class ScreenVisionEngine: @unchecked Sendable {
                     privacyShieldEnabled: privacyShieldEnabled,
                     nearPoint: cursor,
                     recognitionLevel: .fast,
-                    asLabel: asLabel
+                    asLabel: asLabel,
+                    allows: allows
                 ), settles(hit) {
                     return hit
                 }
@@ -3325,7 +3387,8 @@ public final class ScreenVisionEngine: @unchecked Sendable {
                 privacyShieldEnabled: privacyShieldEnabled,
                 nearPoint: cursor,
                 recognitionLevel: .fast,
-                asLabel: asLabel
+                asLabel: asLabel,
+                allows: allows
             ), settles(fastHit) {
                 return fastHit
             }
@@ -3338,7 +3401,8 @@ public final class ScreenVisionEngine: @unchecked Sendable {
             privacyShieldEnabled: privacyShieldEnabled,
             nearPoint: cursor,
             recognitionLevel: .accurate,
-            asLabel: asLabel
+            asLabel: asLabel,
+            allows: allows
         ) ?? insideText
     }
 

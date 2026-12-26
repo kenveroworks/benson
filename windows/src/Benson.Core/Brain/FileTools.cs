@@ -28,6 +28,9 @@ public static class FileTools
     /// <summary>Plain-text and document files larger than this are refused before reading into memory.</summary>
     public const long MaxTextFileBytes = 5L * 1024 * 1024;
 
+    /// <summary>So much of a document is searched for the places that a question is about: some 150 pages.</summary>
+    public const int MostSearchedChars = 500_000;
+
     /// <summary>PDF files larger than this are refused before opening.</summary>
     public const long MaxPdfBytes = 25L * 1024 * 1024;
 
@@ -379,7 +382,8 @@ public static class FileTools
         ReadFileAsync(rawPath, maxChars, redactSecrets, ct).GetAwaiter().GetResult();
 
     /// <summary>
-    /// Reads a regular text (or basic RTF) file safely in pure <c>System.IO</c>:
+    /// Reads a text file, a PDF, an office document or basic RTF without the program it belongs to. Of one that is longer
+    /// than <paramref name="maxChars"/> it gives the beginning, or with <paramref name="about"/> the places about that.
     /// refuses symlinks/reparse points, directories, devices, FIFOs, webarchives, binary blobs, oversized files,
     /// and blocked credential/browser/settings paths; enforces byte cap before reading and during streaming;
     /// redacts secrets via <see cref="PrivacyRedactor"/>; and honors <paramref name="ct"/>.
@@ -388,7 +392,8 @@ public static class FileTools
         string? rawPath,
         int maxChars = DefaultMaxChars,
         bool redactSecrets = true,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? about = null)
     {
         ct.ThrowIfCancellationRequested();
 
@@ -460,7 +465,7 @@ public static class FileTools
             return new FileReadOutcome(false, "Could not determine the size of that file.");
         }
 
-        long maxBytes = ext == "pdf" ? MaxPdfBytes : MaxTextFileBytes;
+        long maxBytes = ext == "pdf" || OfficeText.IsKnown(ext) ? MaxPdfBytes : MaxTextFileBytes;
         if (fileSize < 0)
             return new FileReadOutcome(false, "Could not determine the size of that file.");
 
@@ -478,7 +483,8 @@ public static class FileTools
                 resolved,
                 FileMode.Open,
                 FileAccess.Read,
-                FileShare.Read,
+                // The program that shows the file may have it open for writing.
+                FileShare.ReadWrite | FileShare.Delete,
                 bufferSize: 16_384,
                 useAsync: true);
 
@@ -523,47 +529,34 @@ public static class FileTools
             return new FileReadOutcome(false, "Could not read that file (permission may be needed for this folder).");
         }
 
-        string MakeHeader(string source, bool truncated) =>
-            $"FILE {resolved} ({source}{(truncated ? $", cut off at {maxChars} characters" : string.Empty)}):\n";
+        // For a question all of it is read, because the answer may be on the last page.
+        int most = string.IsNullOrWhiteSpace(about) ? maxChars : MostSearchedChars;
+        bool isDocument = ext is "rtf" or "pdf" || OfficeText.IsKnown(ext);
+        if (!isDocument && !PlainTextExtensions.Contains(ext) && data.AsSpan(0, Math.Min(4096, data.Length)).IndexOf((byte)0) >= 0)
+            return new FileReadOutcome(false, $"That file is not text ({(string.IsNullOrEmpty(ext) ? "no extension" : ext)}).");
 
-        if (ext == "rtf")
+        string? words = ext switch
         {
-            var rawRtf = DecodeUtf8StripBom(data);
-            var extracted = ExtractPlainTextFromRtf(rawRtf);
-            if (extracted is null)
-                return new FileReadOutcome(false, "Could not read that document.");
+            "rtf" => ExtractPlainTextFromRtf(DecodeUtf8StripBom(data)),
+            "pdf" => PdfText.Read(data, most, ct),
+            _ => isDocument ? OfficeText.Read(data, most, ct) : DecodeUtf8StripBom(data)
+        };
+        if (words is null)
+            return new FileReadOutcome(false, "Could not read that document. It may be locked with a password. Open it in its app instead.");
+        if (string.IsNullOrWhiteSpace(words))
+            return new FileReadOutcome(false, ext == "pdf" ? "That PDF has no text in it, only pictures. Open it to look at it." : isDocument ? "That document has no text." : "That file is empty.");
 
-            var (assembled, truncated) = WindowTextReaderHelpers.Assemble([extracted], maxChars, redactSecrets);
-            if (string.IsNullOrWhiteSpace(assembled))
-                return new FileReadOutcome(false, "That document has no text.");
-
-            return new FileReadOutcome(true, MakeHeader("document", truncated) + assembled);
-        }
-
-        int sampleLen = Math.Min(4096, data.Length);
-        bool hasNullByte = false;
-        for (int i = 0; i < sampleLen; i++)
+        string source = isDocument ? "document" : "text";
+        if (words.Length <= maxChars || string.IsNullOrWhiteSpace(about))
         {
-            if (data[i] == 0)
-            {
-                hasNullByte = true;
-                break;
-            }
+            string shown = redactSecrets ? PrivacyRedactor.RedactText(words) : words;
+            return shown.Length <= maxChars
+                ? new FileReadOutcome(true, $"FILE {resolved} ({source}):\n{shown}")
+                : new FileReadOutcome(true, $"FILE {resolved} ({source}, cut off at {maxChars} characters):\n{shown[..maxChars]}\n[It goes on. `read_file` with `query` finds the places about something.]");
         }
-        if (hasNullByte && !PlainTextExtensions.Contains(ext))
-        {
-            var label = string.IsNullOrEmpty(ext) ? "no extension" : ext;
-            return new FileReadOutcome(false, $"That file is not text ({label}).");
-        }
-
-        var decoded = DecodeUtf8StripBom(data);
-        var scrubbed = redactSecrets ? PrivacyRedactor.RedactText(decoded) : decoded;
-        bool isTruncated = scrubbed.Length > maxChars;
-        var body = isTruncated ? scrubbed[..maxChars] : scrubbed;
-        if (string.IsNullOrWhiteSpace(body))
-            return new FileReadOutcome(false, "That file is empty.");
-
-        return new FileReadOutcome(true, MakeHeader("text", isTruncated) + body);
+        if (TextSearch.Around(words, about, maxChars) is not { } places)
+            return new FileReadOutcome(false, $"None of the words \"{about.Trim()}\" is in that file. Try other words, or read it without `query`.");
+        return new FileReadOutcome(true, $"FILE {resolved} ({source}, only the places about \"{about.Trim()}\"):\n{(redactSecrets ? PrivacyRedactor.RedactText(places) : places)}");
     }
 
     private static string DecodeUtf8StripBom(byte[] data)

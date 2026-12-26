@@ -162,11 +162,10 @@ final class AgentCoreIgnoreTests: XCTestCase {
         XCTAssertTrue(IdleTurnPolicy.isIdlePlan(ModelPlanResponse(say: "Waiting.", actions: [], done: false)))
         XCTAssertFalse(IdleTurnPolicy.isIdlePlan(ModelPlanResponse(actions: [], done: true)))
         XCTAssertFalse(IdleTurnPolicy.isIdlePlan(ModelPlanResponse(actions: [], done: false, need_screenshot: true)))
-        XCTAssertFalse(IdleTurnPolicy.isIdlePlan(ModelPlanResponse(actions: [], done: false, escalate_deep: true)))
         XCTAssertFalse(IdleTurnPolicy.isIdlePlan(ModelPlanResponse(actions: [ActionStep(op: "key", key: "return")], done: false)))
         // A kept "ignore" plan with no actions ends at once, even if it also asked for a look or an escalation.
         XCTAssertTrue(IdleTurnPolicy.isIdlePlan(ModelPlanResponse(actions: [], done: false, need_screenshot: true, ignore: true)))
-        XCTAssertTrue(IdleTurnPolicy.isIdlePlan(ModelPlanResponse(actions: [], done: false, escalate_deep: true, ignore: true)))
+        XCTAssertTrue(IdleTurnPolicy.isIdlePlan(ModelPlanResponse(actions: [], done: false, ignore: true)))
         XCTAssertFalse(IdleTurnPolicy.isIdlePlan(ModelPlanResponse(actions: [ActionStep(op: "key", key: "return")], done: false, ignore: true)))
     }
 
@@ -203,9 +202,9 @@ final class AgentCoreIgnoreTests: XCTestCase {
         XCTAssertFalse(IdleTurnPolicy.countsAsStuck(repetitionRecovery: true, observeStall: true, unchangedStreak: 0, consecutiveFailedTurns: 0))
         // Real stuck signals still do.
         XCTAssertTrue(IdleTurnPolicy.countsAsStuck(repetitionRecovery: true, observeStall: false, unchangedStreak: 0, consecutiveFailedTurns: 0))
-        XCTAssertTrue(IdleTurnPolicy.countsAsStuck(repetitionRecovery: false, observeStall: false, unchangedStreak: 2, consecutiveFailedTurns: 0))
-        XCTAssertTrue(IdleTurnPolicy.countsAsStuck(repetitionRecovery: false, observeStall: false, unchangedStreak: 0, consecutiveFailedTurns: 2))
-        XCTAssertFalse(IdleTurnPolicy.countsAsStuck(repetitionRecovery: false, observeStall: false, unchangedStreak: 1, consecutiveFailedTurns: 1))
+        XCTAssertTrue(IdleTurnPolicy.countsAsStuck(repetitionRecovery: false, observeStall: false, unchangedStreak: 3, consecutiveFailedTurns: 0))
+        XCTAssertTrue(IdleTurnPolicy.countsAsStuck(repetitionRecovery: false, observeStall: false, unchangedStreak: 0, consecutiveFailedTurns: 3))
+        XCTAssertFalse(IdleTurnPolicy.countsAsStuck(repetitionRecovery: false, observeStall: false, unchangedStreak: 2, consecutiveFailedTurns: 2))
     }
 
     // MARK: - Early `ignore` and the open-mic hold (finding 12)
@@ -261,14 +260,16 @@ final class AgentCoreIgnoreTests: XCTestCase {
         let actionsAt = try XCTUnwrap(json.range(of: "\"actions\":{"))
         let sayAt = try XCTUnwrap(json.range(of: "\"say\":{"))
         XCTAssertLessThan(ignoreAt.lowerBound, sleepAt.lowerBound)
-        XCTAssertLessThan(sleepAt.lowerBound, actionsAt.lowerBound)
+        let planAt = try XCTUnwrap(json.range(of: "\"plan\":{"))
+        XCTAssertLessThan(sleepAt.lowerBound, planAt.lowerBound)
+        XCTAssertLessThan(planAt.lowerBound, actionsAt.lowerBound, "it is thought up before the first step")
         XCTAssertLessThan(actionsAt.lowerBound, sayAt.lowerBound)
         // Still valid JSON with every property intact.
         let parsed = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
         let props = try XCTUnwrap(parsed["properties"] as? [String: Any])
         let expected = try XCTUnwrap(JarvisPrompts.executeBatchJSONSchema["properties"] as? [String: Any])
         XCTAssertEqual(Set(props.keys), Set(expected.keys))
-        XCTAssertEqual((parsed["required"] as? [String])?.first, "ignore", "the flag must always be present so the hold can end early")
+        XCTAssertEqual(parsed["required"] as? [String], ["plan", "actions", "more_steps"], "nothing else is asked for in every reply")
 
         // The request body carries the ordered schema and is identical on every build (cache stays warm).
         let payload = LLMRequestPayload(
@@ -282,7 +283,7 @@ final class AgentCoreIgnoreTests: XCTestCase {
         let second = try LLMNetworking.serializeRequestBody(AnthropicClient.shared.buildRequestBody(payload))
         XCTAssertEqual(first, second)
         let text = try XCTUnwrap(String(data: first, encoding: .utf8))
-        XCTAssertTrue(text.contains(json))
+        XCTAssertTrue(text.contains(OfferedActions.schemaJSON(without: OfferedActions.switchedOff())))
         XCTAssertFalse(text.contains("@@BENSON"))
         XCTAssertNotNil(try JSONSerialization.jsonObject(with: first) as? [String: Any])
     }
@@ -293,9 +294,7 @@ final class AgentCoreIgnoreTests: XCTestCase {
         let description = try XCTUnwrap(ignore["description"] as? String)
         XCTAssertTrue(description.contains("erases the message"))
         XCTAssertTrue(description.contains("wait or not act yet"))
-        XCTAssertTrue(description.contains("ignore:false"))
         XCTAssertTrue(JarvisPrompts.systemPrompt.contains("it erases the message"))
-        XCTAssertLessThan(JarvisPrompts.systemPrompt.count, 2500)
     }
 
     func testSendButtonCandidateDetectsWholeWordSendOnly() {

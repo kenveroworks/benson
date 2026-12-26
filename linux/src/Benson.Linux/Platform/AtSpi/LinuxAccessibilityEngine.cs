@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text;
 using Benson.Core.Abstractions;
+using Benson.Core.Accessibility;
 using Benson.Core.Models;
 using Benson.Core.Security;
 using Benson.Linux.Platform.Apps;
@@ -13,18 +14,9 @@ namespace Benson.Linux.Platform.AtSpi;
 /// Electron, Firefox and LibreOffice publish to. On X11 the frontmost window comes from the window
 /// manager (EWMH); on Wayland it comes from the AT-SPI "active" state.
 /// </summary>
-internal sealed class LinuxAccessibilityEngine : IAccessibilityEngine, IDisposable
+internal sealed partial class LinuxAccessibilityEngine : IAccessibilityEngine, IDisposable
 {
-    private const int MaxVisitedNodes = 600;
-    private const int SnapshotDeadlineMs = 700;
     private const int MaxChildrenPerNode = 60;
-    private const int Parallelism = 16;
-
-    private static readonly string[] SensitiveFieldHints =
-    [
-        "password", "passcode", "pin", "cvv", "cvc", "otp",
-        "secret", "api key", "private key", "token", "passphrase"
-    ];
 
     private readonly LinuxSession _session;
     private readonly X11Desktop? _desktop;
@@ -36,8 +28,10 @@ internal sealed class LinuxAccessibilityEngine : IAccessibilityEngine, IDisposab
     private readonly Dictionary<int, (AtspiRef Ref, AXNodeSnapshot Snapshot)> _cache = new();
     private HashSet<string> _excludedApps = new(StringComparer.OrdinalIgnoreCase);
     private (long At, RunningAppInfo App, string Title, AtspiRef? Frame)? _frontCache;
-    private (long At, AtspiRef? Ref, string Role, RectD? Rect, bool Password)? _focusCache;
+    private (long At, (AtspiRef? Ref, string Role, RectD? Rect, bool Password, bool Editable) Focus)? _focusCache;
     private (long At, List<(string Title, RunningAppInfo App, RectD Frame)> Windows)? _windowsCache;
+    /// <summary>The number field that Benson went into last.</summary>
+    private AtspiRef? _numberField;
     private bool _disposed;
 
     public LinuxAccessibilityEngine(LinuxSession session, X11Desktop? desktop, Func<IReadOnlyList<DesktopEntry>> entries)
@@ -50,7 +44,7 @@ internal sealed class LinuxAccessibilityEngine : IAccessibilityEngine, IDisposab
     /// <summary>When true, Benson turns on the bus flag that makes browsers publish their accessibility trees.</summary>
     public bool EnableToolkitAccessibility { get; set; } = true;
 
-    public bool HasPermission => GetClient() is not null;
+    public bool HasPermission => GetClient(waitMs: 0) is not null;
 
     public string BackendDescription => _desktop is not null ? "AT-SPI + EWMH" : "AT-SPI";
 
@@ -64,18 +58,23 @@ internal sealed class LinuxAccessibilityEngine : IAccessibilityEngine, IDisposab
         lock (_lock) return _excludedApps;
     }
 
-    private AtspiClient? GetClient()
+    /// <summary>
+    /// The connection to the accessibility bus. When another thread is just making it, that is waited for: right after the
+    /// start several things ask at once, and without it the first look would see no controls.
+    /// </summary>
+    private AtspiClient? GetClient(int waitMs = 2_000)
     {
         if (_disposed) return null;
-        var c = _atspi;
-        if (c is not null) return c;
-        long now = Environment.TickCount64;
-        if (now - Interlocked.Read(ref _lastConnectAttemptMs) < 10_000) return null;
-        if (!_connectGate.Wait(0)) return null;
+        if (_atspi is { } known) return known;
+        if (!_connectGate.Wait(waitMs)) return null;
+        AtspiClient? c = _atspi;
         try
         {
+            long now = Environment.TickCount64;
+            if (c is not null || _disposed || now - Interlocked.Read(ref _lastConnectAttemptMs) < 10_000) return c;
             Interlocked.Exchange(ref _lastConnectAttemptMs, now);
             c = Run(() => AtspiClient.ConnectAsync(EnableToolkitAccessibility), TimeSpan.FromSeconds(5));
+            if (c is not null && !_session.IsWayland && _desktop is { } desktop) c.Places = new Gtk4Places(w => w != 0 && desktop.IsViewable(w) && desktop.Connection.GetWindowWithoutShadow(w) is { } at ? new PointD(at.X, at.Y) : null);
             _atspi = c;
             return c;
         }
@@ -137,7 +136,7 @@ internal sealed class LinuxAccessibilityEngine : IAccessibilityEngine, IDisposab
     {
         try
         {
-            nuint win = _desktop!.ActiveWindow();
+            nuint win = _desktop!.DialogOver(_desktop.ActiveWindow());
             var info = _desktop.Describe(win);
             if (info is null) return (new RunningAppInfo(0, string.Empty, string.Empty), string.Empty, null);
             string proc = AppIdentity.ProcessName(info.Pid);
@@ -149,6 +148,22 @@ internal sealed class LinuxAccessibilityEngine : IAccessibilityEngine, IDisposab
             return (new RunningAppInfo(0, string.Empty, string.Empty), string.Empty, null);
         }
     }
+
+    /// <summary>
+    /// The file dialog of the desktop belongs to another program than the window it lies over, and window managers can leave
+    /// the keyboard with that window. It takes no keys as long as the dialog is open.
+    /// </summary>
+    private void GiveDialogTheKeyboard()
+    {
+        if (_desktop is null) return;
+        nuint active = _desktop.ActiveWindow(), dialog = _desktop.DialogOver(active);
+        if (dialog == active) return;
+        _withoutKeyboard = _withoutKeyboard.Dialog == dialog ? (dialog, _withoutKeyboard.Asked + 1) : (dialog, 1);
+        if (_withoutKeyboard.Asked <= MostAsked) _desktop.Activate(dialog);
+    }
+
+    private const int MostAsked = 3;
+    private (nuint Dialog, int Asked) _withoutKeyboard;
 
     private async Task<(RunningAppInfo, string, AtspiRef?)> ResolveFrontAtspiAsync()
     {
@@ -212,6 +227,11 @@ internal sealed class LinuxAccessibilityEngine : IAccessibilityEngine, IDisposab
         foreach (var a in candidates)
         {
             var frames = await client.GetChildrenAsync(a).ConfigureAwait(false);
+            if (await client.GetToolkitAsync(a).ConfigureAwait(false) == Gtk4)
+            {
+                if (await FindGtk4FrameAsync(client, frames, app, title).ConfigureAwait(false) is { } its) return its;
+                continue;
+            }
             foreach (var f in frames.Take(20))
             {
                 ulong st = await client.GetStatesAsync(f).ConfigureAwait(false);
@@ -229,22 +249,38 @@ internal sealed class LinuxAccessibilityEngine : IAccessibilityEngine, IDisposab
         return byTitle ?? firstShowing;
     }
 
-    // ---------------- snapshot ----------------
-
-    private sealed class NodeData
+    /// <summary>
+    /// The window of a GTK 4 app that is in use. Not every dialog of theirs says that it is, and some have no title. Then it
+    /// is the one that is as large as the window on screen. Where that is also tells where all of its parts are.
+    /// </summary>
+    private async Task<AtspiRef?> FindGtk4FrameAsync(AtspiClient client, List<AtspiRef> frames, RunningAppInfo app, string title)
     {
-        public AtspiRef Ref;
-        public int Depth;
-        public string RoleName = string.Empty;
-        public string Name = string.Empty;
-        public ulong States;
-        public int ChildCount;
+        nuint window = (nuint)(long)app.MainWindowHandle;
+        var onScreen = window == 0 ? null : _desktop?.Connection.GetWindowWithoutShadow(window);
+        var known = await Task.WhenAll(frames.Take(20).Select(async f =>
+        {
+            var (states, told, name) = (client.GetStatesAsync(f), client.GetExtentsAsync(f, 1), client.GetNameAsync(f));
+            ulong st = await states.ConfigureAwait(false);
+            int scale = await told.ConfigureAwait(false) is { } size && onScreen is { } there ? Gtk4Places.ScaleOf(size, there) : 0;
+            bool isTitle = title.Length > 0 && await name.ConfigureAwait(false) == title;
+            return (Frame: f, Scale: scale, Likely: !AtspiState.Has(st, AtspiState.Showing) ? 0 : 1 + (isTitle ? 1 : 0) + (scale > 0 ? 2 : 0) + (AtspiState.Has(st, AtspiState.Active) ? 4 : 0));
+        })).ConfigureAwait(false);
+        var front = known.MaxBy(k => k.Likely);
+        if (front.Likely == 0) return null;
+        if (window != 0) client.Places?.PutFront(front.Frame, new Gtk4Places.Home(window, 0, 0, Math.Max(1, front.Scale)));
+        return front.Frame;
     }
 
-    public AccessibilitySnapshot CaptureFrontmostSnapshot(int maxElements = 90, int maxDepth = 9, IReadOnlySet<string>? excludedAppNames = null)
+    // ---------------- snapshot ----------------
+
+    // How deep to look is not the caller's to say: web pages start where other windows end. Time is what limits a reading.
+    public AccessibilitySnapshot CaptureFrontmostSnapshot(int maxElements = 90, int maxDepth = 9, IReadOnlySet<string>? excludedAppNames = null) =>
+        Capture(maxElements, excludedAppNames, last: null);
+
+    private AccessibilitySnapshot Capture(int maxElements, IReadOnlySet<string>? excludedAppNames, AccessibilitySnapshot? last)
     {
-        int cap = Math.Clamp(maxElements, 1, 250);
-        int depthCap = Math.Clamp(maxDepth, 1, 24);
+        int cap = Math.Clamp(maxElements, 1, ControlList.Most);
+        GiveDialogTheKeyboard();
         var (app, title, _) = ResolveFront();
         RectD? windowFrame = null;
         if (_desktop is not null && app.MainWindowHandle != IntPtr.Zero)
@@ -265,11 +301,13 @@ internal sealed class LinuxAccessibilityEngine : IAccessibilityEngine, IDisposab
         if (client is null)
             return Publish(new AccessibilitySnapshot(app.Pid, app.AppName, app.ProcessName, title, windowFrame, [], [], false, false), new());
 
-        var result = Run(() => BuildSnapshotAsync(client, app, title, windowFrame, cap, depthCap), TimeSpan.FromMilliseconds(SnapshotDeadlineMs + 1500));
+        var result = Run(() => BuildSnapshotAsync(client, app, title, windowFrame, cap, last), TimeSpan.FromMilliseconds(3000));
         if (result.Snapshot is null)
-            return Publish(new AccessibilitySnapshot(app.Pid, app.AppName, app.ProcessName, title, windowFrame, [], [], false, false), new());
+            return Publish(new AccessibilitySnapshot(app.Pid, app.AppName, app.ProcessName, title, windowFrame, [], []) { IsIncomplete = true }, new());
         return Publish(result.Snapshot, result.Cache ?? new());
     }
+
+    private static bool IsUsable(AtspiNode n) => n.Is(AtspiState.Enabled) || n.Is(AtspiState.Sensitive) || n.IsDrawn;
 
     private AccessibilitySnapshot Publish(AccessibilitySnapshot snap, Dictionary<int, (AtspiRef, AXNodeSnapshot)> cache)
     {
@@ -282,89 +320,21 @@ internal sealed class LinuxAccessibilityEngine : IAccessibilityEngine, IDisposab
     }
 
     private async Task<(AccessibilitySnapshot? Snapshot, Dictionary<int, (AtspiRef, AXNodeSnapshot)>? Cache)> BuildSnapshotAsync(
-        AtspiClient client, RunningAppInfo app, string title, RectD? windowFrame, int cap, int depthCap)
+        AtspiClient client, RunningAppInfo app, string title, RectD? windowFrame, int cap, AccessibilitySnapshot? last)
     {
-        var frame = await FindFrontFrameAsync(client, app, title).ConfigureAwait(false);
-        if (frame is not { } root)
+        long began = Environment.TickCount64;
+        if (await ReadFrontWindowAsync(client, app, title, windowFrame, readSheets: last?.Grid is null).ConfigureAwait(false) is not { } read)
             return (new AccessibilitySnapshot(app.Pid, app.AppName, app.ProcessName, title, windowFrame, [], [], false, false), new());
-
-        var sw = Stopwatch.StartNew();
-        var gate = new SemaphoreSlim(Parallelism);
-        var level = new List<NodeData> { new() { Ref = root, Depth = 0 } };
-        var visited = new List<NodeData>(256);
-        int visitCount = 0;
-
-        while (level.Count > 0 && visitCount < MaxVisitedNodes && sw.ElapsedMilliseconds < SnapshotDeadlineMs)
-        {
-            if (visitCount + level.Count > MaxVisitedNodes) level = level.Take(MaxVisitedNodes - visitCount).ToList();
-            visitCount += level.Count;
-
-            await Task.WhenAll(level.Select(async n =>
-            {
-                await gate.WaitAsync().ConfigureAwait(false);
-                try
-                {
-                    var roleT = client.GetRoleNameAsync(n.Ref);
-                    var nameT = client.GetNameAsync(n.Ref);
-                    var stateT = client.GetStatesAsync(n.Ref);
-                    var countT = client.GetChildCountAsync(n.Ref);
-                    await Task.WhenAll(roleT, nameT, stateT, countT).ConfigureAwait(false);
-                    n.RoleName = roleT.Result;
-                    n.Name = nameT.Result;
-                    n.States = stateT.Result;
-                    n.ChildCount = countT.Result;
-                }
-                finally
-                {
-                    gate.Release();
-                }
-            })).ConfigureAwait(false);
-
-            visited.AddRange(level);
-            if (sw.ElapsedMilliseconds >= SnapshotDeadlineMs) break;
-
-            var expand = level.Where(n =>
-            {
-                if (n.Depth >= depthCap || n.ChildCount <= 0) return false;
-                if (n.Depth > 0 && !AtspiState.Has(n.States, AtspiState.Showing)) return false;
-                if (AtspiState.Has(n.States, AtspiState.Defunct)) return false;
-                var info = AtspiRoles.Classify(n.RoleName, AtspiState.Has(n.States, AtspiState.Editable));
-                if (info.IsLeaf || info.Kind == AtspiRoleKind.Ignored) return false;
-                if (AtspiRoles.IsPasswordRole(n.RoleName)) return false;
-                // Closed menus and combo boxes list every item; walk them only when open.
-                if (info.Role is "MenuItem" or "ComboBox" && !AtspiState.Has(n.States, AtspiState.Expanded) && n.Depth > 0)
-                    return false;
-                return true;
-            }).ToList();
-
-            var next = new List<NodeData>();
-            var childLists = await Task.WhenAll(expand.Select(async n =>
-            {
-                await gate.WaitAsync().ConfigureAwait(false);
-                try
-                {
-                    var kids = await client.GetChildrenAsync(n.Ref).ConfigureAwait(false);
-                    return (n, kids);
-                }
-                finally
-                {
-                    gate.Release();
-                }
-            })).ConfigureAwait(false);
-            foreach (var (parent, kids) in childLists)
-            {
-                foreach (var k in kids.Take(MaxChildrenPerNode))
-                    next.Add(new NodeData { Ref = k, Depth = parent.Depth + 1 });
-            }
-            level = next;
-        }
+        var (reading, reader) = read;
+        var visited = reading.Nodes;
+        bool screenCoords = !_session.IsWayland;
 
         // Candidates: listed roles with a name or input role, skipping the window itself.
-        var candidates = new List<(NodeData Node, AtspiRoleInfo Info, bool Sensitive)>();
-        var passwordNodes = new List<NodeData>();
+        var candidates = new List<(AtspiNode Node, AtspiRoleInfo Info, bool Sensitive)>();
+        var passwordNodes = new List<AtspiNode>();
         foreach (var n in visited)
         {
-            if (n.Depth == 0) continue;
+            if (n.Depth == 0 || n.IsPopover) continue;
             bool editable = AtspiState.Has(n.States, AtspiState.Editable);
             if (AtspiRoles.IsPasswordRole(n.RoleName))
             {
@@ -377,26 +347,43 @@ internal sealed class LinuxAccessibilityEngine : IAccessibilityEngine, IDisposab
                 if (!(info.Role == "Document" && info.IsTextInput)) continue;
             }
             if (!AtspiState.Has(n.States, AtspiState.Showing)) continue;
-            bool sensitive = ContainsSensitiveHint(n.Name);
-            if (info.Kind == AtspiRoleKind.ContentLeaf && (n.Name.Trim().Length < 2 || n.Name.Length > 80)) continue;
-            if (info.Kind == AtspiRoleKind.Interactive && n.Name.Trim().Length == 0 && !info.IsTextInput && info.Role is not ("CheckBox" or "Switch" or "RadioButton")) continue;
+            bool sensitive = SensitiveFields.Hides(info.Role, n.Name);
+            if (info.Kind == AtspiRoleKind.ContentLeaf && (n.Name.Trim().Length < 2 || n.Name.Length > 80 || AtspiWindowReader.IsSaidAround(n))) continue;
+            if (info.Kind == AtspiRoleKind.Interactive && n.Name.Trim().Length == 0 && !info.IsTextInput && n.Says is null && info.Role is not ("CheckBox" or "Switch" or "RadioButton")) continue;
             if (sensitive && info.IsTextInput) passwordNodes.Add(n);
             candidates.Add((n, info, sensitive));
         }
 
-        // Interactive first, then content, in tree order; keep a few more than the cap since some are off screen.
-        var ordered = candidates.Where(c => c.Info.Kind == AtspiRoleKind.Interactive || c.Info.Role == "Document")
-            .Concat(candidates.Where(c => c.Info.Kind == AtspiRoleKind.ContentLeaf))
-            .Take(cap + 40)
-            .ToList();
+        // Interactive first, then content, in tree order; more than are listed, since some are off screen or go later. Words
+        // are in the picture anyway, so they only get what room the controls leave.
+        var ordered = candidates.Where(c => c.Info.Kind == AtspiRoleKind.Interactive || c.Info.Role == "Document").ToList();
+        ordered.AddRange(candidates.Where(c => c.Info.Kind == AtspiRoleKind.ContentLeaf).Take(ControlList.Lines * 2 - ordered.Count));
 
-        bool screenCoords = !_session.IsWayland;
-        var extents = await Task.WhenAll(ordered.Select(async c =>
+        await reader.BoxesAsync(ordered.Select(c => c.Node).Concat(reading.Dialogs).Concat(reading.OpenOver).Concat(ordered.SelectMany(c => reader.ScrollsIn(c.Node)))
+            .Concat(ordered.Select(c => c.Node.Parent).OfType<AtspiNode>().Where(p => p.RoleName == "menu bar")).Distinct().ToList()).ConfigureAwait(false);
+        var hidden = reader.CutToWhatShows([.. ordered.Select(c => c.Node)]);
+        ordered.RemoveAll(c => hidden.Contains(c.Node));
+        AtspiWindowReader.CutToTheLineAbove([.. ordered.Select(c => c.Node)]);
+        AtspiWindowReader.NameArrows(ordered.Select(c => c.Node));
+        var shownTwice = AtspiWindowReader.ShownTwice(ordered.Select(c => c.Node));
+        shownTwice.UnionWith(AtspiWindowReader.UnseenMenuBar(ordered.Select(c => c.Node)));
+        ordered = [.. ordered.Where(c => !shownTwice.Contains(c.Node)).Select(c => c.Node.RoleName == AtspiRoles.MenuButton ? c with { Info = AtspiRoles.Classify(c.Node.RoleName, editable: false) } : c)];
+        // A window with nothing in it that the user could use is no menu or dialog, whatever it calls itself.
+        var openOver = reading.OpenOver.Where(w => w.Box is { Width: > 0, Height: > 0 } && (w.IsListOfPage || ordered.Exists(c => c.Node.Layer == w.Layer))).ToList();
+
+        var openMenus = AtspiWindowReader.OpenMenus(ordered.Select(c => c.Node));
+        var blocking = AtspiWindowReader.Blocking(reading.Dialogs);
+
+        // The chosen option of a closed drop-down is what the drop-down says, not a control of its own.
+        var chosen = new Dictionary<AtspiNode, string>();
+        foreach (var combo in ordered.Where(c => c.Info.Role == "ComboBox" && c.Node.Box is not null).Select(c => c.Node).ToList())
         {
-            await gate.WaitAsync().ConfigureAwait(false);
-            try { return await client.GetExtentsAsync(c.Node.Ref, screenCoords ? 0u : 1u).ConfigureAwait(false); }
-            finally { gate.Release(); }
-        })).ConfigureAwait(false);
+            foreach (var option in ordered.Where(c => (c.Info.Role == "MenuItem" || (c.Info.Role == "ListItem" && c.Node.IsIn(combo))) && c.Node.Layer == combo.Layer && c.Node.Box is { } b && combo.Box!.Value.InsetBy(-2, -2).Contains(b.Center) && b.Height <= combo.Box.Value.Height + 4).ToList())
+            {
+                if (option.Node.Is(AtspiState.Selected) || !chosen.ContainsKey(combo)) chosen[combo] = option.Node.Name;
+                ordered.Remove(option);
+            }
+        }
 
         var secureRects = new List<RectD>();
         var passwordExtents = await Task.WhenAll(passwordNodes.Take(12).Select(p => client.GetExtentsAsync(p.Ref, screenCoords ? 0u : 1u))).ConfigureAwait(false);
@@ -406,29 +393,47 @@ internal sealed class LinuxAccessibilityEngine : IAccessibilityEngine, IDisposab
                 secureRects.Add(OffsetIfWindowRelative(r, windowFrame, screenCoords));
         }
 
-        var nodes = new List<AXNodeSnapshot>(Math.Min(cap, 96));
+        var found = new List<(AtspiNode Node, AtspiRoleInfo Info, bool Sensitive, RectD At, bool IsCovered, bool InPopup)>(ordered.Count);
         var cache = new Dictionary<int, (AtspiRef, AXNodeSnapshot)>();
+        var calls = new Dictionary<string, string>(StringComparer.Ordinal);
         int nextId = 1;
-        var textReads = new List<(int Index, NodeData Node)>();
-        for (int i = 0; i < ordered.Count && nodes.Count < cap; i++)
+        List<(int Index, AtspiNode Node)> textReads = [], toggles = [];
+        foreach (var (n, info, sensitive) in ordered)
         {
-            var (n, info, sensitive) = ordered[i];
-            if (extents[i] is not { Width: >= 4, Height: >= 4 } raw) continue;
+            if (n.Box is not { Width: >= 4, Height: >= 4 } raw) continue;
             var r = OffsetIfWindowRelative(raw, windowFrame, screenCoords);
-            if (windowFrame is { } wf && !wf.InsetBy(-4, -4).Intersects(r)) continue;
+            // A list can hang out of the window that it has opened over. What is outside of its own has been scrolled away.
+            if (openOver.Find(w => w.Layer == n.Layer && w.Layer > 0) is { } own ? !own.Box!.Value.InsetBy(-4, -4).Contains(raw.Center) : windowFrame is { } wf && !wf.InsetBy(-4, -4).Intersects(r)) continue;
             if (r.Width > 6000 || r.Height > 6000) continue;
 
+            bool isCovered = n.Covered || openOver.Exists(w => w.Layer > n.Layer && w.Box!.Value.Contains(raw.Center)) || openMenus.Exists(m => m.At.Contains(raw.Center) && !n.IsIn(m.Menu));
+            // Some windows are published twice, and so is everything in them. The copy on top is the one that counts.
+            int twin = found.FindIndex(o => o.Info.Role == info.Role && Math.Abs(o.At.X - r.X) + Math.Abs(o.At.Y - r.Y) <= 6 && Math.Abs(o.At.Width - r.Width) + Math.Abs(o.At.Height - r.Height) <= 8 && o.Node.Name == n.Name);
+            if (twin >= 0)
+            {
+                if (found[twin].IsCovered && !isCovered) found[twin] = found[twin] with { IsCovered = false, InPopup = n.InPopup };
+                continue;
+            }
+            // The same command above the page and in the side bar: one button stands for both.
+            if (n.Around("tool bar") is { } bar && found.Exists(o => o.Node.Name == n.Name && o.Node.RoleName == n.RoleName && !o.IsCovered && IsUsable(o.Node) == IsUsable(n) && o.Node.Around("tool bar") is { } other && other != bar)) continue;
+            found.Add((n, info, sensitive, r, isCovered, n.InPopup));
+        }
+        int controls = found.Count(f => f.Info.Kind != AtspiRoleKind.ContentLeaf);
+        if (found.Count > ControlList.Lines) found.RemoveRange(Math.Max(ControlList.Lines, controls), found.Count - Math.Max(ControlList.Lines, controls));
+
+        var nodes = new List<AXNodeSnapshot>(Math.Min(cap, found.Count));
+        foreach (var (n, info, sensitive, r, isCovered, inPopup) in ControlList.Fit(found, cap, c => (c.Info.Role, IsUsable(c.Node), c.InPopup && !c.IsCovered && c.Info.Kind == AtspiRoleKind.Interactive)))
+        {
             string safeTitle = sensitive ? "[Sensitive Field]" : PrivacyRedactor.RedactText(n.Name.Trim());
             if (safeTitle.Length > 100) safeTitle = safeTitle[..100];
             string? value = null;
-            if (info.Role is "CheckBox" or "Switch" or "RadioButton")
-                value = AtspiState.Has(n.States, AtspiState.Checked) || AtspiState.Has(n.States, AtspiState.Pressed) ? "on" : "off";
+            if (OnOff(n, info.Role) is { } state)
+                value = state;
+            else if (chosen.TryGetValue(n, out var option) || (option = n.Says) is not null)
+                value = PrivacyRedactor.RedactText(option.Trim());
 
-            bool? expanded = AtspiState.Has(n.States, AtspiState.Expandable)
-                ? AtspiState.Has(n.States, AtspiState.Expanded)
-                : null;
-            bool? selected = AtspiState.Has(n.States, AtspiState.Selectable) ? AtspiState.Has(n.States, AtspiState.Selected) : null;
-            bool? enabled = AtspiState.Has(n.States, AtspiState.Enabled) || AtspiState.Has(n.States, AtspiState.Sensitive) ? true : false;
+            bool? selected = IsChosen(n);
+            bool? enabled = IsUsable(n);
 
             int id = nextId++;
             var snap = new AXNodeSnapshot(
@@ -443,59 +448,130 @@ internal sealed class LinuxAccessibilityEngine : IAccessibilityEngine, IDisposab
                 AtspiState.Has(n.States, AtspiState.Focused),
                 enabled,
                 selected,
-                expanded);
+                IsOpen(n, info.Role)) { Key = n.Ref.Bus + n.Ref.Path, InPopup = inPopup, IsCovered = isCovered, Behind = blocking is not null && n.Layer < blocking.Layer ? PrivacyRedactor.RedactText(blocking.Name.Trim()) : null, NeedsEnter = n.PartOf is not null && info.Role == "Edit" && n.IsIn("tool bar"), IsDefault = info.Role == "Button" && n.Is(AtspiState.IsDefault), Within = n.Within is { } within ? OffsetIfWindowRelative(within, windowFrame, screenCoords) : null, OpensMenu = info.Role == "MenuItem" && (n.RoleName == "menu" || n.Is(AtspiState.HasPopup)), IsOnSlide = n.RoleName == "panel" && (n.IsIn("document presentation") || n.IsIn("document frame")) };
             nodes.Add(snap);
             cache[id] = (n.Ref, snap);
-            if (info.IsTextInput && !sensitive && info.Role is "Edit" or "ComboBox" or "Spinner")
+            if (n.Told is { } told && reader.Gtk4 is { } version)
+            {
+                if (Gtk4Names.HoldsField(n)) calls[snap.Key!] = string.Empty;
+                else if (Gtk4Names.Clean(told, version) is { Length: > 0 } own && own != n.Name) calls[snap.Key!] = own;
+            }
+            if (info.IsTextInput && !sensitive && value is null && info.Role is "Edit" or "ComboBox" or "Spinner")
                 textReads.Add((nodes.Count - 1, n));
+            if (n.RoleName == "toggle button" && !sensitive && safeTitle.Length > 0) toggles.Add((nodes.Count - 1, n));
         }
 
         // Current text of input fields (short, redacted), like the Windows value pattern.
-        if (textReads.Count > 0 && sw.ElapsedMilliseconds < SnapshotDeadlineMs + 300)
+        if (textReads.Count > 0)
         {
-            var values = await Task.WhenAll(textReads.Take(20).Select(async t =>
-            {
-                int count = await client.GetCharacterCountAsync(t.Node.Ref).ConfigureAwait(false);
-                if (count <= 0) return (t.Index, (string?)null);
-                string text = await client.GetTextAsync(t.Node.Ref, 0, Math.Min(count, 120)).ConfigureAwait(false);
-                return (t.Index, (string?)text);
-            })).ConfigureAwait(false);
+            var values = await Task.WhenAll(textReads.Take(20).Select(async t => (t.Index, Text: await TextOfAsync(client, t.Node).ConfigureAwait(false)))).ConfigureAwait(false);
             foreach (var (idx, text) in values)
             {
-                if (string.IsNullOrWhiteSpace(text)) continue;
-                string safe = PrivacyRedactor.RedactText(text.Trim());
-                if (safe.Length > 80) safe = safe[..80];
-                var updated = nodes[idx] with { Value = safe };
+                if (text is null) continue;
+                var updated = nodes[idx] with { Value = text };
                 nodes[idx] = updated;
                 cache[updated.Id] = (cache[updated.Id].Item1, updated);
             }
         }
 
+        // A button that opens a choice and shows what is chosen has that for its name: "Black". What it is for stands beside
+        // it, and the app knows that the two belong together.
+        var labels = await Task.WhenAll(toggles.Where(t => LabelBeside.Of(nodes[t.Index], nodes) is not null).Take(20)
+            .Select(async t => (t.Index, t.Node, Label: (await client.GetLabelAsync(t.Node.Ref).ConfigureAwait(false)).Trim()))).ConfigureAwait(false);
+        // To GTK 4 the words on a button are its label.
+        foreach (var (idx, n, label) in labels.Where(l => l.Label.Length > 0 && l.Label != nodes[l.Index].Title))
+        {
+            nodes[idx] = nodes[idx] with { Role = "MenuButton", Title = PrivacyRedactor.RedactText(label), Value = nodes[idx].Title, IsExpanded = IsOpen(n, "MenuButton") };
+            cache[nodes[idx].Id] = (cache[nodes[idx].Id].Item1, nodes[idx]);
+        }
+
+        for (int i = 0; i < nodes.Count; i++)
+        {
+            if (nodes[i] is not { Title.Length: 0, Role: "Edit" or "ComboBox" or "Spinner" or "Slider" } nameless) continue;
+            Call(i, LabelBeside.Of(nameless, nodes) ?? (nameless.Role == "ComboBox" ? nameless.Value : null));
+        }
+        // With no words beside it, those that stand in a field while it is empty say what it is for.
+        var hints = await Task.WhenAll(nodes.Where(n => n is { Title.Length: 0, Role: "Edit", H: <= 60 }).Take(8)
+            .Select(async n => (Index: nodes.IndexOf(n), Attributes: await client.GetAttributesAsync(cache[n.Id].Item1).ConfigureAwait(false)))).ConfigureAwait(false);
+        foreach (var (index, attributes) in hints) Call(index, PrivacyRedactor.RedactText(attributes.GetValueOrDefault("placeholder-text", string.Empty).Trim()));
+
+        void Call(int index, string? label)
+        {
+            if (string.IsNullOrEmpty(label)) return;
+            // "PIN" beside a field is as good as a name.
+            bool isSecret = label == SensitiveFields.Title || SensitiveFields.Suggests(label);
+            if (isSecret) secureRects.Add(nodes[index].Frame);
+            nodes[index] = isSecret ? nodes[index] with { Title = SensitiveFields.Title, Value = null } : nodes[index] with { Title = label };
+            cache[nodes[index].Id] = (cache[nodes[index].Id].Item1, nodes[index]);
+        }
+
+        lock (_lock) (_calls, _gtk4) = (calls, reader.Gtk4 is null ? null : new Gtk4Reading(began, app.Pid, windowFrame, visited, openOver));
         bool secureInput = visited.Any(v => AtspiState.Has(v.States, AtspiState.Focused) && AtspiRoles.IsPasswordRole(v.RoleName));
-        var snapshot = new AccessibilitySnapshot(app.Pid, app.AppName, app.ProcessName, title, windowFrame, nodes, secureRects, false, secureInput);
+        var snapshot = new AccessibilitySnapshot(app.Pid, app.AppName, app.ProcessName, title, windowFrame, nodes, secureRects, false, secureInput)
+        {
+            Dialogs = reading.Dialogs.Where(d => d.Box is { Width: > 0, Height: > 0 }).OrderBy(d => d.Layer) // the one on top comes last
+                .Select(d => new OpenDialog(PrivacyRedactor.RedactText(d.Name.Trim()), OffsetIfWindowRelative(d.Box!.Value, windowFrame, screenCoords)) { Blocks = d.Blocks })
+                .Distinct().ToList(), // Chrome lists its bubbles twice
+            PageFrame = reading.Pages.FirstOrDefault()?.Box is { Width: > 40, Height: > 40 } page ? OffsetIfWindowRelative(page, windowFrame, screenCoords) : null,
+            IsPageLoading = reading.Pages.FirstOrDefault() is { } first && IsStillArriving(first, title),
+            DocumentFile = visited.Select(v => FileIn(v.Name)).FirstOrDefault(p => p is not null) ?? _recent.NamedIn(title),
+            Grid = reading.Grid is { } grid ? PrivacyRedactor.RedactText(grid) : reading.Sheet is not null && last?.Pid == app.Pid ? last.Grid : null,
+            IsIncomplete = reading.Incomplete
+        };
         return (snapshot, cache);
     }
 
+    private readonly RecentFiles _recent = new();
+
+    /// <summary>LibreOffice calls a document by its address: "file:///home/anna/my%20list.xlsx - LibreOffice Spreadsheets".</summary>
+    internal static string? FileIn(string name)
+    {
+        if (!name.StartsWith("file:///", StringComparison.Ordinal)) return null;
+        int end = name.LastIndexOf(" - ", StringComparison.Ordinal);
+        return Uri.TryCreate(end > 0 ? name[..end] : name, UriKind.Absolute, out var address) && address.IsFile ? address.LocalPath : null;
+    }
+
+    /// <summary>The one that is chosen of several. Choosing it again does not undo it, so it is not called "on".</summary>
+    private static bool? IsChosen(AtspiNode n) =>
+        n.RoleName == "radio menu item" ? n.Is(AtspiState.Checked) : n.Is(AtspiState.Selectable) ? n.Is(AtspiState.Selected) : null;
+
+    /// <summary>Whether what a control opens is open. A button that opens choices is down for as long as they are there.</summary>
+    private static bool? IsOpen(AtspiNode n, string role) =>
+        role == "MenuButton" || (role == "ComboBox" && n.RoleName is "push button" or "toggle button") ? n.Is(AtspiState.Checked) || n.Is(AtspiState.Pressed) : n.Is(AtspiState.Expandable) ? n.Is(AtspiState.Expanded) : null;
+
+    /// <summary>"on" or "off" for what can be switched. A menu item of Qt says only when it is on.</summary>
+    private static string? OnOff(AtspiNode n, string role)
+    {
+        bool isOn = n.Is(AtspiState.Checked) || n.Is(AtspiState.Pressed);
+        return role is "CheckBox" or "Switch" or "RadioButton" || n.RoleName is "toggle button" or "check menu item" ? isOn ? "on" : "off"
+            : n.RoleName == "menu item" && n.Is(AtspiState.Checked) ? "on"
+            : null;
+    }
+
+    /// <summary>What a field or drop-down holds, short and without secrets. Null when it is empty or does not say.</summary>
+    private static async Task<string?> TextOfAsync(AtspiClient client, AtspiNode node)
+    {
+        int count = await client.GetCharacterCountAsync(node.Ref).ConfigureAwait(false);
+        string raw = count > 0 ? await client.GetTextAsync(node.Ref, 0, Math.Min(count, 120)).ConfigureAwait(false)
+            // A drop-down that takes no typing says what is chosen through its list.
+            : node.RoleName == "combo box" && await client.GetSelectedChildAsync(node.Ref).ConfigureAwait(false) is { } chosen ? await client.GetNameAsync(chosen).ConfigureAwait(false)
+            : string.Empty;
+        // U+FFFC stands for a part inside the text, such as the list of a drop-down.
+        string text = raw.Replace("\uFFFC", string.Empty).Trim();
+        if (text.Length == 0) return null;
+        string safe = PrivacyRedactor.RedactText(text);
+        return safe.Length > 80 ? safe[..80] : safe;
+    }
+
+    /// <summary>
+    /// Until a page has arrived, a Chromium browser publishes it without a name, and as nothing that can have the
+    /// keyboard. Firefox calls it busy. An empty page is the same for good, and is known by its address.
+    /// </summary>
+    internal static bool IsStillArriving(AtspiNode page, string windowTitle) =>
+        page.Is(AtspiState.Busy) || (page.Name.Trim().Length == 0 && page.Is(AtspiState.Showing) && !page.Is(AtspiState.Focusable) && !windowTitle.StartsWith("about:blank", StringComparison.Ordinal));
+
     private static RectD OffsetIfWindowRelative(RectD r, RectD? windowFrame, bool screenCoords) =>
         screenCoords || windowFrame is not { } wf ? r : new RectD(r.X + wf.X, r.Y + wf.Y, r.Width, r.Height);
-
-    private static bool ContainsSensitiveHint(string? name)
-    {
-        if (string.IsNullOrWhiteSpace(name)) return false;
-        string low = name.Trim().ToLowerInvariant();
-        foreach (string hint in SensitiveFieldHints)
-        {
-            if (hint == "pin")
-            {
-                if (SafetyGate.ContainsWholePhrase(hint, low)) return true;
-            }
-            else if (low.Contains(hint, StringComparison.Ordinal))
-            {
-                return true;
-            }
-        }
-        return false;
-    }
 
     public AXNodeSnapshot? CachedNode(int id)
     {
@@ -523,47 +599,28 @@ internal sealed class LinuxAccessibilityEngine : IAccessibilityEngine, IDisposab
 
     // ---------------- focus, hit testing and selection ----------------
 
-    private (AtspiRef? Ref, string Role, RectD? Rect, bool Password) FocusedElement(bool isFresh = false)
+    private (AtspiRef? Ref, string Role, RectD? Rect, bool Password, bool Editable) FocusedElement(bool isFresh = false)
     {
         long now = Environment.TickCount64;
         lock (_lock)
         {
-            if (!isFresh && _focusCache is { } fc && now - fc.At < 300) return (fc.Ref, fc.Role, fc.Rect, fc.Password);
+            if (!isFresh && _focusCache is { } fc && now - fc.At < 300) return fc.Focus;
         }
         var client = GetClient();
-        if (client is null) return (null, string.Empty, null, false);
+        if (client is null) return (null, string.Empty, null, false, false);
         var (app, title, _) = ResolveFront();
         var result = Run(async () =>
         {
-            var frame = await FindFrontFrameAsync(client, app, title).ConfigureAwait(false);
-            if (frame is not { } root) return ((AtspiRef?)null, string.Empty, (RectD?)null, false);
-            var sw = Stopwatch.StartNew();
-            var queue = new Queue<(AtspiRef, int)>();
-            queue.Enqueue((root, 0));
-            int visited = 0;
-            while (queue.Count > 0 && visited < 400 && sw.ElapsedMilliseconds < 350)
-            {
-                var (node, depth) = queue.Dequeue();
-                visited++;
-                ulong st = await client.GetStatesAsync(node).ConfigureAwait(false);
-                if (depth > 0 && !AtspiState.Has(st, AtspiState.Showing)) continue;
-                if (AtspiState.Has(st, AtspiState.Focused))
-                {
-                    string role = await client.GetRoleNameAsync(node).ConfigureAwait(false);
-                    var rect = await client.GetExtentsAsync(node, _session.IsWayland ? 1u : 0u).ConfigureAwait(false);
-                    string name = await client.GetNameAsync(node).ConfigureAwait(false);
-                    bool pwd = AtspiRoles.IsPasswordRole(role) || (AtspiState.Has(st, AtspiState.Editable) && ContainsSensitiveHint(name));
-                    return ((AtspiRef?)node, role, rect, pwd);
-                }
-                if (depth >= 30) continue;
-                // Only the branch that holds focus matters, but AT-SPI has no "focused descendant" query, so walk breadth-first.
-                foreach (var child in (await client.GetChildrenAsync(node).ConfigureAwait(false)).Take(MaxChildrenPerNode))
-                    queue.Enqueue((child, depth + 1));
-            }
-            return ((AtspiRef?)null, string.Empty, (RectD?)null, false);
-        }, TimeSpan.FromSeconds(1));
-        lock (_lock) _focusCache = (now, result.Item1, result.Item2 ?? string.Empty, result.Item3, result.Item4);
-        return (result.Item1, result.Item2 ?? string.Empty, result.Item3, result.Item4);
+            if (await FindFocusAsync(client, app, title).ConfigureAwait(false) is not { } node) return default;
+            bool isEditable = node.Is(AtspiState.Editable);
+            // What stands beside a field can say that it is secret when the field itself does not.
+            bool secret = AtspiRoles.IsPasswordRole(node.RoleName) || (isEditable && (SensitiveFields.Suggests(node.Name) || TitleOf(node.Ref) == SensitiveFields.Title));
+            var rect = await client.GetExtentsAsync(node.Ref, _session.IsWayland ? 1u : 0u).ConfigureAwait(false);
+            return (Ref: (AtspiRef?)node.Ref, Role: node.RoleName, Rect: rect, Password: secret, Editable: isEditable);
+        }, TimeSpan.FromSeconds(2));
+        result.Role ??= string.Empty;
+        lock (_lock) _focusCache = (now, result);
+        return result;
     }
 
     public bool IsSecureInputEnabled()
@@ -589,7 +646,8 @@ internal sealed class LinuxAccessibilityEngine : IAccessibilityEngine, IDisposab
         var excluded = excludedAppNames ?? Excluded();
         if (privacyShieldEnabled && PrivacyAppPolicy.IsPrivacyBlocked(app.AppName, app.ProcessName, excluded)) return null;
         var f = FocusedElement();
-        if (f.Rect is not { Width: >= 2, Height: >= 2 } r) return null;
+        // An editor that draws its own text has the keyboard in a box of one pixel at the cursor.
+        if (f.Rect is not { IsEmpty: false } r) return null;
         if (_session.IsWayland && _desktop is null) return null;
         return r;
     }
@@ -647,7 +705,7 @@ internal sealed class LinuxAccessibilityEngine : IAccessibilityEngine, IDisposab
                     value.Append(text);
                     return;
                 }
-                var children = await client.GetChildrenAsync(at).ConfigureAwait(false);
+                var children = await client.GetFewChildrenAsync(at).ConfigureAwait(false);
                 int next = 0;
                 foreach (char c in text)
                 {
@@ -676,26 +734,55 @@ internal sealed class LinuxAccessibilityEngine : IAccessibilityEngine, IDisposab
         {
             if (await FindAtPointAsync(client, app, title, globalPoint).ConfigureAwait(false) is not { } current) return null;
             string role = await client.GetRoleNameAsync(current).ConfigureAwait(false);
-            string name = await client.GetNameAsync(current).ConfigureAwait(false);
-            var rect = await client.GetExtentsAsync(current, 0).ConfigureAwait(false);
+            // What a thing calls itself in GTK 4 is seldom what it is called: an entry of a menu has only a label.
+            var read = client.Gtk4Of(current.Bus) is not null ? ReadAt(app, globalPoint) : null;
+            string name = read is null ? await client.GetNameAsync(current).ConfigureAwait(false) : TitleOf(current) ?? read.Name;
+            var rect = read is { IsSheet: true } or { IsPopover: true } ? read.Box : await client.GetExtentsAsync(current, 0).ConfigureAwait(false);
             bool pwd = AtspiRoles.IsPasswordRole(role);
             var info = AtspiRoles.Classify(role, false);
-            return new HitTestResult(app.Pid, app.AppName, app.ProcessName, info.Role.Length > 0 ? info.Role : role, pwd ? "[Sensitive Field]" : PrivacyRedactor.RedactText(name), rect, pwd);
+            return new HitTestResult(app.Pid, app.AppName, app.ProcessName, info.Role.Length > 0 ? info.Role : role, pwd ? "[Sensitive Field]" : PrivacyRedactor.RedactText(name), rect, pwd)
+            {
+                IsContainer = info.Kind is AtspiRoleKind.Container or AtspiRoleKind.Ignored && !pwd
+            };
         }, TimeSpan.FromSeconds(1.5));
     }
 
     private async Task<AtspiRef?> FindAtPointAsync(AtspiClient client, RunningAppInfo app, string title, PointD point)
     {
         if (await FindFrontFrameAsync(client, app, title).ConfigureAwait(false) is not { } root) return null;
+        if (client.Gtk4Of(root.Bus) is not null) return ReadAt(app, point)?.Ref;
         AtspiRef current = root;
         // Descend: GetAccessibleAtPoint answers one level at a time in most toolkits.
         for (int i = 0; i < 24; i++)
         {
             var hit = await client.GetAccessibleAtPointAsync(current, (int)Math.Round(point.X), (int)Math.Round(point.Y), 0).ConfigureAwait(false);
             if (hit is not { } h || h == current) break;
+            // GTK names the page of a tab as what is there, wherever that page is.
+            if (await client.GetExtentsAsync(h, 0).ConfigureAwait(false) is { Width: > 1, Height: > 1 } box && !box.InsetBy(-1, -1).Contains(point)) break;
             current = h;
         }
         return current == root ? null : current;
+    }
+
+    /// <summary>
+    /// What the last reading of a GTK 4 window found at a point: the smallest control of those on top, or the menu or dialog
+    /// that lies there. Asked itself, such an app names things that are scrolled away, or none of what is in an open menu.
+    /// Null when nothing is there, or when the window is another one now or somewhere else.
+    /// </summary>
+    private AtspiNode? ReadAt(RunningAppInfo app, PointD point)
+    {
+        Gtk4Reading? read;
+        lock (_lock) read = _gtk4;
+        if (read is null || read.Pid != app.Pid || _desktop?.Connection.GetWindowFrameRect((nuint)(long)app.MainWindowHandle) != read.Frame) return null;
+        var onTop = read.OpenOver.Where(w => w.Box!.Value.Contains(point)).MaxBy(w => w.Layer);
+        return read.Nodes.Where(n => (onTop is null || n.Layer >= onTop.Layer) && n.Box is { IsEmpty: false } box && box.Contains(point) && AtspiRoles.Classify(n.RoleName, n.Is(AtspiState.Editable)).Kind is AtspiRoleKind.Interactive or AtspiRoleKind.ContentLeaf)
+            .OrderByDescending(n => n.Layer).ThenBy(n => n.Box!.Value.Area).FirstOrDefault() ?? onTop;
+    }
+
+    /// <summary>What a control was called when the window was last read.</summary>
+    private string? TitleOf(AtspiRef r)
+    {
+        lock (_lock) return _cache.Values.FirstOrDefault(c => c.Ref == r).Snapshot?.Title;
     }
 
     // ---------------- dialogs ----------------
@@ -714,8 +801,9 @@ internal sealed class LinuxAccessibilityEngine : IAccessibilityEngine, IDisposab
         var (app, title, _) = ResolveFront();
         if (app.Pid <= 0 || IsBlocked(app, title)) return null;
         if (Run(() => FindAtPointAsync(client, app, title, globalPoint), TimeSpan.FromSeconds(1)) is not { } hit) return null;
-        var reader = LiveDialogReader(client);
-        return reader.DialogAround(new DialogNode(hit)) is { } dialog ? reader.Read(dialog) : null;
+        return ReadDialog(client, app, title, hit, Around, Around);
+
+        static DialogFacts? Around<T>(DialogReader<T> reader, T node) where T : class => reader.DialogAround(node) is { } dialog ? reader.Read(dialog) : null;
     }
 
     public DialogFacts? DialogWithKeyboard(bool bySpace = false)
@@ -725,8 +813,28 @@ internal sealed class LinuxAccessibilityEngine : IAccessibilityEngine, IDisposab
         var (app, title, _) = ResolveFront();
         if (app.Pid <= 0 || IsBlocked(app, title)) return null;
         var focus = FocusedElement();
-        return focus is { Ref: { } node, Password: false } ? LiveDialogReader(client).ReadFocused(new DialogNode(node), bySpace) : null;
+        return focus is { Ref: { } node, Password: false } ? ReadDialog(client, app, title, node, (reader, n) => reader.ReadFocused(n, bySpace), (reader, n) => reader.ReadFocused(n, bySpace)) : null;
     }
+
+    /// <summary>
+    /// A window of GTK 4 is read as a whole, which asks for everything at once. One after the other, the hundreds of parts of a
+    /// file dialog take longer than there is time for, and a question at its end would be missed.
+    /// </summary>
+    private DialogFacts? ReadDialog(AtspiClient client, RunningAppInfo app, string title, AtspiRef at, Func<DialogReader<AtspiNode>, AtspiNode, DialogFacts?> readWhole, Func<DialogReader<DialogNode>, DialogNode, DialogFacts?> read)
+    {
+        if (client.Gtk4Of(at.Bus) is not null)
+        {
+            Gtk4Reading? last;
+            lock (_lock) last = _gtk4;
+            var nodes = last is not null && last.Pid == app.Pid && Environment.TickCount64 - last.At < StillNewMs ? last.Nodes
+                : Run(() => ReadFrontWindowAsync(client, app, title, null, readSheets: false), TimeSpan.FromSeconds(2))?.Reading.Nodes;
+            if (nodes?.Find(n => n.Ref == at) is { } node)
+                return readWhole(new DialogReader<AtspiNode>(n => (AtspiRoles.DialogPartOf(n.RoleName, n.Is(AtspiState.Editable), n.Is(AtspiState.MultiLine)), AtspiRoles.IsPasswordRole(n.RoleName) ? string.Empty : n.Name), n => n.Parent, n => n.Parts), node);
+        }
+        return read(LiveDialogReader(client), new DialogNode(at));
+    }
+
+    private const int StillNewMs = 150;
 
     /// <summary>Reads live dialogs. A slow app gets 600 ms in all.</summary>
     private static DialogReader<DialogNode> LiveDialogReader(AtspiClient client)
@@ -745,6 +853,8 @@ internal sealed class LinuxAccessibilityEngine : IAccessibilityEngine, IDisposab
                 var n = client.GetNameAsync(node.At);
                 return (await r.ConfigureAwait(false), await st.ConfigureAwait(false), await n.ConfigureAwait(false));
             }, call);
+            // Some dialogs of GTK 4 are told as windows that have to be answered.
+            if (AtspiState.Has(states, AtspiState.Modal) && client.Gtk4Of(node.At.Bus) is not null) role = "dialog";
             var part = AtspiRoles.DialogPartOf(role ?? string.Empty, AtspiState.Has(states, AtspiState.Editable), AtspiState.Has(states, AtspiState.MultiLine));
             node.IsDefault = AtspiState.Has(states, AtspiState.IsDefault);
             if (part == DialogPart.Button) buttons.Add(node);
@@ -761,7 +871,7 @@ internal sealed class LinuxAccessibilityEngine : IAccessibilityEngine, IDisposab
         return new DialogReader<DialogNode>(
             Describe,
             node => Run(() => client.GetParentAsync(node.At), call) is { } up ? new DialogNode(up) : null,
-            node => (Run(() => client.GetChildrenAsync(node.At), call) ?? []).Take(MaxChildrenPerNode).Select(c => new DialogNode(c)).ToList(),
+            node => (Run(() => client.GetFewChildrenAsync(node.At), call) ?? []).Take(MaxChildrenPerNode).Select(c => new DialogNode(c)).ToList(),
             // Known once the dialog has been read.
             _ => buttons.FirstOrDefault(b => b.IsDefault),
             () => clock.ElapsedMilliseconds > 600);
@@ -782,64 +892,186 @@ internal sealed class LinuxAccessibilityEngine : IAccessibilityEngine, IDisposab
             () => Run(() => client.PressFactsAsync(r, app), TimeSpan.FromSeconds(3)) ?? []);
     }
 
-    /// <summary>The control's press action, or null when it has none.</summary>
-    private static async Task<int?> PressActionAsync(AtspiClient client, AtspiRef r)
+    /// <summary>
+    /// The control's press action, or null when it has none. Qt only turns a button on or off when asked to toggle it, and
+    /// does not tell its app that it was clicked: the button lights up and its page does not open.
+    /// </summary>
+    private static async Task<int?> PressActionAsync(AtspiClient client, AtspiRef r, bool isEntry = false, string? toolkit = null)
     {
         int n = await client.GetActionCountAsync(r).ConfigureAwait(false);
         if (n <= 0) return null;
         var names = new List<string>();
         for (int i = 0; i < Math.Min(n, 8); i++) names.Add(await client.GetActionNameAsync(r, i).ConfigureAwait(false));
-        int idx = AtspiRoles.PickPressAction(names);
-        return idx >= 0 ? idx : null;
+        int idx = AtspiRoles.PickPressAction(names, isEntry, isExact: toolkit == Gtk4);
+        return idx >= 0 && !(toolkit == Qt && string.Equals(names[idx], "toggle", StringComparison.OrdinalIgnoreCase)) ? idx : null;
     }
 
     public ToolExecResult Press(int id, bool backgroundOnly = false)
     {
-        AtspiRef r;
-        AXNodeSnapshot snap;
+        (AtspiRef Ref, AXNodeSnapshot Snapshot) entry;
         lock (_lock)
         {
-            if (!_cache.TryGetValue(id, out var entry)) return new ToolExecResult(false, $"Element {id} is no longer available; re-read the screen.");
-            (r, snap) = entry;
+            if (!_cache.TryGetValue(id, out entry)) return new ToolExecResult(false, $"Element {id} is no longer available; re-read the screen.");
         }
+        return Press(entry.Ref, entry.Snapshot);
+    }
+
+    private ToolExecResult Press(AtspiRef r, AXNodeSnapshot snap)
+    {
         var client = GetClient();
         if (client is null) return new ToolExecResult(false, "Accessibility bus unavailable");
         var (app, title, _) = ResolveFront();
         if (IsBlocked(app, title)) return new ToolExecResult(false, "Blocked by Privacy Shield");
 
         var what = $"Pressed {snap.Role} \"{snap.Title}\"";
-        if (Run(() => PressActionAsync(client, r), TimeSpan.FromSeconds(3)) is { } action)
+        bool isField = snap.Role is "Edit" or "Document" or "Spinner";
+        string? toolkit;
+        lock (_lock)
         {
+            _focusCache = null;
+            _woken.TryGetValue(r.Bus, out toolkit);
+        }
+        bool chromium = toolkit == Chromium;
+        if (chromium && snap is { InPopup: false, IsOutOfView: false } && OpenDropDown(r.Bus) is { } open && open != r) Run(() => CloseDropDownAsync(client, open), TimeSpan.FromSeconds(1));
+        // "Attach" has a menu behind its arrow. A click on it opens the files, while its action opens that menu.
+        if (toolkit == Gecko && snap.Role == "Button" && Run(() => client.GetStatesAsync(r), TimeSpan.FromSeconds(1)) is var states && AtspiState.Has(states, AtspiState.HasPopup))
+            return new ToolExecResult(false, $"{snap.Role} \"{snap.Title}\" has to be clicked");
+        // A dialog that LibreOffice opens because it was asked to press a button keeps it from answering anything until that
+        // dialog is closed. After a click it answers. Three dots say that a button opens one, and the button that Enter
+        // presses can bring a question, as "Save" does. Where nobody knows the place of a window, a click would go wrong.
+        if (toolkit is not (Chromium or Qt or Gecko or Gtk4) && !_session.IsWayland && snap is { Role: "Button", IsCovered: false } && (snap.IsDefault || snap.Title.EndsWith('…') || snap.Title.EndsWith("...", StringComparison.Ordinal)))
+            return new ToolExecResult(false, $"{snap.Role} \"{snap.Title}\" has to be clicked");
+        // A button of GTK 4 that was asked to press itself is shown held down for a quarter of a second before its app hears
+        // of it. A click is heard at once.
+        if (toolkit == Gtk4 && !_session.IsWayland && snap is { Role: "Button" or "MenuButton" or "ComboBox" or "TabItem", IsCovered: false } && !(snap.Role == "Button" && IsWritingInDialog()))
+            return new ToolExecResult(false, $"{snap.Role} \"{snap.Title}\" has to be clicked");
+        if (snap.IsOutOfView)
+        {
+            // The "activate" of an entry in a long list chooses the one that has the keyboard. Without that, it closes the list as it was.
+            if (AtspiRoles.IsEntryOfAList(snap.Role)) Run(() => client.GrabFocusAsync(r), TimeSpan.FromSeconds(1));
+            var chosen = Run(() => PressActionAsync(client, r), TimeSpan.FromSeconds(1)) is { } choose ? PressOnce(client, r, choose) : PressOutcome.NotPressed;
+            if (chosen == PressOutcome.NotPressed) return new ToolExecResult(false, $"{snap.Role} \"{snap.Title}\" cannot be chosen that way");
+            if (chromium) Run(() => CloseListOfAsync(client, r), TimeSpan.FromSeconds(1));
+            return chosen == PressOutcome.Pressed ? new ToolExecResult(true, what) : PressCheck.Uncertain(what);
+        }
+        // The sheet goes to a cell by itself. That is exact, while LibreOffice tells its place wrongly until the first click.
+        if (snap.Role == "Cell" && CellAddress.Parse(snap.Title) is not null && Run(() => GoToCellAsync(client, r), TimeSpan.FromSeconds(3)))
+            return new ToolExecResult(true, $"Went to cell {snap.Title}");
+        // A field is pressed to write in it. Its action only says which field of the page is meant, while the keyboard can
+        // still be in a bubble over it, and in other apps the action of a field is Enter.
+        // Text on a slide or a page takes the keyboard this way too, but a slide's "Click to add Title" only goes away for a click.
+        if (isField && !chromium && Run(() => client.GetRoleNameAsync(r), TimeSpan.FromSeconds(1)) == "paragraph")
+            return new ToolExecResult(false, $"{snap.Role} \"{snap.Title}\" has to be clicked");
+        // GTK 4 gives nothing the keyboard when it is asked to.
+        bool hasKeyboard = isField && toolkit != Gtk4 && Run(() => client.GrabFocusAsync(r), TimeSpan.FromSeconds(3));
+        if (hasKeyboard && !chromium)
+        {
+            if (snap.Role == "Spinner") _numberField = r;
+            return new ToolExecResult(true, what);
+        }
+        if (isField && !chromium) return new ToolExecResult(false, $"{snap.Role} \"{snap.Title}\" does not take the keyboard this way");
+
+        if (Run(() => PressActionAsync(client, r, AtspiRoles.IsEntryOfAList(snap.Role), toolkit), TimeSpan.FromSeconds(3)) is { } action)
+        {
+            // What is typed into a number field counts once the keyboard leaves it. A click on a button takes it away, a press does not.
+            if (snap.Role == "Button" && _numberField is { } field && toolkit is not (Chromium or Qt or Gecko or Gtk4))
+            {
+                _numberField = null;
+                if (field.Bus == r.Bus && AtspiState.Has(Run(() => client.GetStatesAsync(field), TimeSpan.FromSeconds(1)), AtspiState.Focused)) Run(() => client.GrabFocusAsync(r), TimeSpan.FromSeconds(1));
+            }
             switch (PressOnce(client, r, action))
             {
-                case PressOutcome.Pressed: return new ToolExecResult(true, what);
-                case PressOutcome.Uncertain: return PressCheck.Uncertain(what);
+                case PressOutcome.Pressed:
+                    if (chromium && snap is { Role: "MenuItem", InPopup: true }) Run(() => CloseListOfAsync(client, r), TimeSpan.FromSeconds(1));
+                    return new ToolExecResult(true, what);
+                case PressOutcome.Uncertain when !hasKeyboard: return PressCheck.Uncertain(what);
             }
         }
-        bool ok = snap.Role is "Edit" or "ComboBox" or "Document" && Run(() => client.GrabFocusAsync(r), TimeSpan.FromSeconds(3));
-        return ok
+        return hasKeyboard || (snap.Role == "ComboBox" && toolkit != Gtk4 && Run(() => client.GrabFocusAsync(r), TimeSpan.FromSeconds(3)))
             ? new ToolExecResult(true, what)
             : new ToolExecResult(false, $"{snap.Role} \"{snap.Title}\" has no press action");
     }
 
+    /// <summary>
+    /// Whether a field in a dialog of GTK 4 has the keyboard. A click on a button takes it away from there, and "Open" in
+    /// GTK's file dialog then goes by its list, where nothing is chosen, and not by the path in that field: nothing happens.
+    /// A number that was typed only counts once the keyboard has left its field.
+    /// </summary>
+    private bool IsWritingInDialog()
+    {
+        Gtk4Reading? last;
+        lock (_lock) last = _gtk4;
+        return last is not null && last.Nodes.Exists(n => n.Blocks) && FocusedElement(isFresh: true) is { Editable: true, Ref: { } at } &&
+            last.Nodes.Find(n => n.Ref == at) is { RoleName: not "spin button" } field && !field.IsIn("spin button");
+    }
+
+    /// <summary>
+    /// Closes the drop-down that an entry belongs to when it is open. Chromium leaves it open after an entry was chosen for
+    /// the app, and tells the page of the choice only when it closes.
+    /// </summary>
+    private static async Task<bool> CloseListOfAsync(AtspiClient client, AtspiRef entry)
+    {
+        AtspiRef? part = entry;
+        // entry, group, menu, drop-down
+        for (int up = 0; up < 5 && part is { } at; up++)
+        {
+            if (await client.GetRoleNameAsync(at).ConfigureAwait(false) == "combo box")
+                return AtspiState.Has(await client.GetStatesAsync(at).ConfigureAwait(false), AtspiState.Expanded) &&
+                    await PressActionAsync(client, at).ConfigureAwait(false) is { } close && await client.DoActionAsync(at, close).ConfigureAwait(false) == PressOutcome.Pressed;
+            part = await client.GetParentAsync(at).ConfigureAwait(false);
+        }
+        return false;
+    }
+
+    private AtspiRef? OpenDropDown(string bus)
+    {
+        lock (_lock) return _cache.Values.Where(c => c.Item1.Bus == bus && c.Item2 is { Role: "ComboBox", IsExpanded: true }).Select(c => (AtspiRef?)c.Item1).FirstOrDefault();
+    }
+
+    /// <summary>
+    /// Closes the list of a page's drop-down before something else is pressed. The click of a person does that by itself, while
+    /// it stays open over the page when the app is asked to press. A search field with suggestions has no menu in it.
+    /// </summary>
+    private static async Task<bool> CloseDropDownAsync(AtspiClient client, AtspiRef dropDown)
+    {
+        foreach (var part in await client.GetFewChildrenAsync(dropDown, 4).ConfigureAwait(false))
+            if (await client.GetRoleNameAsync(part).ConfigureAwait(false) == "menu") return await CloseListOfAsync(client, dropDown).ConfigureAwait(false);
+        return false;
+    }
+
+    /// <summary>With several cells marked, LibreOffice says that it went to the cell, and stays where it is.</summary>
+    private static async Task<bool> GoToCellAsync(AtspiClient client, AtspiRef cell)
+    {
+        if (await client.GetParentAsync(cell).ConfigureAwait(false) is { } sheet) await client.ClearSelectionAsync(sheet).ConfigureAwait(false);
+        return await client.GrabFocusAsync(cell).ConfigureAwait(false);
+    }
+
     public ToolExecResult SetValue(int id, string value, bool backgroundOnly = false)
     {
-        AtspiRef r;
-        AXNodeSnapshot snap;
+        (AtspiRef Ref, AXNodeSnapshot Snapshot) entry;
         lock (_lock)
         {
-            if (!_cache.TryGetValue(id, out var entry)) return new ToolExecResult(false, $"Element {id} is no longer available; re-read the screen.");
-            (r, snap) = entry;
+            if (!_cache.TryGetValue(id, out entry)) return new ToolExecResult(false, $"Element {id} is no longer available; re-read the screen.");
         }
+        return SetValue(entry.Ref, entry.Snapshot, value, backgroundOnly);
+    }
+
+    private ToolExecResult SetValue(AtspiRef r, AXNodeSnapshot snap, string value, bool backgroundOnly)
+    {
         if (snap.Title == "[Sensitive Field]") return new ToolExecResult(false, "Blocked: sensitive field");
         var client = GetClient();
         if (client is null) return new ToolExecResult(false, "Accessibility bus unavailable");
+        // Firefox and Thunderbird show the text, but their page is not told of it: a contact is saved without it.
+        if (!backgroundOnly && ToolkitOf(r) == Gecko) return new ToolExecResult(false, $"{snap.Role} \"{snap.Title}\" has to be typed into");
         var (app, title, _) = ResolveFront();
         if (IsBlocked(app, title)) return new ToolExecResult(false, "Blocked by Privacy Shield");
 
         bool ok = Run(async () =>
         {
             var ifaces = await client.GetInterfacesAsync(r).ConfigureAwait(false);
+            // The number of a spin field counts at once. Its text counts only once the field has been left.
+            if (snap.Role == "Spinner" && ifaces.Contains("org.a11y.atspi.Value") && NumberFor(value, snap.Value) is { } number && await client.SetCurrentValueAsync(r, number).ConfigureAwait(false))
+                return true;
             if (ifaces.Contains("org.a11y.atspi.EditableText") && await client.SetTextContentsAsync(r, value ?? string.Empty).ConfigureAwait(false))
                 return true;
             if (ifaces.Contains("org.a11y.atspi.Value") && double.TryParse(value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double d))
@@ -849,6 +1081,38 @@ internal sealed class LinuxAccessibilityEngine : IAccessibilityEngine, IDisposab
         return ok
             ? new ToolExecResult(true, $"Set {snap.Role} \"{snap.Title}\"")
             : new ToolExecResult(false, $"{snap.Role} \"{snap.Title}\" does not accept a value");
+    }
+
+    /// <summary>
+    /// The file dialog of GTK 4 completes the folders of a path while it is typed, and a piece of a folder's name stays behind
+    /// the whole path: "note.txt" becomes "note.txte/".
+    /// </summary>
+    public void KeepOnlyTyped(AXNodeSnapshot field, string text)
+    {
+        if (RefOf(field) is not { } at || ToolkitOf(at) != Gtk4 || field.Title == SensitiveFields.Title || GetClient() is not { } client) return;
+        int typed = text.EnumerateRunes().Count();
+        Run(async () =>
+        {
+            int all = await client.GetCharacterCountAsync(at).ConfigureAwait(false);
+            return all > typed && await client.GetTextAsync(at, 0, typed).ConfigureAwait(false) == text &&
+                await client.GetSelectionAsync(at).ConfigureAwait(false) is null && await client.DeleteTextAsync(at, typed, all).ConfigureAwait(false);
+        }, TimeSpan.FromSeconds(1));
+    }
+
+    /// <summary>The number that a field is to show, such as 0.5" or 80 %. Null for anything else, and with another unit than the field has.</summary>
+    internal static double? NumberFor(string? value, string? shown)
+    {
+        var (number, unit) = Parts(value);
+        if (unit.Length > 0 && !string.Equals(unit, Parts(shown).Unit, StringComparison.OrdinalIgnoreCase)) return null;
+        return double.TryParse(number, System.Globalization.NumberStyles.AllowLeadingSign | System.Globalization.NumberStyles.AllowDecimalPoint, System.Globalization.CultureInfo.InvariantCulture, out double n) ? n : null;
+
+        static (string Number, string Unit) Parts(string? text)
+        {
+            text = (text ?? string.Empty).Trim();
+            int end = 0;
+            while (end < text.Length && (char.IsAsciiDigit(text[end]) || text[end] is '.' or ',' or '-' or '+')) end++;
+            return (text[..end], text[end..].Trim());
+        }
     }
 
     public PressOutcome BackgroundPress(PointD globalPoint)
@@ -861,8 +1125,8 @@ internal sealed class LinuxAccessibilityEngine : IAccessibilityEngine, IDisposab
         {
             var frame = await FindFrontFrameAsync(client, app, title).ConfigureAwait(false);
             if (frame is not { } root) return null;
-            AtspiRef current = root;
-            for (int i = 0; i < 24; i++)
+            AtspiRef current = client.Gtk4Of(root.Bus) is not null && ReadAt(app, globalPoint) is { } known ? known.Ref : root;
+            for (int i = 0; i < 24 && client.Gtk4Of(root.Bus) is null; i++)
             {
                 var hit = await client.GetAccessibleAtPointAsync(current, (int)Math.Round(globalPoint.X), (int)Math.Round(globalPoint.Y), 0).ConfigureAwait(false);
                 if (hit is not { } h || h == current) break;
@@ -871,7 +1135,9 @@ internal sealed class LinuxAccessibilityEngine : IAccessibilityEngine, IDisposab
             if (current == root) return null;
             string role = await client.GetRoleNameAsync(current).ConfigureAwait(false);
             if (AtspiRoles.IsPasswordRole(role)) return null;
-            return await PressActionAsync(client, current).ConfigureAwait(false) is { } action ? (current, action) : null;
+            string? toolkit;
+            lock (_lock) _woken.TryGetValue(current.Bus, out toolkit);
+            return await PressActionAsync(client, current, toolkit: toolkit).ConfigureAwait(false) is { } action ? (current, action) : null;
         }, TimeSpan.FromSeconds(2));
         return found is { } target ? PressOnce(client, target.Ref, target.Action) : PressOutcome.NotPressed;
     }
@@ -899,95 +1165,6 @@ internal sealed class LinuxAccessibilityEngine : IAccessibilityEngine, IDisposab
                ?? inputs.FirstOrDefault(n => (n.Value ?? string.Empty).Contains(q, StringComparison.OrdinalIgnoreCase))
                ?? inputs.FirstOrDefault(n => n.IsFocused)
                ?? inputs[0];
-    }
-
-    // ---------------- menus ----------------
-
-    public string? CachedMenuSummary(int pid)
-    {
-        var (app, title, _) = ResolveFront();
-        if (pid > 0 && app.Pid != pid) return null;
-        if (IsBlocked(app, title)) return null;
-        var items = Run(() => ListMenuBarAsync(app, title), TimeSpan.FromSeconds(2));
-        if (items is null || items.Count == 0) return null;
-        return string.Join(", ", items.Take(24).Select(i => i.Name));
-    }
-
-    private async Task<List<(string Name, AtspiRef Ref)>> ListMenuBarAsync(RunningAppInfo app, string title)
-    {
-        var result = new List<(string, AtspiRef)>();
-        var client = GetClient();
-        if (client is null) return result;
-        var frame = await FindFrontFrameAsync(client, app, title).ConfigureAwait(false);
-        if (frame is not { } root) return result;
-        var queue = new Queue<(AtspiRef, int)>();
-        queue.Enqueue((root, 0));
-        int visited = 0;
-        while (queue.Count > 0 && visited < 200)
-        {
-            var (node, depth) = queue.Dequeue();
-            visited++;
-            string role = await client.GetRoleNameAsync(node).ConfigureAwait(false);
-            if (role == "menu bar")
-            {
-                foreach (var item in await client.GetChildrenAsync(node).ConfigureAwait(false))
-                {
-                    string name = await client.GetNameAsync(item).ConfigureAwait(false);
-                    if (name.Length > 0) result.Add((name.Replace("_", string.Empty, StringComparison.Ordinal), item));
-                }
-                return result;
-            }
-            if (depth < 4)
-                foreach (var c in (await client.GetChildrenAsync(node).ConfigureAwait(false)).Take(30))
-                    queue.Enqueue((c, depth + 1));
-        }
-        return result;
-    }
-
-    public ToolExecResult InvokeMenuItem(string query, int pid)
-    {
-        string q = (query ?? string.Empty).Trim();
-        if (q.Length == 0) return new ToolExecResult(false, "Empty menu query");
-        var (app, title, _) = ResolveFront();
-        if (pid > 0 && app.Pid != pid) return new ToolExecResult(false, "That app is no longer in front");
-        if (IsBlocked(app, title)) return new ToolExecResult(false, "Blocked by Privacy Shield");
-        var client = GetClient();
-        if (client is null) return new ToolExecResult(false, "Accessibility bus unavailable");
-
-        var parts = q.Split(['>', '/', '\u203a'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        // Opens the menus on the way to the item; the item itself is chosen below, once.
-        var item = Run<AtspiRef?>(async () =>
-        {
-            var top = await ListMenuBarAsync(app, title).ConfigureAwait(false);
-            if (top.Count == 0) return null;
-            IEnumerable<(string Name, AtspiRef Ref)> level = top;
-            for (int i = 0; i < parts.Length; i++)
-            {
-                var match = level.FirstOrDefault(m => string.Equals(m.Name, parts[i], StringComparison.OrdinalIgnoreCase));
-                if (match.Ref.Bus is null)
-                    match = level.FirstOrDefault(m => m.Name.StartsWith(parts[i], StringComparison.OrdinalIgnoreCase));
-                if (match.Ref.Bus is null) return null;
-                int n = await client.GetActionCountAsync(match.Ref).ConfigureAwait(false);
-                if (i == parts.Length - 1) return n > 0 ? match.Ref : null;
-                if (n > 0) await client.DoActionAsync(match.Ref, 0).ConfigureAwait(false);
-                await Task.Delay(120).ConfigureAwait(false);
-                var kids = new List<(string, AtspiRef)>();
-                foreach (var child in await client.GetChildrenAsync(match.Ref).ConfigureAwait(false))
-                {
-                    string name = (await client.GetNameAsync(child).ConfigureAwait(false)).Replace("_", string.Empty, StringComparison.Ordinal);
-                    if (name.Length > 0) kids.Add((name, child));
-                }
-                level = kids;
-            }
-            return null;
-        }, TimeSpan.FromSeconds(4));
-        if (item is not { } chosen) return new ToolExecResult(false, $"Menu item not found: {q}");
-        return PressOnce(client, chosen, 0) switch
-        {
-            PressOutcome.Pressed => new ToolExecResult(true, $"Chose menu item {q}"),
-            PressOutcome.Uncertain => PressCheck.Uncertain($"Chose menu item {q}"),
-            _ => new ToolExecResult(false, $"Menu item {q} could not be chosen")
-        };
     }
 
     // ---------------- windows ----------------
@@ -1081,6 +1258,33 @@ internal sealed class LinuxAccessibilityEngine : IAccessibilityEngine, IDisposab
         }
     }
 
+    /// <summary>
+    /// The windows of an installed app, or with no app those that have the title <paramref name="title"/>, from front to
+    /// back and the minimized ones last.
+    /// </summary>
+    internal List<OpenWindow> WindowsOf(DesktopEntry? entry, string title)
+    {
+        var found = new List<OpenWindow>();
+        if (_desktop is null) return found;
+        try
+        {
+            var entries = SafeEntries();
+            foreach (var w in _desktop.WindowsTopDown())
+            {
+                string process = AppIdentity.ProcessName(w.Pid);
+                bool isMeant = entry is null ? OpenWindows.IsTitle(w.Title, title) : AppIdentity.IsWindowOf(entry, w.WmInstance, w.WmClass, process, entries);
+                if (!isMeant) continue;
+                string name = AppIdentity.FriendlyName(w.WmInstance, w.WmClass, process, entries);
+                found.Add(new OpenWindow(w.Title, new RunningAppInfo(w.Pid, name, process.Length > 0 ? process : w.WmInstance, (IntPtr)(long)w.Id)));
+            }
+        }
+        catch
+        {
+            // The list of windows can change while it is read: then the app is started, as if none were open.
+        }
+        return found;
+    }
+
     /// <summary>Every visible window as (title, app, frame), for the Privacy Shield and the window text reader.</summary>
     public List<(string Title, RunningAppInfo App, RectD Frame)> VisibleWindows()
     {
@@ -1153,7 +1357,7 @@ internal sealed class LinuxAccessibilityEngine : IAccessibilityEngine, IDisposab
             }
             if (depth < 14)
             {
-                foreach (var child in (await client.GetChildrenAsync(node).ConfigureAwait(false)).Take(40))
+                foreach (var child in (await client.GetFewChildrenAsync(node).ConfigureAwait(false)).Take(40))
                     queue.Enqueue((child, depth + 1));
             }
         }
@@ -1188,7 +1392,9 @@ internal sealed class LinuxAccessibilityEngine : IAccessibilityEngine, IDisposab
             ulong st = stateT.Result;
             if (depth > 0 && !AtspiState.Has(st, AtspiState.Showing)) continue;
             if (AtspiRoles.IsPasswordRole(role)) continue;
-            if (role is "text" or "paragraph" or "heading" or "label" or "static" or "link" or "list item" or "table cell" or "terminal" or "entry")
+            // A row of GTK 4 is called by all that is in it, also by what a field there does not show. Its words come with its parts.
+            bool isMadeOfParts = role is "list item" or "table cell" && client.Gtk4Of(node.Bus) is not null;
+            if (!isMadeOfParts && role is "text" or "paragraph" or "heading" or "label" or "static" or "link" or "list item" or "table cell" or "terminal" or "entry")
             {
                 int count = await client.GetCharacterCountAsync(node).ConfigureAwait(false);
                 string text = count > 0
@@ -1196,7 +1402,7 @@ internal sealed class LinuxAccessibilityEngine : IAccessibilityEngine, IDisposab
                     : await client.GetNameAsync(node).ConfigureAwait(false);
                 // Remove the object-replacement characters that stand for embedded children.
                 text = text.Replace("\uFFFC", string.Empty, StringComparison.Ordinal).Trim();
-                if (text.Length > 0 && !ContainsSensitiveHint(role == "entry" ? text : null))
+                if (text.Length > 0 && !(role == "entry" && SensitiveFields.Suggests(text)))
                 {
                     parts.Add(text);
                     total += text.Length + 1;
@@ -1204,7 +1410,7 @@ internal sealed class LinuxAccessibilityEngine : IAccessibilityEngine, IDisposab
                 if (role is "terminal" or "entry") continue;
             }
             if (depth < 40)
-                foreach (var c in (await client.GetChildrenAsync(node).ConfigureAwait(false)).Take(200))
+                foreach (var c in (await client.GetFewChildrenAsync(node).ConfigureAwait(false)).Take(200))
                     queue.Enqueue((c, depth + 1));
         }
         if (parts.Count == 0) return null;

@@ -1844,7 +1844,7 @@ public sealed class WakeAndSttController : IReplyListener, IDisposable
                 {
                     _lastProcessedTranscriptLength = _isRunning ? lower.Length : 0;
                     CancelAndDispose(ref _plainYesCts);
-                    events.Add(() => ConfirmationResolved?.Invoke(approved));
+                    events.Add(() => SettleQuestion(approved, tailText));
                     shouldResetSession = _isRunning;
                     goto Dispatch;
                 }
@@ -2416,9 +2416,16 @@ public sealed class WakeAndSttController : IReplyListener, IDisposable
             _lastProcessedTranscriptLength = 0;
             running = _isRunning;
         }
-        ConfirmationResolved?.Invoke(answer.Value);
+        SettleQuestion(answer.Value, heard);
         if (running) BeginRecognitionSession();
         return true;
+    }
+
+    /// <summary>A no leaves out the step that was asked about, and the task goes on. "Stop" ends the task.</summary>
+    private void SettleQuestion(bool approved, string heard)
+    {
+        if (!approved && VoiceTurnPolicy.IsExplicitStopIntent(heard, _appState.WakeWord, VoiceLexicon.Active)) EmergencyStopRequested?.Invoke();
+        ConfirmationResolved?.Invoke(approved);
     }
 
     /// <summary>
@@ -2454,7 +2461,7 @@ public sealed class WakeAndSttController : IReplyListener, IDisposable
                     running = _isRunning;
                 }
                 if (answer.Kind == MessageAnswerKind.Words) MessageAnswered?.Invoke(answer.Said, answer.MayMeanYes);
-                else if (answer.Kind != MessageAnswerKind.NotForBenson) ConfirmationResolved?.Invoke(answer.Kind == MessageAnswerKind.Yes);
+                else if (answer.Kind != MessageAnswerKind.NotForBenson) SettleQuestion(answer.Kind == MessageAnswerKind.Yes, heard);
                 if (running) BeginRecognitionSession();
             }
             catch (OperationCanceledException) { }

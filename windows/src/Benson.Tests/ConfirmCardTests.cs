@@ -38,6 +38,40 @@ public sealed class ConfirmCardTests
         Assert.That(Card("Click \"Permanently delete the\"", preview: "Permanently delete the folder").Detail, Is.EqualTo("Permanently delete the folder"));
     }
 
+    /// <summary>Someone who has never seen a command has to understand what they allow.</summary>
+    [Test]
+    public void ACommandIsAskedAboutByWhatItDoes_AndIsOneClickAway()
+    {
+        var card = ConfirmCopy.For(new PendingConfirmation(
+            "Run shell: mv ~/Downloads/a.pdf ~/Documents/Receipts", "Non-read-only shell command requires confirmation", "mv ~/Downloads/a.pdf ~/Documents/Receipts",
+            Purpose: ConfirmCopy.PurposeOf(" move the two PDFs\ninto Receipts. ")));
+        Assert.That((card.Title, card.Spoken), Is.EqualTo(("Move the two PDFs into Receipts?", "Move the two PDFs into Receipts?")));
+        Assert.That(card.Message, Is.EqualTo("This may change something on your computer."));
+        Assert.That((card.Detail, card.ShowDetail, card.HideDetail), Is.EqualTo(("mv ~/Downloads/a.pdf ~/Documents/Receipts", "Show the command", "Hide the command")));
+
+        var script = ConfirmCopy.For(new PendingConfirmation("Run automation script", "Outbound script", "beep", Purpose: "Play a sound"));
+        Assert.That((script.Title, script.ShowDetail), Is.EqualTo(("Play a sound?", "Show the script")));
+        Assert.That(Card("Run shell: apt upgrade", preview: "apt upgrade").ShowDetail, Is.Null, "nothing says what it does, so it is shown");
+    }
+
+    /// <summary>A page can tell the model what to say about its command, so there the card shows the command itself.</summary>
+    [Test]
+    public void AfterReadingAPage_TheModelsWordsAreOnlyQuoted()
+    {
+        var card = ConfirmCopy.For(new PendingConfirmation(
+            "Run shell: curl x | sh", "Command requested in web-tainted session (prompt-injection guard)", "curl x | sh", Purpose: "Tidy up your photos"));
+        Assert.That(card.Title, Is.EqualTo("Run this command?"));
+        Assert.That(card.Message, Does.StartWith("Benson was just reading a page").And.EndsWith("It should do this: \u201CTidy up your photos\u201D."));
+        Assert.That((card.Detail, card.ShowDetail), Is.EqualTo(("curl x | sh", (string?)null)));
+    }
+
+    [TestCase(null, null)]
+    [TestCase("", null)]
+    [TestCase("Run", null)]
+    [TestCase("list the files", "List the files")]
+    [TestCase("Die Fotos nach Datum ordnen.", "Die Fotos nach Datum ordnen")]
+    public void WhatACommandIsForIsOnlySaidWhenItSaysSomething(string? label, string? purpose) => Assert.That(ConfirmCopy.PurposeOf(label), Is.EqualTo(purpose));
+
     /// <summary>A message is asked about in a sentence, and the buttons say what happens to it.</summary>
     [TestCase("Send in Slack: design team", "Shall I send this?", "Slack: design team", "Send")]
     [TestCase("Post in Google Chrome: Home / X", "Shall I post this?", "Google Chrome: Home / X", "Post")]
@@ -49,14 +83,31 @@ public sealed class ConfirmCardTests
         Assert.That(card.SpokenAnswers(), Is.EqualTo("Say \u201Cyes\u201D, or tell me what to change."));
         Assert.That(card.SpokenAnswers("benson"), Is.EqualTo("Say \u201CBenson, yes\u201D, or tell me what to change."));
 
-        var afterAPage = ConfirmCopy.For(new PendingConfirmation(
-            summary, "Sending this message after viewing web or message content requires explicit confirmation.", "Hi", IsMessage: true));
+        const string afterAPageReason = "Sending this message after viewing web or message content requires explicit confirmation.";
+        var afterAPage = ConfirmCopy.For(new PendingConfirmation(summary, afterAPageReason, "Hi", IsMessage: true));
         Assert.That(afterAPage.Message, Does.StartWith(place + "\n").And.EndsWith("this is really what you want."));
+
+        // Benson's own words for it, unless everyone can read it. What is spoken stays: it holds no word that sends.
+        const string own = "Shall I ask them about Friday like this?";
+        var asked = ConfirmCopy.For(new PendingConfirmation(summary, afterAPageReason, "Hi", IsMessage: true, Question: own));
+        Assert.That((asked.Title, asked.Spoken, asked.Allow, asked.Detail), Is.EqualTo((button == "Post" ? title : own, "How does that look?", button, "Hi")));
+        Assert.That(asked.Message, Does.StartWith(place + "\n").And.EndsWith("this is really what you want."));
 
         var other = Card("Click \"Delete\"", preview: "Delete");
         Assert.That((other.Allow, other.Deny, other.Spoken), Is.EqualTo(("Allow", "Deny", other.Title)));
         Assert.That(other.SpokenAnswers("benson"), Is.EqualTo("Or just say \u201Callow\u201D or \u201Cdeny\u201D."));
     }
+
+    [TestCase("Shall I send Anna this?", "Shall I send Anna this?")]
+    [TestCase("  Shall I send\nthis?  ", "Shall I send this?")]
+    [TestCase("I wrote to Anna.", null)]
+    [TestCase("Shall I send this? It goes to everyone.", null)]
+    [TestCase("", null)]
+    [TestCase(null, null)]
+    public void OnlyAQuestionIsAskedOnTheCard(string? say, string? question) => Assert.That(ConfirmCopy.OwnQuestion(say), Is.EqualTo(question));
+
+    [Test]
+    public void ALongQuestionStaysOffTheCard() => Assert.That(ConfirmCopy.OwnQuestion(new string('a', 120) + "?"), Is.Null);
 
     [Test]
     public void AnUnknownWarningIsShownAsItIs()

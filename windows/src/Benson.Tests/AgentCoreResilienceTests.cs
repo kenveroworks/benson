@@ -171,6 +171,10 @@ public sealed class AgentCoreResilienceTests
         Assert.That(LlmRetryPolicy.Decide(RateLimited, 0, new LlmRetryHint(RetryAfterSeconds: 3), emittedOutput: false), Is.EqualTo(LlmRetryDecision.Retry(3.0)));
         Assert.That(LlmRetryPolicy.Decide(RateLimited, 0, new LlmRetryHint(RetryAfterSeconds: 45), emittedOutput: false), Is.EqualTo(LlmRetryDecision.Fail));
         Assert.That(LlmRetryPolicy.Decide(BadKey, 0, null, emittedOutput: false), Is.EqualTo(LlmRetryDecision.Fail));
+
+        // A limit per minute is waited for.
+        Assert.That(Enumerable.Range(0, 5).Select(n => LlmRetryPolicy.Decide(RateLimited, n, null, emittedOutput: false, jitter: 0.5)),
+            Is.EqualTo(new[] { LlmRetryDecision.Retry(0.5), LlmRetryDecision.Retry(1), LlmRetryDecision.Retry(2), LlmRetryDecision.Retry(4), LlmRetryDecision.Fail }));
     }
 
     [Test]
@@ -238,7 +242,7 @@ public sealed class AgentCoreResilienceTests
             new ScriptedOutcome(ScriptedOutcomeKind.Succeed, Model: "backup-1"),
             new ScriptedOutcome(ScriptedOutcomeKind.Succeed, Model: "backup-2")
         ]);
-        var target = new LlmFallbackTarget("OpenAI", backup, "backup-key", null, "gpt-6-luna", "gpt-6-luna", "gpt-6-luna");
+        var target = new LlmFallbackTarget("OpenAI", backup, "backup-key", null, "gpt-6-luna", "gpt-6-luna");
         var client = new ResilientLlmClient(primary, "Anthropic", target, sleeper: (_, _) => Task.CompletedTask);
 
         var first = await client.ExecutePlanStreamingAsync(SamplePayload(), _ => { });
@@ -360,6 +364,10 @@ public sealed class AgentCoreResilienceTests
         Assert.That(shown.Kind, Is.EqualTo(LlmErrorKind.Refusal));
         Assert.That(shown.Action, Is.Null);
         Assert.That(shown.Message, Does.StartWith("Anthropic declined this request."));
+
+        Assert.That(LlmErrorClassifier.IsWorthAskingAgain(antEx), Is.False);
+        var mistaken = Assert.Throws<LLMClientException>(() => AnthropicClient.ParseMessagesResponse(antRefusal.Replace("cyber", "reasoning_extraction"), "claude-haiku-5-5"));
+        Assert.That(LlmErrorClassifier.IsWorthAskingAgain(mistaken!), Is.True);
 
         var jsonEx = new JsonException("Unexpected token");
         Assert.That(LlmErrorClassifier.KindOf(jsonEx), Is.EqualTo(LlmErrorKind.InvalidOutput));

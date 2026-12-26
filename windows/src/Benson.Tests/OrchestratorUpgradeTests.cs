@@ -73,11 +73,16 @@ public sealed class OrchestratorUpgradeTests
     [Test]
     public void WindowsAndLinuxPrompts_StayLean_AndCheckTogglesBeforePressing()
     {
-        const string toggleRule = "Before pressing a toggle (play/pause, on/off, mute), check its current state; if it already shows what was asked, the step is done.";
+        const string toggleRule = "Before pressing a toggle (play/pause, on/off, mute), check its current state; if it is already as asked, the step is done.";
         foreach (var prompt in new[] { JarvisPrompts.WindowsSystemPrompt, JarvisPrompts.LinuxSystemPrompt })
         {
-            Assert.That(prompt.ReplaceLineEndings("\n").Length, Is.LessThanOrEqualTo(2500));
+            Assert.That(prompt.ReplaceLineEndings("\n").Length, Is.LessThanOrEqualTo(4500));
             Assert.That(prompt, Does.Contain(toggleRule));
+            Assert.That(prompt, Does.Contain("set `more_steps: false` in this reply").And.Contain("add no step just to wait or look").And.Contain("Go one screen ahead at most"));
+            Assert.That(prompt, Does.Contain("never a guessed user name"));
+            Assert.That(prompt, Does.Contain("Do things, do not explain them").And.Contain("An order is a yes, also to what cannot be undone, costs money or reaches others").And.Contain("A question is not: ask first."));
+            Assert.That(prompt, Does.Contain("Never repeat text they can see, such as a draft.").And.Contain("Write no em dashes.").And.Contain("all in one reply"));
+            Assert.That(prompt, Does.Not.Contain("YouTube"), "general rules only");
             Assert.That(prompt, Does.Contain("Ctrl+C"));
             Assert.That(prompt, Does.Contain("Ctrl+V"));
             Assert.That(prompt, Does.Not.Contain("\u2014"));
@@ -91,10 +96,10 @@ public sealed class OrchestratorUpgradeTests
         foreach (var prompt in new[] { JarvisPrompts.WindowsSystemPrompt, JarvisPrompts.LinuxSystemPrompt })
         {
             Assert.That(prompt, Does.Contain("Answer from your own knowledge"));
-            Assert.That(prompt, Does.Contain("only for current or changing facts (news, prices, schedules, scores, recent releases)"));
+            Assert.That(prompt, Does.Contain("only for current or changing facts (news, prices, schedules, scores, releases)"));
             Assert.That(prompt, Does.Contain("Never search timeless knowledge"));
             Assert.That(prompt, Does.Contain("never summarize or narrate a page or progress unless asked"));
-            Assert.That(prompt.ReplaceLineEndings("\n").Length, Is.LessThanOrEqualTo(2500));
+            Assert.That(prompt.ReplaceLineEndings("\n").Length, Is.LessThanOrEqualTo(4500));
         }
         Assert.That(JarvisPrompts.ExecuteBatchSchemaJson, Does.Contain("never summarize or narrate a page unless asked"));
     }
@@ -102,7 +107,7 @@ public sealed class OrchestratorUpgradeTests
     [Test]
     public void SystemPrompt_IsLeanWindowsPromptWithZeroEmOrEnDashes_AndFullSchema()
     {
-        Assert.That(JarvisPrompts.SystemPrompt.Length, Is.LessThanOrEqualTo(2500));
+        Assert.That(JarvisPrompts.SystemPrompt.Length, Is.LessThanOrEqualTo(4500));
         Assert.That(JarvisPrompts.SystemPrompt, Does.Contain("Ctrl+C"));
         Assert.That(JarvisPrompts.SystemPrompt, Does.Contain("Ctrl+V"));
         Assert.That(JarvisPrompts.SystemPrompt, Does.Not.Contain("\u2014"));
@@ -114,8 +119,8 @@ public sealed class OrchestratorUpgradeTests
         using var doc = JsonDocument.Parse(JarvisPrompts.ExecuteBatchSchemaJson);
         var props = doc.RootElement.GetProperty("properties");
 
-        Assert.That(props.TryGetProperty("progress", out _), Is.True);
-        Assert.That(props.TryGetProperty("expect", out _), Is.True);
+        Assert.That(props.EnumerateObject().Select(p => p.Name).TakeWhile(n => n != "actions"), Does.Contain("plan"), "what is written first can guide the steps");
+        Assert.That(props.TryGetProperty("expect", out _), Is.False, "what the model expected at the end was wrong 28 times in 29");
 
         var annotateProps = props.GetProperty("annotate").GetProperty("items").GetProperty("properties");
         var annotateKinds = annotateProps.GetProperty("kind").GetProperty("enum")
@@ -129,7 +134,7 @@ public sealed class OrchestratorUpgradeTests
         var ops = actionProps.GetProperty("op").GetProperty("enum")
             .EnumerateArray().Select(e => e.GetString()).ToHashSet(StringComparer.Ordinal);
 
-        string[] expectedOps = ["press", "wait_for", "read_text", "find_files", "read_file", "schedule", "cancel_scheduled"];
+        string[] expectedOps = ["press", "pause", "read_text", "find_files", "read_file", "schedule", "cancel_scheduled"];
         foreach (var op in expectedOps)
             Assert.That(ops, Does.Contain(op), $"Missing schema op: {op}");
 
@@ -320,17 +325,17 @@ public sealed class OrchestratorUpgradeTests
 
         var history = new List<ConversationMessage>();
         history.Add(new ConversationMessage(ConversationRole.User, "USER COMMAND: Prepare Q4 invoice report"));
-        history.Add(new ConversationMessage(ConversationRole.Assistant, TurnBudgetPolicy.Memo("Ran: find_files", "Located Q4 invoice PDF")));
+        history.Add(new ConversationMessage(ConversationRole.Assistant, TurnBudgetPolicy.Memo("Ran: find_files", "Read the Q4 invoice PDF in Downloads")));
         for (int i = 0; i < 14; i++)
         {
             history.Add(new ConversationMessage(ConversationRole.User, $"OBSERVATION AFTER TURN {i + 1}:\nUSER GOAL: Prepare Q4 invoice report"));
-            history.Add(new ConversationMessage(ConversationRole.Assistant, $"Ran: scroll | Progress: Checked page {i + 1}"));
+            history.Add(new ConversationMessage(ConversationRole.Assistant, $"Ran: scroll | Plan: Look at page {i + 2}"));
         }
 
         var compacted = OrchestratorHelpers.PruneAndCompact(history, maxScreenshots: 3, maxMessagesBeforeCompact: 20);
         Assert.That(compacted[0].Text, Does.StartWith(ActionJournal.CompactionHeader));
         Assert.That(compacted[0].Text, Does.Contain("USER COMMAND: Prepare Q4 invoice report"));
-        Assert.That(compacted[0].Text, Does.Contain("Progress: Located Q4 invoice PDF"));
+        Assert.That(compacted[0].Text, Does.Contain("Plan: Read the Q4 invoice PDF in Downloads"));
     }
 
     [Test]
@@ -498,6 +503,14 @@ public sealed class OrchestratorUpgradeTests
                 userCommand: "Open BandLab"),
             Is.False);
 
+        // After the work, what Benson has to say is shown, and only "I did it" is left out.
+        bool Shown(string say, string after) => OrchestratorHelpers.ShouldDisplayReply(say, actionsRan: false, hasDrawings: false, taskChangedSomething: true, userCommand: after);
+        Assert.That(Shown("Two chats are unread, both from today.", "open WhatsApp and look for messages"), Is.True);
+        Assert.That(Shown("The settings window is behind the terminal.", "turn on dark mode"), Is.True);
+        Assert.That(Shown("Done. The form also wants a phone number, which I left empty for you to fill in.", "fill in the form"), Is.True);
+        foreach (string say in new[] { "Done.", "Opened Slack.", "Got it, the video is open and playing.", "Done, the browser is out of full screen and back to a normal window with its tabs." })
+            Assert.That(Shown(say, "leave full screen"), Is.False, say);
+
         // STT merged navigation verb + domain ("Openchess.com" -> "chess.com") must be allowed without false confirm.
         Assert.That(BrowserUrlHelpers.ExtractHosts("Openchess.com"), Does.Contain("chess.com"));
         Assert.That(BrowserUrlHelpers.ExtractHosts("openyoutube.com"), Does.Contain("youtube.com"));
@@ -521,7 +534,6 @@ public sealed class OrchestratorUpgradeTests
         public HitTestResult? HitTestElement(PointD globalPoint) => null;
         public string? ReadSelectedTextIfSafe() => null;
         public bool IsFocusedElementTextInput() => false;
-        public string? CachedMenuSummary(int pid) => null;
         public ToolExecResult InvokeMenuItem(string query, int pid) => new(false, "");
         public PressOutcome BackgroundPress(PointD globalPoint) => PressOutcome.NotPressed;
         public ToolExecResult Press(int id, bool backgroundOnly = false) => new(false, "");
@@ -578,7 +590,6 @@ public sealed class OrchestratorUpgradeTests
         public void InvalidateBuffer() { }
         public void UpdateExcludedApps(IReadOnlySet<string> excludedAppNames) { }
         public ulong CurrentRingHash() => 0;
-        public ulong CurrentRoiHash(PointD center, int size = 160) => 0;
         public double? RegionLuminance(RectD logicalRect) => null;
         public Task<CapturedFrame> CaptureActiveContextAsync(
             bool preferActiveWindow = false,
@@ -602,7 +613,6 @@ public sealed class OrchestratorUpgradeTests
             int jpegQuality = 65,
             CancellationToken ct = default) =>
             Task.FromResult(baseFrame);
-        public Task WaitForScreenSettleAsync(ulong baselineHash, int maxWaitMs = 1500, bool isHover = false, CancellationToken ct = default) => Task.CompletedTask;
         public Task<OcrHit?> FindTextOnScreenAsync(string query, bool privacyShieldEnabled = true, PointD? nearPoint = null, bool accurate = false, CancellationToken ct = default) =>
             Task.FromResult<OcrHit?>(null);
         public short[] SnapshotSystemAudio16k(int? lastSeconds = null) => [];

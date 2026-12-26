@@ -1,0 +1,51 @@
+using System.Globalization;
+using Benson.Core.Models;
+using Benson.Core.Security;
+
+namespace Benson.Core.Brain;
+
+/// <summary>
+/// The steps of a task in few words, as the model wrote them: what it is told in later turns, so that it neither repeats
+/// what worked nor believes that a failed step did.
+/// </summary>
+public static class StepStory
+{
+    /// <summary>As many finished steps as are told again in every turn.</summary>
+    public const int MaxCompleted = 12;
+    private const int MaxName = 60;
+    private const int MaxDetail = 160;
+
+    /// <summary>"press Save", "type_text Hello Anna", "click 412,220".</summary>
+    public static string InWords(ActionStep step)
+    {
+        var parts = new List<string> { step.Op };
+        if (step.Id is { } id) parts.Add($"#{id}");
+        foreach (string? part in new[] { step.Label, step.Target, step.Text, step.Url, step.Query, step.Path, step.Command, step.Key, step.Keys is { Count: > 0 } keys ? string.Join('+', keys) : null })
+            if (OneLine(part, MaxName) is { Length: > 0 } words && !parts.Contains(words)) parts.Add(words);
+        if (step.X is { } x && step.Y is { } y) parts.Add(string.Create(CultureInfo.InvariantCulture, $"{x:0.###},{y:0.###}"));
+        if (step is { Op: "zoom", Width: { } w, Height: { } h }) parts.Add(string.Create(CultureInfo.InvariantCulture, $"{w:0.###}x{h:0.###}"));
+        if (step.Op == "scroll") parts.Add($"{(step.Dy ?? -6).ToString(CultureInfo.InvariantCulture)} lines");
+        return string.Join(' ', parts);
+    }
+
+    /// <summary>What the reply did, for the place of the model's own message in the conversation.</summary>
+    public static string Ran(IReadOnlyList<StepOutcome> steps) =>
+        steps.Count == 0 ? string.Empty
+            : "Ran: " + string.Join("; ", steps.Select(s => $"{InWords(s.Step)} -> {(s.Ok ? "OK" : $"FAILED: {OneLine(s.Detail, MaxDetail)}")}"));
+
+    /// <summary>The steps that worked so far in this task, the newest last. Null when there are none.</summary>
+    public static string? Completed(IReadOnlyList<string> done) =>
+        done.Count == 0 ? null
+            : "COMPLETED STEPS (they worked, do not repeat them):\n" + string.Join('\n', done.TakeLast(MaxCompleted).Select(d => $"- {d}"));
+
+    /// <summary>One line without secrets and without anything that could pass for a block of its own.</summary>
+    private static string OneLine(string? text, int max)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return string.Empty;
+        string flat = string.Join(' ', PrivacyRedactor.RedactText(text).Replace('<', ' ').Replace('>', ' ').Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        return flat.Length <= max ? flat : flat[..max] + "…";
+    }
+}
+
+/// <summary>A step that was taken and how it went.</summary>
+public sealed record StepOutcome(ActionStep Step, bool Ok, string Detail);

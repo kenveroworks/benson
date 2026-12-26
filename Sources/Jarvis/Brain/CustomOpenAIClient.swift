@@ -375,11 +375,12 @@ public final class CustomOpenAIClient: JarvisLLMClient, @unchecked Sendable {
 
         var sseDecoder = SSELineDecoder()
         var scanner = StreamingActionScanner()
-        var sayScanner = StreamingSayScanner()
+        var sayScanner = StreamingSayScanner(holdsHowTo: payload.holdsHowTo)
         var ignoreScanner = StreamingIgnoreFlagScanner()
         var argBuffer = ""
         var textBuffer = ""
         var usage: LLMTokenUsage?
+        var wasCutOff = false
 
         func handleSSEPayload(_ data: Data) throws {
             guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
@@ -395,6 +396,7 @@ public final class CustomOpenAIClient: JarvisLLMClient, @unchecked Sendable {
                 usage = u
             }
 
+            if Self.wasCutOff(root) { wasCutOff = true }
             if let choices = root["choices"] as? [[String: Any]],
                let delta = choices.first?["delta"] as? [String: Any] {
                 if let toolCalls = delta["tool_calls"] as? [[String: Any]] {
@@ -437,12 +439,19 @@ public final class CustomOpenAIClient: JarvisLLMClient, @unchecked Sendable {
             for data in sseDecoder.finishDataPayloads() {
                 try handleSSEPayload(data)
             }
+            // A request that was given up (the user corrected Benson meanwhile) ends quietly, with nothing in it. That says
+            // nothing about whether the service can stream.
+            try Task.checkCancellation()
         } catch {
             activeTrace.setUsage(usage)
             activeTrace.finish(error: error)
             throw error
         }
         activeTrace.setUsage(usage)
+        if wasCutOff {
+            activeTrace.finish(error: Self.cutOff)
+            throw Self.cutOff
+        }
 
         let plan: ModelPlanResponse
         var repliedWithoutTool = false
@@ -619,20 +628,13 @@ public final class CustomOpenAIClient: JarvisLLMClient, @unchecked Sendable {
                     "role": "assistant",
                     "content": msg.text
                 ])
-            } else if let b64 = msg.resolvedImageBase64() {
+            } else if msg.hasImage {
                 // No `detail`: its default, `auto`, already keeps Benson's screenshots (at most 1280 px wide) at full
                 // size where providers read it. OpenAI sizes `auto` like `original` or `high`, depending on the model,
                 // and Gemini 3 and 4 default to the 1,120 tokens of `high` (checked December 2026). Open-weight hosts
                 // (vLLM, SGLang) and local servers ignore the field.
-                let parts: [[String: Any]] = [
-                    ["type": "text", "text": msg.text],
-                    [
-                        "type": "image_url",
-                        "image_url": [
-                            "url": "data:image/jpeg;base64,\(b64)"
-                        ]
-                    ]
-                ]
+                let parts: [[String: Any]] = [["type": "text", "text": msg.text]]
+                    + msg.picturesBase64.map { ["type": "image_url", "image_url": ["url": "data:image/jpeg;base64,\($0)"]] }
                 apiMessages.append([
                     "role": "user",
                     "content": parts
@@ -661,11 +663,13 @@ public final class CustomOpenAIClient: JarvisLLMClient, @unchecked Sendable {
 
         let reasoningEnabled = payload.reasoningEffort != .lowest
         let serviceTier = payload.openRouterRouting.serviceTier(endpointURL: endpointURL)
+        // A model on this computer often has little room for the request and the reply together. Thinking counts as well, and
+        // DeepSeek has used 6,000 tokens for it.
+        let room = serviceTier != nil ? 16_384 : isLocal && !reasoningEnabled ? 2048 : 4096
         var body: [String: Any] = [
             "model": payload.modelID,
             "messages": apiMessages,
-            // Thinking counts as well, and DeepSeek has used 6,000 tokens for it.
-            "max_tokens": serviceTier != nil ? 16_384 : reasoningEnabled ? 4096 : 2048,
+            "max_tokens": payload.room(room),
             "tools": [
                 [
                     "type": "function",
@@ -724,6 +728,7 @@ public final class CustomOpenAIClient: JarvisLLMClient, @unchecked Sendable {
             throw LLMClientError.invalidResponse("Missing choices[0].message in Chat Completions response")
         }
 
+        if Self.wasCutOff(root) { throw Self.cutOff }
         let usage = Self.parseUsage(from: root, modelID: modelID, isLocalEndpoint: isLocalEndpoint, endpointURL: endpointURL)
 
         if let toolCalls = message["tool_calls"] as? [[String: Any]] {
@@ -750,6 +755,12 @@ public final class CustomOpenAIClient: JarvisLLMClient, @unchecked Sendable {
         }
 
         throw LLMClientError.invalidResponse("No tool_calls or content found in Chat Completions response")
+    }
+
+    private static let cutOff = LLMClientError.invalidResponse("Chat Completions response truncated at max_tokens")
+
+    private static func wasCutOff(_ root: [String: Any]) -> Bool {
+        (root["choices"] as? [[String: Any]])?.first?["finish_reason"] as? String == "length"
     }
 
     private static func parseUsage(

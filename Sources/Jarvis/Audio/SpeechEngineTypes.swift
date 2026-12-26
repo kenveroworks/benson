@@ -139,14 +139,8 @@ public enum TranscriptHelpers {
                     }
                 }
             }
-        } else if !WakeAndSTTManager.looksLikeThirdPersonOrHypothetical(out),
-                  let afterWake = WakeAndSTTManager.extractAfterWakeWord(in: out, wakeWord: wakeWord, requireDirectAddress: true, wholeUtterance: true),
-                  !afterWake.isEmpty {
-            // Open-session phone-call / room chatter trim: strip leading chatter right before a direct "Jarvis, ..." address!
-            out = afterWake
-        } else if let afterLeading = WakeAndSTTManager.stripLeadingWakeWord(in: out, wakeWord: wakeWord) {
-            // Even in open-session (or if Apple misheard "Jarvis" as "Java's"), strip a leading wake word cleanly!
-            out = afterLeading
+        } else if let afterName = WakeAndSTTManager.afterLeadingName(in: out, wakeWord: wakeWord) {
+            out = afterName
         }
         return out.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.init(charactersIn: ",")))
     }

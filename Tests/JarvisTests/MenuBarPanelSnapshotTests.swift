@@ -40,7 +40,7 @@ final class MenuBarPanelSnapshotTests: XCTestCase {
         let monthlyUsageStats: TokenUsageStats
         let usageStats: TokenUsageStats
         let wakeWord: String
-        let notchBarHotkey: NotchBarHotkey
+        let notchBarHotkey: KeyCombo?
     }
 
     func testRenderMenuBarPanelSnapshots() throws {

@@ -9,6 +9,8 @@ public struct SpokenAddress: Equatable, Sendable {
     public let name: String
     /// The name woke Benson, so a sentence that was only about it puts Benson back to sleep.
     public let wokeBenson: Bool
+    /// The name came in the middle of what was said to a listening Benson, and the command is all of it.
+    private let isInsideCommand: Bool
 
     /// Enough to tell who is being spoken to. What was said earlier stays on this Mac.
     static let maxLeadWords = 12
@@ -23,33 +25,39 @@ public struct SpokenAddress: Equatable, Sendable {
         let heard = range.map { live[$0].replacingOccurrences(of: "\u{2019}", with: "'").lowercased() } ?? ""
         name = wakeWord.prefix(1).uppercased() + wakeWord.dropFirst() + (heard.hasSuffix("'s") ? "'s" : "")
         self.wokeBenson = wokeBenson
+        isInsideCommand = false
     }
 
-    /// Open-mic speech in its final wording, when the name in it only shows there: the live transcript wrote something
-    /// else. Nil unless the cleanup takes the name off the front of the command (`cleanRefinedTranscript`).
+    /// Open-mic speech in its final wording, when the name is in it. At the front it is taken off the command
+    /// (`cleanRefinedTranscript`); further in, it is part of what was said.
     init?(openMic text: String, wakeWord: String) {
-        guard TranscriptHelpers.cleanRefinedTranscript(text, wakeWord: wakeWord, capturedViaWakeWord: false)
-                != text.trimmingCharacters(in: .whitespacesAndNewlines.union(.init(charactersIn: ","))),
-              WakeAndSTTManager.directAddressWakeRange(in: text, wakeWord: wakeWord) != nil
-                || !WakeAndSTTManager.findWakeMatchRanges(in: text, wakeWord: wakeWord).isEmpty else { return nil }
-        self.init(live: text, wakeWord: wakeWord, wokeBenson: false)
+        if WakeAndSTTManager.afterLeadingName(in: text, wakeWord: wakeWord) != nil {
+            self.init(live: text, wakeWord: wakeWord, wokeBenson: false)
+        } else if !WakeAndSTTManager.findWakeMatchRanges(in: text, wakeWord: wakeWord).isEmpty {
+            self.init(lead: "", name: wakeWord.prefix(1).uppercased() + wakeWord.dropFirst(), wokeBenson: false, isInsideCommand: true)
+        } else {
+            return nil
+        }
     }
 
-    private init(lead: String, name: String, wokeBenson: Bool) {
+    private init(lead: String, name: String, wokeBenson: Bool, isInsideCommand: Bool = false) {
         self.lead = lead
         self.name = name
         self.wokeBenson = wokeBenson
+        self.isInsideCommand = isInsideCommand
     }
 
     /// The same, right after other words to Benson: "you didn't mention", a breath, "Benson wrote this" is one sentence, and
     /// only its first half tells who it is for.
     func following(_ words: String) -> SpokenAddress {
+        guard !isInsideCommand else { return self }
         let before = (words + " " + lead).split(whereSeparator: \.isWhitespace).suffix(Self.maxLeadWords)
         return SpokenAddress(lead: before.joined(separator: " "), name: name, wokeBenson: wokeBenson)
     }
 
     /// The sentence as it was said, with `command` (what follows the name) in its final wording.
     public func sentence(command: String) -> String {
-        [lead, name, command].filter { !$0.isEmpty }.joined(separator: " ")
+        guard !isInsideCommand else { return command }
+        return [lead, name, command].filter { !$0.isEmpty }.joined(separator: " ")
     }
 }

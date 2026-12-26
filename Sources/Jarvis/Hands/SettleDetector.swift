@@ -4,8 +4,7 @@ import CoreGraphics
 import Foundation
 import os
 
-// Smart waiting between steps: after an action, Benson moves on as soon as the screen has settled instead
-// of sleeping a fixed time, and notices at once when a click changed nothing.
+// What moves on screen after a step, for `ScreenWatch`, which decides how long to wait.
 //
 // Two cheap local signals are combined:
 // - accessibility notifications from the frontmost app (value, focus, layout, created and destroyed
@@ -15,7 +14,7 @@ import os
 // Changes that are only the pointer moving, or that sit where the screen was already moving before the
 // step (a playing video, a spinner), are left out.
 //
-// `SettlePolicy` and `SettleChangeClassifier` are pure and unit-tested; `SettleDetector` feeds them.
+// `SettleChangeClassifier` is pure and unit-tested; `SettleDetector` feeds it.
 
 // MARK: - When the last input went out
 
@@ -41,104 +40,10 @@ public enum InputClock {
     public static var frontChosenUptime: Double { chosen.withLock { $0 } }
 }
 
-// MARK: - Settings
-
-/// No visible setting: a hidden UserDefaults key, default on, kept as a rollback
-/// (`defaults write <bundle id> jarvis.smartWaiting -bool NO` brings back the fixed waits).
-public enum SmartWaiting {
-    public static let defaultsKey = "jarvis.smartWaiting"
-
-    /// Default on.
-    public static var isOn: Bool { (UserDefaults.standard.object(forKey: defaultsKey) as? Bool) ?? true }
-}
-
 // MARK: - Pure rules
 
-/// How long to wait after one kind of step.
-public struct SettleProfile: Sendable, Equatable {
-    /// No relevant change for this long counts as settled.
-    public var quietMs: Int
-    /// Nothing at all changed for this long after the action: stop waiting (and, with `judgesEffect`, report
-    /// that the step changed nothing).
-    public var firstChangeMs: Int
-    /// Never wait longer than this after the action, even while the screen keeps changing.
-    public var maxMs: Int
-    /// Never call it settled earlier than this after the action.
-    public var minMs: Int
-    /// Whether "nothing changed" means the step had no effect (clicks and presses), or only that there was
-    /// nothing to wait for (keys, typing, scrolling).
-    public var judgesEffect: Bool
-    /// Whether the screen counts as quiet while only small patches keep changing in place, such as a spinner or a
-    /// clock. Not after a click or a page: there, a spinner means that something is still loading.
-    public var patchesMayMove = false
-
-    public init(quietMs: Int, firstChangeMs: Int, maxMs: Int, minMs: Int = 0, judgesEffect: Bool = false, patchesMayMove: Bool = false) {
-        self.patchesMayMove = patchesMayMove
-        self.quietMs = quietMs
-        self.firstChangeMs = firstChangeMs
-        self.maxMs = maxMs
-        self.minMs = minMs
-        self.judgesEffect = judgesEffect
-    }
-
-    /// A pointer click or a press: most apps answer within a frame or two; a click that did nothing has
-    /// shown no change by 320 ms. A sheet or menu animation keeps changing, so it is waited out (to 1.2 s).
-    public static let click = SettleProfile(quietMs: 90, firstChangeMs: 320, maxMs: 1200, judgesEffect: true)
-    /// Right after a click or press: only whether it did anything. Ends at the first change (or after 320 ms
-    /// without one); waiting for the screen to go quiet happens before the next step that needs it.
-    public static let effect = SettleProfile(quietMs: 0, firstChangeMs: 320, maxMs: 320, judgesEffect: true)
-    /// Before keys or typing: keystrokes queue in the app and go to whatever has focus, so the screen does not
-    /// have to stop moving first; only a change the previous step started has to have begun.
-    public static let beforeKeys = SettleProfile(quietMs: 0, firstChangeMs: 40, maxMs: 120)
-    /// Keys and shortcuts often change nothing visible (Cmd+S on a saved file), so silence is not a miss.
-    public static let key = SettleProfile(quietMs: 90, firstChangeMs: 160, maxMs: 1000)
-    public static let typing = SettleProfile(quietMs: 70, firstChangeMs: 120, maxMs: 800, patchesMayMove: true)
-    public static let scroll = SettleProfile(quietMs: 100, firstChangeMs: 160, maxMs: 800, patchesMayMove: true)
-    /// Hover: controls that fade in (video scrubbers, tooltips).
-    public static let hover = SettleProfile(quietMs: 90, firstChangeMs: 180, maxMs: 700)
-    /// Before the next screenshot, after the batch ran. Capped at 350 ms after the step: a menu or window that
-    /// is still fading out does not need to be gone from the picture.
-    public static let screenshot = SettleProfile(quietMs: 110, firstChangeMs: 160, maxMs: 350)
-    /// Opening an app or a page: launching can take a second before anything shows. Not used before the
-    /// screenshot after opening: measured on TextEdit, System Settings and Safari, a fully quiet window came
-    /// 0.4 to 0.7 s later than the old settle wait, so that wait stays (see `JarvisOrchestrator`).
-    public static let navigation = SettleProfile(quietMs: 150, firstChangeMs: 1500, maxMs: 2000)
-    public static let openedApp = SettleProfile(quietMs: 150, firstChangeMs: 1500, maxMs: 2000, patchesMayMove: true)
-    /// Switching to a tab that is already open.
-    public static let tabSwitch = SettleProfile(quietMs: 90, firstChangeMs: 200, maxMs: 800)
-
-    public static func forOp(_ op: String) -> SettleProfile? {
-        switch op {
-        case "click", "double_click", "ocr_click", "press", "ax_press": return .click
-        case "right_click", "ax_menu", "drag": return .click.withoutEffectCheck
-        case "hotkey", "key", "close_app": return .key
-        case "type_text", "replace_selection", "ax_set_value": return .typing
-        case "scroll": return .scroll
-        case "hover": return .hover
-        case "open_app": return .openedApp
-        case "open_url": return .navigation
-        case "applescript", "shell", "cdp_eval": return .key
-        default: return nil
-        }
-    }
-
-    /// The wait before `nextOp` after a step of kind `op`: keys and typing only need the previous step to have
-    /// started changing things; pointer steps need the screen to be still, so they hit what is really there.
-    public static func beforeNext(_ nextOp: String, after op: String) -> SettleProfile {
-        let keyboard: Set<String> = ["type_text", "replace_selection", "key", "hotkey"]
-        if keyboard.contains(nextOp) { return .beforeKeys }
-        return forOp(op)?.withoutEffectCheck ?? .key
-    }
-
-    public var withoutEffectCheck: SettleProfile {
-        var p = self
-        p.judgesEffect = false
-        return p
-    }
-}
-
-/// One observed change, in milliseconds after the action.
-public struct SettleSignal: Sendable, Equatable {
+/// What kind of change was seen on screen.
+public enum SettleSignal {
     public enum Kind: String, Sendable, Equatable {
         /// An accessibility notification from the app, or another app coming to the front.
         case accessibility
@@ -152,52 +57,6 @@ public struct SettleSignal: Sendable, Equatable {
         case idle
     }
 
-    public let ms: Int
-    public let kind: Kind
-
-    public init(ms: Int, kind: Kind) {
-        self.ms = ms
-        self.kind = kind
-    }
-
-    public var isRelevant: Bool { kind == .accessibility || kind == .pixels }
-}
-
-public enum SettleDecision: Sendable, Equatable {
-    /// Keep waiting, at most until this many ms after the action.
-    case wait(untilMs: Int)
-    /// Changed, then stayed quiet.
-    case settled(atMs: Int, firstChangeMs: Int)
-    /// Nothing relevant changed within the profile's window.
-    case nothingChanged(atMs: Int)
-    /// Still changing at the cap.
-    case capped(atMs: Int, firstChangeMs: Int)
-}
-
-public enum SettlePolicy {
-    /// An idle frame this long after the last change confirms the screen stopped (one frame at 12 fps is 83 ms).
-    public static let idleConfirmMs = 40
-
-    /// Decides from the signals seen so far, `nowMs` after the action.
-    public static func decide(signals: [SettleSignal], nowMs: Int, profile: SettleProfile) -> SettleDecision {
-        let relevant = signals.filter(\.isRelevant).map(\.ms).filter { $0 >= 0 }
-        guard let first = relevant.min(), let last = relevant.max() else {
-            if nowMs >= profile.firstChangeMs || nowMs >= profile.maxMs {
-                return .nothingChanged(atMs: nowMs)
-            }
-            return .wait(untilMs: min(profile.firstChangeMs, profile.maxMs))
-        }
-        if nowMs >= profile.maxMs { return .capped(atMs: nowMs, firstChangeMs: first) }
-        let quietFor = nowMs - last
-        let idleAfter = signals.contains { $0.kind == .idle && $0.ms - last >= idleConfirmMs }
-        let lastAX = signals.filter { $0.kind == .accessibility }.map(\.ms).max() ?? -1_000_000
-        let idleConfirms = idleAfter && quietFor >= idleConfirmMs && nowMs - lastAX >= idleConfirmMs
-        if (quietFor >= profile.quietMs || idleConfirms) && nowMs >= profile.minMs {
-            return .settled(atMs: nowMs, firstChangeMs: first)
-        }
-        let until = max(last + profile.quietMs, profile.minMs)
-        return .wait(untilMs: min(until, profile.maxMs))
-    }
 }
 
 /// Sorts the rectangles of one changed frame into pointer, background and real changes.
@@ -210,10 +69,30 @@ public enum SettleChangeClassifier {
     /// Margin around regions that were moving before the step.
     public static let backgroundMargin: CGFloat = 6
 
-    /// A blinking text caret: a thin upright sliver. It blinks twice a second wherever text has focus, so it is
-    /// never a step's effect (moving it shows up as a selection change in accessibility).
-    public static func isCaret(_ rect: CGRect) -> Bool {
+    /// Shaped like a text caret: a thin upright sliver. A changed digit or a progress bar can look the same, so the
+    /// shape alone does not make it one (see `isCaret`).
+    public static func isSliver(_ rect: CGRect) -> Bool {
         rect.width <= 6 && rect.height >= 6 && rect.height <= 48
+    }
+
+    /// A blinking text caret: a sliver in the text field that had the focus before the step, or where one was already
+    /// blinking. It blinks twice a second, so it is never a step's effect.
+    public static func isCaret(_ rect: CGRect, carets: [CGRect]) -> Bool {
+        isSliver(rect) && carets.contains { $0.insetBy(dx: -3, dy: -3).contains(rect) }
+    }
+
+    /// How far back slivers are looked at: a caret changes about every half second.
+    public static let caretWindowSeconds = 1.3
+
+    /// The slivers that changed in the frames before a step.
+    public static func slivers(_ frames: [[CGRect]]) -> [CGRect] {
+        Array(Set(frames.flatMap { $0 }.filter(isSliver).map(SliverKey.init)).prefix(16)).map(\.rect)
+    }
+
+    private struct SliverKey: Hashable {
+        let x: CGFloat, y: CGFloat, w: CGFloat, h: CGFloat
+        init(_ r: CGRect) { (x, y, w, h) = (r.minX, r.minY, r.width, r.height) }
+        var rect: CGRect { CGRect(x: x, y: y, width: w, height: h) }
     }
 
     /// Shortest distance from `p` to the segment `a`-`b`.
@@ -245,12 +124,14 @@ public enum SettleChangeClassifier {
     /// background. nil or empty means the whole screen counts.
     /// Pass `streamShowsCursor: false` when `SCStream` excludes the cursor so small UI controls under the
     /// pointer (checkboxes, toggles, radios) count as real `.pixels` changes.
+    /// `carets` are the places where a caret was before the step.
     public static func classify(
         rects: [CGRect]?,
         pointerPath: [CGPoint],
         background: [CGRect],
         focus: [CGRect]? = nil,
-        streamShowsCursor: Bool = true
+        streamShowsCursor: Bool = true,
+        carets: [CGRect] = []
     ) -> SettleSignal.Kind {
         guard let rects else { return .pixels }
         let windows = (focus?.isEmpty ?? true) ? nil : focus
@@ -259,7 +140,7 @@ public enum SettleChangeClassifier {
         for r in rects where r.width > 0 && r.height > 0 {
             if streamShowsCursor && isPointer(r, path: pointerPath) {
                 sawPointer = true
-            } else if isCaret(r) {
+            } else if isCaret(r, carets: carets) {
                 sawBackground = true
             } else if background.contains(where: { $0.insetBy(dx: -backgroundMargin, dy: -backgroundMargin).contains(r) }) {
                 sawBackground = true
@@ -276,35 +157,24 @@ public enum SettleChangeClassifier {
         return .idle
     }
 
-    /// The largest part of a window that still counts as a small patch.
-    public static let patchShare: CGFloat = 0.12
-
-    /// The changed rectangles that are small for the window they are in.
-    public static func patches(_ rects: [CGRect], windows: [CGRect]) -> [CGRect] {
-        rects.filter { r in
-            guard let window = windows.first(where: { $0.intersects(r) }) else { return false }
-            return r.width * r.height <= window.width * window.height * patchShare
-        }
-    }
-
-    /// Whether a frame changed nothing but small patches that had changed before (`seen`): a spinner, a clock, a counter.
-    public static func onlyPatchesAgain(_ rects: [CGRect]?, seen: [CGRect], windows: [CGRect]) -> Bool {
-        guard let rects, !seen.isEmpty, !windows.isEmpty else { return false }
-        let inside = rects.filter { r in r.width > 0 && r.height > 0 && windows.contains { $0.intersects(r) } }
-        return patches(inside, windows: windows).count == inside.count
-            && inside.allSatisfy { r in seen.contains { $0.insetBy(dx: -24, dy: -24).intersects(r) } }
-    }
-
     /// Frames a region must change in, before a step, to count as already moving (a video or a spinner, not a
     /// list that updated once or twice).
     public static let movingMinFrames = 4
+
+    /// So many changed frames since a step, a third of a second at the pace of the live stream, are more than one answer.
+    static let keepsMovingFrames = 4
+
+    /// Whether the screen has kept changing since a step, and still does. `times`: when it changed, in ms after the step.
+    public static func keepsMoving(_ times: [Int], nowMs: Int) -> Bool {
+        times.count >= keepsMovingFrames && nowMs - (times.last ?? 0) < 250 && zip(times, times.dropFirst()).suffix(keepsMovingFrames - 1).allSatisfy { $1 - $0 < 250 }
+    }
 
     /// Merges the changed rectangles of frames before a step into the few regions that kept moving.
     public static func movingRegions(_ frames: [[CGRect]], pointerPath: [CGPoint], maxRegions: Int = 8,
                                      minFrames: Int = movingMinFrames) -> [CGRect] {
         var regions: [(rect: CGRect, frames: Int, lastFrame: Int)] = []
         for (f, rects) in frames.enumerated() {
-            for r in rects where r.width > 0 && r.height > 0 && !isPointer(r, path: pointerPath) && !isCaret(r) {
+            for r in rects where r.width > 0 && r.height > 0 && !isPointer(r, path: pointerPath) && !isSliver(r) {
                 if let i = regions.firstIndex(where: { $0.rect.insetBy(dx: -24, dy: -24).intersects(r) }) {
                     regions[i].rect = regions[i].rect.union(r)
                     if regions[i].lastFrame != f {
@@ -323,41 +193,6 @@ public enum SettleChangeClassifier {
         }
         return moving
     }
-}
-
-/// What one settle wait saw, for the step result and the latency log.
-public struct SettleOutcome: Sendable, Equatable {
-    public enum Result: String, Sendable, Equatable, Codable {
-        case settled
-        case nothingChanged = "nothing changed"
-        case capped
-        /// No live screen stream for that display: the caller falls back to its fixed wait.
-        case noSignal = "no signal"
-    }
-
-    public let result: Result
-    /// Time actually spent waiting in this call.
-    public let waitedMs: Int
-    /// From the action to the decision.
-    public let sinceActionMs: Int
-    public let firstChangeMs: Int?
-    /// Last relevant change seen, in ms after the action.
-    public let lastChangeMs: Int?
-    public let accessibilityEvents: Int
-    public let pixelEvents: Int
-
-    public init(result: Result, waitedMs: Int, sinceActionMs: Int, firstChangeMs: Int?, lastChangeMs: Int? = nil,
-                accessibilityEvents: Int, pixelEvents: Int) {
-        self.result = result
-        self.waitedMs = waitedMs
-        self.sinceActionMs = sinceActionMs
-        self.firstChangeMs = firstChangeMs
-        self.lastChangeMs = lastChangeMs
-        self.accessibilityEvents = accessibilityEvents
-        self.pixelEvents = pixelEvents
-    }
-
-    public static let noSignal = SettleOutcome(result: .noSignal, waitedMs: 0, sinceActionMs: 0, firstChangeMs: nil, accessibilityEvents: 0, pixelEvents: 0)
 }
 
 // MARK: - Accessibility notifications
@@ -509,6 +344,8 @@ public final class SettleDetector: @unchecked Sendable {
         /// Where a pointer step sends the real pointer (nil for keys and accessibility presses).
         public let actionPoint: CGPoint?
         public let moving: [CGRect]
+        /// Where a caret was when the step began.
+        public let carets: [CGRect]
         public let pixelsAvailable: Bool
         public let accessibilityAvailable: Bool
         /// When the step finished. A step that sends no input of its own (opening a page or an app) is timed
@@ -542,8 +379,6 @@ public final class SettleDetector: @unchecked Sendable {
     private static let historySeconds: Double = 8
     /// Frames before a step that define the regions already moving.
     private static let movingWindowSeconds: Double = 0.7
-    /// How long before a step a small patch may have changed last to be known already.
-    private static let patchMemorySeconds: Double = 1.5
 
     private init() {}
 
@@ -641,13 +476,16 @@ public final class SettleDetector: @unchecked Sendable {
         let pointer = CGEvent(source: nil)?.location ?? .zero
         let pixelsOK = pixelsAvailable(at: actionPoint ?? pointer)
         var moving: [CGRect] = []
+        lock.lock()
+        let blinking = pixels.filter { !$0.idle && $0.uptime >= now - SettleChangeClassifier.caretWindowSeconds && $0.uptime <= now }
+        lock.unlock()
         if trackMoving {
-            lock.lock()
-            let recent = pixels.filter { !$0.idle && $0.uptime >= now - Self.movingWindowSeconds && $0.uptime <= now }
-            lock.unlock()
+            let recent = blinking.filter { $0.uptime >= now - Self.movingWindowSeconds }
             moving = SettleChangeClassifier.movingRegions(recent.compactMap(\.rects), pointerPath: [pointer])
         }
-        return Mark(uptime: now, pid: front, pointer: pointer, actionPoint: actionPoint, moving: moving,
+        let carets = SettleChangeClassifier.slivers(blinking.compactMap(\.rects))
+            + (AccessibilityEngine.shared.focusedTextFrame(pid: front).map { [$0] } ?? [])
+        return Mark(uptime: now, pid: front, pointer: pointer, actionPoint: actionPoint, moving: moving, carets: carets,
                     pixelsAvailable: pixelsOK, accessibilityAvailable: axOK, actedAt: nil)
     }
 
@@ -677,110 +515,11 @@ public final class SettleDetector: @unchecked Sendable {
         }
     }
 
-    /// The signals since `t0` for `mark`, in ms after `t0`.
-    private func signals(for mark: Mark, from t0: Double, pointerNow: CGPoint, patchesMayMove: Bool = false) -> (signals: [SettleSignal], ax: Int, px: Int) {
-        var path = [mark.pointer]
-        if let a = mark.actionPoint { path.append(a) }
-        path.append(pointerNow)
-        // The app in front now: after a step that brought another app forward, the one left behind no longer counts.
-        let frontNow = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0
-        let front = frontNow > 0 ? frontNow : mark.pid
-        let focus = Self.windowFrames(of: [front])
-        lock.lock()
-        let px = pixels.filter { $0.uptime > t0 }
-        var axs = axEvents.filter { $0.uptime > t0 && ($0.pid == front || mark.pid == 0) }
-        let earlier = t0 - Self.patchMemorySeconds
-        var seen = patchesMayMove
-            ? pixels.filter { !$0.idle && $0.uptime <= t0 && $0.uptime > earlier }.flatMap { SettleChangeClassifier.patches($0.rects ?? [], windows: focus) }
-            : []
-        if patchesMayMove {
-            // An app says the same thing at every turn of its spinner: only the first time is news.
-            var names = Set(axEvents.filter { $0.pid == front && $0.uptime <= t0 && $0.uptime > earlier }.map(\.name))
-            axs = axs.filter { names.insert($0.name).inserted }
-        }
-        let acts = activations.filter { $0.uptime > t0 && $0.pid != mark.pid }
-        lock.unlock()
-        var out: [SettleSignal] = []
-        var pixelCount = 0
-        for r in px {
-            let ms = Int(((r.uptime - t0) * 1000).rounded())
-            if r.idle {
-                out.append(SettleSignal(ms: ms, kind: .idle))
-                continue
-            }
-            var kind = SettleChangeClassifier.classify(
-                rects: r.rects,
-                pointerPath: path,
-                background: mark.moving,
-                focus: focus,
-                streamShowsCursor: false
-            )
-            if patchesMayMove {
-                if kind == .pixels, SettleChangeClassifier.onlyPatchesAgain(r.rects, seen: seen, windows: focus) { kind = .background }
-                seen += SettleChangeClassifier.patches(r.rects ?? [], windows: focus)
-            }
-            if kind == .pixels { pixelCount += 1 }
-            out.append(SettleSignal(ms: ms, kind: kind))
-        }
-        for a in axs { out.append(SettleSignal(ms: Int(((a.uptime - t0) * 1000).rounded()), kind: .accessibility)) }
-        for a in acts { out.append(SettleSignal(ms: Int(((a.uptime - t0) * 1000).rounded()), kind: .accessibility)) }
-        return (out, axs.count + acts.count, pixelCount)
-    }
-
-    /// What was seen since the step at `mark` began, one line per signal (for tests and diagnostics).
-    func debugSignals(after mark: Mark) -> [String] {
-        let t0 = Self.actionUptime(for: mark, fallback: Self.now())
-        let pointerNow = CGEvent(source: nil)?.location ?? mark.pointer
-        let (sigs, _, _) = signals(for: mark, from: t0, pointerNow: pointerNow)
-        lock.lock()
-        let names = axEvents.filter { $0.uptime > t0 }.map { "\(Int((($0.uptime - t0) * 1000).rounded())) ax \($0.name) pid \($0.pid)" }
-        let raw = pixels.filter { $0.uptime > t0 && !$0.idle }.map { r in
-            "\(Int(((r.uptime - t0) * 1000).rounded())) rects " + (r.rects.map { $0.map { "(\(Int($0.minX)),\(Int($0.minY)) \(Int($0.width))x\(Int($0.height)))" }.joined(separator: " ") } ?? "unknown")
-        }
-        lock.unlock()
-        let focus = Self.windowFrames(of: [NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0])
-            .map { "(\(Int($0.minX)),\(Int($0.minY)) \(Int($0.width))x\(Int($0.height)))" }.joined(separator: " ")
-        return sigs.filter { $0.kind != .accessibility }.map { "\($0.ms) \($0.kind.rawValue)" } + names + raw
-            + ["pointer \(Int(mark.pointer.x)),\(Int(mark.pointer.y)) -> \(Int(pointerNow.x)),\(Int(pointerNow.y)) windows \(focus)"]
-    }
-
     /// When the step acted: its last input after the mark, else when it finished, else `fallback`.
     public static func actionUptime(for mark: Mark, fallback: Double) -> Double {
         let input = InputClock.lastInputUptime
         if input >= mark.uptime { return input }
         return max(mark.uptime, mark.actedAt ?? fallback)
-    }
-
-    /// Waits until the screen has settled after the step that began at `mark`. Returns at once when it
-    /// already has. `noSignal` when the live screen stream is not running for that display.
-    public func wait(after mark: Mark, profile: SettleProfile, startedAt fallback: Double? = nil) async -> SettleOutcome {
-        let callStart = Self.now()
-        guard mark.pixelsAvailable else { return .noSignal }
-        let t0 = Self.actionUptime(for: mark, fallback: fallback ?? callStart)
-        ScreenVisionEngine.shared.beginSettleBoost()
-        defer { ScreenVisionEngine.shared.endSettleBoost() }
-        while true {
-            let now = Self.now()
-            let nowMs = Int(((now - t0) * 1000).rounded())
-            let pointerNow = CGEvent(source: nil)?.location ?? mark.pointer
-            let (sigs, axCount, pxCount) = signals(for: mark, from: t0, pointerNow: pointerNow, patchesMayMove: profile.patchesMayMove)
-            let decision = SettlePolicy.decide(signals: sigs, nowMs: nowMs, profile: profile)
-            func outcome(_ r: SettleOutcome.Result, first: Int?) -> SettleOutcome {
-                SettleOutcome(result: r, waitedMs: max(0, Int(((Self.now() - callStart) * 1000).rounded())),
-                              sinceActionMs: max(0, nowMs), firstChangeMs: first,
-                              lastChangeMs: sigs.filter(\.isRelevant).map(\.ms).max(),
-                              accessibilityEvents: axCount, pixelEvents: pxCount)
-            }
-            switch decision {
-            case .settled(_, let first): return outcome(.settled, first: first)
-            case .capped(_, let first): return outcome(.capped, first: first)
-            case .nothingChanged: return outcome(.nothingChanged, first: nil)
-            case .wait(let untilMs):
-                if Task.isCancelled { return outcome(.capped, first: sigs.filter(\.isRelevant).map(\.ms).min()) }
-                let remaining = max(1, untilMs - nowMs)
-                await nextEvent(timeoutMs: remaining)
-            }
-        }
     }
 
     /// Waits for the next frame or notification, or `timeoutMs`.
@@ -837,6 +576,27 @@ public final class SettleDetector: @unchecked Sendable {
                 r.uptime > since && !r.idle
                     && SettleChangeClassifier.classify(rects: r.rects, pointerPath: [pointer], background: [], focus: focus, streamShowsCursor: false) == .pixels
             }
+    }
+
+    /// When the screen last changed after `since`, leaving out `quiet`, what was moving before the step at `mark`, and
+    /// what has kept moving since (a video). nil when it did not, or when the stream is not running.
+    public func lastPixelChange(after mark: Mark, since: Double, quiet: [CGRect]) -> Double? {
+        let focus = Self.windowFrames(of: [NSWorkspace.shared.frontmostApplication?.processIdentifier ?? mark.pid])
+        let frames = lock.withLock { pixels.filter { !$0.idle && $0.uptime > since } }
+        let playing = SettleChangeClassifier.movingRegions(frames.compactMap(\.rects), pointerPath: [], minFrames: 6)
+        return frames.last {
+            SettleChangeClassifier.classify(
+                rects: $0.rects, pointerPath: [], background: mark.moving + playing + quiet, focus: focus, streamShowsCursor: false, carets: mark.carets
+            ) == .pixels
+        }?.uptime
+    }
+
+    /// Whether the window has kept changing since the step at `mark` and was still before it. A browser turns a sign in the
+    /// tab while it waits for a page. Where on screen it is cannot be told: macOS often reports large areas as changed.
+    public func keepsMoving(after mark: Mark, since: Double) -> Bool {
+        guard mark.moving.isEmpty else { return false }
+        let times = lock.withLock { pixels.filter { !$0.idle && $0.uptime > since && $0.rects?.isEmpty != true }.map { Int((($0.uptime - since) * 1000).rounded()) } }
+        return SettleChangeClassifier.keepsMoving(times, nowMs: Int(((Self.now() - since) * 1000).rounded()))
     }
 
     /// Starts receiving notifications from `pid` (a few ms the first time).

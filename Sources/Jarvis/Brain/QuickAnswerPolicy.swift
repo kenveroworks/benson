@@ -137,7 +137,9 @@ public enum QuickAnswerPolicy {
         "you see", "see here", "under my cursor", "under the cursor", "my cursor", "the cursor", "my mouse",
         "pointing at", "hovering", "selected", "selection", "highlighted", "clipboard", "copied", "the page",
         "the tab", "the window", "the error", "the code", "my code", "my project", "my app", "my website",
-        "doing wrong", "i'm doing", "i am doing", "just happened", "just popped up", "popped up", "just now"
+        "doing wrong", "i'm doing", "i am doing", "just happened", "just popped up", "popped up", "just now",
+        "what happened", "flashed", "disappeared", "what changed", "just changed", "anything changed", "a second ago", "seconds ago",
+        "last few seconds", "last 10 seconds", "last ten seconds", "moment ago", "what moved", "did it finish", "did that finish", "still loading", "what did it just"
     ]
 
     /// After "the": things on screen ("summarize the article", "what does the email say").
@@ -239,8 +241,7 @@ public enum QuickAnswerPolicy {
         let padded = " " + words.joined(separator: " ") + " "
         if screenPhrases.contains(where: { containsPhrase($0, in: padded) }) { return true }
         if JarvisOrchestrator.looksLikeCursorThisCommand(raw)
-            || JarvisOrchestrator.shouldReadClipboardContext(for: raw)
-            || ScreenHistoryPolicy.shouldAutoAttachFilmstripOnTurn1(command: raw) {
+            || JarvisOrchestrator.shouldReadClipboardContext(for: raw) {
             return true
         }
         for (i, w) in words.enumerated() {

@@ -140,6 +140,33 @@ final class TopBarSnapshotTests: XCTestCase {
                 s.phase = .confirming
                 s.pendingConfirmation = Self.sampleConfirmation
             },
+            Scenario(name: "confirm-command", barOnly: false, expectedForm: .full) { s in
+                s.phase = .confirming
+                s.pendingConfirmation = PendingConfirmation(
+                    summary: "Run shell: x", reason: "", commandPreview: "x",
+                    plain: PlainWords(purpose: "Clean up the old project", effects: ["delete “old” for good", "install or update software"], isClear: false)
+                )
+            },
+            Scenario(name: "confirm-tool", barOnly: false, expectedForm: .full) { s in
+                s.phase = .confirming
+                s.pendingConfirmation = PendingConfirmation(
+                    summary: "MCP linear: create_issue", reason: "", commandPreview: "Team: Website\nTitle: Broken link on the home page", plain: PlainWords(isClear: true)
+                )
+            },
+            Scenario(name: "message", barOnly: false, expectedForm: .full) { s in
+                s.phase = .confirming
+                s.pendingConfirmation = PendingConfirmation(
+                    summary: "Send in Messages: Anna", reason: "", commandPreview: "Hi Anna, I'm running ten minutes late. Start without me and save me a seat?",
+                    isMessage: true, question: "Does that sound like you?"
+                )
+            },
+            Scenario(name: "message-sensitive", barOnly: false, expectedForm: .full) { s in
+                s.phase = .confirming
+                s.pendingConfirmation = PendingConfirmation(
+                    summary: "Post in Google Chrome: Home", reason: "Everyone can read it once it is posted.", commandPreview: "Shipping the new version today.",
+                    isMessage: true, isSensitive: true
+                )
+            },
             // Lower half of the screen: cards open above the bar, and it grows upward.
             Scenario(name: "lower-half-confirm", spot: lowerRight, barOnly: false, expectedForm: .full) { s in
                 s.phase = .confirming

@@ -2,10 +2,9 @@ import Foundation
 
 /// Pure rules for how much reasoning a turn gets on Anthropic models (testable without the network).
 ///
-/// Routine turns keep the forced `execute_batch` call at low effort, which is the fastest path. Forcing the
-/// tool also skips thinking on Haiku 5.5, so a stuck or hard turn switches to `tool_choice: auto`, which lets
-/// adaptive thinking run, and raises effort with a per-message `output_config` instead of the top-level value,
-/// which keeps the cached prefix intact. Models that reject a forced tool call always get `auto`.
+/// A forced `execute_batch` call forbids thinking, so models that think by themselves get `tool_choice: auto` at every
+/// effort. A turn after trouble raises effort with a per-message `output_config` instead of the top-level value, which keeps
+/// the cached prefix intact.
 public enum TurnReasoningPolicy {
     /// Beta header for per-message effort (an effort-only `system` message inside `messages`).
     public static let perMessageEffortBeta = "mid-conversation-output-config-2026-07-01"
@@ -37,6 +36,34 @@ public enum TurnReasoningPolicy {
         return m.hasSuffix("opus-5")
     }
 
+    /// The user's setting, and at least a thought when something went wrong: a quick answer repeats the step that has just
+    /// failed. The model is the one that the user picked, at every level.
+    public static func turnEffort(configured: ReasoningEffortLevel, hadTrouble: Bool) -> ReasoningEffortLevel {
+        switch configured {
+        case .lowest, .low: return hadTrouble ? .medium : configured
+        case .medium: return .medium
+        case .high, .max: return configured
+        }
+    }
+
+    /// Below the level where a reply is thought about in any case.
+    static func isQuick(_ effort: ReasoningEffortLevel) -> Bool { effort == .lowest || effort == .low }
+
+    /// Whether the model is to act at once, without a thought first. On Fast that starts a second and a half sooner. A short
+    /// request is as often done right that way (149 runs: 139 against 141), while of the long ones, with several wishes or a
+    /// story around them, a third more come out right after a thought (24 of 47 against 32). A short one that still goes on
+    /// after some looks was not that simple either. `request`: all that the user has said for this task.
+    static func actsAtOnce(_ request: String, look: Int) -> Bool { look <= plainLooks && OnScreenLabelSearch.wordCount(request) <= plainWords }
+
+    static let plainWords = 25, plainLooks = 4
+
+    /// Claude 5 and later think for a moment when they want to, unless a tool call is forced on them. At low effort that takes
+    /// a second for each reply. It is worth it for a long request: it needs fewer looks, and is done right more often.
+    public static func thinksByItself(modelID: String) -> Bool {
+        guard let name = modelID.firstMatch(of: /(?:haiku|sonnet|opus|fable|mythos)-(\d{1,2})(?!\d)/.ignoresCase()) else { return false }
+        return Int(name.1).map { $0 >= 5 } ?? false
+    }
+
     private static let effortOrder = ["low", "medium", "high", "xhigh", "max"]
 
     public static func effortRank(_ token: String) -> Int {
@@ -44,21 +71,16 @@ public enum TurnReasoningPolicy {
     }
 
     /// Effort levels where a forced tool call would throw away thinking the user asked for (Medium and up).
-    /// Low stays forced: that is the fast routine path.
     public static func effortAllowsThinking(_ token: String) -> Bool {
         effortRank(token) >= effortRank("medium")
     }
 
-    /// `max_tokens` for one request. Thinking counts toward the limit, so a turn where thinking can run
-    /// gets room for it; forced-tool turns never think and keep the small fast budget.
+    /// `max_tokens` for one Anthropic request. Thinking counts toward the limit, so a turn where thinking can run gets room for
+    /// it; a forced-tool turn never thinks, and only a long text or script needs its room.
     public static func anthropicMaxTokens(effort: String, thinkingPossible: Bool) -> Int {
-        let rank = effortRank(effort)
-        guard thinkingPossible else {
-            return rank >= effortRank("high") ? 4096 : 2048
-        }
-        switch rank {
-        case 0: return 4096
-        case 1: return 8192
+        guard thinkingPossible else { return 4096 }
+        switch effortRank(effort) {
+        case 0, 1: return 8192
         case 2: return 16384
         default: return 32000
         }
@@ -137,11 +159,8 @@ public enum TurnReasoningPolicy {
     }
 
     public static let toolCallNudge =
-        "Your last reply was plain text with no `execute_batch` call, so nothing ran. Call `execute_batch` now: continue with actions, or set done:true and put the message for the user in `say`."
+        "Your last reply was plain text with no `execute_batch` call, so nothing ran. Call `execute_batch` now: continue with actions, or set more_steps:false and put the message for the user in `say`."
 
-    /// `escalate_deep` is only worth a second request when that request would differ:
-    /// a different model, a different effort level, or thinking switched on.
-    public static func shouldRerunForEscalation(modelChanges: Bool, effortChanges: Bool, thinkingChanges: Bool) -> Bool {
-        modelChanges || effortChanges || thinkingChanges
-    }
+    static let cutOffNote =
+        "Your last reply was longer than one reply can be. It was cut off, and nothing after the cut was done. Reply again and keep it short. Write a long text or script in parts, one in each reply."
 }

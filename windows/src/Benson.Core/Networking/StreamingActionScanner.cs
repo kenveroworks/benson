@@ -180,8 +180,10 @@ public sealed class StreamingActionScanner
                                 _actionBuffer.Clear();
                                 if (JarvisPrompts.TryDecodeActionStep(rawAction, out ActionStep? step))
                                 {
-                                    EmittedCount++;
                                     _phase = Phase.InsideActionsArray;
+                                    // Its words are the answer, and the finished plan has no such step.
+                                    if (JarvisPrompts.IsSaying(step!)) continue;
+                                    EmittedCount++;
                                     onActionReady(step!);
                                 }
                                 else

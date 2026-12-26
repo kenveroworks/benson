@@ -308,12 +308,8 @@ final class RestingTypeBarTests: XCTestCase {
     }
 
     func testHotkeyHintUsesKeycapSymbols() {
-        XCTAssertEqual(Layout.keycapHint(forHotkeyName: NotchBarHotkey.optionSpace.displayName), "⌥ Space")
-        XCTAssertEqual(Layout.keycapHint(forHotkeyName: NotchBarHotkey.cmdShiftSpace.displayName), "⇧⌘ Space")
-        XCTAssertEqual(Layout.keycapHint(forHotkeyName: NotchBarHotkey.ctrlSpace.displayName), "⌃ Space")
-        XCTAssertEqual(Layout.keycapHint(forHotkeyName: NotchBarHotkey.optionJ.displayName), "⌥ J")
-        for hotkey in NotchBarHotkey.allCases {
-            XCTAssertNotEqual(Layout.keycapHint(forHotkeyName: hotkey.displayName), hotkey.displayName, "\(hotkey)")
+        for (hotkey, hint) in [("optionSpace", "⌥ Space"), ("cmdShiftSpace", "⇧⌘ Space"), ("ctrlSpace", "⌃ Space"), ("control+option+shift+49", "⌃⌥⇧ Space")] {
+            XCTAssertEqual(Layout.keycapHint(forHotkeyName: KeyCombo(text: hotkey)?.name ?? ""), hint)
         }
         // Anything it does not recognise is shown as written.
         XCTAssertEqual(Layout.keycapHint(forHotkeyName: "F5"), "F5")

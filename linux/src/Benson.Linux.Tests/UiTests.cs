@@ -8,6 +8,7 @@ using Benson.Core.Models;
 using Benson.Core.Networking;
 using Benson.Core.Security;
 using Benson.Core.State;
+using Benson.Core.Updates;
 using Benson.Linux.Platform.Audio;
 using Benson.Linux.Platform.Security;
 using Benson.Linux.Platform.Vision;
@@ -109,6 +110,16 @@ public sealed class UiTests
             Avalonia.Threading.Dispatcher.UIThread.RunJobs();
             Assert.That(bar.IsTypingMode, Is.False, "a command is not answered by typing");
 
+            // With words for what it does, those are the question, and the command is one click away.
+            state.PendingConfirmation = new PendingConfirmation("Run shell: rm a b c", "Potentially destructive, privileged, or data-exfiltrating shell", "rm a b c", Purpose: "Delete three old files");
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            Assert.That(Texts(), Does.Contain("Delete three old files?").And.Not.Contain("rm a b c"));
+            var show = bar.GetLogicalDescendants().OfType<Button>().Single(b => b.IsEffectivelyVisible && b.Content as string == "Show the command");
+            show.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            Assert.That(Texts(), Does.Contain("rm a b c"));
+            Assert.That(show.Content, Is.EqualTo("Hide the command"));
+
             // A message has its own buttons, and what to change can be typed while it stays in view.
             state.PendingConfirmation = new PendingConfirmation("Send in Slack: Anna", "Sends this message. Confirm before sending.", "Lunch on Friday?", IsMessage: true);
             Avalonia.Threading.Dispatcher.UIThread.RunJobs();
@@ -158,6 +169,7 @@ public sealed class UiTests
 
             // Settings opens, rebuilds and switches tabs repeatedly; windows created afterwards still work.
             bool startsWithDesktop = false;
+            int restarts = 0;
             string? maskingWarning = PrivacyMaskingStatus.Describe(true, tesseractInstalled: false, isWayland: false, "sudo apt install tesseract-ocr");
             var host = new SettingsHost(
                 State: state,
@@ -178,6 +190,7 @@ public sealed class UiTests
                 LaunchAtLogin: () => startsWithDesktop,
                 SetLaunchAtLogin: on => { startsWithDesktop = on; return true; },
                 UpdatesInstallWhenIdle: true,
+                RestartToUpdate: () => restarts++,
                 InstallGnomeShortcuts: () => Task.FromResult("ok"),
                 RefusedShortcuts: () => string.Empty,
                 PreviewVoice: () => { },
@@ -206,6 +219,24 @@ public sealed class UiTests
             settings.RefreshPrivacyMasking();
             Avalonia.Threading.Dispatcher.UIThread.RunJobs();
             Assert.That(maskingLines.All(t => !t.IsEffectivelyVisible || string.IsNullOrEmpty(t.Text)), Is.True);
+
+            // An update says that it is downloading, then offers the restart, then says that it restarts.
+            var restart = settings.GetLogicalDescendants().OfType<Button>().Distinct().Single(b => b.Content as string == UpdateText.Restart);
+            var progress = restart.GetLogicalParent()!.GetLogicalChildren().OfType<ProgressBar>().Single();
+            state.UpdatesAutomatically = true;
+            foreach (var (update, downloading, ready) in new[]
+                     {
+                         (UpdateState.Idle, false, false), (UpdateState.Downloading, true, false), (UpdateState.Ready, false, true),
+                         (UpdateState.Installing, true, false)
+                     })
+            {
+                state.UpdateStatus = new UpdateStatus(update, "9.9.9");
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                Assert.That((progress.IsVisible, restart.IsVisible), Is.EqualTo((downloading, ready)), update.ToString());
+            }
+            restart.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            Assert.That(restarts, Is.EqualTo(1));
+            state.UpdateStatus = new UpdateStatus(UpdateState.Idle);
 
             // A first setup shows "Launch at login" on, registers nothing by itself, and keeps a no when the page is rebuilt.
             ToggleSwitch LaunchSwitch() => settings.GetLogicalDescendants().OfType<ToggleSwitch>().Single(t => t.Name == "LaunchAtLogin");
@@ -357,6 +388,7 @@ public sealed class BarSnapshotTests
                 Save("paused", s => { s.Phase = JarvisPhase.Acting; s.PausedByUserTakeover = true; });
                 Save("error", s => { s.Phase = JarvisPhase.Error; s.ErrorPillLabel = "Offline"; });
                 Save("confirm", s => { s.Phase = JarvisPhase.Confirming; s.PendingConfirmation = new PendingConfirmation("Send in Slack: design team", "Sends this message. Confirm before sending.", "See you all at six", IsMessage: true); });
+                Save("confirm-plain", s => { s.Phase = JarvisPhase.Confirming; s.PendingConfirmation = new PendingConfirmation("Run shell: mv ~/Downloads/a.pdf ~/Receipts", "Non-read-only shell command requires confirmation", "mv ~/Downloads/*.pdf ~/Documents/Receipts", Purpose: "Move the two PDFs into Receipts"); });
                 Save("confirm-command", s => { s.Phase = JarvisPhase.Confirming; s.PendingConfirmation = new PendingConfirmation("Run shell: rm -rf ~/old", "Potentially destructive, privileged, or data-exfiltrating shell", "rm -rf ~/old\n" + string.Join('\n', Enumerable.Range(1, 9).Select(i => $"echo step {i}"))); });
             }, CancellationToken.None);
         }

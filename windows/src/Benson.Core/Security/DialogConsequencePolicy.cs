@@ -68,6 +68,22 @@ public static class DialogConsequencePolicy
         return ws.Count is > 0 and <= 6 && ws.Any(WaysOut.Contains);
     }
 
+    // ---------------- buttons nobody has looked at yet ----------------
+
+    private static readonly HashSet<string> CommittingVerbs = Set(
+        "add", "book", "reserve", "save", "confirm", "cancel", "finish", "create");
+
+    /// <summary>
+    /// The button's own words say that it adds, sends, pays, saves, removes or settles something. Used only to look before
+    /// pressing it on a screen the model has not seen, and to look once more before a task counts as finished.
+    /// </summary>
+    public static bool SaysItCommits(string? label) =>
+        Words(label).Any(w => CommittingVerbs.Contains(w) || VerbForms[w].Any(f => f.Form == Form.Base));
+
+    /// <summary>It only adds, creates or saves, so pressing it on a screen that nobody has looked at yet does no lasting harm.</summary>
+    public static bool CanBeTakenBack(string? label) =>
+        Words(label).Where(w => CommittingVerbs.Contains(w) || VerbForms[w].Any(f => f.Form == Form.Base)).All(w => w is "add" or "create" or "save");
+
     // ---------------- what the dialog announces ----------------
 
     private enum Form { Base, Gerund, Participle, Present, Noun }

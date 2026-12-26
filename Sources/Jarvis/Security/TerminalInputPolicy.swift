@@ -89,6 +89,13 @@ public enum TerminalInputPolicy {
         return assistants.contains(name) || interpreters.contains(name)
     }
 
+    /// The name of the program in front when it is none of those above.
+    static func unknownProgram(windowTitle: String) -> String? {
+        let segments = windowTitle.components(separatedBy: CharacterSet(charactersIn: "\u{2014}\u{2013}")).map { $0.trimmingCharacters(in: .whitespaces) }
+        guard segments.count >= 2, let last = segments.last, isSizeToken(last), foregroundProgram(windowTitle: windowTitle) == .unknown else { return nil }
+        return names(in: segments[segments.count - 2]).first
+    }
+
     /// The program in front, read from the terminal's window title.
     public static func foregroundProgram(windowTitle: String) -> Program {
         let title = windowTitle.trimmingCharacters(in: .whitespacesAndNewlines)

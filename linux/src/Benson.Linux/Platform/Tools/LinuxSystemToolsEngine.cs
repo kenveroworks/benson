@@ -1,5 +1,7 @@
 using System.Text;
 using Benson.Core.Abstractions;
+using Benson.Core.Accessibility;
+using Benson.Core.Brain;
 using Benson.Core.Browser;
 using Benson.Core.Models;
 using Benson.Core.Security;
@@ -16,6 +18,8 @@ internal interface IClipboardBridge
     void SetText(string? text);
     /// <summary>True when a password manager marked the clipboard as secret (x-kde-passwordManagerHint).</summary>
     bool IsConcealed();
+    /// <summary>What the clipboard can be read as: MIME types, and the names X11 gives plain text.</summary>
+    IReadOnlyList<string> Formats();
 }
 
 internal sealed class CommandLineClipboard : IClipboardBridge
@@ -47,16 +51,20 @@ internal sealed class CommandLineClipboard : IClipboardBridge
                 ? (xc, new[] { "-selection", "clipboard", "-i" })
                 : ProcessRunner.FindOnPath("xsel") is { } xs ? (xs, new[] { "--clipboard", "--input" }) : (null, Array.Empty<string>());
         if (exe is null) return;
-        _ = ProcessRunner.RunAsync(exe, args, TimeSpan.FromSeconds(2), stdin: text ?? string.Empty).GetAwaiter().GetResult();
+        // These tools stay in the background to hand the text out, and would keep the output open that is waited for here.
+        _ = ProcessRunner.RunAsync("/bin/sh", ["-c", "exec \"$0\" \"$@\" >/dev/null 2>&1", exe, .. args], TimeSpan.FromSeconds(2), stdin: text ?? string.Empty)
+            .GetAwaiter().GetResult();
     }
 
-    public bool IsConcealed()
+    public bool IsConcealed() => Formats().Contains("x-kde-passwordManagerHint");
+
+    public IReadOnlyList<string> Formats()
     {
         string? exe = _wayland ? ProcessRunner.FindOnPath("wl-paste") : ProcessRunner.FindOnPath("xclip");
-        if (exe is null) return false;
+        if (exe is null) return [];
         var args = _wayland ? new[] { "--list-types" } : new[] { "-selection", "clipboard", "-t", "TARGETS", "-o" };
         var r = ProcessRunner.RunAsync(exe, args, TimeSpan.FromSeconds(2)).GetAwaiter().GetResult();
-        return r.Stdout.Contains("x-kde-passwordManagerHint", StringComparison.Ordinal);
+        return r.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
     }
 }
 
@@ -66,9 +74,6 @@ internal sealed class CommandLineClipboard : IClipboardBridge
 /// </summary>
 internal sealed class LinuxSystemToolsEngine : ISystemToolsEngine, IDisposable
 {
-    private const int MaxStdoutReturnChars = 6_000;
-    private const int MaxStderrReturnChars = 2_000;
-
     private static readonly HashSet<string> ProtectedProcesses = new(StringComparer.OrdinalIgnoreCase)
     {
         "gnome-shell", "plasmashell", "kwin_x11", "kwin_wayland", "xfwm4", "xfce4-panel", "xfdesktop", "mutter", "marco", "muffin",
@@ -173,6 +178,14 @@ internal sealed class LinuxSystemToolsEngine : ISystemToolsEngine, IDisposable
             if (raw.Length == 0 || raw.Contains('\0') || raw.Length > 200) return new ToolExecResult(false, "Missing app name");
             var excluded = excludedAppNames ?? new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var entry = ResolveApp(raw);
+            // It may have been installed a moment ago.
+            if (!IsCalled(entry, raw) && _catalog.Renew()) entry = ResolveApp(raw);
+            if (!IsCalled(entry, raw))
+            {
+                // The title of an open window is as good as the name of its app.
+                var titled = _ax.WindowsOf(null, raw).FirstOrDefault(w => !OpenWindows.IsPrivate(w.Title, w.App, excluded));
+                if (titled is not null) return BringForward(titled.Title, titled.App);
+            }
             if (entry is null) return new ToolExecResult(false, $"No installed app matches \"{raw}\"");
 
             string exe = entry.ExecutableName;
@@ -183,14 +196,8 @@ internal sealed class LinuxSystemToolsEngine : ISystemToolsEngine, IDisposable
             if (entry.Terminal) return new ToolExecResult(false, $"{entry.Name} runs in a terminal; open a terminal instead");
 
             // Already running: bring its window forward instead of starting a second copy.
-            foreach (var (title, app, _) in _ax.VisibleWindows())
-            {
-                if (MatchesEntry(entry, app.ProcessName, app.AppName))
-                {
-                    _ax.ActivateWindow(app.MainWindowHandle);
-                    return new ToolExecResult(true, $"Switched to {entry.Name}");
-                }
-            }
+            var open = _ax.WindowsOf(entry, string.Empty);
+            if (open.Count > 0) return BringForward(entry.Name, open[0].App, OpenWindows.TitlesToTell(open.Skip(1), excluded));
 
             bool ok;
             string? gio = ProcessRunner.Find("/usr/bin/gio", "/bin/gio");
@@ -200,6 +207,15 @@ internal sealed class LinuxSystemToolsEngine : ISystemToolsEngine, IDisposable
                 ok = ProcessRunner.LaunchDetached(Apps.DesktopEntries.ParseExec(entry.Exec));
             return ok ? new ToolExecResult(true, $"Opened {entry.Name}") : new ToolExecResult(false, $"Could not start {entry.Name}");
         }, ct);
+    }
+
+    private static bool IsCalled(DesktopEntry? entry, string name) => entry is not null && Apps.DesktopEntries.Normalize(entry.Name) == Apps.DesktopEntries.Normalize(name);
+
+    private ToolExecResult BringForward(string name, RunningAppInfo app, IReadOnlyList<string>? otherTitles = null)
+    {
+        bool isInFront = _ax.GetFrontmostApp().MainWindowHandle == app.MainWindowHandle;
+        if (!isInFront) _ax.ActivateWindow(app.MainWindowHandle);
+        return OpenWindows.CameForward(name, isInFront, otherTitles);
     }
 
     private static bool MatchesEntry(DesktopEntry entry, string processName, string appName)
@@ -354,16 +370,7 @@ internal sealed class LinuxSystemToolsEngine : ISystemToolsEngine, IDisposable
         string? shell = ProcessRunner.Find("/bin/bash", "/usr/bin/bash", "/bin/sh");
         if (shell is null) return new ToolExecResult(false, "No shell found");
         var env = sanitizedEnvironment ? SanitizedShellEnvironment(Environment.GetEnvironmentVariable) : null;
-        var r = await ProcessRunner.RunAsync(shell, ["-c", command], TimeSpan.FromSeconds(timeout), ct, env).ConfigureAwait(false);
-        if (!r.Started) return new ToolExecResult(false, "Failed to start the shell");
-        if (r.TimedOut) return new ToolExecResult(false, $"Timed out after {timeout}s");
-        if (ct.IsCancellationRequested) return new ToolExecResult(false, "Command cancelled");
-        string outStr = r.Stdout.Trim();
-        string errStr = r.Stderr.Trim();
-        if (outStr.Length > MaxStdoutReturnChars) outStr = outStr[..MaxStdoutReturnChars];
-        if (errStr.Length > MaxStderrReturnChars) errStr = errStr[..MaxStderrReturnChars];
-        string combined = errStr.Length == 0 ? outStr : (outStr.Length == 0 ? $"stderr: {errStr}" : $"{outStr}\nstderr: {errStr}");
-        return new ToolExecResult(r.ExitCode == 0, combined.Length == 0 ? "OK" : combined);
+        return await CommandRun.RunAsync(ProcessRunner.ForCommand(shell, command, env), TimeSpan.FromSeconds(timeout), ct).ConfigureAwait(false);
     }
 
     public Task<ToolExecResult> RunScriptAsync(string script, int timeoutSeconds = 8, CancellationToken ct = default) =>

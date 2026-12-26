@@ -270,11 +270,12 @@ public sealed class CustomOpenAIClient : IJarvisLLMClient
 
             var sseDecoder = new SseLineDecoder();
             var scanner = new StreamingActionScanner();
-            var sayScanner = onSayDelta is not null ? new StreamingSayScanner() : null;
+            var sayScanner = onSayDelta is not null ? new StreamingSayScanner(payload.HoldsHowTo) : null;
             var ignoreScanner = effectiveIgnore is not null ? new StreamingIgnoreFlagScanner() : null;
             var argBuffer = new StringBuilder(512);
             var textBuffer = new StringBuilder(256);
             LLMTokenUsage? usage = null;
+            bool wasCutOff = false;
 
             void HandleSsePayload(string data)
             {
@@ -300,8 +301,8 @@ public sealed class CustomOpenAIClient : IJarvisLLMClient
                     if (ParseUsage(root, payload.ModelId, isLocal, endpointUri) is { } parsedUsage)
                         usage = parsedUsage;
 
-                    if (root.TryGetProperty("choices", out var choices) &&
-                        choices.ValueKind == JsonValueKind.Array &&
+                    if (root.TryGetProperty("choices", out var choices) && WasCutOff(choices)) wasCutOff = true;
+                    if (choices.ValueKind == JsonValueKind.Array &&
                         choices.GetArrayLength() > 0 &&
                         choices[0].ValueKind == JsonValueKind.Object &&
                         choices[0].TryGetProperty("delta", out var delta) &&
@@ -371,6 +372,7 @@ public sealed class CustomOpenAIClient : IJarvisLLMClient
             foreach (string line in sseDecoder.Flush())
                 HandleSsePayload(line);
 
+            if (wasCutOff) throw CutOff();
             ModelPlanResponse plan;
             if (argBuffer.Length > 0)
             {
@@ -396,6 +398,11 @@ public sealed class CustomOpenAIClient : IJarvisLLMClient
             resp.Dispose();
         }
     }
+
+    private static bool WasCutOff(JsonElement choices) =>
+        choices.ValueKind == JsonValueKind.Array && choices.GetArrayLength() > 0 && choices[0].ValueKind == JsonValueKind.Object && TryGetString(choices[0], "finish_reason") == "length";
+
+    private static LLMClientException CutOff() => LLMClientException.InvalidResponse("Chat Completions response truncated at max_tokens");
 
     public static LLMClientException? ParseStreamError(JsonElement root, string secretKey)
     {
@@ -495,24 +502,12 @@ public sealed class CustomOpenAIClient : IJarvisLLMClient
                     ["content"] = msg.Text
                 });
             }
-            else if (msg.ResolvedImageBase64() is { Length: > 0 } b64)
+            else if (msg.PicturesBase64().ToList() is { Count: > 0 } pictures)
             {
-                apiMessages.Add(new JsonObject
-                {
-                    ["role"] = "user",
-                    ["content"] = new JsonArray
-                    {
-                        new JsonObject { ["type"] = "text", ["text"] = msg.Text },
-                        new JsonObject
-                        {
-                            ["type"] = "image_url",
-                            ["image_url"] = new JsonObject
-                            {
-                                ["url"] = $"data:image/jpeg;base64,{b64}"
-                            }
-                        }
-                    }
-                });
+                var content = new JsonArray { new JsonObject { ["type"] = "text", ["text"] = msg.Text } };
+                foreach (string b64 in pictures)
+                    content.Add(new JsonObject { ["type"] = "image_url", ["image_url"] = new JsonObject { ["url"] = $"data:image/jpeg;base64,{b64}" } });
+                apiMessages.Add(new JsonObject { ["role"] = "user", ["content"] = content });
             }
             else
             {
@@ -534,9 +529,11 @@ public sealed class CustomOpenAIClient : IJarvisLLMClient
 
         bool isOpenRouter = OpenRouterCatalog.IsOpenRouter(ResolvedEndpointUrl(payload.CustomBaseUrl));
         bool onFastestService = isOpenRouter && OpenRouterCatalog.RunsOnFastestService(payload.ModelId);
-        // On OpenRouter a model always thinks at least a little, which counts as well: DeepSeek has used 6,000 tokens for it.
-        int maxTokens = onFastestService ? 16384
-            : isOpenRouter || payload.ReasoningEffort is ReasoningEffortLevel.High or ReasoningEffortLevel.Max ? 4096 : 2048;
+        // A model on this computer often has little room for the request and the reply together. Thinking counts as well,
+        // and DeepSeek has used 6,000 tokens for it.
+        int maxTokens = payload.Room(
+            onFastestService ? 16384
+            : isLocal && payload.ReasoningEffort is not (ReasoningEffortLevel.High or ReasoningEffortLevel.Max) ? 2048 : 4096);
 
         var root = new JsonObject
         {
@@ -622,6 +619,7 @@ public sealed class CustomOpenAIClient : IJarvisLLMClient
                 throw LLMClientException.InvalidResponse("Missing choices[0].message in Chat Completions response");
             }
 
+            if (WasCutOff(choices)) throw CutOff();
             var usage = ParseUsage(root, modelId, isLocal, endpointUri) ?? new LLMTokenUsage();
 
             if (message.TryGetProperty("tool_calls", out var toolCalls) && toolCalls.ValueKind == JsonValueKind.Array)

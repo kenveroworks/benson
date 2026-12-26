@@ -47,12 +47,10 @@ public enum SkillTargetFinder {
         let ready = hits.filter { $0.isEnabled != false }
         if ready.isEmpty { return .notReady }
         if ready.count == 1 { return .found(ready[0]) }
-        guard let near = target.near, let label = target.label else { return .several(ready.count) }
         // Several with that name: the one next to what it was next to before.
-        let name = ready[0].title.isEmpty ? label : ready[0].title
-        let ranked = TargetResolver.rankedMatches(label: name, near: near, in: ready, anchors: anchors + visible)
-        if ranked.count > 1, ranked[0].score > ranked[1].score { return .found(ranked[0].node) }
-        return .several(ready.count)
+        guard let near = target.near, target.label != nil,
+              let beside = TargetResolver.nearest(of: ready, to: near, elements: visible, anchors: anchors) else { return .several(ready.count) }
+        return .found(beside)
     }
 
     static func plain(_ text: String) -> String {
@@ -116,7 +114,7 @@ public enum SkillTargetFinder {
     }
 
     /// A button inside a link of the same name is one thing, not two.
-    private static func withoutNested(_ nodes: [AXNodeSnapshot]) -> [AXNodeSnapshot] {
+    static func withoutNested(_ nodes: [AXNodeSnapshot]) -> [AXNodeSnapshot] {
         guard nodes.count > 1 else { return nodes }
         var kept: [AXNodeSnapshot] = []
         for node in nodes.sorted(by: { $0.w * $0.h < $1.w * $1.h }) {

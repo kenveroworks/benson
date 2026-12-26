@@ -104,7 +104,7 @@ Benson saves a skill only when you ask, and it still asks before anything risky.
 | Stop Benson right now | Press **Esc twice**, press **Option + Esc** (Mac), **Alt + Esc** (Windows) or **Ctrl + Esc** (Linux), or say **"stop"**. On Linux under Wayland, use the Stop button or `benson --stop` |
 | Interrupt a spoken reply | Just talk: say **"stop"**, a correction or your next command while Benson is speaking |
 | Pause and take over yourself | Move your mouse (on Linux, X11 only). Benson pauses with a Resume button; click it or say "continue" to carry on |
-| Approve or refuse a risky action | Click the card or say "allow" or "deny". On a Mac you can also press **Control + Option + Return** or **Control + Option + Esc** |
+| Approve or refuse a risky action | Click the card or say "allow" or "deny". A no leaves out only that step, and "stop" ends the whole task. On a Mac you can also press **Control + Option + Return** or **Control + Option + Esc** |
 | Undo what it just did | Say **"undo that"** or click the Undo chip |
 | End open mic early | Say **"sleep"** or click the microphone on the bar |
 | Stop listening | Turn off **Listening** in the Benson menu (Mac) or the tray menu (Linux), or the wake word in Settings (Windows) |
@@ -117,11 +117,13 @@ Your speech is recognized on your computer, and the recording stays there unless
 
 When you use OpenRouter and say Benson's name, Benson checks whether you were talking to it or only about it. That sentence, with up to 12 words you said just before the name, goes to a small model on OpenRouter that is not allowed to keep it. With your own Jev key, it goes to TypeSafe instead. Without either, nothing is checked and nothing extra is sent.
 
+On the Mac, your last 200 requests and Benson's answers are kept in a file on your computer, so that a restart does not lose them. Screenshots are never in it, and keys and card numbers are masked first. **New Session** in the menu deletes it, and **Settings > Privacy & Safety** turns it off.
+
 API keys are stored only in the macOS Keychain, Windows Credential Manager or the Linux desktop keyring (Secret Service: GNOME Keyring or KWallet). Password managers and any apps you block are never captured.
 
 ## Updates
 
-Benson asks once whether it may keep itself up to date. If you say yes, it looks for a new release on GitHub every hour, downloads it in the background and installs it when you quit, or when Benson has been idle for ten minutes. It installs only what carries Benson's signature. Change your answer with **Update automatically** in Settings.
+Benson asks once whether it may keep itself up to date. If you say yes, it looks for a new release on GitHub every hour, downloads it in the background and installs it when you quit, or when you're not using Benson. Settings shows when it is downloading and when it is ready, and **Restart to update** installs it right away. It installs only what carries Benson's signature. Change your answer with **Update automatically** in Settings.
 
 If you say no, Benson only tells you when a new version is out. Download the new archive and replace the app (on Linux, run `./install.sh` from the new folder). v0.5.12 and earlier always work that way.
 

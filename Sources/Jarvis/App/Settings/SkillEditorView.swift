@@ -142,10 +142,7 @@ struct SkillEditorView: View {
     private func placePicker(_ step: Binding<SkillDraft.Step>) -> some View {
         let isSite = step.wrappedValue.kind == .openSite
         return Picker("Where", selection: step.place) {
-            if isSite { Text("in a tab").tag(SkillDraft.Place.tab) }
-            Text(isSite ? "own window, left" : "on the left").tag(SkillDraft.Place.left)
-            Text(isSite ? "own window, right" : "on the right").tag(SkillDraft.Place.right)
-            Text(isSite ? "own window, full" : "across the screen").tag(SkillDraft.Place.full)
+            ForEach(SkillDraft.Place.allCases.filter { isSite || $0 != .tab }, id: \.self) { Text($0.title(isSite: isSite)).tag($0) }
         }
         .labelsHidden()
         .fixedSize()

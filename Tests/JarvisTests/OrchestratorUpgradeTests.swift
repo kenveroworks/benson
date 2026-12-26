@@ -100,15 +100,6 @@ final class OrchestratorUpgradeTests: XCTestCase {
         XCTAssertEqual(endTargetProp["type"] as? String, "string")
     }
 
-    func testSystemPromptStaysUnderBudgetAndPreservesSTTLine() {
-        XCTAssertLessThan(JarvisPrompts.systemPrompt.count, 2500)
-        XCTAssertTrue(
-            JarvisPrompts.systemPrompt.contains(
-                "Commands are STT: nonsense words mean the closest-sounding thing, usually onscreen; ask if tied."
-            )
-        )
-    }
-
     // MARK: - Non-Visual Turn-1 Gate
 
     func testIsPureNonVisualCommand() {

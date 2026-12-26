@@ -2,7 +2,7 @@ namespace Benson.Core.Brain;
 
 /// <summary>
 /// Adaptive turn limit replacing the fixed 30-turn ceiling: the budget extends in 10-turn increments
-/// up to 60 turns while the model keeps reporting distinct progress, and asks the user at the limit.
+/// up to 60 turns while the model's plan keeps moving on, and asks the user at the limit.
 /// </summary>
 public static class TurnBudgetPolicy
 {
@@ -10,16 +10,16 @@ public static class TurnBudgetPolicy
     public const int ExtensionTurns = 10;
     public const int HardCapTurns = 60;
 
-    /// <summary>How many recent turns are examined for progress.</summary>
-    public const int ProgressWindow = 6;
+    /// <summary>How many recent plans are looked at.</summary>
+    public const int PlanWindow = 6;
 
-    /// <summary>Distinct progress lines needed inside the window to earn more turns.</summary>
-    public const int MinDistinctProgress = 3;
+    /// <summary>Different plans needed among them to earn more turns.</summary>
+    public const int MinDifferentPlans = 3;
 
     /// <summary>What the Continue button and a spoken "continue" send after the limit.</summary>
     public const string ContinueCommand = "Continue the previous task from where it stopped.";
 
-    public static string CleanedProgress(string? raw, int maxLength = 160)
+    public static string CleanedPlan(string? raw, int maxLength = 240)
     {
         if (string.IsNullOrWhiteSpace(raw) || maxLength <= 0)
             return string.Empty;
@@ -30,19 +30,21 @@ public static class TurnBudgetPolicy
     }
 
     /// <summary>
-    /// Assistant memo for session memory. Always starts with <c>Ran:</c> when there is progress to keep,
+    /// Assistant memo for session memory. Always starts with <c>Ran:</c> when there is a plan to keep,
     /// because compaction carries forward lines it recognizes by their trusted prefix.
     /// </summary>
-    public static string Memo(string? actions, string? progress)
+    public static string Memo(string? actions, string? plan)
     {
         var act = actions ?? string.Empty;
-        var prog = progress ?? string.Empty;
-        if (prog.Length == 0)
+        if (string.IsNullOrEmpty(plan))
             return act.Length == 0 ? "Observed screen." : act;
 
         var head = act.Length == 0 ? "Ran: nothing" : act;
-        return $"{head} | Progress: {prog}";
+        return $"{head}{PlanMark}{plan}";
     }
+
+    /// <summary>What stands before the plan in a memo.</summary>
+    public const string PlanMark = " | Plan: ";
 
     private static string NormalizeNote(string note)
     {
@@ -53,13 +55,13 @@ public static class TurnBudgetPolicy
     }
 
     /// <summary>
-    /// True at the current limit when the task is visibly still moving: at least three distinct progress notes
-    /// in the last six turns and nothing looks stuck. A model that writes no progress line never earns an extension.
+    /// True at the current limit when the task is visibly still moving: at least three different plans in the last six
+    /// turns and nothing looks stuck. A model that writes no plan never earns an extension.
     /// </summary>
     public static bool ShouldExtend(
         int turn,
         int limit,
-        IReadOnlyList<string> progressNotes,
+        IReadOnlyList<string> plans,
         int consecutiveFailedTurns,
         int unchangedStreak)
     {
@@ -67,18 +69,18 @@ public static class TurnBudgetPolicy
             return false;
         if (consecutiveFailedTurns >= 2 || unchangedStreak >= 2)
             return false;
-        if (progressNotes is null || progressNotes.Count == 0)
+        if (plans is null || plans.Count == 0)
             return false;
 
-        int start = Math.Max(0, progressNotes.Count - ProgressWindow);
+        int start = Math.Max(0, plans.Count - PlanWindow);
         var distinct = new HashSet<string>(StringComparer.Ordinal);
-        for (int i = start; i < progressNotes.Count; i++)
+        for (int i = start; i < plans.Count; i++)
         {
-            var norm = NormalizeNote(progressNotes[i]);
+            var norm = NormalizeNote(plans[i]);
             if (norm.Length > 0)
                 distinct.Add(norm);
         }
-        return distinct.Count >= MinDistinctProgress;
+        return distinct.Count >= MinDifferentPlans;
     }
 
     public static int NextLimit(int currentLimit) =>
@@ -97,16 +99,16 @@ public static class TurnBudgetPolicy
     /// <summary>An explicit budget is fixed: the adaptive extension only applies to the default budget.</summary>
     public static bool AllowsAdaptiveExtension(int? overrideTurns) => overrideTurns is null;
 
-    public static string LimitReply(int turns, string? lastProgress, string? pendingSay)
+    public static string LimitReply(int turns, string? lastPlan, string? pendingSay)
     {
-        var progress = (lastProgress ?? string.Empty).Trim();
+        var plan = (lastPlan ?? string.Empty).Trim();
         var said = (pendingSay ?? string.Empty).Trim();
         var text = $"I have taken {turns} steps and this is not finished yet.";
 
-        if (progress.Length > 0)
+        if (plan.Length > 0)
         {
-            var snippet = progress.Length > 140 ? progress[..140] : progress;
-            text += $" So far: {snippet}";
+            var snippet = plan.Length > 140 ? plan[..140] : plan;
+            text += $" Still to do: {snippet}";
             if (!text.EndsWith('.'))
                 text += ".";
         }

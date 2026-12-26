@@ -74,6 +74,19 @@ public struct StateFingerprint: Sendable, Equatable, Hashable {
     }
 }
 
+extension ActionStep {
+    /// All that the step says it does, but not what it is called: a command that was put right has the label of the first
+    /// one. Without its command, its text or its place, any three commands and any three values would be the same step.
+    var whatItDoes: String {
+        func spot(_ x: Double?, _ y: Double?) -> String? {
+            guard x != nil || y != nil, let x = Int(exactly: ((x ?? 0) / 16).rounded()), let y = Int(exactly: ((y ?? 0) / 16).rounded()) else { return nil }
+            return "\(x),\(y)"
+        }
+        return [id.map { "#\($0)" }, target, near, path, destination, url, query, text, script, command, server, tool, arguments_json, condition, at, delay_s.map(String.init), spot(x, y), spot(end_x, end_y)]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { !$0.isEmpty }.joined(separator: " ")
+    }
+}
+
 /// True state-graph loop detector and cycle breaker.
 ///
 /// Tracks `(StateFingerprint, semanticActionSignature)` transitions over a rolling 12-turn window:
@@ -82,7 +95,7 @@ public struct StateFingerprint: Sendable, Equatable, Hashable {
 /// - Detects 1-, 2-, 3-, and 4-step cycles over the last 12 turns.
 /// - Escalates modality / deep model on the 1st stagnant recurrence and halts cleanly to ask the user
 ///   after 2 stagnant recovery cycles instead of looping 30–60 turns.
-/// - Tracks genuine screen/URL/AX state deltas so `TurnBudgetPolicy` cannot be fooled by varied `progress` strings.
+/// - Tracks genuine screen/URL/AX state deltas so `TurnBudgetPolicy` cannot be fooled by a plan in ever new words.
 public struct LoopBreaker: Sendable {
     public struct Transition: Sendable, Equatable {
         public let turn: Int
@@ -112,6 +125,10 @@ public struct LoopBreaker: Sendable {
         case escalateCycle(cycleLength: Int, recoveryCount: Int, hint: String)
         case haltAndAskUser(reply: String)
     }
+
+    /// They name what was seen and do not order another way: a step that brings something new each time is no loop.
+    static let sameThingAgain = "You did the same thing 3 times in a row. If it brought nothing new, do not do it again: take another way (menu, keyboard, another app, `shell`)."
+    static let backAndForth = "You went back and forth between the same two steps. If that brought nothing new, take another way."
 
     public static let historyWindow = 12
     public static let maxCyclePeriod = 4
@@ -161,8 +178,9 @@ public struct LoopBreaker: Sendable {
             case "open_app":
                 return "open_app:\((a.target ?? a.label ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased())"
             case "type_text", "ax_set_value", "replace_selection":
-                let norm = (a.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased().prefix(48)
-                return "\(a.op):\(norm)"
+                // The same value in another field is another step.
+                let field = a.id.flatMap { resolvedLabels[$0] } ?? a.id.map { "#\($0)" } ?? [a.target, a.near].compactMap { $0 }.joined(separator: " ")
+                return "\(a.op):\(field.lowercased()):\((a.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased())"
             case "key":
                 return "key:\((a.key ?? "").lowercased())"
             case "hotkey":
@@ -175,11 +193,8 @@ public struct LoopBreaker: Sendable {
             case "web_search":
                 return "web_search:\((a.query ?? a.target ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased().prefix(60))"
             default:
-                let arg = (a.label ?? a.target ?? a.path ?? a.url ?? a.command ?? a.text ?? "")
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                    .lowercased()
-                    .prefix(40)
-                return "\(a.op):\(arg)"
+                let does = a.whatItDoes
+                return "\(a.op):\(does.isEmpty ? (a.label ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() : does)"
             }
         }.joined(separator: "|")
     }
@@ -238,7 +253,7 @@ public struct LoopBreaker: Sendable {
             }
             return .hardBlockFailedRepeat(
                 // The earlier error quotes the screen, so it stays in the untrusted block; this hint is trusted.
-                hint: "HARD BLOCK: You just repeated a previously failed action (\(actionSignature)) on the exact same screen. Switch to a completely different approach (keyboard shortcut, direct URL, native tool, or ask the user); do NOT repeat it."
+                hint: "HARD BLOCK: You just repeated a previously failed action (\(actionSignature.prefix(120))) on the exact same screen. Switch to a completely different approach (keyboard shortcut, direct URL, native tool, or ask the user); do NOT repeat it."
             )
         }
 
@@ -254,7 +269,7 @@ public struct LoopBreaker: Sendable {
             return .escalateCycle(
                 cycleLength: period,
                 recoveryCount: stagnantRecoveryCycles,
-                hint: "LOOP DETECTED: You are repeating \(cycleDesc) without advancing state. Escalating reasoning: switch modality now (use keyboard shortcuts, `press` by label, direct URL/tool, or scroll/zoom) or stop and ask the user if blocked."
+                hint: "You did \(cycleDesc) again, and the screen is as it was. If that brought nothing new, do not do it again: take another way (menu, keyboard, another app, `shell`), or say what is in the way."
             )
         }
 
@@ -303,7 +318,7 @@ public struct LoopBreaker: Sendable {
 
     /// True if at least one turn in the recent window produced an actual observable state delta
     /// (screen hash, URL, window title, focused element, or app change) without failing.
-    public func hasRecentStateDelta(window: Int = TurnBudgetPolicy.progressWindow) -> Bool {
+    public func hasRecentStateDelta(window: Int = TurnBudgetPolicy.planWindow) -> Bool {
         recentDeltaFlags.suffix(window).contains(true)
     }
 
@@ -326,7 +341,7 @@ public struct LoopBreaker: Sendable {
     }
 
     /// Count of recent turns with real observable state deltas (for TurnBudgetPolicy).
-    public func recentStateDeltaCount(window: Int = TurnBudgetPolicy.progressWindow) -> Int {
+    public func recentStateDeltaCount(window: Int = TurnBudgetPolicy.planWindow) -> Int {
         recentDeltaFlags.suffix(window).filter { $0 }.count
     }
 

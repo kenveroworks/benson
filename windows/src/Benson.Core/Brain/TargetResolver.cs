@@ -5,30 +5,31 @@ using Benson.Core.Security;
 
 namespace Benson.Core.Brain;
 
-public sealed record TargetMatch(AXNodeSnapshot Node, int Score, int Ties);
-
-public sealed record OcrTargetMatch(OcrTextTarget Target, int Score, int Ties);
+/// <param name="Fit"><see cref="NameFit.Same"/>, or <see cref="NameFit.Part"/> or <see cref="NameFit.Longer"/> when a shortened name was allowed.</param>
+/// <param name="Rivals">Every control that answers just as well, the chosen one first. Nested parts of one control count once.</param>
+public sealed record TargetMatch(AXNodeSnapshot Node, NameFit Fit, IReadOnlyList<AXNodeSnapshot> Rivals)
+{
+    /// <summary>How many other controls answer just as well.</summary>
+    public int Ties => Rivals.Count - 1;
+}
 
 public sealed record SnapTargetResult(AXNodeSnapshot Node, PointD Point, double Distance);
 
 /// <summary>
 /// Pure target resolution across UIA/AX snapshots and OCR text targets:
-/// - Resolves <c>click.id</c> / pointer ops with <c>id</c> into <c>ax_press</c> or model-space coordinates
 /// - Resolves <c>press</c> by visible <c>target</c>/<c>label</c>, <c>role</c>, and spatial <c>near</c> anchor
 /// - Refuses stale remembered centers when hit-testing shows a different control took the spot
 /// - Snaps near-miss clicks within tolerance onto the nearest interactive control
 /// </summary>
 public static class TargetResolver
 {
-    /// <summary>Lowest score that counts as a match (a plain substring hit).</summary>
+    /// <summary>Lowest score at which text on screen counts as naming something: it holds the words asked for.</summary>
     public const int MinimumScore = 40;
 
     public const int MaxSoMBadges = 40;
 
-    public static readonly HashSet<string> IdTargetablePointerOps = new(StringComparer.Ordinal)
-    {
-        "click", "double_click", "right_click", "hover"
-    };
+    /// <summary>A field no higher than this holds one line.</summary>
+    public const int OneLineHeight = 48;
 
     private static readonly HashSet<string> InteractiveRoles = new(StringComparer.Ordinal)
     {
@@ -87,60 +88,45 @@ public static class TargetResolver
     public static bool IsInteractive(string? role) =>
         InteractiveRoles.Contains(NormalizedRole(role));
 
-    private static string NormalizedText(string? text)
-    {
-        if (string.IsNullOrWhiteSpace(text))
-            return string.Empty;
-        var parts = text.ToLowerInvariant().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-        return string.Join(" ", parts).Trim(' ', '.', ':', '\u2026');
-    }
+    /// <summary>Something that is on or off, and that a second press would set back. Some apps list a switch as a button that says "on".</summary>
+    public static bool IsSwitch(AXNodeSnapshot node) =>
+        NormalizedRole(node.Role) is "checkbox" or "switch" or "togglebutton" || (NormalizedRole(node.Role) == "button" && OnOrOff(node.Value) is not null);
 
-    private static bool ContainsWholeWords(string needle, string haystack)
+    public static bool? OnOrOff(string? value) => value?.Trim().ToLowerInvariant() switch
     {
-        if (needle.Length == 0 || haystack.Length == 0)
-            return false;
+        "on" or "true" or "checked" or "1" => true,
+        "off" or "false" or "unchecked" or "0" => false,
+        _ => null
+    };
 
-        int idx = 0;
-        while ((idx = haystack.IndexOf(needle, idx, StringComparison.Ordinal)) >= 0)
-        {
-            bool leftOk = idx == 0 || !char.IsLetterOrDigit(haystack[idx - 1]);
-            int end = idx + needle.Length;
-            bool rightOk = end >= haystack.Length || !char.IsLetterOrDigit(haystack[end]);
-            if (leftOk && rightOk)
-                return true;
-            idx = end;
-        }
-        return false;
-    }
+    /// <summary>A control that holds something the user can set: a field, a switch, a list, an amount.</summary>
+    public static bool HoldsAChoice(AXNodeSnapshot node) =>
+        IsTextField(node.Role) || IsSwitch(node) || (NormalizedRole(node.Role) == "menubutton" && node.Value is not null) || NormalizedRole(node.Role) is "combobox" or "popupbutton" or "radiobutton" or "slider" or "spinner" or "stepper" or "incrementor";
 
-    /// <summary>
-    /// Scores how well <paramref name="candidate"/> answers <paramref name="label"/>:
-    /// 100 exact, 70 prefix, 55 whole words, 40 substring, 35 candidate-inside-label (when &gt;= 3 chars).
-    /// </summary>
-    public static int TextScore(string? label, string? candidate)
+    /// <summary>A control that takes typed text as soon as it has the keyboard.</summary>
+    public static bool IsTextField(string? role) => NormalizedRole(role) is "edit" or "textfield" or "textarea" or "searchfield";
+
+    /// <summary>The ladder for text read from a picture and for finding what `near` names.</summary>
+    public static int TextScore(string? label, string? candidate) => NameMatching.Fit(label, candidate) switch
     {
-        var want = NormalizedText(label);
-        var have = NormalizedText(candidate);
-        if (want.Length == 0 || have.Length == 0)
-            return 0;
-        if (want == have)
-            return 100;
-        if (have.StartsWith(want, StringComparison.Ordinal))
-            return 70;
-        if (ContainsWholeWords(want, have))
-            return 55;
-        if (have.Contains(want, StringComparison.Ordinal))
-            return 40;
-        if (have.Length >= 3 && ContainsWholeWords(have, want))
-            return 35;
-        return 0;
-    }
+        NameFit.Same => 100,
+        NameFit.Part => 80,
+        NameFit.Longer => 70,
+        NameFit.Inside => 55,
+        NameFit.PartOfAsked => 35,
+        _ => 0
+    };
+
+    /// <summary>Stands for every role that holds something the user can set. For a step that sets a value and names no role.</summary>
+    public const string RoleWithValue = "value";
 
     private static bool RoleMatches(string wanted, AXNodeSnapshot node)
     {
         var want = NormalizedRole(wanted);
         if (want.Length == 0)
             return true;
+        if (want == RoleWithValue)
+            return HoldsAChoice(node);
         var have = NormalizedRole(node.Role);
         if (have == want || have.Contains(want, StringComparison.Ordinal))
             return true;
@@ -148,90 +134,153 @@ public static class TargetResolver
     }
 
     /// <summary>
-    /// Best UIA/AX element for <paramref name="label"/>, optionally narrowed by <paramref name="role"/>
-    /// and spatially disambiguated closest to whatever matches <paramref name="near"/>.
+    /// The control called <paramref name="label"/>: only one with that very name. When none has it and
+    /// <paramref name="orLonger"/> is set, one whose name has it as a whole part or begins with it will do; that is for a
+    /// name shortened by someone who has the screen in front of them. <paramref name="role"/> and <paramref name="near"/> choose between
+    /// several of one name, and then how it is written. Whoever presses has to check <see cref="TargetMatch.Ties"/> and whether it is greyed out.
     /// </summary>
     public static TargetMatch? BestMatch(
         string? label,
         IReadOnlyList<AXNodeSnapshot> elements,
         string? role = null,
-        string? near = null)
+        string? near = null,
+        bool orLonger = false)
     {
         if (string.IsNullOrWhiteSpace(label) || elements is null || elements.Count == 0)
             return null;
 
-        var wantedRole = (role ?? string.Empty).Trim();
-        var nearText = (near ?? string.Empty).Trim();
-
-        PointD? anchor = null;
-        if (nearText.Length > 0)
-        {
-            int bestAnchorScore = 0;
-            foreach (var el in elements)
-            {
-                int s = Math.Max(TextScore(nearText, el.Title), TextScore(nearText, el.Value));
-                if (s > bestAnchorScore)
-                {
-                    bestAnchorScore = s;
-                    anchor = el.Center;
-                }
-            }
-            if (bestAnchorScore < MinimumScore)
-                anchor = null;
-        }
-
-        var scored = new List<(AXNodeSnapshot Node, int Score)>();
-        foreach (var el in elements)
-        {
-            if (el.W <= 0 || el.H <= 0)
-                continue;
-
-            int score = TextScore(label, el.Title);
-            if (!string.IsNullOrEmpty(el.Value))
-            {
-                score = Math.Max(score, TextScore(label, el.Value) - 20);
-            }
-            if (score < MinimumScore - 5)
-                continue;
-
-            if (wantedRole.Length > 0)
-                score += RoleMatches(wantedRole, el) ? 15 : -25;
-            else if (IsInteractive(el.Role))
-                score += 5;
-
-            if (el.IsEnabled == false)
-                score -= 30;
-
-            if (anchor is { } anchorPt)
-            {
-                double d = anchorPt.DistanceTo(el.Center);
-                score += Math.Max(0, 30 - (int)(d / 20.0));
-            }
-
-            if (score >= MinimumScore)
-                scored.Add((el, score));
-        }
-
-        if (scored.Count == 0)
+        var fit = NameFit.Same;
+        var called = Called(label, elements, fit);
+        if (called.Count == 0 && orLonger) called = Called(label, elements, fit = NameFit.Part);
+        if (called.Count == 0 && orLonger) called = Called(label, elements, fit = NameFit.Longer);
+        if (called.Count == 0)
             return null;
 
-        scored.Sort(static (a, b) =>
-        {
-            int cmp = b.Score.CompareTo(a.Score);
-            if (cmp != 0) return cmp;
-            cmp = a.Node.Y.CompareTo(b.Node.Y);
-            if (cmp != 0) return cmp;
-            return a.Node.X.CompareTo(b.Node.X);
-        });
+        var anchor = PlaceOf(near, elements);
+        // What was asked for comes first, then what can be pressed at all, then the nearest, then what nothing lies over. A
+        // greyed-out one only gives way to another in the same place: the "Delete" of the next row is not what was asked for.
+        var ranked = called
+            .Select(node => (
+                Node: node,
+                Kind: (string.IsNullOrWhiteSpace(role) || RoleMatches(role, node) ? 2 : 0) + (IsInteractive(node.Role) ? 1 : 0),
+                Away: anchor is { } at ? Math.Round(DistanceFrom(at, node)) : 0,
+                node.IsCovered,
+                Usable: node.CanBeUsed,
+                AsWritten: IsAsWritten(label, node)))
+            .OrderByDescending(x => x.Kind).ThenBy(x => x.Away).ThenBy(x => x.IsCovered).ThenByDescending(x => x.Usable).ThenByDescending(x => x.AsWritten).ThenBy(x => x.Node.Y).ThenBy(x => x.Node.X)
+            .ToList();
+        var first = ranked[0];
+        var rivals = WithoutNested(ranked.Where(x => x.Kind == first.Kind && x.Away == first.Away && x.IsCovered == first.IsCovered && x.Usable == first.Usable && x.AsWritten == first.AsWritten).Select(x => x.Node));
+        return new TargetMatch(rivals[0], fit, rivals);
+    }
 
-        var best = scored[0];
-        int ties = 0;
-        for (int i = 1; i < scored.Count; i++)
+    /// <summary>
+    /// The option that a name means in a menu or list that is open. Nobody can know its exact words before it shows, so it
+    /// may be called something longer ("4 guests" for "4", "January 12" for "12"). Several that answer are all told.
+    /// </summary>
+    /// <param name="anywhere">The words may stand anywhere in it. Without it only a number may, because "Turn off sound" is not "Sound".</param>
+    /// <param name="role">Chooses between a field and the text or button of the same name next to it.</param>
+    public static TargetMatch? OptionCalled(string name, IReadOnlyList<AXNodeSnapshot> offered, bool anywhere = false, string? role = null)
+    {
+        bool isNumber = name.Any(char.IsDigit) && !name.Any(char.IsLetter);
+        foreach (var fit in (ReadOnlySpan<NameFit>)[NameFit.Same, NameFit.Part, NameFit.Longer, NameFit.Inside])
         {
-            if (scored[i].Score == best.Score)
-                ties++;
+            if (fit == NameFit.Inside && !anywhere && !isNumber) break;
+            var called = offered.Where(n => NameMatching.Fit(name, n.Title) == fit).ToList();
+            // A field and the words in front of it are often called the same. The words are not what is meant.
+            Prefer(called, n => IsInteractive(n.Role));
+            if (!string.IsNullOrWhiteSpace(role)) Prefer(called, n => RoleMatches(role, n));
+            Prefer(called, n => IsAsWritten(name, n));
+            if (WithoutNested(called) is { Count: > 0 } options) return new TargetMatch(options[0], fit, options);
         }
-        return new TargetMatch(best.Node, best.Score, ties);
+        return null;
+    }
+
+    /// <summary>Called exactly that, down to the last sign: a dialog can have "Font Color" over a group and "Font color:" in it.</summary>
+    private static bool IsAsWritten(string name, AXNodeSnapshot node) => string.Equals(name.Trim(), node.Title.Trim(), StringComparison.Ordinal);
+
+    private static void Prefer(List<AXNodeSnapshot> nodes, Predicate<AXNodeSnapshot> better)
+    {
+        if (nodes.Exists(better)) nodes.RemoveAll(n => !better(n));
+    }
+
+    /// <summary>
+    /// The control that words on screen are a part of: the "Choose a date" that a closed list shows is that list. A row, a
+    /// cell and a page of text hold more than one thing, so they do not count.
+    /// </summary>
+    public static AXNodeSnapshot? ControlAround(AXNodeSnapshot words, IReadOnlyList<AXNodeSnapshot> elements) =>
+        elements.Where(n => IsInteractive(n.Role) && n is { W: > 0, H: > 0 } && n.Frame.Contains(words.Center) && !(IsTextField(n.Role) && n.H > OneLineHeight) &&
+                            NormalizedRole(n.Role) is not ("row" or "cell" or "listitem" or "treeitem" or "dataitem" or "slider"))
+            .MinBy(n => (long)n.W * n.H);
+
+    /// <summary>Controls whose name fits like that. A field without a name is known by what it holds ("Type a message").</summary>
+    private static List<AXNodeSnapshot> Called(string label, IReadOnlyList<AXNodeSnapshot> elements, NameFit fit)
+    {
+        var byTitle = elements.Where(el => el is { W: > 0, H: > 0 } && NameMatching.Fit(label, el.Title) == fit).ToList();
+        return byTitle.Count > 0 || fit != NameFit.Same
+            ? byTitle
+            : elements.Where(el => el is { W: > 0, H: > 0 } && NameMatching.Fit(label, el.Value) == fit).ToList();
+    }
+
+    /// <summary>The names on screen that share a word with <paramref name="label"/>, for telling the model what is there instead.</summary>
+    public static List<string> SimilarNames(string label, IReadOnlyList<AXNodeSnapshot> elements, int atMost = 6)
+    {
+        var words = WordsOf(label);
+        return elements
+            .Where(el => el.W > 0 && el.H > 0 && IsInteractive(el.Role) && el.Title.Length > 0)
+            .Select(el => (el.Title, Shared: WordsOf(el.Title).Count(words.Contains)))
+            .Where(x => x.Shared > 0)
+            .OrderByDescending(x => x.Shared)
+            .Select(x => x.Title.Length > 60 ? x.Title[..60] : x.Title)
+            .Distinct(StringComparer.Ordinal)
+            .Take(atMost)
+            .ToList();
+
+        static HashSet<string> WordsOf(string text) =>
+            NameMatching.Plain(text).Split([' ', '-', '/', ',', '(', ')'], StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.Ordinal);
+    }
+
+    /// <summary>The text that <paramref name="near"/> names is there, so it can choose between controls of one name.</summary>
+    public static bool IsOnScreen(string? near, IReadOnlyList<AXNodeSnapshot> elements) => PlaceOf(near, elements) is not null;
+
+    private static PointD? PlaceOf(string? near, IReadOnlyList<AXNodeSnapshot> elements)
+    {
+        PointD? place = null;
+        var best = NameFit.PartOfAsked;
+        foreach (var el in string.IsNullOrWhiteSpace(near) ? [] : elements)
+        {
+            var fit = (NameFit)Math.Max((int)NameMatching.Fit(near, el.Title), (int)NameMatching.Fit(near, el.Value));
+            if (fit <= best) continue;
+            best = fit;
+            place = el.Center;
+        }
+        return place;
+    }
+
+    /// <summary>
+    /// How far a control is from a piece of text. In the same row it is close, however wide the window is: the "Edit"
+    /// at the far right belongs to the name at the far left.
+    /// </summary>
+    private static double DistanceFrom(PointD anchor, AXNodeSnapshot node)
+    {
+        double dx = node.Center.X - anchor.X, dy = node.Center.Y - anchor.Y;
+        return Math.Abs(dy) <= Math.Max(node.H * 0.5, 8) ? Math.Abs(dx) / 10 : double.Hypot(dx, dy);
+    }
+
+    /// <summary>
+    /// A row, its cell and the link in it often carry the same name in the same place. They are one thing to press, the
+    /// innermost one, and not a choice between three.
+    /// </summary>
+    private static List<AXNodeSnapshot> WithoutNested(IEnumerable<AXNodeSnapshot> nodes)
+    {
+        var kept = new List<AXNodeSnapshot>();
+        foreach (var node in nodes)
+        {
+            int same = kept.FindIndex(k => k.Title == node.Title && (k.Frame.Contains(node.Center) || node.Frame.Contains(k.Center)));
+            if (same < 0) kept.Add(node);
+            else if ((long)node.W * node.H < (long)kept[same].W * kept[same].H) kept[same] = node;
+        }
+        return kept;
     }
 
     /// <summary>Where the text named by <paramref name="near"/> is, from the text read on screen or the UIA/AX nodes.</summary>
@@ -270,66 +319,6 @@ public static class TargetResolver
                 anchor = null;
         }
         return anchor;
-    }
-
-    /// <summary>
-    /// Best OCR text target for <paramref name="label"/>, optionally spatially disambiguated closest to
-    /// <paramref name="near"/> (searched across OCR targets and optional UIA/AX anchor nodes). A line that reads
-    /// as a control's name goes before a sentence that holds the same words.
-    /// </summary>
-    public static OcrTargetMatch? BestOcrMatch(
-        string? label,
-        IReadOnlyList<OcrTextTarget> ocrTargets,
-        string? near = null,
-        IReadOnlyList<AXNodeSnapshot>? axAnchors = null)
-    {
-        if (string.IsNullOrWhiteSpace(label) || ocrTargets is null || ocrTargets.Count == 0)
-            return null;
-
-        var anchor = NearAnchor(near, ocrTargets, axAnchors);
-        var scored = new List<(OcrTextTarget Target, int Score)>();
-        foreach (var target in ocrTargets)
-        {
-            if (target.LogicalBounds.IsEmpty)
-                continue;
-
-            int score = TextScore(label, target.Text);
-            if (score < MinimumScore)
-                continue;
-
-            if (anchor is { } anchorPt)
-            {
-                double d = anchorPt.DistanceTo(target.Center);
-                score += Math.Max(0, 30 - (int)(d / 20.0));
-            }
-
-            scored.Add((target, score));
-        }
-
-        if (scored.Count == 0)
-            return null;
-
-        scored.Sort(static (a, b) =>
-        {
-            int cmp = IsSentence(a.Target.Text).CompareTo(IsSentence(b.Target.Text));
-            if (cmp != 0) return cmp;
-            cmp = b.Score.CompareTo(a.Score);
-            if (cmp != 0) return cmp;
-            if (Math.Abs(a.Target.Center.Y - b.Target.Center.Y) > 1.0)
-                return a.Target.Center.Y.CompareTo(b.Target.Center.Y);
-            return a.Target.Center.X.CompareTo(b.Target.Center.X);
-        });
-
-        var best = scored[0];
-        int ties = 0;
-        for (int i = 1; i < scored.Count; i++)
-        {
-            if (scored[i].Score == best.Score)
-                ties++;
-        }
-        return new OcrTargetMatch(best.Target, best.Score, ties);
-
-        static bool IsSentence(string text) => Vision.OnScreenLabelSearch.ReadsAsRunningText(text);
     }
 
     /// <summary>
@@ -402,59 +391,10 @@ public static class TargetResolver
         return NormalizedRole(snapshotRole) == NormalizedRole(hitRole);
     }
 
-    /// <summary>
-    /// Resolves a pointer step that carries an element <c>id</c> without explicit coordinates:
-    /// <c>click</c> becomes <c>ax_press</c>, while <c>double_click</c>/<c>right_click</c>/<c>hover</c> aim at
-    /// the element's center projected into the model's coordinate space.
-    /// </summary>
-    public static ActionStep ResolveIdTargetedPointerAction(
-        ActionStep action,
-        AXNodeSnapshot? node,
-        CapturedFrame? frame,
-        ModelCoordinateSpace coordinateSpace = ModelCoordinateSpace.Pixels)
-    {
-        if (action is null
-            || !IdTargetablePointerOps.Contains(action.Op)
-            || (action.X.HasValue && action.Y.HasValue)
-            || !action.Id.HasValue)
-        {
-            return action!;
-        }
-
-        if (action.Op == "click")
-            return action.Retargeted("ax_press", null, null);
-
-        if (node is null)
-            return action;
-
-        var center = node.Center;
-        if (frame is null)
-            return action.Retargeted(action.Op, center.X, center.Y);
-
-        if (!frame.LogicalBounds.Contains(center))
-            return action;
-
-        var img = frame.ToImagePoint(center.X, center.Y);
-        if (!double.IsFinite(img.X) || !double.IsFinite(img.Y))
-            return action;
-
-        var (mx, my) = OrchestratorHelpers.ScaleImageToModel(
-            img.X,
-            img.Y,
-            frame.EncodedSize.Width,
-            frame.EncodedSize.Height,
-            coordinateSpace);
-
-        return action.Retargeted(action.Op, mx, my);
-    }
-
     public static string MissingPointerTargetDetail(ActionStep action) =>
         action.Id is { } id
-            ? $"element #{id} is not in the current accessibility list (ids change every turn). Use a current id, a label, or x/y."
+            ? $"element #{id} is not on the screen. Use a number from the current list, a name, or x/y."
             : "missing x/y (or an element id)";
-
-    public static string RenumberedIdDetail(int id) =>
-        $"element #{id} can no longer be trusted: an earlier step in this batch took a fresh look, which renumbers ids. Use `press` with a label, or re-check the screen.";
 
     public static string TypedDetail(int charCount, string? focusName) =>
         string.IsNullOrEmpty(focusName)

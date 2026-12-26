@@ -26,7 +26,10 @@ internal sealed class LinuxScreenVisionEngine : IScreenVisionEngine
 {
     private const int IdleIntervalMs = 500;
     private const int ActiveIntervalMs = 83;
-    private const int OcrCacheMaxAgeMs = 800;
+    private const int WordsUnusedMs = 60_000;
+    private static readonly TimeSpan ReadingLimit = TimeSpan.FromSeconds(3);
+    // Never the whole computer: the app that is being used needs the rest.
+    private static readonly int Readers = Math.Clamp(Environment.ProcessorCount * 3 / 4, 1, 6);
 
     private readonly IFrameSource _source;
     private readonly Func<IReadOnlySet<string>, IReadOnlyList<RectD>> _privacyWindowRects;
@@ -50,8 +53,8 @@ internal sealed class LinuxScreenVisionEngine : IScreenVisionEngine
     private bool _latestPrivacyShieldEnabled;
     private string _latestExcludedKey = string.Empty;
     private long _invalidationGen;
-    private (List<OcrLine> Lines, ulong DHash, RectD Bounds, ulong RawFrameSeq, long CapturedTickMs, bool Privacy, string ExcludedKey)? _ocrCache;
-    private (List<OcrLine> Lines, ulong DHash, RectD Bounds, long CapturedTickMs)? _lastFrameOcrCache;
+    private readonly ScreenText _words = new((ink, part, ct) => TesseractOcr.RecognizeAsync(ink, part, ReadingLimit, ct), Readers);
+    private (List<OcrLine> Lines, ulong DHash, RectD Bounds, long ReadAtMs)? _wordsOfLastFrame;
     private List<ScreenHistoryKeyframe> _historyRing = [];
     private double? _lastHistoryRecordedSec;
     private ulong? _lastHistoryDHash;
@@ -106,6 +109,7 @@ internal sealed class LinuxScreenVisionEngine : IScreenVisionEngine
             ClearCachedFramesLocked();
             ClearScreenHistoryLocked();
         }
+        _words.Forget();
         if (cts is not null)
         {
             try { cts.Cancel(); } catch { }
@@ -138,6 +142,7 @@ internal sealed class LinuxScreenVisionEngine : IScreenVisionEngine
             ClearCachedFramesLocked();
             ClearScreenHistoryLocked();
         }
+        _words.Forget();
     }
 
     public void ClearScreenHistory()
@@ -166,8 +171,7 @@ internal sealed class LinuxScreenVisionEngine : IScreenVisionEngine
         _latestCapturedTickMs = 0;
         _latestPrivacyShieldEnabled = false;
         _latestExcludedKey = string.Empty;
-        _ocrCache = null;
-        _lastFrameOcrCache = null;
+        _wordsOfLastFrame = null;
         _invalidationGen++;
     }
 
@@ -243,41 +247,30 @@ internal sealed class LinuxScreenVisionEngine : IScreenVisionEngine
         lock (_lock) return _latestDHash != 0 ? _latestDHash : _lastHash;
     }
 
-    public ulong CurrentRoiHash(PointD center, int size = 160)
+    public ScreenPrint? TakePrint()
     {
-        int clamped = Math.Clamp(size, 16, 1024);
-        byte[]? bgra;
-        int w, h, stride;
-        RectD bounds;
-        long capturedAt;
-        bool cachedPrivacy;
-        string cachedKey, currentKey;
-        lock (_lock)
+        try
         {
-            bgra = _latestFrame.Share();
-            w = _latestWidth; h = _latestHeight; stride = _latestStride;
-            bounds = _latestBounds;
-            capturedAt = _latestCapturedTickMs;
-            cachedPrivacy = _latestPrivacyShieldEnabled;
-            cachedKey = _latestExcludedKey;
-            currentKey = ComputeExcludedKey(_excludedApps);
+            var displays = DisplayRects();
+            if (displays.Length == 0) return null;
+            byte[]? reuse = Interlocked.Exchange(ref _printBuffer, null);
+            var bounds = displays[VisionMath.SelectDisplayIndex(displays, FrontRect(), Cursor())];
+            if (CaptureMasked(bounds, GetExcludedSnapshot(), includePrivacyBlocked: true, maskOwnWindows: true, out _, reuse) is not { } frame) return null;
+            var own = _ownWindows?.OwnWindowRects();
+            var print = ScreenPrint.Of(frame.Bgra, frame.Width, frame.Height, frame.Stride, frame.Bounds, own);
+            var moved = print is not null && _lastPrint is { } last ? print.MovedSince(last) : null;
+            _lastPrint = print;
+            // The next look only waits for the screen to rest, and it needs the words.
+            if (_readsAhead) TesseractOcr.Prepare(Math.Max(Readers, ScreenText.MostParts));
+            if (!_readsAhead || !_words.ReadAhead(frame, moved, own)) _printBuffer = frame.Bgra;
+            return print;
         }
-
-        bool allowRingReuse = clamped > 64 && bgra is not null && cachedPrivacy &&
-                              (Environment.TickCount64 - capturedAt) <= 120 &&
-                              string.Equals(cachedKey, currentKey, StringComparison.Ordinal) &&
-                              w >= 9 && h >= 8 && bounds.Contains(center);
-        if (allowRingReuse)
-        {
-            int rx = (int)Math.Round(center.X - bounds.X - clamped / 2.0);
-            int ry = (int)Math.Round(center.Y - bounds.Y - clamped / 2.0);
-            return VisionMath.ComputeRoiDHashBgra(bgra!, w, h, stride, new RectI(rx, ry, clamped, clamped));
-        }
-
-        var region = new RectD(Math.Round(center.X - clamped / 2.0), Math.Round(center.Y - clamped / 2.0), clamped, clamped);
-        var frame = CaptureMasked(region, GetExcludedSnapshot(), includePrivacyBlocked: true, maskOwnWindows: true, out _);
-        return frame is null ? 0UL : VisionMath.ComputeDHashBgra(frame.Bgra, frame.Width, frame.Height, frame.Stride);
+        catch { return null; }
     }
+
+    private byte[]? _printBuffer;
+    private ScreenPrint? _lastPrint;
+    private volatile bool _readsAhead = TesseractOcr.IsAvailable;
 
     public double? RegionLuminance(RectD logicalRect)
     {
@@ -390,7 +383,6 @@ internal sealed class LinuxScreenVisionEngine : IScreenVisionEngine
             return new CapturedFrame([], logicalBounds, SizeD.Zero, 0UL, (int)sw.ElapsedMilliseconds, isWindowCrop, maskedWindows);
 
         ulong dHash = VisionMath.ComputeDHashBgra(raw.Bgra, raw.Width, raw.Height, raw.Stride);
-        ulong capturedSeq = 0;
         lock (_lock)
         {
             if (captureStartTick >= _minValidTickMs)
@@ -408,7 +400,6 @@ internal sealed class LinuxScreenVisionEngine : IScreenVisionEngine
                     _latestPrivacyShieldEnabled = privacyShieldEnabled;
                     _latestExcludedKey = excludedKey;
                     _rawFrameSeq++;
-                    capturedSeq = _rawFrameSeq;
                 }
             }
         }
@@ -430,69 +421,67 @@ internal sealed class LinuxScreenVisionEngine : IScreenVisionEngine
             redactedCount += extraBoxes.Count;
         }
 
-        if (privacyShieldEnabled && TesseractOcr.IsAvailable && !ct.IsCancellationRequested)
+        // The picture is made while its words are read. Only when a secret is among them is it made again, with that covered.
+        RectD[] knownBoxes = [.. extraBoxes];
+        var encoding = Task.Run(() => Encode(knownBoxes), ct);
+        _readsAhead = privacyShieldEnabled && TesseractOcr.IsAvailable;
+        if (_readsAhead && !ct.IsCancellationRequested)
         {
-            var lines = TryGetCachedOcrLines(logicalBounds, dHash, capturedSeq, privacyShieldEnabled, excludedKey);
-            if (lines is null)
+            var lines = await _words.ReadAsync(raw, ct).ConfigureAwait(false);
+            lock (_lock)
             {
-                lines = await TesseractOcr.RecognizeAsync(raw.Bgra, raw.Width, raw.Height, raw.Stride, TimeSpan.FromSeconds(3), ct).ConfigureAwait(false);
-                if (lines is not null)
-                {
-                    if (!isWindowCrop && capturedSeq != 0)
-                        CacheOcrLines(lines, dHash, logicalBounds, capturedSeq, privacyShieldEnabled, excludedKey, captureStartTick);
-                    lock (_lock)
-                    {
-                        if (_invalidationGen == invGenAtStart && dHash != 0)
-                            _lastFrameOcrCache = (lines, dHash, logicalBounds, Environment.TickCount64);
-                    }
-                }
+                if (lines is not null && _invalidationGen == invGenAtStart && dHash != 0) _wordsOfLastFrame = (lines, dHash, logicalBounds, Environment.TickCount64);
             }
             if (lines is { Count: > 0 })
             {
                 var secretBoxes = PrivacyRedactor.ComputeSecretRedactionBoxes(lines, raw.Width, raw.Height);
                 if (secretBoxes.Count > 0)
                 {
-                    extraBoxes.AddRange(secretBoxes);
                     redactedCount += secretBoxes.Count;
+                    encoding = Task.FromResult(Encode([.. knownBoxes, .. secretBoxes]));
                 }
             }
         }
 
-        using var bmp = Imaging.ToBitmap(raw.Bgra, raw.Width, raw.Height, raw.Stride);
-        if (extraBoxes.Count > 0) Imaging.FillRects(bmp, extraBoxes);
+        return await encoding.ConfigureAwait(false) with { RedactedCount = redactedCount, CaptureMs = (int)sw.ElapsedMilliseconds };
 
-        int encW = raw.Width, encH = raw.Height;
-        SKBitmap target = bmp;
-        SKBitmap? scaled = null;
-        try
+        CapturedFrame Encode(RectD[] boxes)
         {
-            if (raw.Width > targetMaxW || raw.Height > maxLongEdge)
+            using var bmp = Imaging.ToBitmap(raw.Bgra, raw.Width, raw.Height, raw.Stride);
+            if (boxes.Length > 0) Imaging.FillRects(bmp, boxes);
+
+            int encW = raw.Width, encH = raw.Height;
+            SKBitmap target = bmp;
+            SKBitmap? scaled = null;
+            try
             {
-                double scale = Math.Min((double)targetMaxW / raw.Width, (double)maxLongEdge / raw.Height);
-                encW = Math.Max(1, (int)Math.Round(raw.Width * scale));
-                encH = Math.Max(1, (int)Math.Round(raw.Height * scale));
-                scaled = Imaging.Resize(bmp, encW, encH);
-                target = scaled;
-            }
+                double scale = retinaCropCenter is not null ? VisionMath.CloseUpScale(raw.Width, raw.Height) : Math.Min(1, Math.Min((double)targetMaxW / raw.Width, (double)maxLongEdge / raw.Height));
+                if (scale != 1)
+                {
+                    encW = Math.Max(1, (int)Math.Round(raw.Width * scale));
+                    encH = Math.Max(1, (int)Math.Round(raw.Height * scale));
+                    scaled = Imaging.Resize(bmp, encW, encH);
+                    target = scaled;
+                }
 
-            PointD? retryInImg = null;
-            if (retryMarkerLogical is { } retryPt && logicalBounds.Contains(retryPt))
+                PointD? retryInImg = null;
+                if (retryMarkerLogical is { } retryPt && logicalBounds.Contains(retryPt))
+                {
+                    retryInImg = new PointD((retryPt.X - logicalBounds.X) / logicalBounds.Width * encW, (retryPt.Y - logicalBounds.Y) / logicalBounds.Height * encH);
+                    using var canvas = new SKCanvas(target);
+                    Imaging.DrawRetryCrosshair(canvas, retryInImg.Value);
+                }
+
+                PointD? cursorInImg = null;
+                if (cursorGlobalPoint is { } cur && logicalBounds.Contains(cur))
+                    cursorInImg = new PointD((cur.X - logicalBounds.X) / logicalBounds.Width * encW, (cur.Y - logicalBounds.Y) / logicalBounds.Height * encH);
+
+                return new CapturedFrame(Imaging.EncodeJpeg(target, quality), logicalBounds, new SizeD(encW, encH), dHash, 0, isWindowCrop, 0, cursorInImg, retryInImg);
+            }
+            finally
             {
-                retryInImg = new PointD((retryPt.X - logicalBounds.X) / logicalBounds.Width * encW, (retryPt.Y - logicalBounds.Y) / logicalBounds.Height * encH);
-                using var canvas = new SKCanvas(target);
-                Imaging.DrawRetryCrosshair(canvas, retryInImg.Value);
+                scaled?.Dispose();
             }
-
-            PointD? cursorInImg = null;
-            if (cursorGlobalPoint is { } cur && logicalBounds.Contains(cur))
-                cursorInImg = new PointD((cur.X - logicalBounds.X) / logicalBounds.Width * encW, (cur.Y - logicalBounds.Y) / logicalBounds.Height * encH);
-
-            byte[] jpeg = Imaging.EncodeJpeg(target, quality);
-            return new CapturedFrame(jpeg, logicalBounds, new SizeD(encW, encH), dHash, (int)sw.ElapsedMilliseconds, isWindowCrop, redactedCount, cursorInImg, retryInImg);
-        }
-        finally
-        {
-            scaled?.Dispose();
         }
     }
 
@@ -554,119 +543,6 @@ internal sealed class LinuxScreenVisionEngine : IScreenVisionEngine
         });
     }
 
-    public Task WaitForScreenSettleAsync(ulong baselineHash, int maxWaitMs = 1500, bool isHover = false, CancellationToken ct = default) =>
-        WaitForScreenSettleAsync(baselineHash, maxWaitMs, isHover, isHover ? 140 : 160, ct);
-
-    public async Task WaitForScreenSettleAsync(ulong baselineHash, int maxWaitMs, bool isHover, int idleSettleMs, CancellationToken ct = default)
-    {
-        int capMs = Math.Clamp(maxWaitMs, 100, 10_000);
-        int noChangeExitMs = isHover ? Math.Min(350, capMs) : 650;
-        int clampedIdleMs = Math.Clamp(idleSettleMs, 60, capMs);
-
-        bool hasRing;
-        ulong initialSeq, initialHash;
-        lock (_lock)
-        {
-            hasRing = _liveCts is not null && !_liveCts.IsCancellationRequested;
-            initialSeq = _rawFrameSeq;
-            initialHash = _latestDHash;
-            if (hasRing) _settleHighFpsCount++;
-        }
-
-        if (hasRing)
-        {
-            try
-            {
-                ulong effectiveBaseline = baselineHash != 0 ? baselineHash : initialHash;
-                bool alreadyChanged = baselineHash != 0 && initialHash != 0 && VisionMath.HammingDistance(initialHash, baselineHash) > 2;
-                ulong lastSeq = initialSeq;
-                ulong stableHash = alreadyChanged ? initialHash : effectiveBaseline;
-                bool sawChange = alreadyChanged;
-                int consecutiveMotion = 0, idleMs = 0, elapsed = 0;
-                const int pollMs = 50;
-                while (elapsed < capMs && !ct.IsCancellationRequested)
-                {
-                    await Task.Delay(pollMs, ct).ConfigureAwait(false);
-                    elapsed += pollMs;
-                    ulong seq, hash;
-                    lock (_lock) { seq = _rawFrameSeq; hash = _latestDHash; }
-                    if (seq == lastSeq)
-                    {
-                        idleMs += pollMs;
-                        if (sawChange && idleMs >= clampedIdleMs) return;
-                        if (!sawChange && elapsed >= noChangeExitMs) return;
-                        continue;
-                    }
-                    lastSeq = seq;
-                    if (!sawChange)
-                    {
-                        if (hash != 0 && effectiveBaseline != 0 && VisionMath.HammingDistance(hash, effectiveBaseline) > 2)
-                        {
-                            sawChange = true;
-                            stableHash = hash;
-                            consecutiveMotion = 0;
-                            idleMs = 0;
-                        }
-                        else if (hash != 0 && effectiveBaseline == 0)
-                        {
-                            effectiveBaseline = hash;
-                            stableHash = hash;
-                            idleMs = 0;
-                        }
-                        else if (elapsed >= noChangeExitMs)
-                        {
-                            return;
-                        }
-                        else
-                        {
-                            idleMs += pollMs;
-                        }
-                    }
-                    else
-                    {
-                        if (hash != 0 && stableHash != 0 && VisionMath.HammingDistance(hash, stableHash) <= 2) return;
-                        if (hash != 0) stableHash = hash;
-                        consecutiveMotion++;
-                        idleMs = 0;
-                        if (consecutiveMotion >= 4) return;
-                    }
-                }
-            }
-            catch (OperationCanceledException)
-            {
-            }
-            finally
-            {
-                lock (_lock) _settleHighFpsCount = Math.Max(0, _settleHighFpsCount - 1);
-            }
-            return;
-        }
-
-        try
-        {
-            int initialDelay = Math.Min(capMs, isHover ? 160 : 240);
-            await Task.Delay(initialDelay, ct).ConfigureAwait(false);
-            int elapsed = initialDelay;
-            ulong prev = QuickCaptureDisplayHash();
-            int changing = 0;
-            while (elapsed + 180 <= capMs && !ct.IsCancellationRequested)
-            {
-                await Task.Delay(180, ct).ConfigureAwait(false);
-                elapsed += 180;
-                ulong curr = QuickCaptureDisplayHash();
-                if (prev != 0 && curr != 0)
-                {
-                    if (VisionMath.HammingDistance(prev, curr) <= 2) return;
-                    if (++changing >= 3) return;
-                }
-                prev = curr;
-            }
-        }
-        catch (OperationCanceledException)
-        {
-        }
-    }
-
     public async Task WaitForScrollSettleAsync(int maxWaitMs = 380, CancellationToken ct = default)
     {
         int capMs = Math.Clamp(maxWaitMs, 0, 2000);
@@ -723,42 +599,14 @@ internal sealed class LinuxScreenVisionEngine : IScreenVisionEngine
         long now = Environment.TickCount64;
         lock (_lock)
         {
-            if (_lastFrameOcrCache is { } last && last.DHash == dHash && last.Bounds == logicalBounds && now - last.CapturedTickMs < 30_000)
-                return last.Lines;
-            if (_ocrCache is { } c && c.DHash == dHash && c.Bounds == logicalBounds && now - c.CapturedTickMs < OcrCacheMaxAgeMs)
-                return c.Lines;
-            return null;
+            return _wordsOfLastFrame is { } last && last.DHash == dHash && last.Bounds == logicalBounds && now - last.ReadAtMs < 30_000 ? last.Lines : null;
         }
     }
 
-    private List<OcrLine>? TryGetCachedOcrLines(RectD bounds, ulong dHash, ulong rawSeq, bool privacy, string excludedKey)
-    {
-        lock (_lock)
-        {
-            if (_ocrCache is { } c && c.DHash == dHash && c.Bounds == bounds && c.Privacy == privacy &&
-                string.Equals(c.ExcludedKey, excludedKey, StringComparison.Ordinal) &&
-                (rawSeq == 0 || c.RawFrameSeq == rawSeq || Environment.TickCount64 - c.CapturedTickMs < OcrCacheMaxAgeMs))
-                return c.Lines;
-            if (_lastFrameOcrCache is { } last && last.DHash == dHash && last.Bounds == bounds && Environment.TickCount64 - last.CapturedTickMs < 30_000)
-                return last.Lines;
-            return null;
-        }
-    }
-
-    private void CacheOcrLines(List<OcrLine> lines, ulong dHash, RectD bounds, ulong rawSeq, bool privacy, string excludedKey, long capturedTick)
-    {
-        lock (_lock)
-        {
-            if (capturedTick >= _minValidTickMs)
-                _ocrCache = (lines, dHash, bounds, rawSeq, Environment.TickCount64, privacy, excludedKey);
-        }
-    }
-
-    private (RawFrame? Frame, ulong Hash, ulong Seq, RectD Bounds) FreshOrRingFrame(bool privacyShieldEnabled, PointD? nearPoint, bool forceFresh)
+    private RawFrame? FreshOrRingFrame(bool privacyShieldEnabled, PointD? nearPoint, bool forceFresh)
     {
         byte[]? bgra;
         int w, h, stride;
-        ulong hash, seq;
         RectD bounds;
         long capturedAt;
         bool cachedPrivacy;
@@ -771,7 +619,6 @@ internal sealed class LinuxScreenVisionEngine : IScreenVisionEngine
             excludedKey = ComputeExcludedKey(excluded);
             bgra = _latestFrame.Share();
             w = _latestWidth; h = _latestHeight; stride = _latestStride;
-            hash = _latestDHash; seq = _rawFrameSeq;
             bounds = _latestBounds;
             capturedAt = _latestCapturedTickMs;
             cachedPrivacy = _latestPrivacyShieldEnabled;
@@ -782,46 +629,29 @@ internal sealed class LinuxScreenVisionEngine : IScreenVisionEngine
                      !bounds.IsEmpty && (Environment.TickCount64 - capturedAt) < 1200 &&
                      (nearPoint is not { } np || bounds.Contains(np));
         if (fresh)
-            return (new RawFrame { Bgra = bgra!, Width = w, Height = h, Stride = stride, Bounds = bounds }, hash, seq, bounds);
+            return new RawFrame { Bgra = bgra!, Width = w, Height = h, Stride = stride, Bounds = bounds };
 
         var displays = DisplayRects();
-        if (displays.Length == 0) return (null, 0, 0, RectD.Empty);
+        if (displays.Length == 0) return null;
         int idx = VisionMath.SelectDisplayIndex(displays, FrontRect(), nearPoint ?? Cursor());
-        var frame = CaptureMasked(displays[idx], excluded, privacyShieldEnabled, maskOwnWindows: true, out _);
-        if (frame is null) return (null, 0, 0, RectD.Empty);
-        return (frame, VisionMath.ComputeDHashBgra(frame.Bgra, frame.Width, frame.Height, frame.Stride), 0, frame.Bounds);
+        return CaptureMasked(displays[idx], excluded, privacyShieldEnabled, maskOwnWindows: true, out _);
     }
 
     public async Task<OcrHit?> FindTextOnScreenAsync(string query, bool privacyShieldEnabled = true, PointD? nearPoint = null, bool accurate = false, CancellationToken ct = default)
     {
         string q = (query ?? string.Empty).Trim();
         if (q.Length == 0 || !TesseractOcr.IsAvailable) return null;
-        var (frame, hash, seq, bounds) = FreshOrRingFrame(privacyShieldEnabled, nearPoint, forceFresh: false);
-        if (frame is null) return null;
-        string excludedKey = ComputeExcludedKey(GetExcludedSnapshot());
-        List<OcrLine>? lines = !accurate && seq != 0 ? TryGetCachedOcrLines(bounds, hash, seq, privacyShieldEnabled, excludedKey) : null;
-        if (lines is null)
-        {
-            lines = await TesseractOcr.RecognizeAsync(frame.Bgra, frame.Width, frame.Height, frame.Stride, TimeSpan.FromSeconds(4), ct).ConfigureAwait(false);
-            if (lines is null || lines.Count == 0) return null;
-            if (seq != 0) CacheOcrLines(lines, hash, bounds, seq, privacyShieldEnabled, excludedKey, Environment.TickCount64);
-        }
-        return PrivacyRedactor.SearchLines(lines, q, bounds, privacyShieldEnabled, nearPoint);
+        if (FreshOrRingFrame(privacyShieldEnabled, nearPoint, forceFresh: false) is not { } frame) return null;
+        if (await _words.ReadAsync(frame, ct).ConfigureAwait(false) is not { Count: > 0 } lines) return null;
+        return PrivacyRedactor.SearchLines(lines, q, frame.Bounds, privacyShieldEnabled, nearPoint);
     }
 
     public async Task<IReadOnlyList<OcrTextTarget>> ExtractOcrTargetsAsync(bool privacyShieldEnabled = true, bool accurate = false, CancellationToken ct = default)
     {
         if (!TesseractOcr.IsAvailable) return Array.Empty<OcrTextTarget>();
-        var (frame, hash, seq, bounds) = FreshOrRingFrame(privacyShieldEnabled, null, forceFresh: accurate);
-        if (frame is null) return Array.Empty<OcrTextTarget>();
-        string excludedKey = ComputeExcludedKey(GetExcludedSnapshot());
-        List<OcrLine>? lines = !accurate && seq != 0 ? TryGetCachedOcrLines(bounds, hash, seq, privacyShieldEnabled, excludedKey) : null;
-        if (lines is null)
-        {
-            lines = await TesseractOcr.RecognizeAsync(frame.Bgra, frame.Width, frame.Height, frame.Stride, TimeSpan.FromSeconds(4), ct).ConfigureAwait(false);
-            if (lines is null || lines.Count == 0) return Array.Empty<OcrTextTarget>();
-            if (seq != 0) CacheOcrLines(lines, hash, bounds, seq, privacyShieldEnabled, excludedKey, Environment.TickCount64);
-        }
+        if (FreshOrRingFrame(privacyShieldEnabled, null, forceFresh: accurate) is not { } frame) return [];
+        if (await _words.ReadAsync(frame, ct).ConfigureAwait(false) is not { Count: > 0 } lines) return [];
+        var bounds = frame.Bounds;
         var targets = new List<OcrTextTarget>(lines.Count);
         foreach (var line in lines)
         {
@@ -846,6 +676,7 @@ internal sealed class LinuxScreenVisionEngine : IScreenVisionEngine
     private async Task LiveCaptureLoopAsync(CancellationToken ct)
     {
         byte[]? spare = null;
+        bool isFirst = true;
         while (!ct.IsCancellationRequested)
         {
             var tick = Stopwatch.StartNew();
@@ -864,6 +695,9 @@ internal sealed class LinuxScreenVisionEngine : IScreenVisionEngine
                     var frame = CaptureMasked(bounds, excluded, includePrivacyBlocked: true, maskOwnWindows: true, out _, reuse);
                     if (frame is not null)
                     {
+                        // The user has begun to speak. By the time they are done, the words on screen are known.
+                        bool isKept = isFirst && _readsAhead && _words.ReadAhead(frame, leftOut: _ownWindows?.OwnWindowRects());
+                        isFirst = false;
                         ulong hash = VisionMath.ComputeDHashBgra(frame.Bgra, frame.Width, frame.Height, frame.Stride);
                         double nowSec = NowMonotonicSeconds();
                         bool record = false;
@@ -874,7 +708,7 @@ internal sealed class LinuxScreenVisionEngine : IScreenVisionEngine
                                 _latestDHash = hash;
                                 _lastHash = hash;
                                 _rawFrameSeq++;
-                                spare = _latestFrame.Publish(frame.Bgra, shared: false);
+                                spare = _latestFrame.Publish(frame.Bgra, shared: isKept);
                                 _latestWidth = frame.Width;
                                 _latestHeight = frame.Height;
                                 _latestStride = frame.Stride;
@@ -912,6 +746,7 @@ internal sealed class LinuxScreenVisionEngine : IScreenVisionEngine
             {
             }
 
+            _words.Forget(WordsUnusedMs);
             bool highFps;
             lock (_lock) highFps = _isActingHighFps || _settleHighFpsCount > 0;
             int targetMs = highFps ? ActiveIntervalMs : IdleIntervalMs;
@@ -1042,7 +877,8 @@ internal sealed class LinuxScreenVisionEngine : IScreenVisionEngine
             if (privacyShieldEnabled && TesseractOcr.IsAvailable && !ct.IsCancellationRequested)
             {
                 byte[] bgra = Imaging.ToBgra(canvasBmp, out int bw, out int bh, out int bs);
-                var lines = await TesseractOcr.RecognizeAsync(bgra, bw, bh, bs, TimeSpan.FromSeconds(4), ct).ConfigureAwait(false);
+                var strip = new RawFrame { Bgra = bgra, Width = bw, Height = bh, Stride = bs, Bounds = new RectD(0, 0, bw, bh) };
+                var lines = await TesseractOcr.RecognizeAsync(Ink.Of(strip, Readers), new RectI(0, 0, bw, bh), TimeSpan.FromSeconds(4), ct).ConfigureAwait(false);
                 if (lines is { Count: > 0 })
                 {
                     var boxes = PrivacyRedactor.ComputeSecretRedactionBoxes(lines, bw, bh);

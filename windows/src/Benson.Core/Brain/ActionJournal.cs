@@ -46,7 +46,7 @@ public sealed class ActionJournal
     private readonly object _lock = new();
     private string? _currentCommand;
     private readonly List<ReversibleEntry> _currentEntries = [];
-    private readonly List<string> _currentProgressNotes = [];
+    private readonly List<string> _currentPlans = [];
     public TaskSnapshot? LastCompletedTask { get; private set; }
 
     public void BeginTask(string command, string? priorProcessOrBundle, string? priorAppName, IntPtr priorHwnd = default)
@@ -55,7 +55,7 @@ public sealed class ActionJournal
         {
             _currentCommand = command;
             _currentEntries.Clear();
-            _currentProgressNotes.Clear();
+            _currentPlans.Clear();
             if (!string.IsNullOrEmpty(priorProcessOrBundle) &&
                 !PrivacyAppPolicy.IsSystemSecurityOrSelf(priorProcessOrBundle))
             {
@@ -77,31 +77,42 @@ public sealed class ActionJournal
     }
 
     /// <summary>
-    /// Records a model-reported progress note for the active task (redacted and cleaned).
+    /// Records what the model says is still to be done for the active task (redacted and cleaned).
     /// </summary>
-    public string RecordProgress(string? rawProgress, bool redactSecrets = true)
+    public string RecordPlan(string? rawPlan, bool redactSecrets = true)
     {
-        var cleaned = TurnBudgetPolicy.CleanedProgress(
-            redactSecrets ? PrivacyRedactor.RedactText(rawProgress) : rawProgress);
+        var cleaned = TurnBudgetPolicy.CleanedPlan(
+            redactSecrets ? PrivacyRedactor.RedactText(rawPlan) : rawPlan);
         if (cleaned.Length == 0)
             return string.Empty;
 
         lock (_lock)
         {
             if (_currentCommand is not null)
-                _currentProgressNotes.Add(cleaned);
+                _currentPlans.Add(cleaned);
         }
         return cleaned;
     }
 
-    public IReadOnlyList<string> CurrentProgressNotes
+    public IReadOnlyList<string> CurrentPlans
     {
-        get { lock (_lock) return [.. _currentProgressNotes]; }
+        get { lock (_lock) return [.. _currentPlans]; }
     }
 
-    public string? LastProgressNote
+    public string? LastPlan
     {
-        get { lock (_lock) return _currentProgressNotes.Count > 0 ? _currentProgressNotes[^1] : null; }
+        get { lock (_lock) return _currentPlans.Count > 0 ? _currentPlans[^1] : null; }
+    }
+
+    /// <summary>The task that was finished last goes on after all, so what follows belongs to the same undo.</summary>
+    public void GoOn()
+    {
+        lock (_lock)
+        {
+            if (_currentCommand is not null || LastCompletedTask is not { } last) return;
+            _currentCommand = last.Command;
+            _currentEntries.AddRange(last.Entries);
+        }
     }
 
     public string? FinishTask()
@@ -112,7 +123,7 @@ public sealed class ActionJournal
             var entries = _currentEntries.ToList();
             _currentCommand = null;
             _currentEntries.Clear();
-            _currentProgressNotes.Clear();
+            _currentPlans.Clear();
             if (cmd is null || !entries.Any(e => e.Kind != ReversibleEntryKind.SwitchedFromApp))
                 return null;
             LastCompletedTask = new TaskSnapshot(cmd, entries, DateTimeOffset.UtcNow);
@@ -126,7 +137,7 @@ public sealed class ActionJournal
         {
             _currentCommand = null;
             _currentEntries.Clear();
-            _currentProgressNotes.Clear();
+            _currentPlans.Clear();
             LastCompletedTask = null;
         }
     }
@@ -155,7 +166,7 @@ public sealed class ActionJournal
     /// Builds the session compaction digest for compacted turns. Preserves <see cref="CompactionHeader"/>,
     /// carries earlier digests forward line by line, keeps up to <see cref="CompactionMaxCommandLines"/> newest
     /// <c>USER COMMAND:</c> lines and <see cref="CompactionMaxOtherLines"/> newest <c>Ran:</c>/<c>Replied:</c> lines
-    /// (including <c>Progress:</c> suffixes). Only inspects line 0 of each message so forged headers inside
+    /// (with the plan at their end). Only inspects line 0 of each message so forged headers inside
     /// untrusted payloads can never leak into the digest.
     /// </summary>
     public static string CompactedSummaryText(IReadOnlyList<ConversationMessage> head)
@@ -189,8 +200,11 @@ public sealed class ActionJournal
                          (firstLine.StartsWith("Replied:", StringComparison.Ordinal) ||
                           firstLine.StartsWith("Ran:", StringComparison.Ordinal)))
                 {
-                    var clipped = firstLine.Length <= 240 ? firstLine : firstLine[..240];
-                    entries.Add(($"- [assistant] {clipped}", false));
+                    // Of a long line the plan stays: it says where the task stood, and what it was about.
+                    int plan = firstLine.LastIndexOf(TurnBudgetPolicy.PlanMark, StringComparison.Ordinal);
+                    var steps = plan < 0 ? firstLine : firstLine[..plan];
+                    if (steps.Length > (plan < 0 ? 240 : 140)) steps = steps[..(plan < 0 ? 240 : 140)];
+                    entries.Add(($"- [assistant] {steps}{(plan < 0 ? string.Empty : firstLine[plan..])}", false));
                 }
                 else if (m.Role == ConversationRole.Assistant)
                 {
@@ -221,6 +235,8 @@ public sealed class ActionJournal
         return string.Join("\n", lines);
     }
 
+    private const int PicturesToGoAtOnce = 3;
+
     /// <summary>
     /// Compacts long session history using <see cref="CompactedSummaryText"/> and prunes old screenshots.
     /// </summary>
@@ -230,12 +246,11 @@ public sealed class ActionJournal
         int maxMessagesBeforeCompact = 24)
     {
         var msgs = messages.Select(m => m.Clone()).ToList();
-        int keepCount = Math.Max(3, maxScreenshots);
-        bool didCompact = false;
+        int keepCount = Math.Max(1, maxScreenshots);
 
-        if (msgs.Count > maxMessagesBeforeCompact)
+        bool compacts = msgs.Count > maxMessagesBeforeCompact;
+        if (compacts)
         {
-            didCompact = true;
             int keepTail = Math.Max(8, keepCount * 2);
             int splitCount = Math.Max(0, msgs.Count - keepTail);
             var head = msgs.Take(splitCount).ToList();
@@ -246,18 +261,13 @@ public sealed class ActionJournal
             msgs = [summaryMsg, .. tail];
         }
 
-        int totalShots = msgs.Count(m => m.HasImage);
-        if (didCompact || totalShots > Math.Max(keepCount * 2, 8))
+        // Every picture that stays makes all later requests slower: eight of them, 0.3 s each time. But a picture that goes
+        // changes the request from there on, and all of that is read anew. So several go at once, and then none for a while.
+        if (compacts || msgs.Count(m => m.HasImage) > keepCount + PicturesToGoAtOnce)
         {
             int seen = 0;
             for (int i = msgs.Count - 1; i >= 0; i--)
-            {
-                if (msgs[i].HasImage)
-                {
-                    seen++;
-                    if (seen > keepCount) msgs[i].ClearImage();
-                }
-            }
+                if (msgs[i].HasImage && ++seen > keepCount) msgs[i].ClearImage();
         }
 
         return msgs;

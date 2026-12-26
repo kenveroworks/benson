@@ -7,6 +7,8 @@ using System.Speech.Recognition;
 using System.Text;
 using System.Text.Json;
 using Benson.Core.Abstractions;
+using Benson.Core.Accessibility;
+using Benson.Core.Brain;
 using Benson.Core.Browser;
 using Benson.Core.Models;
 using Benson.Core.Security;
@@ -15,7 +17,6 @@ using Microsoft.Win32;
 using NAudio.CoreAudioApi;
 using NAudio.Wave;
 using Forms = System.Windows.Forms;
-using Uia = System.Windows.Automation;
 
 namespace Benson.Windows.Hands;
 
@@ -25,12 +26,9 @@ namespace Benson.Windows.Hands;
 /// </summary>
 public sealed class WindowsSystemToolsEngine : ISystemToolsEngine, IDisposable
 {
-    private const int MaxStdoutCaptureBytes = 16_384;
-    private const int MaxStderrCaptureBytes = 4_096;
-    private const int MaxStdoutReturnChars = 6_000;
-    private const int MaxStderrReturnChars = 2_000;
     private const long BrowserCacheTtlMs = 30_000;
     private const long AppPathCacheTtlMs = 60_000;
+    private const int ComesForwardMs = 700;
 
     private static readonly HashSet<string> ProtectedCloseProcesses = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -81,7 +79,7 @@ public sealed class WindowsSystemToolsEngine : ISystemToolsEngine, IDisposable
     private readonly object _cacheLock = new();
     private (string Name, long ExpiresAt)? _defaultBrowserCache;
     private readonly Dictionary<string, (string Target, long ExpiresAt)> _appPathCache = new(StringComparer.OrdinalIgnoreCase);
-    private (List<(string Name, string Path)> Items, long ExpiresAt)? _storeAppsCache;
+    private (List<(string Name, string Id)> Apps, long ExpiresAt)? _installedAppsCache;
     private bool _disposed;
 
     public WindowsSystemToolsEngine(IAccessibilityEngine ax, IInputInjector input)
@@ -135,20 +133,28 @@ public sealed class WindowsSystemToolsEngine : ISystemToolsEngine, IDisposable
     public Task<ToolExecResult> OpenAppAsync(
         string nameOrPath,
         IReadOnlySet<string>? excludedAppNames = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default) =>
+        Task.Run(() => OpenApp(nameOrPath, excludedAppNames ?? new HashSet<string>(StringComparer.OrdinalIgnoreCase), ct), ct);
+
+    private ToolExecResult OpenApp(string nameOrPath, IReadOnlySet<string> excluded, CancellationToken ct)
     {
         string raw = (nameOrPath ?? string.Empty).Trim().Trim('"').Trim();
         if (raw.Length == 0 || raw.Contains('\0') || raw.Any(char.IsControl))
         {
-            return Task.FromResult(new ToolExecResult(false, "Invalid application name"));
-        }
-        if (raw.StartsWith('-') || raw.Contains("..", StringComparison.Ordinal))
-        {
-            return Task.FromResult(new ToolExecResult(false, "Rejected unsafe application path"));
+            return new ToolExecResult(false, "Invalid application name");
         }
 
-        var excluded = excludedAppNames ?? new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         string canonical = BrowserUrlHelpers.CanonicalAppName(raw);
+        var windows = WindowsAccessibilityEngine.WindowsToSwitchTo();
+        // The title of an open window is as good as the name of an app. It is only compared, so it may look like a path.
+        var titled = windows.FirstOrDefault(w =>
+            OpenWindows.IsTitle(w.Title, raw) && !IsOfUnknownApp(w) && !OpenWindows.IsPrivate(w.Title, w.App, excluded));
+        if (titled is not null && !IsNameOfApp(raw, canonical)) return BringForward(titled.Title, titled);
+
+        if (raw.StartsWith('-') || raw.Contains("..", StringComparison.Ordinal))
+        {
+            return new ToolExecResult(false, "Rejected unsafe application path");
+        }
 
         // Dedicated hardcoded exception for Windows Settings before rejecting URI schemes / colons.
         if (raw.Equals("settings", StringComparison.OrdinalIgnoreCase) ||
@@ -156,21 +162,20 @@ public sealed class WindowsSystemToolsEngine : ISystemToolsEngine, IDisposable
         {
             if (PrivacyAppPolicy.IsPrivacyBlocked(canonical, raw, excluded))
             {
-                return Task.FromResult(new ToolExecResult(false, $"Blocked by Privacy Shield: {canonical}"));
+                return new ToolExecResult(false, $"Blocked by Privacy Shield: {canonical}");
             }
-            return Task.Run(() =>
+            if (SwitchToOpen(new AppToOpen([raw, canonical], string.Empty), canonical, windows, excluded) is { } settings) return settings;
+            ct.ThrowIfCancellationRequested();
+            Win32.EarnTheForeground();
+            try
             {
-                ct.ThrowIfCancellationRequested();
-                try
-                {
-                    using var proc = Process.Start(new ProcessStartInfo("ms-settings:") { UseShellExecute = true });
-                    return new ToolExecResult(true, "Opened Settings");
-                }
-                catch (Exception ex)
-                {
-                    return new ToolExecResult(false, $"Could not open 'Settings': {ex.Message}");
-                }
-            }, ct);
+                using var proc = Process.Start(new ProcessStartInfo("ms-settings:") { UseShellExecute = true });
+                return new ToolExecResult(true, "Opened Settings");
+            }
+            catch (Exception ex)
+            {
+                return new ToolExecResult(false, $"Could not open 'Settings': {ex.Message}");
+            }
         }
 
         bool isRooted = Path.IsPathRooted(raw);
@@ -178,7 +183,7 @@ public sealed class WindowsSystemToolsEngine : ISystemToolsEngine, IDisposable
         {
             if (!isRooted || !IsAllowedTrustedExePath(raw, out _))
             {
-                return Task.FromResult(new ToolExecResult(false, "Rejected unsafe application path"));
+                return new ToolExecResult(false, "Rejected unsafe application path");
             }
         }
 
@@ -189,7 +194,7 @@ public sealed class WindowsSystemToolsEngine : ISystemToolsEngine, IDisposable
         }
         catch
         {
-            return Task.FromResult(new ToolExecResult(false, "Invalid application name"));
+            return new ToolExecResult(false, "Invalid application name");
         }
 
         if (PrivacyAppPolicy.IsSystemSecurityOrSelf(raw) ||
@@ -198,75 +203,128 @@ public sealed class WindowsSystemToolsEngine : ISystemToolsEngine, IDisposable
             PrivacyAppPolicy.IsPrivacyBlocked(canonical, raw, excluded) ||
             PrivacyAppPolicy.IsPrivacyBlocked(rawStem, rawStem, excluded))
         {
-            return Task.FromResult(new ToolExecResult(false, $"Blocked by Privacy Shield: {canonical}"));
+            return new ToolExecResult(false, $"Blocked by Privacy Shield: {canonical}");
         }
 
-        return Task.Run(() =>
+        ct.ThrowIfCancellationRequested();
+        Win32.EarnTheForeground(); // A program that is started now may then open its window in front.
+        string? resolved = ResolveApplicationTarget(raw, canonical);
+        if (resolved is null)
         {
-            ct.ThrowIfCancellationRequested();
-            string? resolved = ResolveApplicationTarget(raw, canonical);
-            if (resolved is null)
+            if (!isRooted && TryLaunchStoreApp(raw, canonical, windows, excluded, out var storeResult))
             {
-                if (!isRooted && TryLaunchStoreApp(raw, canonical, excluded, out var storeResult))
-                {
-                    return storeResult;
-                }
-                return new ToolExecResult(false, $"Application not found: {canonical}");
+                return storeResult;
             }
+            return new ToolExecResult(false, $"Application not found: {canonical}");
+        }
 
-            string launchTarget;
-            bool allowedExe = isRooted
-                ? IsAllowedTrustedExePath(resolved, out launchTarget)
-                : IsAllowedLaunchExePath(resolved, out launchTarget);
-            if (!allowedExe)
-            {
-                return new ToolExecResult(false, $"Rejected untrusted application target: {canonical}");
-            }
+        string launchTarget;
+        bool allowedExe = isRooted
+            ? IsAllowedTrustedExePath(resolved, out launchTarget)
+            : IsAllowedLaunchExePath(resolved, out launchTarget);
+        if (!allowedExe)
+        {
+            return new ToolExecResult(false, $"Rejected untrusted application target: {canonical}");
+        }
 
+        string fileDesc = string.Empty;
+        try
+        {
+            string fileNameOnly = Path.GetFileNameWithoutExtension(launchTarget);
             try
             {
-                string fileNameOnly = Path.GetFileNameWithoutExtension(launchTarget);
-                string fileDesc = string.Empty;
-                try
-                {
-                    fileDesc = FileVersionInfo.GetVersionInfo(launchTarget).FileDescription?.Trim() ?? string.Empty;
-                }
-                catch
-                {
-                }
-                if (string.IsNullOrWhiteSpace(fileNameOnly) ||
-                    PrivacyAppPolicy.IsSystemSecurityOrSelf(fileNameOnly) ||
-                    PrivacyAppPolicy.IsPrivacyBlocked(fileNameOnly, fileNameOnly, excluded) ||
-                    (!string.IsNullOrEmpty(fileDesc) &&
-                     (PrivacyAppPolicy.IsSystemSecurityOrSelf(fileDesc) ||
-                      PrivacyAppPolicy.IsPrivacyBlocked(fileDesc, fileNameOnly, excluded))))
-                {
-                    return new ToolExecResult(false, $"Blocked by Privacy Shield: {canonical}");
-                }
+                fileDesc = FileVersionInfo.GetVersionInfo(launchTarget).FileDescription?.Trim() ?? string.Empty;
             }
             catch
             {
-                // Fail closed if policy validation on the resolved target fails.
-                return new ToolExecResult(false, $"Blocked: could not verify application target '{canonical}'");
             }
+            if (string.IsNullOrWhiteSpace(fileNameOnly) ||
+                PrivacyAppPolicy.IsSystemSecurityOrSelf(fileNameOnly) ||
+                PrivacyAppPolicy.IsPrivacyBlocked(fileNameOnly, fileNameOnly, excluded) ||
+                (!string.IsNullOrEmpty(fileDesc) &&
+                 (PrivacyAppPolicy.IsSystemSecurityOrSelf(fileDesc) ||
+                  PrivacyAppPolicy.IsPrivacyBlocked(fileDesc, fileNameOnly, excluded))))
+            {
+                return new ToolExecResult(false, $"Blocked by Privacy Shield: {canonical}");
+            }
+        }
+        catch
+        {
+            // Fail closed if policy validation on the resolved target fails.
+            return new ToolExecResult(false, $"Blocked: could not verify application target '{canonical}'");
+        }
 
-            try
+        // Already open: its window comes forward, instead of a second one.
+        if (SwitchToOpen(new AppToOpen(NamesOf(raw, canonical, fileDesc), launchTarget), canonical, windows, excluded) is { } switched) return switched;
+
+        try
+        {
+            var psi = new ProcessStartInfo
             {
-                var psi = new ProcessStartInfo
-                {
-                    FileName = launchTarget,
-                    UseShellExecute = false
-                };
-                using var proc = Process.Start(psi);
-                return proc is not null
-                    ? new ToolExecResult(true, $"Opened {canonical}")
-                    : new ToolExecResult(false, $"Could not open '{canonical}'");
-            }
-            catch (Exception ex)
+                FileName = launchTarget,
+                UseShellExecute = false
+            };
+            using var proc = Process.Start(psi);
+            return proc is not null
+                ? new ToolExecResult(true, $"Opened {canonical}")
+                : new ToolExecResult(false, $"Could not open '{canonical}'");
+        }
+        catch (Exception ex)
+        {
+            return new ToolExecResult(false, $"Could not open '{canonical}': {ex.Message}");
+        }
+    }
+
+    /// <summary>Whether the user names an app, and not the window of one.</summary>
+    private bool IsNameOfApp(string raw, string canonical)
+    {
+        if (Path.IsPathRooted(raw) || BuiltInAppAliases.ContainsKey(raw) || !canonical.Equals(raw, StringComparison.OrdinalIgnoreCase)) return true;
+        var app = new AppToOpen(NamesOf(raw, canonical), string.Empty);
+        // Read again before the answer is no: an app that was installed a moment ago often has a web page of its name open.
+        return InstalledApps().Any(a => app.IsNamed(a.Name)) || InstalledApps(fresh: true).Any(a => app.IsNamed(a.Name));
+    }
+
+    /// <summary>The names of an app, with and without the maker's name that the Start menu leaves out ("Word", "Terminal").</summary>
+    private static List<string> NamesOf(params ReadOnlySpan<string> names)
+    {
+        var all = new List<string>();
+        foreach (string name in names)
+        {
+            if (name.Length == 0) continue;
+            all.Add(name);
+            foreach (string maker in (ReadOnlySpan<string>)["Microsoft ", "Windows "])
             {
-                return new ToolExecResult(false, $"Could not open '{canonical}': {ex.Message}");
+                if (name.StartsWith(maker, StringComparison.OrdinalIgnoreCase)) all.Add(name[maker.Length..]);
             }
-        }, ct);
+        }
+        return all;
+    }
+
+    /// <summary>The frame of a store app that sleeps does not tell which app is in it, so nothing tells whether it is private.</summary>
+    private static bool IsOfUnknownApp(OpenWindow window) =>
+        PrivacyAppPolicy.NormalizeProcessName(window.App.ProcessName) is "" or "applicationframehost";
+
+    private ToolExecResult? SwitchToOpen(AppToOpen app, string name, List<OpenWindow> windows, IReadOnlySet<string> excluded)
+    {
+        var open = OpenWindows.Of(app, windows, WindowApp.NameOf);
+        return open.Count == 0 ? null : BringForward(name, open[0], OpenWindows.TitlesToTell(open.Skip(1).Where(w => !IsOfUnknownApp(w)), excluded));
+    }
+
+    private ToolExecResult BringForward(string name, OpenWindow open, IReadOnlyList<string>? otherTitles = null)
+    {
+        IntPtr window = open.App.MainWindowHandle;
+        bool wasInFront = Win32.IsInFront(window);
+        if (!wasInFront)
+        {
+            // A window that waits for its dialog cannot take the keyboard, the dialog can.
+            IntPtr dialog = Win32.IsIconic(window) ? IntPtr.Zero : Win32.GetLastActivePopup(window);
+            _ax.ActivateWindow(dialog != IntPtr.Zero && Win32.IsWindowVisible(dialog) ? dialog : window);
+            if (!SpinWait.SpinUntil(() => Win32.IsInFront(window), ComesForwardMs))
+            {
+                return new ToolExecResult(false, $"{name} is open, but Windows did not bring its window forward");
+            }
+        }
+        return OpenWindows.CameForward(name, wasInFront, otherTitles);
     }
 
     public async Task<ToolExecResult> CloseAppAsync(
@@ -623,101 +681,21 @@ public sealed class WindowsSystemToolsEngine : ISystemToolsEngine, IDisposable
         if (string.IsNullOrEmpty(sysFolder)) sysFolder = @"C:\Windows\System32";
         string winPsPath = Path.Combine(sysFolder, @"WindowsPowerShell\v1.0\powershell.exe");
         string shellExe = !string.IsNullOrEmpty(pwshPath) && File.Exists(pwshPath) ? pwshPath : winPsPath;
-        var psi = new ProcessStartInfo
-        {
-            FileName = shellExe,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true
-        };
-        psi.ArgumentList.Add("-NoProfile");
-        psi.ArgumentList.Add("-NonInteractive");
-        psi.ArgumentList.Add("-EncodedCommand");
-        psi.ArgumentList.Add(Convert.ToBase64String(Encoding.Unicode.GetBytes(command)));
+        // Not in the folder of Benson, where the next update would delete what a command has put there.
+        var psi = new ProcessStartInfo(shellExe) { WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) };
+        foreach (string argument in WindowsShell.Arguments(command)) psi.ArgumentList.Add(argument);
 
         if (sanitizedEnvironment)
         {
-            string winDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
-            if (string.IsNullOrEmpty(winDir)) winDir = @"C:\Windows";
-            string sysDrive = Path.GetPathRoot(winDir)?.TrimEnd('\\', '/') ?? "C:";
-            if (sysDrive.Length == 0) sysDrive = "C:";
-            string sys32 = Path.Combine(winDir, "System32");
-            string psDir = Path.Combine(sys32, "WindowsPowerShell", "v1.0");
-            string tempDir = Path.GetTempPath();
-            string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-
+            string winDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows) is { Length: > 2 } dir ? dir.TrimEnd('\\') : @"C:\Windows";
+            // As they are now, not as they were when Benson started: something may have been installed since.
+            var env = WindowsShell.Environment(Environment.GetEnvironmentVariable, winDir, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), Path.GetTempPath(),
+                Environment.GetEnvironmentVariable("Path", EnvironmentVariableTarget.Machine), Environment.GetEnvironmentVariable("Path", EnvironmentVariableTarget.User));
             psi.Environment.Clear();
-            psi.Environment["SystemRoot"] = winDir;
-            psi.Environment["SystemDrive"] = sysDrive;
-            psi.Environment["ComSpec"] = Path.Combine(sys32, "cmd.exe");
-            psi.Environment["PATHEXT"] = ".COM;.EXE;.BAT;.CMD";
-            psi.Environment["PATH"] = $"{sys32};{winDir};{psDir}";
-            if (!string.IsNullOrEmpty(tempDir))
-            {
-                psi.Environment["TEMP"] = tempDir;
-                psi.Environment["TMP"] = tempDir;
-            }
-            if (!string.IsNullOrEmpty(userProfile))
-            {
-                psi.Environment["USERPROFILE"] = userProfile;
-            }
+            foreach (var (name, value) in env) psi.Environment[name] = value;
         }
 
-        Process? proc = null;
-        try
-        {
-            proc = Process.Start(psi);
-            if (proc is null) return new ToolExecResult(false, "Failed to launch PowerShell");
-
-            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeoutCts.CancelAfter(TimeSpan.FromSeconds(timeout));
-
-            var outTask = ReadStreamCappedAsync(proc.StandardOutput.BaseStream, MaxStdoutCaptureBytes, timeoutCts.Token);
-            var errTask = ReadStreamCappedAsync(proc.StandardError.BaseStream, MaxStderrCaptureBytes, timeoutCts.Token);
-
-            try
-            {
-                await proc.WaitForExitAsync(timeoutCts.Token).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                try { proc.Kill(entireProcessTree: true); } catch { }
-                return ct.IsCancellationRequested
-                    ? new ToolExecResult(false, "Command cancelled")
-                    : new ToolExecResult(false, $"Timed out after {timeout}s");
-            }
-
-            byte[] outBytes = await outTask.ConfigureAwait(false);
-            byte[] errBytes = await errTask.ConfigureAwait(false);
-
-            if (timeoutCts.IsCancellationRequested)
-            {
-                try { proc.Kill(entireProcessTree: true); } catch { }
-                return ct.IsCancellationRequested
-                    ? new ToolExecResult(false, "Command cancelled")
-                    : new ToolExecResult(false, $"Timed out after {timeout}s");
-            }
-
-            string outStr = Encoding.UTF8.GetString(outBytes).Trim();
-            string errStr = Encoding.UTF8.GetString(errBytes).Trim();
-            if (outStr.Length > MaxStdoutReturnChars) outStr = outStr[..MaxStdoutReturnChars];
-            if (errStr.Length > MaxStderrReturnChars) errStr = errStr[..MaxStderrReturnChars];
-
-            string combined = string.IsNullOrEmpty(errStr)
-                ? outStr
-                : (string.IsNullOrEmpty(outStr) ? $"stderr: {errStr}" : $"{outStr}\nstderr: {errStr}");
-            return new ToolExecResult(proc.ExitCode == 0, combined.Length == 0 ? "OK" : combined);
-        }
-        catch (Exception ex)
-        {
-            try { proc?.Kill(entireProcessTree: true); } catch { }
-            return new ToolExecResult(false, ex.Message);
-        }
-        finally
-        {
-            proc?.Dispose();
-        }
+        return await CommandRun.RunAsync(psi, TimeSpan.FromSeconds(timeout), ct, CommandJob.Of).ConfigureAwait(false);
     }
 
     public Task<ToolExecResult> RunScriptAsync(string script, int timeoutSeconds = 8, CancellationToken ct = default) =>
@@ -963,19 +941,14 @@ public sealed class WindowsSystemToolsEngine : ISystemToolsEngine, IDisposable
                         : WindowsAccessibilityEngine.FindPrimaryWindowForPid(proc.Id);
                     if (hwnd == IntPtr.Zero) continue;
 
-                    var root = Uia.AutomationElement.FromHandle(hwnd);
-                    if (root is null) continue;
+                    if (Uia.Window(hwnd) is not { } root) continue;
 
                     // Match existing tab item by host/brand name when navigating to root URL.
                     if (isRoot && hostBrand.Length >= 3)
                     {
-                        var tabs = root.FindAll(
-                            Uia.TreeScope.Descendants,
-                            new Uia.PropertyCondition(Uia.AutomationElement.ControlTypeProperty, Uia.ControlType.TabItem));
-                        for (int i = 0; i < tabs.Count && i < 40; i++)
+                        foreach (var tab in Uia.Find(root, UiaType.TabItem).Take(40))
                         {
-                            var tab = tabs[i];
-                            string name = (tab.Current.Name ?? string.Empty).Trim();
+                            string name = tab.Name.Trim();
                             if (isBareGoogle && googleSubAppTitles.Any(t => name.Contains(t, StringComparison.OrdinalIgnoreCase)))
                                 continue;
                             if (name.Contains(normHost, StringComparison.OrdinalIgnoreCase) ||
@@ -994,24 +967,15 @@ public sealed class WindowsSystemToolsEngine : ISystemToolsEngine, IDisposable
                     // If frontmost window is this browser and the top-chrome address bar is on a disposable tab, navigate in place.
                     if (activateBrowser && Win32.GetForegroundWindow() == hwnd)
                     {
-                        var winRect = root.Current.BoundingRectangle;
-                        if (winRect.IsEmpty || !double.IsFinite(winRect.Top)) continue;
-
-                        var edits = root.FindAll(
-                            Uia.TreeScope.Descendants,
-                            new Uia.PropertyCondition(Uia.AutomationElement.ControlTypeProperty, Uia.ControlType.Edit));
-                        for (int i = 0; i < edits.Count && i < 10; i++)
+                        if (root.Box is not { } winRect) continue;
+                        foreach (var edit in Uia.Find(root, UiaType.Edit).Take(10))
                         {
-                            var edit = edits[i];
-                            var eCur = edit.Current;
-                            if (eCur.IsPassword) continue;
-                            var eRect = eCur.BoundingRectangle;
-                            if (eRect.IsEmpty || !double.IsFinite(eRect.Top) || eRect.Top < winRect.Top || eRect.Top > winRect.Top + 140.0)
+                            if (edit.IsPassword || edit.Box is not { } eRect || eRect.Top < winRect.Top || eRect.Top > winRect.Top + 140.0)
                                 continue;
 
-                            string name = (eCur.Name ?? string.Empty).ToLowerInvariant();
-                            string autoId = (eCur.AutomationId ?? string.Empty).Trim();
-                            string className = (eCur.ClassName ?? string.Empty).Trim();
+                            string name = edit.Name.ToLowerInvariant();
+                            string autoId = edit.AutomationId.Trim();
+                            string className = edit.ClassName.Trim();
                             bool isKnownBrowserBar = KnownAddressBarAutomationIds.Contains(autoId) ||
                                                      className.Equals("OmniboxViewViews", StringComparison.OrdinalIgnoreCase);
                             if (!isKnownBrowserBar &&
@@ -1021,14 +985,14 @@ public sealed class WindowsSystemToolsEngine : ISystemToolsEngine, IDisposable
                                 continue;
                             }
 
-                            if (edit.TryGetCurrentPattern(Uia.ValuePattern.Pattern, out var pat) && pat is Uia.ValuePattern vp && !vp.Current.IsReadOnly)
+                            if (edit.IsReadOnly == false)
                             {
-                                string curUrl = (vp.Current.Value ?? string.Empty).Trim();
+                                string curUrl = (edit.Value ?? string.Empty).Trim();
                                 bool isExplicitDisposable = curUrl.Length > 0 && BrowserUrlHelpers.IsDisposableBrowserTabUrl(curUrl);
                                 if ((isKnownBrowserBar && BrowserUrlHelpers.IsDisposableBrowserTabUrl(curUrl)) || isExplicitDisposable)
                                 {
-                                    vp.SetValue(normalizedUrl);
-                                    try { edit.SetFocus(); } catch { }
+                                    Uia.SetText(edit, normalizedUrl);
+                                    try { Uia.SetFocus(edit); } catch { }
                                     _input.PressKey("enter");
                                     detail = $"Navigated active tab to {BrowserUrlHelpers.SanitizedTabUrl(normalizedUrl)}";
                                     return true;
@@ -1072,28 +1036,17 @@ public sealed class WindowsSystemToolsEngine : ISystemToolsEngine, IDisposable
                         : WindowsAccessibilityEngine.FindPrimaryWindowForPid(proc.Id);
                     if (hwnd == IntPtr.Zero) continue;
 
-                    var root = Uia.AutomationElement.FromHandle(hwnd);
-                    if (root is null) continue;
-                    var tabs = root.FindAll(
-                        Uia.TreeScope.Descendants,
-                        new Uia.PropertyCondition(Uia.AutomationElement.ControlTypeProperty, Uia.ControlType.TabItem));
-
-                    for (int i = 0; i < tabs.Count && i < 40; i++)
+                    if (Uia.Window(hwnd) is not { } root) continue;
+                    foreach (var tab in Uia.Find(root, UiaType.TabItem).Take(40))
                     {
-                        var tab = tabs[i];
-                        string name = (tab.Current.Name ?? string.Empty).Trim();
+                        string name = tab.Name.Trim();
                         if (!name.Contains(target, StringComparison.OrdinalIgnoreCase) &&
                             !name.Contains(brand, StringComparison.OrdinalIgnoreCase))
                         {
                             continue;
                         }
 
-                        var closeBtn = tab.FindFirst(
-                            Uia.TreeScope.Descendants,
-                            new Uia.AndCondition(
-                                new Uia.PropertyCondition(Uia.AutomationElement.ControlTypeProperty, Uia.ControlType.Button),
-                                new Uia.PropertyCondition(Uia.AutomationElement.NameProperty, "Close")));
-                        if (closeBtn is not null && WindowsAccessibilityEngine.TryInvokeElement(closeBtn))
+                        if (Uia.Find(tab, UiaType.Button).Find(b => b.Name == "Close") is { } closeBtn && WindowsAccessibilityEngine.TryInvokeElement(closeBtn))
                         {
                             closedTitle = PrivacyRedactor.RedactText(name);
                             return true;
@@ -1497,11 +1450,13 @@ public sealed class WindowsSystemToolsEngine : ISystemToolsEngine, IDisposable
     private bool TryLaunchStoreApp(
         string raw,
         string canonical,
+        List<OpenWindow> windows,
         IReadOnlySet<string> excluded,
         out ToolExecResult result)
     {
         result = default!;
-        var match = BrowserUrlHelpers.SelectBestStoreAppAumid(GetStoreAppsFolderItems(), raw, canonical);
+        var match = BrowserUrlHelpers.SelectBestStoreAppAumid(InstalledApps(), raw, canonical)
+                    ?? BrowserUrlHelpers.SelectBestStoreAppAumid(InstalledApps(fresh: true), raw, canonical);
         if (match is null) return false;
 
         var (displayName, aumid) = match.Value;
@@ -1512,6 +1467,11 @@ public sealed class WindowsSystemToolsEngine : ISystemToolsEngine, IDisposable
             PrivacyAppPolicy.IsPrivacyBlocked(canonical, pkgPrefix, excluded))
         {
             result = new ToolExecResult(false, $"Blocked by Privacy Shield: {canonical}");
+            return true;
+        }
+        if (SwitchToOpen(new AppToOpen([displayName], string.Empty, aumid), displayName, windows, excluded) is { } switched)
+        {
+            result = switched;
             return true;
         }
 
@@ -1543,76 +1503,21 @@ public sealed class WindowsSystemToolsEngine : ISystemToolsEngine, IDisposable
         }
     }
 
-    private List<(string Name, string Path)> GetStoreAppsFolderItems()
+    /// <summary>The apps in the Start menu, by name and AppUserModelID.</summary>
+    private List<(string Name, string Id)> InstalledApps(bool fresh = false)
     {
         long now = Environment.TickCount64;
         lock (_cacheLock)
         {
-            if (_storeAppsCache is { } cached && now < cached.ExpiresAt)
-            {
-                return cached.Items;
-            }
+            if (!fresh && _installedAppsCache is { } cached && now < cached.ExpiresAt) return cached.Apps;
         }
 
-        var items = Win32.RunOnSta(() =>
+        var apps = Win32.RunOnSta(WindowApp.All, [], timeoutMs: 2000);
+        if (apps.Count > 0)
         {
-            var list = new List<(string Name, string Path)>();
-            object? shellObj = null;
-            object? folderObj = null;
-            object? itemsObj = null;
-            try
-            {
-                var shellType = Type.GetTypeFromProgID("Shell.Application");
-                if (shellType is null) return list;
-                shellObj = Activator.CreateInstance(shellType);
-                if (shellObj is null) return list;
-                folderObj = ((dynamic)shellObj).NameSpace("shell:AppsFolder");
-                if (folderObj is null) return list;
-                itemsObj = ((dynamic)folderObj).Items();
-                if (itemsObj is null) return list;
-                int count = (int)((dynamic)itemsObj).Count;
-                int cap = Math.Min(count, 400);
-                for (int i = 0; i < cap; i++)
-                {
-                    object? itemObj = null;
-                    try
-                    {
-                        itemObj = ((dynamic)itemsObj).Item(i);
-                        if (itemObj is null) continue;
-                        string? name = ((dynamic)itemObj).Name as string;
-                        string? path = ((dynamic)itemObj).Path as string;
-                        if (!string.IsNullOrWhiteSpace(name) &&
-                            BrowserUrlHelpers.TryValidateStoreAppUserModelId(path, out string aumid))
-                        {
-                            list.Add((name.Trim(), aumid));
-                        }
-                    }
-                    catch
-                    {
-                    }
-                    finally
-                    {
-                        ReleaseComObjectSafe(itemObj);
-                    }
-                }
-            }
-            catch
-            {
-            }
-            finally
-            {
-                ReleaseComObjectSafe(itemsObj);
-                ReleaseComObjectSafe(folderObj);
-                ReleaseComObjectSafe(shellObj);
-            }
-            return list;
-        }, new List<(string Name, string Path)>(), timeoutMs: 2000);
-
-        lock (_cacheLock)
-        {
-            _storeAppsCache = (items, now + AppPathCacheTtlMs);
+            lock (_cacheLock) _installedAppsCache = (apps, now + AppPathCacheTtlMs);
         }
-        return items;
+        return apps;
     }
 
     private static List<string> ExpandExeCandidates(string raw, string canonical)
@@ -1680,31 +1585,6 @@ public sealed class WindowsSystemToolsEngine : ISystemToolsEngine, IDisposable
         normalized = uri.AbsoluteUri;
         host = uri.Host.ToLowerInvariant();
         return true;
-    }
-
-    private static async Task<byte[]> ReadStreamCappedAsync(Stream stream, int maxBytes, CancellationToken ct)
-    {
-        using var ms = new MemoryStream(Math.Min(4096, maxBytes));
-        var buf = new byte[4096];
-        try
-        {
-            int read;
-            while ((read = await stream.ReadAsync(buf, ct).ConfigureAwait(false)) > 0)
-            {
-                int remaining = maxBytes - (int)ms.Length;
-                if (remaining > 0)
-                {
-                    ms.Write(buf, 0, Math.Min(read, remaining));
-                }
-            }
-        }
-        catch (OperationCanceledException)
-        {
-        }
-        catch
-        {
-        }
-        return ms.ToArray();
     }
 
     private static string GetJsonString(JsonElement obj, string prop) =>

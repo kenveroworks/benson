@@ -66,6 +66,20 @@ public enum DialogConsequencePolicy {
         return !ws.isEmpty && ws.count <= 6 && ws.contains(where: waysOut.contains)
     }
 
+    // MARK: - Buttons nobody has looked at yet
+
+    private static let committingVerbs: Set<String> = ["add", "book", "reserve", "save", "confirm", "cancel", "finish", "create"]
+    private static let baseForms = Set(verbs.map(\.base))
+
+    private static func committing(_ label: String) -> [String] { words(label).filter { committingVerbs.contains($0) || baseForms.contains($0) } }
+
+    /// The button's own words say that it adds, sends, pays, saves, removes or settles something. Used only to look before
+    /// pressing it on a screen the model has not seen, and to look once more before a task counts as finished.
+    public static func saysItCommits(_ label: String) -> Bool { !committing(label).isEmpty }
+
+    /// It only adds, creates or saves, so pressing it on a screen that nobody has looked at yet does no lasting harm.
+    public static func canBeTakenBack(_ label: String) -> Bool { committing(label).allSatisfy { ["add", "create", "save"].contains($0) } }
+
     // MARK: - What the dialog announces
 
     private struct Verb {
@@ -339,11 +353,17 @@ public enum DialogConsequencePolicy {
     /// same or just agrees, and the dialog announces nothing more. A price, a message to send, a name or a number of
     /// things the user has not heard about is a new question.
     static func repeats(_ choice: String, button: String, dialogText: String) -> Bool {
-        guard !words(choice).isEmpty, words(choice) == words(button) || isBareAssent(button),
+        guard !words(choice).isEmpty, words(choice) == words(button) || isBareAssent(button), amounts(in: dialogText).isEmpty,
               let announced = announcement(in: dialogText),
               announced.acts.isSubset(of: [.remove, .replace, .restart, .irreversible]),
               quotedNames(in: announced.sentence).isEmpty else { return false }
         return commandAsksFor(announced, button: button, command: choice)
+    }
+
+    /// The dialog speaks of removing something and of nothing else: no name, no number, no price.
+    static func onlyRemoves(_ dialogText: String) -> Bool {
+        guard let announced = announcement(in: dialogText) else { return quotedNames(in: dialogText).isEmpty && !dialogText.contains(where: \.isNumber) }
+        return announced.acts.isSubset(of: [.remove, .irreversible]) && quotedNames(in: dialogText).isEmpty && !dialogText.contains(where: \.isNumber)
     }
 
     /// "Click OK", "press continue please", "hit enter", "yes".
@@ -430,6 +450,38 @@ struct AllowedChoice: Sendable, Equatable {
     let at: Date
     /// Steps that changed something since, the allowed one included.
     var steps = 0
+    /// Where it was.
+    var place: CGRect?
+    /// Another button of that name was on screen as well, so the next one may be for something else.
+    var hadTwin = false
+    /// Buttons this yes has covered since.
+    var covered = 0
+
+    private static let removes: Set<String> = ["delete", "erase", "remove", "trash"]
+
+    /// True when `button` goes on with the deletion the user said yes to. "Delete" in a menu often only brings a bin to click,
+    /// and that a "Delete for everyone": one deletion, one question. It has to be the very next step, somewhere else on
+    /// screen (a button that stays where it was is for the next thing), and what its name adds has to be in the user's words.
+    func goesOn(with button: String, app: String, at place: CGRect?, said: String, dialogText: String?, now: Date = Date()) -> Bool {
+        let first = DialogConsequencePolicy.words(name), next = DialogConsequencePolicy.words(button)
+        guard self.app == app, steps <= 1, covered < 2, !hadTwin, now.timeIntervalSince(at) < 30,
+              first.contains(where: Self.removes.contains), next.starts(with: first), let here = self.place, let place,
+              hypot(here.midX - place.midX, here.midY - place.midY) > 8 else { return false }
+        let added = next.dropFirst(first.count), spoken = Set(DialogConsequencePolicy.words(said))
+        guard added.allSatisfy(spoken.contains) else { return false }
+        guard let dialogText else { return true }
+        return added.isEmpty ? DialogConsequencePolicy.repeats(name, button: button, dialogText: dialogText)
+            : DialogConsequencePolicy.onlyRemoves(dialogText)
+    }
+
+    /// Whether a button called `name` is among `nodes` apart from the one at `place`.
+    static func hasTwin(_ name: String, at place: CGRect?, in nodes: [(title: String, frame: CGRect)]) -> Bool {
+        let words = DialogConsequencePolicy.words(name)
+        return nodes.contains { node in
+            DialogConsequencePolicy.words(node.title) == words
+                && !(place.map { hypot($0.midX - node.frame.midX, $0.midY - node.frame.midY) <= 8 } ?? false)
+        }
+    }
 
     /// True when pressing `button` only answers the app's own question about this choice, asked right after it.
     func answers(_ button: String, app: String, dialogText: String, now: Date = Date()) -> Bool {

@@ -104,10 +104,12 @@ internal sealed class UnsentText(TimeProvider? clock = null)
         if (draft.Parts.Count == 0) Remove(draft);
     }
 
-    /// <summary>It is on its way.</summary>
-    public void Sent(string app)
+    /// <summary>It is on its way. False when nothing had been waiting.</summary>
+    public bool Sent(string app)
     {
-        if (For(app) is { } draft) Remove(draft);
+        if (For(app) is not { } draft) return false;
+        Remove(draft);
+        return true;
     }
 
     public void OpenedApp() => _latest = null;

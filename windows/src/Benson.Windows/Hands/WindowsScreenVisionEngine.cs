@@ -213,55 +213,34 @@ public sealed class WindowsScreenVisionEngine : IScreenVisionEngine
         }
     }
 
-    public ulong CurrentRoiHash(PointD center, int size = 160)
+    public ScreenPrint? TakePrint()
     {
-        int clamped = Math.Clamp(size, 16, 1024);
-        byte[]? bgra;
-        int w, h, stride;
-        RectD bounds;
-        long capturedAt;
-        bool cachedPrivacy;
-        string cachedExcludedKey;
-        string currentExcludedKey;
-
-        lock (_lock)
+        try
         {
-            bgra = _latestFrame.Share();
-            w = _latestWidth;
-            h = _latestHeight;
-            stride = _latestStride;
-            bounds = _latestBounds;
-            capturedAt = _latestCapturedTickMs;
-            cachedPrivacy = _latestPrivacyShieldEnabled;
-            cachedExcludedKey = _latestExcludedKey;
-            currentExcludedKey = ComputeExcludedKey(_excludedApps);
+            var displays = GetDisplayRects();
+            if (displays.Length == 0) return null;
+            PointD cursor = Win32.GetCursorPos(out var at) ? new PointD(at.X, at.Y) : default;
+            var bounds = displays[VisionMath.SelectDisplayIndex(displays, TryResolveWindowRect(null), cursor)];
+            // Read before the picture is taken and after it, so that a window that comes in between is left out as well.
+            var before = Hidden();
+            lock (_printLock)
+            {
+                _printer ??= new ScreenReader();
+                if (!_printer.Read(bounds)) return null;
+                return ScreenPrint.Of(_printer.Pixels, _printer.Width, _printer.Height, _printer.Width * 4, bounds, [.. before.Union(Hidden())]);
+            }
+        }
+        catch
+        {
+            return null;
         }
 
-        // For tight ROIs (small toggles/checkboxes <= 64px) or stale ring frames, capture the region live
-        // so subtle local state flips are never masked by ring-buffer lag.
-        bool allowRingReuse = clamped > 64 &&
-                              bgra is not null &&
-                              cachedPrivacy &&
-                              (Environment.TickCount64 - capturedAt) <= 120 &&
-                              string.Equals(cachedExcludedKey, currentExcludedKey, StringComparison.Ordinal) &&
-                              w >= 9 && h >= 8 &&
-                              bounds.Contains(center);
-
-        if (allowRingReuse)
-        {
-            int rx = (int)Math.Round(center.X - bounds.X - clamped / 2.0);
-            int ry = (int)Math.Round(center.Y - bounds.Y - clamped / 2.0);
-            return VisionMath.ComputeRoiDHashBgra(bgra!, w, h, stride, new RectI(rx, ry, clamped, clamped));
-        }
-
-        var rect = new Drawing.Rectangle(
-            (int)Math.Round(center.X - clamped / 2.0),
-            (int)Math.Round(center.Y - clamped / 2.0),
-            clamped,
-            clamped);
-        using var cap = CaptureRegionToBitmap(rect, GetExcludedSnapshot(), includePrivacyBlocked: true);
-        return cap is null ? 0UL : ComputeBitmapDHash(cap);
+        IEnumerable<RectD> Hidden() => WindowsAccessibilityEngine.EnumerateExcludedWindowRects(GetExcludedSnapshot(), includePrivacyBlocked: true, skipSelfProcess: false)
+            .Select(r => new RectD(r.X, r.Y, r.Width, r.Height)).ToList();
     }
+
+    private readonly object _printLock = new();
+    private ScreenReader? _printer;
 
     public double? RegionLuminance(RectD logicalRect)
     {
@@ -480,16 +459,16 @@ public sealed class WindowsScreenVisionEngine : IScreenVisionEngine
             }
         }
 
-        // 3. Scale down cleanly if wider than maxWidth or taller than high-res long-edge limit.
+        // 3. Scale down cleanly if wider than maxWidth or taller than high-res long-edge limit. A close-up is made larger.
         int encW = rw;
         int encH = rh;
         Drawing.Bitmap targetBmp = rawBmp;
         Drawing.Bitmap? scaledBmp = null;
         try
         {
-            if (rw > targetMaxW || rh > maxLongEdge)
+            double scale = retinaCropCenter is not null ? VisionMath.CloseUpScale(rw, rh) : Math.Min(1, Math.Min((double)targetMaxW / rw, (double)maxLongEdge / rh));
+            if (scale != 1)
             {
-                double scale = Math.Min((double)targetMaxW / rw, (double)maxLongEdge / rh);
                 encW = Math.Max(1, (int)Math.Round(rw * scale));
                 encH = Math.Max(1, (int)Math.Round(rh * scale));
                 scaledBmp = ResizeBitmap(rawBmp, encW, encH);
@@ -604,153 +583,6 @@ public sealed class WindowsScreenVisionEngine : IScreenVisionEngine
                 RedactedCount = baseFrame.RedactedCount + addedMasks,
                 RetryMarkerInImage = retryInImg
             });
-        }
-    }
-
-    public Task WaitForScreenSettleAsync(
-        ulong baselineHash,
-        int maxWaitMs = 1500,
-        bool isHover = false,
-        CancellationToken ct = default) =>
-        WaitForScreenSettleAsync(baselineHash, maxWaitMs, isHover, isHover ? 140 : 160, ct);
-
-    public async Task WaitForScreenSettleAsync(
-        ulong baselineHash,
-        int maxWaitMs,
-        bool isHover,
-        int idleSettleMs,
-        CancellationToken ct = default)
-    {
-        int capMs = Math.Clamp(maxWaitMs, 100, 10_000);
-        int noChangeExitMs = isHover ? Math.Min(350, capMs) : 650;
-        int clampedIdleMs = Math.Clamp(idleSettleMs, 60, capMs);
-
-        bool hasRing;
-        ulong initialSeq;
-        ulong initialHash;
-        lock (_lock)
-        {
-            hasRing = _liveCts is not null && !_liveCts.IsCancellationRequested;
-            initialSeq = _rawFrameSeq;
-            initialHash = _latestDHash;
-            if (hasRing) _settleHighFpsCount++;
-        }
-
-        if (hasRing)
-        {
-            try
-            {
-                ulong effectiveBaseline = baselineHash != 0 ? baselineHash : initialHash;
-                bool alreadyChanged = baselineHash != 0 && initialHash != 0 &&
-                                      VisionMath.HammingDistance(initialHash, baselineHash) > 2;
-                ulong lastSeq = initialSeq;
-                ulong stableHash = alreadyChanged ? initialHash : effectiveBaseline;
-                bool sawChange = alreadyChanged;
-                int consecutiveMotion = 0;
-                int idleMs = 0;
-                int elapsed = 0;
-                const int pollMs = 50;
-
-                while (elapsed < capMs && !ct.IsCancellationRequested)
-                {
-                    await Task.Delay(pollMs, ct).ConfigureAwait(false);
-                    elapsed += pollMs;
-
-                    ulong seq;
-                    ulong hash;
-                    lock (_lock)
-                    {
-                        seq = _rawFrameSeq;
-                        hash = _latestDHash;
-                    }
-
-                    if (seq == lastSeq)
-                    {
-                        idleMs += pollMs;
-                        if (sawChange && idleMs >= clampedIdleMs) return;
-                        if (!sawChange && elapsed >= noChangeExitMs) return;
-                        continue;
-                    }
-                    lastSeq = seq;
-
-                    if (!sawChange)
-                    {
-                        if (hash != 0 && effectiveBaseline != 0 && VisionMath.HammingDistance(hash, effectiveBaseline) > 2)
-                        {
-                            sawChange = true;
-                            stableHash = hash;
-                            consecutiveMotion = 0;
-                            idleMs = 0;
-                        }
-                        else if (hash != 0 && effectiveBaseline == 0)
-                        {
-                            effectiveBaseline = hash;
-                            stableHash = hash;
-                            idleMs = 0;
-                        }
-                        else if (elapsed >= noChangeExitMs)
-                        {
-                            return;
-                        }
-                        else
-                        {
-                            idleMs += pollMs;
-                        }
-                    }
-                    else
-                    {
-                        if (hash != 0 && stableHash != 0 && VisionMath.HammingDistance(hash, stableHash) <= 2)
-                        {
-                            return;
-                        }
-                        if (hash != 0) stableHash = hash;
-                        consecutiveMotion++;
-                        idleMs = 0;
-                        if (consecutiveMotion >= 4)
-                        {
-                            return;
-                        }
-                    }
-                }
-            }
-            catch (OperationCanceledException)
-            {
-            }
-            finally
-            {
-                lock (_lock)
-                {
-                    _settleHighFpsCount = Math.Max(0, _settleHighFpsCount - 1);
-                }
-            }
-            return;
-        }
-
-        // Cold fallback when live buffer is not running.
-        try
-        {
-            int initialDelay = Math.Min(capMs, isHover ? 160 : 240);
-            await Task.Delay(initialDelay, ct).ConfigureAwait(false);
-            int elapsed = initialDelay;
-            ulong prev = QuickCaptureDisplayHash();
-            int changing = 0;
-
-            while (elapsed + 180 <= capMs && !ct.IsCancellationRequested)
-            {
-                await Task.Delay(180, ct).ConfigureAwait(false);
-                elapsed += 180;
-                ulong curr = QuickCaptureDisplayHash();
-                if (prev != 0 && curr != 0)
-                {
-                    if (VisionMath.HammingDistance(prev, curr) <= 2) return;
-                    changing++;
-                    if (changing >= 3) return;
-                }
-                prev = curr;
-            }
-        }
-        catch (OperationCanceledException)
-        {
         }
     }
 

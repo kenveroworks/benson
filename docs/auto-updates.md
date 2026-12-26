@@ -1,6 +1,6 @@
 # Automatic updates
 
-Benson can update itself on the Mac, Windows and Linux. It asks each person once, and does nothing until they say yes. Every update has to be signed with one key, which only you and the release workflow on GitHub have. These are the steps to set it up. You do them once.
+Benson can update itself on the Mac, Windows and Linux. It asks each person once, and does nothing until they agree. Every update has to be signed with one key, which only you and the release workflow on GitHub have. These are the steps to set it up. You do them once.
 
 ## Set up the key
 
@@ -37,14 +37,16 @@ That is all. Tag a release as you always do. If the public key or the secret is 
 ## What people see
 
 - v0.5.12 and earlier only show a link. People install the next version by hand once.
-- That version asks: "Keep Benson up to date automatically?" New people see it as a step in setup. People who already did setup see it once in a small window, when Benson is idle.
-- Until they say yes, nothing is downloaded or installed, and new releases show the link as before. "No, just tell me" and closing the question are the same. Benson does not ask again.
+- That version asks. On the Mac it shows a switch, **Update automatically**, which is already on and counts once they press Continue. On Windows and Linux it asks "Keep Benson up to date automatically?" New people see it as a step in setup. People who already did setup see it once in a small window, when Benson is idle.
+- Until they agree, nothing is downloaded or installed, and new releases show the link as before. Turning the switch off, "No, just tell me" and closing the question are the same. Benson does not ask again.
 - Settings has one switch, **Update automatically**. It shows their answer and can change it. Turning it off also throws away an update that was waiting.
-- An update downloads in the background. It installs when Benson quits, or when Benson has been idle for ten minutes. It never installs while Benson is listening, working, recording or asking something, or while its Settings are open or the screen is locked.
+- An update downloads in the background, and Settings says so. Once it is ready, **Restart to update** installs it right away.
+- Otherwise it installs when Benson quits, or by itself when nobody is using Benson: after one minute if nothing was said since Benson started, and after ten minutes if a restart would cost something (the conversation, or a Settings window left open). It never does so while Benson is listening, working, recording or asking something, while someone is using its Settings, or while the screen is locked.
+- After an update, Benson says once which version it is now on.
 - On Windows and Linux an update also waits while another app, such as an editor, has Benson's MCP server open. Replacing the files under it would break that server.
 - On Linux with Wayland it installs only on quit, because a restart could make the desktop ask for screen access again.
 - Copies in a read-only folder, or from a package manager, show the link.
-- A copy you build yourself asks too. Say no if you want to keep it: a yes replaces it with the next release.
+- A copy you build yourself asks too. Turn it off if you want to keep it: otherwise it is replaced with the next release.
 
 ## How it works
 

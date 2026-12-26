@@ -39,6 +39,8 @@ enum MenuBarPanelAlert: Hashable {
     case permissionsStale([PermissionRepair.Kind])
     /// A newer release exists. Opens the release page.
     case update(tag: String)
+    /// An update is downloaded. Restarts Benson for it.
+    case updateReady(version: String)
 
     var isActionable: Bool {
         switch self {
@@ -54,6 +56,7 @@ enum MenuBarPanelAlert: Hashable {
         case .mediaHoldsOpenMic: return "speaker.wave.2.fill"
         case .permissionsStale: return "exclamationmark.triangle.fill"
         case .update: return "arrow.down"
+        case .updateReady: return "arrow.clockwise"
         }
     }
 
@@ -69,6 +72,8 @@ enum MenuBarPanelAlert: Hashable {
             return "Allow \(kinds.map(\.title).joined(separator: " and ")) again"
         case .update:
             return "Update available"
+        case .updateReady(let version):
+            return "Benson \(version) is ready"
         }
     }
 
@@ -86,6 +91,8 @@ enum MenuBarPanelAlert: Hashable {
             return "macOS stopped applying \(kinds.count == 1 ? "it" : "them") after an update."
         case .update(let tag):
             return "Download Benson \(tag)"
+        case .updateReady:
+            return "Or it installs when you\u{2019}re not using Benson."
         }
     }
 
@@ -93,6 +100,7 @@ enum MenuBarPanelAlert: Hashable {
     var actionTitle: String? {
         switch self {
         case .micFailed: return "Retry"
+        case .updateReady: return "Restart"
         default: return nil
         }
     }
@@ -112,6 +120,7 @@ enum MenuBarPanelAlert: Hashable {
         case .micFailed: return "Starts the microphone again"
         case .permissionsStale: return "Opens Permissions in Settings"
         case .update: return "Opens the release page in your browser"
+        case .updateReady: return "Restarts Benson to install the update"
         case .pausedForLock, .mediaHoldsOpenMic: return nil
         }
     }
@@ -122,7 +131,7 @@ enum MenuBarPanelAlert: Hashable {
         switch self {
         case .micBlocked, .micFailed, .permissionsStale: return .warning
         case .pausedForLock, .mediaHoldsOpenMic: return .info
-        case .update: return .accent
+        case .update, .updateReady: return .accent
         }
     }
 }
@@ -130,6 +139,7 @@ enum MenuBarPanelAlert: Hashable {
 /// Plain values the panel is built from. `MenuBarPanelView` fills it from `AppState`.
 struct MenuBarPanelInputs: Equatable {
     var isListeningEnabled = true
+    var isMuted = false
     var hasMicPermission = true
     /// True when macOS denies or restricts the microphone (so the fix is in System Settings).
     var isMicAccessDenied = false
@@ -149,6 +159,7 @@ struct MenuBarPanelInputs: Equatable {
     var canContinueSetup = true
     var canTryDemo = true
     var sessionTurnCount = 0
+    var remembersEarlier = false
     var hasDrawings = false
     var watcherSummary: String? = nil
     /// The heard command while it still belongs to the task in progress.
@@ -157,6 +168,7 @@ struct MenuBarPanelInputs: Equatable {
     var lastError: String? = nil
     var lastErrorAt: Date? = nil
     var updateTag: String? = nil
+    var updateStatus: UpdateStatus = .idle
     var monthlySpendUSD: Double = 0
     var hasMonthlyUsage = false
     var sessionSpendUSD: Double = 0
@@ -212,7 +224,6 @@ struct MenuBarPanelContent: Equatable {
             let id: String
             let name: String
             let isCurrent: Bool
-            var note: String? = nil
         }
 
         var name: String
@@ -282,8 +293,9 @@ struct MenuBarPanelContent: Equatable {
         if !input.isSetupNeeded || hasSessionContent || isWorking {
             let turns = max(1, input.sessionTurnCount / 2)
             session = Session(
-                stateLabel: input.sessionTurnCount > 0 ? "\(turns) \(turns == 1 ? "turn" : "turns")" : "Fresh session",
-                hasHistory: input.sessionTurnCount > 0,
+                stateLabel: input.sessionTurnCount > 0 ? "\(turns) \(turns == 1 ? "turn" : "turns")"
+                    : input.remembersEarlier ? "Remembers last time" : "Fresh session",
+                hasHistory: input.sessionTurnCount > 0 || input.remembersEarlier,
                 showsStop: isWorking,
                 showsClearDrawings: input.hasDrawings,
                 watcherSummary: activeWatcher
@@ -349,6 +361,7 @@ struct MenuBarPanelContent: Equatable {
             return label.isEmpty ? "Something went wrong" : label
         case .sleeping:
             if !input.isListeningEnabled { return "Listening is off" }
+            if input.isMuted { return "Microphone muted" }
             if !input.hasMicPermission || input.micFailureNote != nil { return "Mic is off" }
             if input.isPausedForLock { return "Paused" }
             if input.isSessionAwake { return "Listening for follow-ups" }
@@ -390,6 +403,8 @@ struct MenuBarPanelContent: Equatable {
         }
         if let tag = input.updateTag?.trimmingCharacters(in: .whitespacesAndNewlines), !tag.isEmpty {
             alerts.append(.update(tag: tag))
+        } else if case .ready(let version) = input.updateStatus {
+            alerts.append(.updateReady(version: version))
         }
         return alerts
     }
@@ -429,15 +444,11 @@ struct MenuBarPanelContent: Equatable {
         case .openRouter:
             let id = input.openRouterModelID.trimmingCharacters(in: .whitespacesAndNewlines)
             let name = id.isEmpty ? "No model chosen" : displayName(forModelID: id)
-            var choices = [Model.Choice(id: id, name: name, isCurrent: true)]
-            if !id.isEmpty, id.lowercased() != OpenRouterCatalog.defaultModel {
-                choices.append(Model.Choice(
-                    id: OpenRouterCatalog.defaultModel,
-                    name: displayName(forModelID: OpenRouterCatalog.defaultModel),
-                    isCurrent: false,
-                    note: "Recommended"
-                ))
+            // The quick picks are always there, with what each is best at, as in Settings.
+            var choices = OpenRouterCatalog.quickPicks.map {
+                Model.Choice(id: $0.id, name: $0.title, isCurrent: $0.id == id.lowercased())
             }
+            if !choices.contains(where: \.isCurrent) { choices.insert(Model.Choice(id: id, name: name, isCurrent: true), at: 0) }
             model = Model(
                 name: name, place: "OpenRouter", title: "\(name) \u{00B7} OpenRouter", provider: .openRouter,
                 status: !input.hasOpenRouterKey ? .missingKey : (id.isEmpty ? .notSetUp : .ready),
@@ -531,18 +542,6 @@ struct MenuBarPanelContent: Equatable {
         guard usd.isFinite, usd > 0 else { return "$0.00" }
         if usd < 0.005 { return "<$0.01" }
         return String(format: "$%.2f", usd)
-    }
-}
-
-extension NotchBarHotkey {
-    /// The shortcut in menu glyphs, the way NSMenu shows key equivalents.
-    var menuGlyphs: String {
-        switch self {
-        case .optionSpace: return "\u{2325}Space"
-        case .cmdShiftSpace: return "\u{21E7}\u{2318}Space"
-        case .ctrlSpace: return "\u{2303}Space"
-        case .optionJ: return "\u{2325}J"
-        }
     }
 }
 

@@ -37,7 +37,8 @@ final class AgentCoreFileTests: XCTestCase {
         let capped = FileTools.readFile(atPath: big, maxChars: 500)
         XCTAssertTrue(capped.ok)
         XCTAssertTrue(capped.text.contains("cut off at 500 characters"))
-        XCTAssertLessThan(capped.text.count, 700)
+        XCTAssertEqual(capped.text.components(separatedBy: "abcdefghij").count - 1, 50, "500 characters of the file and no more")
+        XCTAssertTrue(capped.text.hasSuffix("[It goes on. `read_file` with `query` finds the places about something.]"), "how to go on")
     }
 
     func testReadsRichTextAndListsFolders() throws {

@@ -47,12 +47,12 @@ public enum SkillStepBuilder {
 
     /// Steps that only read. Text typed after one of these may come from what was read.
     public static let lookupOps: Set<String> = [
-        "web_search", "fetch_url", "read_text", "read_file", "find_files", "calendar_events", "find_contact"
+        "web_search", "fetch_url", "read_text", "read_file", "find_files", "calendar_events", "find_contact", "clipboard_get"
     ]
 
     private static let ignoredOps: Set<String> = lookupOps.union([
         "zoom", "screen_history", "annotate", "draw", "clear_drawings", "move_drawings", "list_tabs", "list_windows", "list_shortcuts",
-        "wait_ms", "cancel_scheduled", "guide_steps", "save_skill"
+        "cancel_scheduled", "guide_steps", "save_skill", "new_session"
     ])
 
     static let fieldRoles: Set<String> = ["textfield", "textarea", "searchfield", "combobox", "field", "input", "securetextfield"]
@@ -71,7 +71,7 @@ public enum SkillStepBuilder {
         let app = clean(context.app)
 
         switch action.op {
-        case let op where ignoredOps.contains(op):
+        case let op where ignoredOps.contains(op) || WaitPolicy.onlyWaits(op):
             return .nothing
 
         case "open_url":
@@ -91,7 +91,7 @@ public enum SkillStepBuilder {
         case "arrange_window":
             // The side may come as the target; a target that names an app is `app` already, by its real name.
             let side = clean(action.layout).map { WindowArranger.Layout($0)?.rawValue ?? $0 }
-            let layout = side ?? clean(action.target).flatMap { WindowArranger.Layout($0)?.rawValue } ?? "maximize"
+            let layout = side ?? clean(action.target).flatMap { WindowArranger.Layout.isOnlyAPlace($0) ? WindowArranger.Layout($0)?.rawValue : nil } ?? "maximize"
             let desktop = app.flatMap { DesktopCommand.isDesktopTarget($0) ? $0 : nil }
             return .step(SemanticStep(op: "arrange_window", target: desktop, layout: layout, app: desktop == nil ? app : nil))
 
@@ -128,6 +128,12 @@ public enum SkillStepBuilder {
                 return .step(SemanticStep(op: "fill", label: label, role: "field", near: clean(context.near), text: text, expect: expect, app: app))
             }
             return .step(SemanticStep(op: "type_text", text: text, expect: expect, app: app, needsFocus: context.hadTextFocus))
+
+        case "save_screenshot":
+            return .step(SemanticStep(op: "save_screenshot", target: clean(action.target)))
+
+        case "copy_text":
+            return .look("what is there to copy can be something else next time")
 
         case "clipboard_set":
             guard let text = clean(action.text) else { return .nothing }
@@ -308,9 +314,8 @@ public enum SkillText {
         case "open_url":
             let place: String
             switch step.layout.flatMap({ WindowArranger.Layout($0) }) {
-            case .left: place = " in its own window on the left"
-            case .right: place = " in its own window on the right"
             case .maximize: place = " in its own window"
+            case let layout?: place = " in its own window \(side(layout))"
             case nil: place = ""
             }
             return "Open \(site(step.url ?? ""))\(place)"
@@ -326,7 +331,7 @@ public enum SkillText {
         case "ax_menu": return "Choose \(step.target ?? "a menu item")"
         case "run_shortcut": return "Run the shortcut \(quoted(step.target ?? ""))"
         case "arrange_window":
-            if step.target != nil { return "Show the desktop on the \(WindowArranger.Layout(step.layout ?? "") == .left ? "left" : "right")" }
+            if step.target != nil { return "Show the desktop \(side(WindowArranger.Layout(step.layout ?? "") ?? .right))" }
             return arrangement(step.layout ?? "maximize")
         case "press":
             guard let label = step.label else { return "Click in the text box" }
@@ -338,6 +343,7 @@ public enum SkillText {
         case "fill": return "Fill in \(step.label.map { quoted($0) } ?? "the text box") with \(quoted(step.text ?? ""))"
         case "type_text": return "Type \(quoted(step.text ?? "", 60))"
         case "secret": return "You type something private, such as a password"
+        case "save_screenshot": return "Take a screenshot"
         case "clipboard_set": return "Copy \(quoted(step.text ?? ""))"
         case "key": return "Press \(keyNames([step.key ?? ""]))"
         case "hotkey": return "Press \(keyNames(step.keys ?? []))"
@@ -390,13 +396,18 @@ public enum SkillText {
 
     private static func arrangement(_ layout: String) -> String {
         let low = layout.lowercased()
-        if low.contains("left") { return "Put the window on the left" }
-        if low.contains("right") { return "Put the window on the right" }
-        if low.contains("top") { return "Put the window at the top" }
-        if low.contains("bottom") { return "Put the window at the bottom" }
         if low.contains("center") || low.contains("centre") { return "Center the window" }
-        if low.contains("max") || low.contains("full") || low.contains("fill") { return "Make the window fill the screen" }
-        return "Arrange the window (\(layout))"
+        guard let known = WindowArranger.Layout(layout) else { return "Arrange the window (\(layout))" }
+        return known == .maximize ? "Make the window fill the screen" : "Put the window \(side(known))"
+    }
+
+    /// "on the left", "at the top", "in the top left corner".
+    static func side(_ layout: WindowArranger.Layout) -> String {
+        switch layout {
+        case .left, .right: return "on the \(layout.rawValue)"
+        case .top, .bottom: return "at the \(layout.rawValue)"
+        default: return layout.place
+        }
     }
 
     static func keyNames(_ keys: [String]) -> String {

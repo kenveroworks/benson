@@ -252,7 +252,7 @@ public static class IdleTurnPolicy
     public const string StalledFallbackReply = "I'm not making progress here. Tell me what to try next.";
 
     /// <summary>
-    /// No actions, not done, and no request for a fresh look or deeper reasoning.
+    /// No actions, not done, and no request for a fresh look.
     /// A plan the model wanted ignored (that was kept instead) is idle whenever it has no actions.
     /// </summary>
     public static bool IsIdlePlan(ModelPlanResponse plan)
@@ -261,7 +261,7 @@ public static class IdleTurnPolicy
             return false;
         if (plan.Ignore)
             return true;
-        return !plan.NeedScreenshot && !plan.EscalateDeep;
+        return !plan.NeedScreenshot;
     }
 
     /// <summary>
@@ -279,7 +279,7 @@ public static class IdleTurnPolicy
     }
 
     /// <summary>
-    /// True for a turn that only observed: no actions, or nothing but <c>wait_ms</c>.
+    /// True for a turn that only observed: no actions, or nothing but waiting.
     /// </summary>
     public static bool IsObserveOnly(ModelPlanResponse plan)
     {
@@ -289,7 +289,7 @@ public static class IdleTurnPolicy
             return true;
         foreach (var a in plan.Actions)
         {
-            if (!string.Equals(a.Op, "wait_ms", StringComparison.Ordinal))
+            if (!WaitPolicy.OnlyWaits(a.Op))
                 return false;
         }
         return true;
@@ -307,15 +307,11 @@ public static class IdleTurnPolicy
     }
 
     /// <summary>
-    /// Stuck means Benson acted and it did not work: repetition, unchanged screen, or repeated failed turns.
-    /// Re-checking or waiting without acting is a stall, which gets a hint but never extra effort.
+    /// Nothing works any more: the same steps over and over, a screen that stands still, or replies of which no step worked.
+    /// One or two failed tries are normal, because the model corrects itself at the next look.
     /// </summary>
-    public static bool CountsAsStuck(
-        bool repetitionRecovery,
-        bool observeStall,
-        int unchangedStreak,
-        int consecutiveFailedTurns) =>
-        (repetitionRecovery && !observeStall) || unchangedStreak >= 2 || consecutiveFailedTurns >= 2;
+    public static bool CountsAsStuck(bool repeatsItself, int unchangedStreak, int consecutiveFailedTurns) =>
+        repeatsItself || unchangedStreak >= 3 || consecutiveFailedTurns >= 3;
 }
 
 /// <summary>

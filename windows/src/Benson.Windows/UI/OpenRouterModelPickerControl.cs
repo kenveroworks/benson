@@ -183,7 +183,11 @@ internal sealed class OpenRouterModelPickerControl : WpfControls.UserControl, ID
             fontSize: 11.5,
             height: 27);
         _searchBox = searchBox;
-        _searchBox.TextChanged += (_, _) => RebuildFilteredRows();
+        _searchBox.TextChanged += (_, _) =>
+        {
+            RebuildFilteredRows();
+            if (string.IsNullOrWhiteSpace(_searchBox.Text)) ShowSelectedRow();
+        };
         searchContainer.Margin = new Wpf.Thickness(0, 0, 0, 6);
         root.Children.Add(searchContainer);
 
@@ -274,6 +278,7 @@ internal sealed class OpenRouterModelPickerControl : WpfControls.UserControl, ID
                     _fetchError = null;
                     UpdateLoadingUi();
                     RebuildFilteredRows();
+                    ShowSelectedRow();
                     UpdateWarningBanner();
                     UpdateCaption();
                 });
@@ -371,6 +376,13 @@ internal sealed class OpenRouterModelPickerControl : WpfControls.UserControl, ID
         {
             _suppressListSelection = false;
         }
+        ShowSelectedRow();
+    }
+
+    /// <summary>The list is long, and the chosen model can be far down in it.</summary>
+    private void ShowSelectedRow()
+    {
+        if (_listBox.SelectedItem is { } selected) _listBox.ScrollIntoView(selected);
     }
 
     private void UpdateLoadingUi()

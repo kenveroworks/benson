@@ -33,7 +33,7 @@ public sealed class OrchestratorAndParsersTests
     }
 
     [Test]
-    public void RepetitionBreaker_And_AutoEffortBump()
+    public void RepetitionBreaker_SeesTheSameStepsAgain()
     {
         var sigA = OrchestratorHelpers.ActionSignature([new ActionStep { Op = "click", X = 100, Y = 200 }]);
         var sigA2 = OrchestratorHelpers.ActionSignature([new ActionStep { Op = "click", X = 101, Y = 199 }]);
@@ -41,8 +41,25 @@ public sealed class OrchestratorAndParsersTests
         Assert.That(OrchestratorHelpers.DetectRepetition([sigA, sigA, sigA]), Is.Not.Null);
         Assert.That(OrchestratorHelpers.DetectRepetition(["a", "b", "a", "b"]), Is.Not.Null);
         Assert.That(OrchestratorHelpers.DetectRepetition(["a", "b", "c", "d"]), Is.Null);
-        Assert.That(OrchestratorHelpers.EffectiveEffortForTurn(ReasoningEffortLevel.Lowest, true, true), Is.EqualTo(ReasoningEffortLevel.Medium));
-        Assert.That(OrchestratorHelpers.EffectiveEffortForTurn(ReasoningEffortLevel.High, true, true), Is.EqualTo(ReasoningEffortLevel.High));
+    }
+
+    private static readonly ActionStep[][] StepsThatDiffer =
+    [
+        [new() { Op = "shell", Command = "ls ~/Documents", Label = "Look" }, new() { Op = "shell", Command = "ls ~/Pictures", Label = "Look" }],
+        [new() { Op = "shell", Script = "print(1)" }, new() { Op = "shell", Script = "print(2)" }],
+        [new() { Op = "zoom", X = 100, Y = 100, Width = 300, Height = 100 }, new() { Op = "zoom", X = 100, Y = 500, Width = 300, Height = 100 }],
+        [new() { Op = "drag", X = 10, Y = 10, EndX = 200, EndY = 10 }, new() { Op = "drag", X = 10, Y = 10, EndX = 200, EndY = 400 }],
+        [new() { Op = "ax_set_value", Target = "Width", Text = "5" }, new() { Op = "ax_set_value", Target = "Width", Text = "6" }],
+        [new() { Op = "ax_menu", Query = "Format > Bold" }, new() { Op = "ax_menu", Query = "Format > Italic" }],
+        [new() { Op = "read_file", Path = "/home/user/Documents/Invoices/2026-11.pdf" }, new() { Op = "read_file", Path = "/home/user/Documents/Invoices/2026-12.pdf" }],
+        [new() { Op = "read_file", Path = "~/lease.pdf", Query = "pets" }, new() { Op = "read_file", Path = "~/lease.pdf", Query = "notice period" }],
+    ];
+
+    [TestCaseSource(nameof(StepsThatDiffer))]
+    public void RepetitionBreaker_KeepsStepsApartThatDoDifferentThings(ActionStep one, ActionStep other)
+    {
+        Assert.That(OrchestratorHelpers.ActionSignature([one]), Is.Not.EqualTo(OrchestratorHelpers.ActionSignature([other])));
+        Assert.That(OrchestratorHelpers.ActionSignature([one]), Is.EqualTo(OrchestratorHelpers.ActionSignature([one with { Label = "Try again" }])));
     }
 
     [Test]

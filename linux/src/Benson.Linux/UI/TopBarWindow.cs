@@ -76,6 +76,9 @@ internal sealed class TopBarWindow : Window
     private readonly TextBlock _confirmTitle;
     private readonly TextBlock _confirmMessage;
     private readonly Border _confirmDetailBox;
+    /// <summary>"Show the command": most people cannot read it, so it is one click away.</summary>
+    private readonly Button _confirmShowDetail;
+    private bool _showsDetail;
     private readonly TextBlock _confirmDetail;
     private readonly TextBlock _confirmHint;
     private readonly Button _confirmDeny;
@@ -267,6 +270,18 @@ internal sealed class TopBarWindow : Window
             Margin = new Thickness(0, 14, 0, 0),
             Child = new ScrollViewer { MaxHeight = 104, Content = _confirmDetail }
         };
+        _confirmShowDetail = UiKit.Button(string.Empty, () =>
+        {
+            _showsDetail = !_showsDetail;
+            if (_lastConfirmation is { } asked) FillConfirmCard(asked);
+        });
+        _confirmShowDetail.Background = Brushes.Transparent;
+        _confirmShowDetail.BorderThickness = new Thickness(0);
+        _confirmShowDetail.Foreground = UiKit.Hex("#8CFFFFFF");
+        _confirmShowDetail.FontSize = 12;
+        _confirmShowDetail.Padding = new Thickness(0, 4);
+        _confirmShowDetail.Margin = new Thickness(0, 8, 0, 0);
+        _confirmShowDetail.HorizontalAlignment = HorizontalAlignment.Left;
         var confirmButtons = ConfirmButtons(
             _confirmDeny = ConfirmButton("Deny", "#24FFFFFF", () => _onResolveConfirmation(false)),
             _confirmAllow = ConfirmButton("Allow", "#FF0A6EED", () =>
@@ -286,7 +301,7 @@ internal sealed class TopBarWindow : Window
             CornerRadius = new CornerRadius(26),
             Padding = new Thickness(19),
             Margin = new Thickness(0, 6, 0, 0),
-            Child = new StackPanel { Children = { _confirmTitle, _confirmMessage, _confirmDetailBox, confirmButtons, _confirmHint } }
+            Child = new StackPanel { Children = { _confirmTitle, _confirmMessage, _confirmShowDetail, _confirmDetailBox, confirmButtons, _confirmHint } }
         };
 
         _root = new StackPanel
@@ -505,13 +520,16 @@ internal sealed class TopBarWindow : Window
     private void FillConfirmCard(PendingConfirmation pending)
     {
         var copy = ConfirmCopy.For(pending);
+        if (!ReferenceEquals(pending, _lastConfirmation)) _showsDetail = false;
         _confirmTitle.Text = copy.Title;
         _confirmMessage.Text = copy.Message;
         _confirmMessage.IsVisible = copy.Message.Length > 0;
         _confirmDetail.Text = copy.Detail;
         _confirmDetail.FontFamily = copy.DetailIsCode ? new FontFamily("monospace") : FontFamily.Default;
         _confirmDetail.FontSize = copy.DetailIsCode ? 12 : 13;
-        _confirmDetailBox.IsVisible = copy.Detail.Length > 0;
+        _confirmShowDetail.IsVisible = copy.ShowDetail is not null;
+        _confirmShowDetail.Content = _showsDetail ? copy.HideDetail : copy.ShowDetail;
+        _confirmDetailBox.IsVisible = copy.Detail.Length > 0 && (_showsDetail || copy.ShowDetail is null);
         _confirmAllow.Content = copy.Allow;
         _confirmDeny.Content = copy.Deny;
         // Benson cannot tell here whether a video said it, so a spoken yes needs its name.

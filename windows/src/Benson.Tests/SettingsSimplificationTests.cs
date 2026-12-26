@@ -97,29 +97,6 @@ public sealed class SettingsSimplificationTests
     }
 
     [Test]
-    public void DeepEscalation_IsPartOfThorough_AndAutoBumpIsAlwaysOn()
-    {
-        var state = StateFrom(Path.Combine(_dir, "deep.json"));
-        var changed = new List<string>();
-        state.PropertyChanged += (_, e) => changed.Add(e.PropertyName ?? string.Empty);
-
-        state.ReasoningEffort = ReasoningEffortLevel.Lowest;
-        Assert.That(state.UseDeepEscalation, Is.False, "Fast never escalates");
-        state.ReasoningEffort = ReasoningEffortLevel.Medium;
-        Assert.That(state.UseDeepEscalation, Is.False, "Balanced never escalates");
-        state.ReasoningEffort = ReasoningEffortLevel.High;
-        Assert.That(state.UseDeepEscalation, Is.True, "Thorough escalates");
-        Assert.That(changed, Does.Contain(nameof(AppState.UseDeepEscalation)));
-
-        var thorough = new AppSettings { ReasoningEffort = ReasoningEffortLevel.High };
-        Assert.That(AgentCoreSettings.UseDeepEscalation(thorough), Is.True);
-        Assert.That(AgentCoreSettings.UseDeepEscalation(new AppSettings { ReasoningEffort = ReasoningEffortLevel.Medium }), Is.False);
-
-        // A stuck step still thinks harder for a turn, at every level below Thorough.
-        Assert.That(TurnReasoningPolicy.ResolveTurnEffort(ReasoningEffortLevel.Lowest, isStuck: true, escalateDeep: false, autoEffortBump: true), Is.EqualTo(ReasoningEffortLevel.Medium));
-    }
-
-    [Test]
     public void VoiceEffortCommands_LandOnTheThreeLevels()
     {
         var max = VoiceCommandParsers.ParseEffortVoiceCommand("set effort to max");
@@ -195,8 +172,7 @@ public sealed class SettingsSimplificationTests
         Assert.That(state.GuardUnrequestedLinks, Is.True);
         Assert.That(state.ConfirmSends, Is.True, "sending follows Confirm before risky actions");
         Assert.That(state.SystemAudioBufferSeconds, Is.EqualTo(90));
-        Assert.That(state.ScreenshotHistoryTurns, Is.EqualTo(3));
-        Assert.That(state.UseDeepEscalation, Is.True, "effort is Thorough");
+        Assert.That(state.ScreenshotHistoryTurns, Is.EqualTo(2));
         Assert.That(state.OpenAIFastModel, Is.EqualTo(AppSettings.TunedOpenAIModel), "a typed model never replaces the tuned one");
         Assert.That(state.AnthropicFastModel, Is.EqualTo(AppSettings.TunedAnthropicModel));
 

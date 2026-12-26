@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using Benson.Core.Accessibility;
 using Benson.Core.Security;
 using Benson.Core.Vision;
 
@@ -19,13 +20,16 @@ public sealed record HUDDrawing(
     bool Persist = false);
 
 /// <param name="IsMessage">A message that is typed and waits to be sent.</param>
+/// <param name="Question">What Benson itself asks about the message, in the words of the model.</param>
 public sealed record PendingConfirmation(
     string Summary,
     string Reason,
     string CommandPreview,
     RectD? TargetRect = null,
     double? AutoProceedSeconds = null,
-    bool IsMessage = false);
+    bool IsMessage = false,
+    string? Purpose = null,
+    string? Question = null);
 
 /// <summary>What is in the text field with the keyboard, and what the field is called.</summary>
 public sealed record FocusedField(string Value, string Label = "", bool IsSearchField = false);
@@ -143,7 +147,11 @@ public sealed record SafetyRisk(
     bool IgnoresGlobalToggle = false,
     string? Message = null)
 {
+    /// <summary>What a command or script is for, in the model's words. Shown to the user, never used to judge the step.</summary>
+    public string? Purpose { get; init; }
     public double? AutoProceedSeconds { get; init; } = HardBlocked ? null : AutoProceedSeconds;
+    /// <summary>What the user reads when it is not done. A reason for what is never allowed says "Blocked" itself.</summary>
+    public string Refusal => HardBlocked ? Reason : $"Blocked: {Reason}";
     public SafetyRisk WithTargetRect(RectD? rect) => this with { TargetRect = rect ?? TargetRect };
 }
 
@@ -161,6 +169,55 @@ public sealed record AXNodeSnapshot(
     bool? IsSelected = null,
     bool? IsExpanded = null)
 {
+    /// <summary>What the system calls this control, the same at every reading. Null when it does not say.</summary>
+    public string? Key { get; init; }
+
+    /// <summary>
+    /// The number the model knows it by, see <see cref="Accessibility.ControlNumbers"/>. <see cref="Id"/> is only its
+    /// place in one reading, and for the engine that made it.
+    /// </summary>
+    public int Number { get => _number ?? Id; init => _number = value; }
+    private readonly int? _number;
+
+    /// <summary>In an open menu, list or dialog. Such controls go away on purpose, so losing them is no page loading.</summary>
+    public bool InPopup { get; init; }
+
+    /// <summary>An open menu, list or dialog of the app lies over it, so a click there would hit that.</summary>
+    public bool IsCovered { get; init; }
+
+    /// <summary>
+    /// The dialog that has to be closed before anything behind it can be used, this control included. A click does nothing
+    /// there, but some apps do what they are asked to through accessibility, and LibreOffice crashes over it. Null when
+    /// there is none. Windows says of such controls that they are greyed out.
+    /// </summary>
+    public string? Behind { get; init; }
+
+    public bool CanBeUsed => IsEnabled != false && Behind is null;
+
+    /// <summary>
+    /// The field of a drop-down in a tool bar, such as a font size. An option chosen from the list counts at once, one
+    /// written in the field only after Enter: without it the app puts the old one back.
+    /// </summary>
+    public bool NeedsEnter { get; init; }
+
+    /// <summary>The button of its dialog that Enter stands for. False also when the system does not say.</summary>
+    public bool IsDefault { get; init; }
+
+    /// <summary>The place that it scrolls in. What lies outside of that is not on screen, and a click there hits something else.</summary>
+    public RectD? Within { get; init; }
+
+    /// <summary>Pressing it opens a menu and does nothing else yet. False also when the system does not say.</summary>
+    public bool OpensMenu { get; init; }
+
+    /// <summary>A box on a slide or in a drawing. A click there goes into it, or makes a new one when the app is set to that.</summary>
+    public bool IsOnSlide { get; init; }
+
+    /// <summary>
+    /// An entry of a list that nobody sees: the list is closed, or one would have to scroll to it. The app chooses it when it
+    /// is asked to press it. There is no place for a click, and its frame is that of the list.
+    /// </summary>
+    public bool IsOutOfView { get; init; }
+
     public PointD Center => new(X + W * 0.5, Y + H * 0.5);
     public RectD Frame => new(X, Y, W, H);
 
@@ -193,13 +250,13 @@ public sealed record AXNodeSnapshot(
                 var py = (int)Math.Round((cy - bounds.Y) * sy);
                 var pw = Math.Max(1, (int)Math.Round(W * sx));
                 var ph = Math.Max(1, (int)Math.Round(H * sy));
-                return $"[{Id}] {Role} \"{safeTitle}\"{valPart}{statePart} @({px},{py}) {pw}x{ph}";
+                return $"[{Number}] {Role} \"{safeTitle}\"{valPart}{statePart} @({px},{py}) {pw}x{ph}";
             }
-            return $"[{Id}] {Role} \"{safeTitle}\"{valPart}{statePart} [off-crop - use ax_press]";
+            return $"[{Number}] {Role} \"{safeTitle}\"{valPart}{statePart} [off-crop - use ax_press]";
         }
         var lcx = X + W / 2;
         var lcy = Y + H / 2;
-        return $"[{Id}] {Role} \"{safeTitle}\"{valPart}{statePart} @({lcx},{lcy}) {W}x{H}";
+        return $"[{Number}] {Role} \"{safeTitle}\"{valPart}{statePart} @({lcx},{lcy}) {W}x{H}";
     }
 }
 
@@ -214,7 +271,26 @@ public sealed record AccessibilitySnapshot(
     bool IsPrivacyBlocked = false,
     bool IsSecureInput = false)
 {
-    public string CompactPromptSummary(bool redactSecrets = true, RectD? imageLogicalBounds = null, SizeD? imageEncodedSize = null)
+    /// <summary>The dialogs that are open in this window, or the window itself when it is one.</summary>
+    public IReadOnlyList<OpenDialog> Dialogs { get; init; } = [];
+
+    /// <summary>The visible cells of a spreadsheet as text, one line per row; a cell can be pressed by its address.</summary>
+    public string? Grid { get; init; }
+
+    /// <summary>The app was too busy to answer everything, so controls may be missing.</summary>
+    public bool IsIncomplete { get; init; }
+
+    /// <summary>In a browser, where the page is. The tabs and buttons around it stay when the page changes.</summary>
+    public RectD? PageFrame { get; init; }
+
+    /// <summary>The path of the document in the window, when the app tells it.</summary>
+    public string? DocumentFile { get; init; }
+
+    /// <summary>The page itself says that it is still loading.</summary>
+    public bool IsPageLoading { get; init; }
+
+    /// <param name="lines">So many controls get a line of their own. Of the others only the names follow, which is all that a press needs.</param>
+    public string CompactPromptSummary(bool redactSecrets = true, RectD? imageLogicalBounds = null, SizeD? imageEncodedSize = null, int lines = int.MaxValue)
     {
         if (IsPrivacyBlocked)
             return $"App: [Privacy Shield hidden] (pid {Pid})\nElements: hidden by Privacy Shield.";
@@ -223,15 +299,26 @@ public sealed record AccessibilitySnapshot(
         sb.Append($"App: {AppName} ({ProcessIdOrBundle}, pid {Pid})");
         if (!string.IsNullOrWhiteSpace(title))
             sb.Append($" | Window: \"{title}\"");
-        if (WindowFrame is { Width: > 0, Height: > 0 } wf)
+        // With a picture, all places are given in its pixels, and this one is not.
+        if (imageEncodedSize is null && WindowFrame is { Width: > 0, Height: > 0 } wf)
             sb.Append($" [{(int)wf.X},{(int)wf.Y} {(int)wf.Width}x{(int)wf.Height}]");
         if (IsSecureInput)
             sb.Append(" | [SECURE INPUT ACTIVE]");
         sb.AppendLine();
-        foreach (var node in Nodes)
+        var inFull = ControlList.InFull(Nodes, lines);
+        foreach (var node in inFull)
             sb.AppendLine(node.CompactLine(redactSecrets, imageLogicalBounds, imageEncodedSize));
+        if (inFull.Count < Nodes.Count && ControlList.ByNameOnly(Nodes, inFull) is { } more)
+            sb.AppendLine(redactSecrets ? PrivacyRedactor.RedactText(more) : more);
         return sb.ToString().TrimEnd();
     }
+}
+
+/// <summary>A dialog or alert on screen.</summary>
+public sealed record OpenDialog(string Name, RectD Frame)
+{
+    /// <summary>It is a window of its own, and nothing behind it can be used until it is closed.</summary>
+    public bool Blocks { get; init; }
 }
 
 public sealed record HitTestResult(
@@ -241,7 +328,14 @@ public sealed record HitTestResult(
     string Role,
     string Title,
     RectD? Frame,
-    bool IsPassword = false);
+    bool IsPassword = false)
+{
+    /// <summary>It holds other things, as a page or a panel does: the app cannot tell more exactly what is at that point.</summary>
+    public bool IsContainer { get; init; }
+    public bool HasName => Title.Trim().Length > 0;
+    /// <summary>The dialog that has to be closed before its window takes a click, see <see cref="AXNodeSnapshot.Behind"/>.</summary>
+    public string? Behind { get; init; }
+}
 
 public sealed record RunningAppInfo(int Pid, string AppName, string ProcessName, IntPtr MainWindowHandle = default);
 
@@ -296,7 +390,23 @@ public sealed record CapturedFrame(
     }
 }
 
-public sealed record ToolExecResult(bool Ok, string Output);
+public sealed record ToolExecResult(bool Ok, string Output)
+{
+    /// <summary>The app was open already and its window only had to come forward.</summary>
+    public bool WasOpen { get; init; }
+    /// <summary>Its window was in front already, so nothing changes on screen.</summary>
+    public bool WasInFront { get; init; }
+    /// <summary>The app has menus and tells what is in them only once they are open.</summary>
+    public bool MenusUntold { get; init; }
+    /// <summary>The command has not ended. The output is what it has written so far.</summary>
+    public RunningCommand? StillRunning { get; init; }
+}
+
+/// <summary>A command that goes on by itself.</summary>
+/// <param name="End">How it ended, whenever that is.</param>
+/// <param name="SoFar">What it has written until now.</param>
+/// <param name="Stop">Ends it and everything it has started.</param>
+public sealed record RunningCommand(Task<ToolExecResult> End, Func<string> SoFar, Action Stop);
 
 public sealed record CdpTabInfo(string Id, string Title, string Url, string Type, string? WebSocketDebuggerUrl);
 

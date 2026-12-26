@@ -5,8 +5,8 @@ import Sparkle
 ///
 /// Only after the user has said yes (`UpdateQuestion`): before that, and with the switch off, Sparkle is not even
 /// started. Then, once an hour, it reads the signed feed attached to the latest GitHub release, downloads a newer version
-/// in the background and checks it. The update installs when Benson quits, or after Benson has been idle for
-/// `UpdateInstallPolicy.quietSeconds`.
+/// in the background and checks it. The update installs when Benson quits, when the user presses "Restart to update"
+/// (`installNow`), or by itself once Benson is not being used (`UpdateInstallPolicy.quietSecondsNeeded`).
 ///
 /// Safety: build_app.sh writes Sparkle's strictest settings into Info.plist. The feed and the archive must both carry
 /// a valid signature from the key in Resources/update-public-key.txt, no other check can stand in for it, and an
@@ -19,27 +19,25 @@ public final class AppUpdater: NSObject {
 
     /// What the updater needs from the app around it.
     public struct Host {
-        public var isIdle: @MainActor () -> Bool
+        /// How long Benson has to stay idle, as it is now, before it may relaunch. Nil while it may not.
+        public var quietSecondsNeeded: @MainActor () -> TimeInterval?
         public var statusChanged: @MainActor (UpdateStatus) -> Void
         /// Automatic updating did not work out: look for a release the old way and show the link.
         public var showDownloadLink: @MainActor () -> Void
         public var log: @MainActor (String) -> Void
-        public var quietSeconds: TimeInterval
         public var pollSeconds: TimeInterval
 
         public init(
-            isIdle: @escaping @MainActor () -> Bool,
+            quietSecondsNeeded: @escaping @MainActor () -> TimeInterval?,
             statusChanged: @escaping @MainActor (UpdateStatus) -> Void,
             showDownloadLink: @escaping @MainActor () -> Void,
             log: @escaping @MainActor (String) -> Void,
-            quietSeconds: TimeInterval = UpdateInstallPolicy.quietSeconds,
-            pollSeconds: TimeInterval = 30
+            pollSeconds: TimeInterval = 10
         ) {
-            self.isIdle = isIdle
+            self.quietSecondsNeeded = quietSecondsNeeded
             self.statusChanged = statusChanged
             self.showDownloadLink = showDownloadLink
             self.log = log
-            self.quietSeconds = quietSeconds
             self.pollSeconds = pollSeconds
         }
     }
@@ -61,6 +59,10 @@ public final class AppUpdater: NSObject {
     private var relaunchRequestedAt: Date?
     /// The switch was turned off with an update waiting. See `discardWaitingUpdate`.
     private var isDiscarding = false
+    /// "Restart to update" was pressed for an update that waits in an installer from an earlier run.
+    private var isInstallingWaiting = false
+    /// The version Benson last restarted for by itself, if that did not work. See `UpdateHistory.alreadyFailed`.
+    private var triedVersion: String?
     private var clock = UpdateQuietClock()
     private var pollTask: Task<Void, Never>?
     private var retryTask: Task<Void, Never>?
@@ -83,6 +85,7 @@ public final class AppUpdater: NSObject {
             status = .manual
             return
         }
+        triedVersion = UserDefaults.standard.string(forKey: UpdateHistory.triedKey)
         setAutomatic(automatic)
     }
 
@@ -143,6 +146,10 @@ public final class AppUpdater: NSObject {
             return .skip
         }
         if state.stage == .installing {
+            if isInstallingWaiting {
+                isInstallingWaiting = false
+                return .install
+            }
             // It already waits for Benson to quit.
             if isAutomatic { status = .ready(version: item.displayVersionString) }
             return .dismiss
@@ -161,15 +168,34 @@ public final class AppUpdater: NSObject {
     /// Benson did something: the idle time starts again.
     public func noteActivity() { clock.noteActivity() }
 
-    private func pollUntilIdle() {
+    /// The user pressed "Restart to update". Nothing has to be idle for that.
+    public func installNow() {
+        guard isAutomatic, !isDiscarding, case .ready(let version) = status, let updater else { return }
+        host?.log("Update \(version): restarting now.")
+        pollTask?.cancel()
+        relaunchRequestedAt = nil
+        status = .installing(version: version)
+        if let installAndRelaunch {
+            installAndRelaunch()
+        } else {
+            // Looking again finds the waiting installer, and `choice` starts it.
+            isInstallingWaiting = true
+            updater.checkForUpdates()
+        }
+    }
+
+    private func pollUntilIdle(for version: String) {
         pollTask?.cancel()
         clock.noteActivity()
+        guard !UpdateHistory.alreadyFailed(version, tried: triedVersion) else { return }
         pollTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 guard let self, let host = self.host, self.installAndRelaunch != nil else { return }
-                if self.clock.isQuiet(idle: host.isIdle(), now: Date(), for: host.quietSeconds) {
+                let needed = host.quietSecondsNeeded()
+                if self.clock.isQuiet(idle: needed != nil, now: Date(), for: needed ?? 0) {
                     self.clock.noteActivity()
                     self.relaunchRequestedAt = Date()
+                    UserDefaults.standard.set(version, forKey: UpdateHistory.triedKey)
                     self.installAndRelaunch?()
                 }
                 try? await Task.sleep(for: .seconds(host.pollSeconds))
@@ -183,8 +209,10 @@ public final class AppUpdater: NSObject {
         guard let requestedAt = relaunchRequestedAt else { return true }
         relaunchRequestedAt = nil
         guard !userAsked, Date().timeIntervalSince(requestedAt) < 60, let host else { return true }
-        guard host.isIdle() else {
+        guard host.quietSecondsNeeded() != nil else {
             host.log("Update postponed: Benson is busy.")
+            // It was never installed, so it did not fail either.
+            UserDefaults.standard.removeObject(forKey: UpdateHistory.triedKey)
             return false
         }
         return true
@@ -229,20 +257,26 @@ public final class AppUpdater: NSObject {
 extension AppUpdater: SPUUpdaterDelegate {
     public func allowedSystemProfileKeys(for updater: SPUUpdater) -> [String]? { [] }
 
+    public func updater(_ updater: SPUUpdater, willDownloadUpdate item: SUAppcastItem, with request: NSMutableURLRequest) {
+        guard isAutomatic, !isDiscarding else { return }
+        status = .downloading(version: item.displayVersionString)
+    }
+
     public func updater(
         _ updater: SPUUpdater,
         willInstallUpdateOnQuit item: SUAppcastItem,
         immediateInstallationBlock immediateInstallHandler: @escaping () -> Void
     ) -> Bool {
-        host?.log("Update \(item.displayVersionString) downloaded and checked. It installs on quit or when idle.")
+        let version = item.displayVersionString
+        host?.log("Update \(version) downloaded and checked. It installs on quit or when idle.")
         guard isAutomatic else {
             // Turned off during the download.
             discardWaitingUpdate(immediateInstallHandler)
             return true
         }
         installAndRelaunch = immediateInstallHandler
-        status = .ready(version: item.displayVersionString)
-        pollUntilIdle()
+        status = .ready(version: version)
+        pollUntilIdle(for: version)
         return true
     }
 
@@ -265,6 +299,12 @@ extension AppUpdater: SPUUpdaterDelegate {
 
     public func updater(_ updater: SPUUpdater, didAbortWithError error: any Error) {
         guard isAutomatic, !isDiscarding else { return }
+        // Whatever stopped it, nothing is being downloaded or installed any more.
+        switch status {
+        case .downloading, .installing: status = .idle
+        default: break
+        }
+        isInstallingWaiting = false
         let code = (error as NSError).code
         if code == Int(SUError.noUpdateError.rawValue) {
             retriesLeft = Self.maxRetries

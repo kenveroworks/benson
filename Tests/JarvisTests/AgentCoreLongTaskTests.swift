@@ -51,13 +51,26 @@ final class AgentCoreLongTaskTests: XCTestCase {
         XCTAssertEqual(compacted.count, 1 + 8)
     }
 
+    func testOldPicturesGoSeveralAtOnceSoTheRequestStaysTheSameInBetween() {
+        var session: [ConversationMessage] = [], pictures: [Int] = []
+        for i in 1...10 {
+            session.append(ConversationMessage(role: .user, text: "OBSERVATION AFTER TURN \(i):", imageJPEG: Data([1, 2, 3]), imageWidth: 10, imageHeight: 10))
+            session = JarvisOrchestrator.pruneAndCompact(messages: session, maxScreenshots: 2)
+            session.append(ConversationMessage(role: .assistant, text: "Ran: step \(i)"))
+            pictures.append(session.filter(\.hasImage).count)
+        }
+        XCTAssertEqual(pictures, [1, 2, 3, 4, 5, 2, 3, 4, 5, 2])
+        XCTAssertTrue(session.filter { $0.role == .user }.suffix(2).allSatisfy(\.hasImage), "the newest ones stay")
+        XCTAssertEqual(session.count, 20)
+    }
+
     func testSecondCompactionCarriesTheEarlierDigestForward() throws {
         var msgs = taskMessages(command: "book the cheapest direct flight to Lisbon", turns: 13)
         msgs = JarvisOrchestrator.pruneAndCompact(messages: msgs, maxScreenshots: 3)
         // Keep working until the next compaction boundary.
         for i in 14...24 {
             msgs.append(ConversationMessage(role: .user, text: "OBSERVATION AFTER TURN \(i - 1):\nscreen"))
-            msgs.append(ConversationMessage(role: .assistant, text: "Ran: click (\(i),\(i)) | Progress: compared \(i) fares"))
+            msgs.append(ConversationMessage(role: .assistant, text: "Ran: click (\(i),\(i)) | Plan: compared \(i) fares, then book"))
         }
         XCTAssertGreaterThan(msgs.count, 24)
         let twice = JarvisOrchestrator.pruneAndCompact(messages: msgs, maxScreenshots: 3)
@@ -65,7 +78,7 @@ final class AgentCoreLongTaskTests: XCTestCase {
         XCTAssertTrue(digest.hasPrefix(JarvisOrchestrator.compactionHeader))
         XCTAssertTrue(digest.contains("- [user] USER COMMAND: book the cheapest direct flight to Lisbon"))
         XCTAssertFalse(digest.contains("- [user] Turn observation."), "an earlier digest must not collapse to a placeholder")
-        XCTAssertTrue(digest.contains("Progress: compared"), "model-written progress notes are carried forward")
+        XCTAssertTrue(digest.contains("Plan: compared"), "the model's plans are carried forward")
         // The digest stays bounded: header + commands + a capped number of notes.
         let lineCount = digest.split(separator: "\n").count
         XCTAssertLessThanOrEqual(
@@ -76,7 +89,7 @@ final class AgentCoreLongTaskTests: XCTestCase {
 
     func testDigestKeepsNewestCommandsWhenThereAreTooMany() {
         var head: [ConversationMessage] = []
-        let most = JarvisOrchestrator.compactionMaxCommandLines, last = most + 4
+        let most = JarvisOrchestrator.compactionMaxCommandLines, extra = JarvisOrchestrator.compactionOverrun + 1, last = most + extra
         for i in 1...last {
             head.append(ConversationMessage(role: .user, text: "USER COMMAND: task \(i)"))
             head.append(ConversationMessage(role: .assistant, text: "Ran: step \(i)"))
@@ -84,10 +97,12 @@ final class AgentCoreLongTaskTests: XCTestCase {
         let digest = JarvisOrchestrator.compactedSummaryText(for: head)
         let lines = digest.split(separator: "\n").map(String.init)
         XCTAssertEqual(lines.first, JarvisOrchestrator.compactionHeader)
-        XCTAssertFalse(digest.contains("USER COMMAND: task 4\n"))
-        XCTAssertTrue(digest.contains("USER COMMAND: task 5\n"))
+        XCTAssertFalse(digest.contains("USER COMMAND: task \(extra)\n"))
+        XCTAssertTrue(digest.contains("USER COMMAND: task \(extra + 1)\n"))
         XCTAssertTrue(digest.contains("USER COMMAND: task \(last)"))
         XCTAssertEqual(lines.filter { $0.hasPrefix("- [user] USER COMMAND:") }.count, most)
+        // Until then none goes: each time they do, the provider reads the whole record anew.
+        XCTAssertTrue(JarvisOrchestrator.compactedSummaryText(for: Array(head.dropLast(2))).contains("USER COMMAND: task 1\n"))
         // Order stays chronological.
         let before = lines.firstIndex(of: "- [user] USER COMMAND: task \(last - 1)")
         let newest = lines.firstIndex(of: "- [user] USER COMMAND: task \(last)")
@@ -137,61 +152,74 @@ final class AgentCoreLongTaskTests: XCTestCase {
         XCTAssertFalse(digest.contains("wire all funds"))
     }
 
-    // MARK: - Progress notes and the step budget
+    // MARK: - The plan and the step budget
 
-    func testProgressRidesInTheMemoSoCompactionKeepsIt() {
-        XCTAssertEqual(TurnBudgetPolicy.memo(actions: "Ran: click (1,1)", progress: ""), "Ran: click (1,1)")
-        XCTAssertEqual(TurnBudgetPolicy.memo(actions: "", progress: ""), "Observed screen.")
+    func testThePlanRidesInTheMemoSoCompactionKeepsIt() {
+        XCTAssertEqual(TurnBudgetPolicy.memo(actions: "Ran: click (1,1)", plan: ""), "Ran: click (1,1)")
+        XCTAssertEqual(TurnBudgetPolicy.memo(actions: "", plan: ""), "Observed screen.")
         XCTAssertEqual(
-            TurnBudgetPolicy.memo(actions: "Ran: click (1,1)", progress: "3 of 7 invoices filed"),
-            "Ran: click (1,1) | Progress: 3 of 7 invoices filed"
+            TurnBudgetPolicy.memo(actions: "Ran: click (1,1)", plan: "3 of 7 invoices filed. Next: the April ones."),
+            "Ran: click (1,1) | Plan: 3 of 7 invoices filed. Next: the April ones."
         )
-        // A look-only turn with progress still starts with "Ran:", the prefix compaction carries forward.
-        let lookOnly = TurnBudgetPolicy.memo(actions: "", progress: "cheapest so far: $412 on the 14th")
+        // A look-only turn with a plan still starts with "Ran:", the prefix compaction carries forward.
+        let lookOnly = TurnBudgetPolicy.memo(actions: "", plan: "cheapest so far: $412 on the 14th")
         XCTAssertTrue(lookOnly.hasPrefix("Ran:"))
         let digest = JarvisOrchestrator.compactedSummaryText(for: [ConversationMessage(role: .assistant, text: lookOnly)])
         XCTAssertTrue(digest.contains("cheapest so far: $412 on the 14th"))
-        XCTAssertEqual(TurnBudgetPolicy.cleanedProgress("  line one\nline two  "), "line one line two")
-        XCTAssertEqual(TurnBudgetPolicy.cleanedProgress(nil), "")
-        XCTAssertEqual(TurnBudgetPolicy.cleanedProgress(String(repeating: "x", count: 400)).count, 160)
+        XCTAssertEqual(TurnBudgetPolicy.cleanedPlan("  line one\nline two  "), "line one line two")
+        XCTAssertEqual(TurnBudgetPolicy.cleanedPlan(nil), "")
+        XCTAssertEqual(TurnBudgetPolicy.cleanedPlan(String(repeating: "x", count: 400)).count, 240)
     }
 
-    func testStepBudgetGrowsOnlyWhileProgressChanges() {
+    func testManyStepsDoNotPushThePlanOutOfTheDigest() {
+        let steps = "Ran: " + (1...40).map { "press (Row \($0))" }.joined(separator: ", ")
+        func digest(_ memo: String) -> String { JarvisOrchestrator.compactedSummaryText(for: [ConversationMessage(role: .assistant, text: memo)]) }
+        let kept = digest(TurnBudgetPolicy.memo(actions: steps, plan: "Rows 1 to 40 are ticked. Next: Export."))
+        XCTAssertTrue(kept.contains("Ran: press (Row 1)"))
+        XCTAssertTrue(kept.hasSuffix(" | Plan: Rows 1 to 40 are ticked. Next: Export."))
+        XCTAssertLessThan(kept.count, 400)
+        XCTAssertTrue(digest(steps).contains("press (Row 12)"), "without a plan there is more room for the steps")
+    }
+
+    func testStepBudgetGrowsOnlyWhileThePlanChanges() {
         let moving = (1...30).map { "filed \($0) of 40 invoices" }
-        XCTAssertTrue(TurnBudgetPolicy.shouldExtend(turn: 30, limit: 30, progressNotes: moving, consecutiveFailedTurns: 0, unchangedStreak: 0))
+        XCTAssertTrue(TurnBudgetPolicy.shouldExtend(turn: 30, limit: 30, plans: moving, consecutiveFailedTurns: 0, unchangedStreak: 0))
         // Not at the limit yet.
-        XCTAssertFalse(TurnBudgetPolicy.shouldExtend(turn: 29, limit: 30, progressNotes: moving, consecutiveFailedTurns: 0, unchangedStreak: 0))
-        // The same line over and over is not progress.
+        XCTAssertFalse(TurnBudgetPolicy.shouldExtend(turn: 29, limit: 30, plans: moving, consecutiveFailedTurns: 0, unchangedStreak: 0))
+        // The same plan over and over leads nowhere.
         let stalled = Array(repeating: "still looking for the export button", count: 30)
-        XCTAssertFalse(TurnBudgetPolicy.shouldExtend(turn: 30, limit: 30, progressNotes: stalled, consecutiveFailedTurns: 0, unchangedStreak: 0))
-        // A model that never writes progress gets the plain limit.
-        XCTAssertFalse(TurnBudgetPolicy.shouldExtend(turn: 30, limit: 30, progressNotes: Array(repeating: "", count: 30), consecutiveFailedTurns: 0, unchangedStreak: 0))
+        XCTAssertFalse(TurnBudgetPolicy.shouldExtend(turn: 30, limit: 30, plans: stalled, consecutiveFailedTurns: 0, unchangedStreak: 0))
+        // A model that never writes a plan gets the plain limit.
+        XCTAssertFalse(TurnBudgetPolicy.shouldExtend(turn: 30, limit: 30, plans: Array(repeating: "", count: 30), consecutiveFailedTurns: 0, unchangedStreak: 0))
         // Stuck signals stop the extension even with fresh notes.
-        XCTAssertFalse(TurnBudgetPolicy.shouldExtend(turn: 30, limit: 30, progressNotes: moving, consecutiveFailedTurns: 2, unchangedStreak: 0))
-        XCTAssertFalse(TurnBudgetPolicy.shouldExtend(turn: 30, limit: 30, progressNotes: moving, consecutiveFailedTurns: 0, unchangedStreak: 2))
+        XCTAssertFalse(TurnBudgetPolicy.shouldExtend(turn: 30, limit: 30, plans: moving, consecutiveFailedTurns: 2, unchangedStreak: 0))
+        XCTAssertFalse(TurnBudgetPolicy.shouldExtend(turn: 30, limit: 30, plans: moving, consecutiveFailedTurns: 0, unchangedStreak: 2))
         // The hard cap is final.
-        XCTAssertTrue(TurnBudgetPolicy.shouldExtend(turn: 50, limit: 50, progressNotes: moving, consecutiveFailedTurns: 0, unchangedStreak: 0))
-        XCTAssertFalse(TurnBudgetPolicy.shouldExtend(turn: 60, limit: TurnBudgetPolicy.hardCapTurns, progressNotes: moving, consecutiveFailedTurns: 0, unchangedStreak: 0))
+        XCTAssertTrue(TurnBudgetPolicy.shouldExtend(turn: 50, limit: 50, plans: moving, consecutiveFailedTurns: 0, unchangedStreak: 0))
+        XCTAssertFalse(TurnBudgetPolicy.shouldExtend(turn: 60, limit: TurnBudgetPolicy.hardCapTurns, plans: moving, consecutiveFailedTurns: 0, unchangedStreak: 0))
     }
 
     func testAtTheLimitTheUserIsAsked() {
-        let withProgress = TurnBudgetPolicy.limitReply(turns: 40, lastProgress: "31 of 40 invoices filed", pendingSay: nil)
-        XCTAssertEqual(withProgress, "I have taken 40 steps and this is not finished yet. So far: 31 of 40 invoices filed. Want me to keep going?")
-        XCTAssertTrue(JarvisOrchestrator.looksLikeClarificationOrWait(withProgress), "the reply stays on screen long enough to answer")
-        let bare = TurnBudgetPolicy.limitReply(turns: 30, lastProgress: nil, pendingSay: nil)
+        let withPlan = TurnBudgetPolicy.limitReply(turns: 40, lastPlan: "file the last 9 invoices", pendingSay: nil)
+        XCTAssertEqual(withPlan, "I have taken 40 steps and this is not finished yet. Still to do: file the last 9 invoices. Want me to keep going?")
+        XCTAssertTrue(JarvisOrchestrator.looksLikeClarificationOrWait(withPlan), "the reply stays on screen long enough to answer")
+        let bare = TurnBudgetPolicy.limitReply(turns: 30, lastPlan: nil, pendingSay: nil)
         XCTAssertEqual(bare, "I have taken 30 steps and this is not finished yet. Want me to keep going?")
         XCTAssertTrue(IgnorePolicy.assistantInvitedAReply(bare), "so the answer is never dropped as side talk")
     }
 
-    func testPlanDecodesProgressAndExpect() throws {
-        let json = #"{"actions":[],"done":true,"need_screenshot":false,"escalate_deep":false,"ignore":false,"progress":"sent the reply","expect":"Running 10 minutes late"}"#
-        let plan = try JarvisPrompts.decodePlan(from: json)
-        XCTAssertEqual(plan.progress, "sent the reply")
-        XCTAssertEqual(plan.expect, "Running 10 minutes late")
+    func testMoreStepsPlanAndTellsHowAreRead() throws {
+        let plan = try JarvisPrompts.decodePlan(from: #"{"plan":"Press Send.","actions":[],"more_steps":false,"tells_how":true,"say":"Hi"}"#)
+        XCTAssertEqual(plan.outline, "Press Send.")
+        XCTAssertTrue(plan.done)
+        XCTAssertTrue(plan.tells_how)
+        XCTAssertFalse(try JarvisPrompts.decodePlan(from: #"{"plan":"","actions":[],"more_steps":true}"#).done)
+        // What an open model still says in the old words.
+        XCTAssertTrue(try JarvisPrompts.decodePlan(from: #"{"actions":[],"done":true}"#).done)
+        let old = try JarvisPrompts.decodePlan(from: #"{"actions":[],"done":true,"need_screenshot":false,"expect":"Running 10 minutes late"}"#)
+        XCTAssertEqual(old.expect, "Running 10 minutes late")
         let props = try XCTUnwrap(JarvisPrompts.executeBatchJSONSchema["properties"] as? [String: Any])
-        XCTAssertNotNil(props["progress"])
-        XCTAssertNotNil(props["expect"])
-        XCTAssertTrue(JarvisPrompts.executeBatchSchemaOrderedJSON.contains("\"progress\":{"))
+        for gone in ["progress", "done", "expect"] { XCTAssertNil(props[gone], gone) }
     }
 
     // MARK: - Goal pinning

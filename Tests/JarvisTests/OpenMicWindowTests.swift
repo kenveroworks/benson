@@ -156,4 +156,20 @@ final class OpenMicWindowTests: XCTestCase {
             XCTAssertFalse(state.isSessionAwake)
         }
     }
+
+    /// A task ended while the user was already saying the next thing, and the bar went back to "Listening".
+    @MainActor
+    func testTheEndOfATaskLeavesTheWordsThatAreBeingSaid() {
+        whileOn(lastUsed: 0) { _, manager, _ in
+            let words = LiveCaptionState.shared
+            defer { manager.isCommandActive = false; words.clear() }
+            manager.isCommandActive = true
+            words.update(confirmed: "now open the", uncertain: "calendar")
+            manager.resetTranscriptBufferForIdle()
+            XCTAssertEqual([words.confirmedText, words.uncertainText], ["now open the", "calendar"])
+            manager.isCommandActive = false
+            manager.resetTranscriptBufferForIdle()
+            XCTAssertFalse(words.hasText, "nobody is speaking")
+        }
+    }
 }

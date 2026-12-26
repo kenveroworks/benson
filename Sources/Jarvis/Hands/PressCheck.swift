@@ -15,8 +15,11 @@ public struct PressResult: Sendable {
     public let outcome: PressOutcome
     public let point: CGPoint?
     public let detail: String
+    /// What lies over the control where it was clicked.
+    let over: String?
 
-    public init(_ outcome: PressOutcome, point: CGPoint? = nil, detail: String) {
+    public init(_ outcome: PressOutcome, point: CGPoint? = nil, detail: String, over: String? = nil) {
+        self.over = over
         self.outcome = outcome
         self.point = point
         self.detail = detail
@@ -58,6 +61,8 @@ public enum PressCheck {
     /// How long to look for a sign of the press once the app has not confirmed it.
     static let evidenceWaitMs = 1_200
     static let pollMs = 60
+    /// An app that has not answered by now is probably busy with what the press opened.
+    static let lateAnswerMs = 120
 
     /// Fixed words, so that a result can be recognised on its way to the model, the skill player and the ledger.
     public static let uncertainMark = "it is not known whether this worked"
@@ -66,6 +71,9 @@ public enum PressCheck {
         + "Look at the screen first, and do it again only if that shows it did not work."
 
     public static func isUncertain(_ detail: String) -> Bool { detail.contains(uncertainMark) }
+
+    /// Not known to have worked, or not pressed at all because another app was at that place.
+    static func didNotWork(_ detail: String) -> Bool { isUncertain(detail) || PressTargetPolicy.isRefusal(detail) }
 
     /// Whether an error proves that nothing was pressed: the control is gone, or it takes no such action.
     /// `offersPress` is whether the control listed the press among its actions, nil when it did not answer.
@@ -81,24 +89,57 @@ public enum PressCheck {
         }
     }
 
-    /// Presses once and says what came of it. `perform` is called exactly once.
+    /// Presses once and says what came of it. `perform` is called exactly once, on a thread of its own: some apps answer
+    /// only when the dialog that the press opened is closed again. So the facts are looked at while the answer is late as
+    /// well, and a change there counts as pressed (rule 1.10). `error` is nil when the app had not answered by then.
     static func attempt(
         offersPress: Bool?,
-        facts: () -> PressFacts,
-        perform: () -> AXError,
+        facts: @escaping () -> PressFacts,
+        perform: @escaping () -> AXError,
         sleep: (Int) -> Void = { usleep(UInt32($0) * 1_000) }
-    ) -> (outcome: PressOutcome, change: String?) {
+    ) -> (outcome: PressOutcome, change: String?, error: AXError?) {
         let before = facts()
-        let answer = perform()
-        if answer == .success { return (.pressed, nil) }
-        if provesNothingHappened(answer, offersPress: offersPress) { return (.notPressed, nil) }
+        let answering = OnItsOwn(perform)
+        var late = answering.result(withinMs: lateAnswerMs), looking: OnItsOwn<PressFacts>?
+        while late == nil {
+            // An app that is busy does not tell the facts either, so nobody waits for them.
+            if let now = looking?.result(withinMs: 0) {
+                if let change = now.change(since: before) { return (.pressed, change, nil) }
+                looking = nil
+                late = answering.result(withinMs: pollMs)
+            } else {
+                looking = looking ?? OnItsOwn(facts)
+                late = answering.result(withinMs: 10)
+            }
+        }
+        let answer = late ?? .cannotComplete
+        if answer == .success { return (.pressed, nil, answer) }
+        if provesNothingHappened(answer, offersPress: offersPress) { return (.notPressed, nil, answer) }
         var waited = 0
         while true {
-            if let change = facts().change(since: before) { return (.pressed, change) }
-            guard waited < evidenceWaitMs else { return (.uncertain, nil) }
+            if let change = facts().change(since: before) { return (.pressed, change, answer) }
+            guard waited < evidenceWaitMs else { return (.uncertain, nil, answer) }
             sleep(pollMs)
             waited += pollMs
         }
+    }
+
+    /// Work on a thread of its own, so that nobody has to wait for its end.
+    private final class OnItsOwn<Value>: @unchecked Sendable {
+        private let work: () -> Value
+        private let done = DispatchGroup()
+        private var value: Value?
+
+        init(_ work: @escaping () -> Value) {
+            self.work = work
+            done.enter()
+            Thread.detachNewThread { [self] in
+                value = self.work()
+                done.leave()
+            }
+        }
+
+        func result(withinMs ms: Int) -> Value? { done.wait(timeout: .now() + .milliseconds(ms)) == .success ? value : nil }
     }
 
     enum Step {

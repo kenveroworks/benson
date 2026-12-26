@@ -121,6 +121,9 @@ public sealed class SafetyGate
         "appdata/local/jarvis",
         "appdata/roaming/jarvis",
         "appdata/local/google/chrome",
+        "google/chrome/user data",
+        "microsoft/edge/user data",
+        "mozilla/firefox/profiles",
         "appdata/local/microsoft/edge",
         "appdata/local/bravesoftware",
         "appdata/roaming/mozilla/firefox",
@@ -214,6 +217,12 @@ public sealed class SafetyGate
         "ls", "dir", "pwd", "cd", "date", "uptime", "cal", "df", "sw_vers", "ver", "whoami", "hostname",
         "echo", "wc", "which", "where", "get-date", "get-location", "get-childitem", "write-output"
     };
+
+    /// <summary>Windows has no such commands. What answers to the name there is a program that something else has put in the search path.</summary>
+    private static readonly HashSet<string> UnknownToWindows = new(StringComparer.Ordinal) { "uptime", "cal", "df", "sw_vers", "ver", "wc", "which" };
+
+    internal static bool RunsSilently(string command, bool onWindows) =>
+        SilentReadOnlyShellBinaries.Contains(command) && !(onWindows && UnknownToWindows.Contains(command));
 
     private static readonly string[] DangerousShellSubstringPatterns =
     [
@@ -340,6 +349,13 @@ public sealed class SafetyGate
         "file:/", "file:\\", "chrome://", "edge://", "brave://",
         "about:", "shell:", "ms-", "\\\\"
     ];
+
+    /// <summary>
+    /// Text that a browser would take for an address that is not a web page: its own settings, a file, a script. The gate
+    /// blocks it. A step that tries it is a mistake and not an attack, so it is told as one before it gets that far.
+    /// </summary>
+    public static bool IsBlockedBrowserText(string? text) =>
+        StripAsciiWhitespaceAndControlLower(text ?? string.Empty) is { Length: > 0 } low && BlockedBrowserInputPrefixes.Any(p => low.StartsWith(p, StringComparison.Ordinal));
 
     public static readonly HashSet<string> BrowserApps = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -1706,10 +1722,21 @@ public sealed class SafetyGate
         return false;
     }
 
+    /// <summary>The folders where apps keep what is theirs are the same ones when a command names them by their variables.</summary>
+    private static string AppFoldersWrittenOut(string low)
+    {
+        foreach (var (name, folder) in new[] { ("localappdata", "appdata/local"), ("appdata", "appdata/roaming") })
+            foreach (string variable in new[] { $"%{name}%", $"${{env:{name}}}", $"$env:{name}" })
+                low = low.Replace(variable, folder, StringComparison.Ordinal);
+        return low;
+    }
+
     private static bool MatchesHardBlockedCredential(string norm, string pathSepNorm, string rawLow)
     {
         var rawSlashLow = rawLow.Replace('\\', '/');
+        var writtenOut = StripObfuscationKeepSlashes(AppFoldersWrittenOut(rawSlashLow));
         return HardBlockedCredentialPatterns.Any(p =>
+            writtenOut.Contains(p, StringComparison.Ordinal) ||
             norm.Contains(p, StringComparison.Ordinal) ||
             pathSepNorm.Contains(p, StringComparison.Ordinal) ||
             rawLow.Contains(p, StringComparison.Ordinal) ||
@@ -1776,12 +1803,21 @@ public sealed class SafetyGate
             bool hasExtraMeta = trimmed.IndexOfAny(['\n', '\r', '*', '?']) >= 0;
             int spaceIdx = norm.IndexOf(' ');
             var firstToken = spaceIdx >= 0 ? norm[..spaceIdx] : norm;
-            if (hasExtraMeta || !SilentReadOnlyShellBinaries.Contains(firstToken))
+            if (hasExtraMeta || !RunsSilently(firstToken, OperatingSystem.IsWindows()))
             {
                 return new SafetyRisk($"Non-read-only {sourceLabel} command requires confirmation", $"Run {sourceLabel}: {Truncate(trimmed, 60)}", trimmed);
             }
         }
         return null;
+    }
+
+    private string? _ownQuestion;
+
+    /// <summary>What Benson asks about the message that goes out next. The card that shows it takes it.</summary>
+    public string? OwnQuestion
+    {
+        get => Volatile.Read(ref _ownQuestion);
+        set => Volatile.Write(ref _ownQuestion, value);
     }
 
     public async Task<bool> RequestVerbalConfirmationAsync(
@@ -1813,7 +1849,9 @@ public sealed class SafetyGate
             risk.Message ?? (risk.FullPayload is { } full && full.StartsWith(risk.Preview, StringComparison.Ordinal) ? full : risk.Preview),
             risk.Message is null ? risk.TargetRect : null,
             AutoProceedSeconds: null,
-            IsMessage: risk.Message is not null);
+            IsMessage: risk.Message is not null,
+            Purpose: risk.Purpose,
+            Question: risk.Message is null ? null : Interlocked.Exchange(ref _ownQuestion, null));
         // Never auto-confirm on a timer. Production calls (timeout == null) wait until the user allows or denies.
         TaskCompletionSource<bool> tcs;
         CancellationTokenSource timeoutCts;
@@ -1911,6 +1949,7 @@ public sealed class SafetyGate
     /// <summary>The user said something else since, or stopped: every message is asked about again.</summary>
     public void ForgetAgreement()
     {
+        OwnQuestion = null;
         lock (_lock) _agreedMessage = null;
     }
 

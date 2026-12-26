@@ -24,7 +24,9 @@ public static class PrivacyRedactor
         [
             @"(?s:-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|$))",
             @"(?i:postgres|postgresql|mysql|mongodb(?:\+srv)?|redis|rediss|amqp|amqps|https?|ftps?|sftp|ssh|wss?)://[^:\s/@]+:[^@\s/]+@",
-            @"sk-(?:ant-|proj-|live-|test-|or-v1-)?[A-Za-z0-9_\-]{16,}",
+            // Not the end of a word: "task-management-overview" is no key.
+            @"sk-(?:ant-|proj-|live-|test-|or-v1-)[A-Za-z0-9_\-]{16,}",
+            @"(?<![A-Za-z0-9])sk-[A-Za-z0-9_\-]{16,}",
             @"(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}",
             @"whsec_[A-Za-z0-9]{16,}",
             @"gh[pousr]_[A-Za-z0-9]{20,}",
@@ -44,11 +46,6 @@ public static class PrivacyRedactor
             @"eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}",
             @"\b\d{3}-\d{2}-\d{4}\b"
         ]),
-        RegexOptions.Compiled | RegexOptions.CultureInvariant,
-        RegexTimeout);
-
-    private static readonly Regex CardCandidateRegex = new(
-        @"\b\d(?:[ \-]?\d){12,15}\b",
         RegexOptions.Compiled | RegexOptions.CultureInvariant,
         RegexTimeout);
 
@@ -190,14 +187,7 @@ public static class PrivacyRedactor
         try
         {
             if (hint.MayHavePattern && FusedSecretRegex.IsMatch(text)) return true;
-            if (hint.MayHaveCard)
-            {
-                foreach (Match m in CardCandidateRegex.Matches(text))
-                {
-                    if (PassesLuhn(m.Value)) return true;
-                }
-            }
-            return false;
+            return hint.MayHaveCard && CardNumbers(text).Count > 0;
         }
         catch (RegexMatchTimeoutException)
         {
@@ -215,9 +205,16 @@ public static class PrivacyRedactor
         {
             if (hint.MayHavePattern)
                 output = FusedSecretRegex.Replace(output, "[REDACTED_SECRET]");
-            if (hint.MayHaveCard)
+            if (hint.MayHaveCard && CardNumbers(output) is { Count: > 0 } cards)
             {
-                output = CardCandidateRegex.Replace(output, m => PassesLuhn(m.Value) ? "[REDACTED_CARD]" : m.Value);
+                var clean = new StringBuilder(output.Length);
+                int from = 0;
+                foreach (var (start, end) in cards)
+                {
+                    clean.Append(output, from, start - from).Append("[REDACTED_CARD]");
+                    from = end;
+                }
+                output = clean.Append(output, from, output.Length - from).ToString();
             }
             return output;
         }
@@ -225,6 +222,58 @@ public static class PrivacyRedactor
         {
             return "[REDACTED_SECRET]";
         }
+    }
+
+    /// <summary>
+    /// Where card numbers stand: 13 to 16 digits that pass the check, in one piece or in groups. One in ten of all long numbers
+    /// passes it, and a table with holes in it cannot be worked with. So these are none: the places after a decimal point, a row
+    /// of short and long numbers, and what begins as no card does (0, 1, and 20 or 21 as years do).
+    /// </summary>
+    private static List<(int Start, int End)> CardNumbers(string text)
+    {
+        var found = new List<(int, int)>();
+        var groups = new List<(int Start, int End)>();
+        for (int i = 0; i < text.Length; i++)
+        {
+            if (!char.IsDigit(text[i])) continue;
+            int first = i;
+            groups.Clear();
+            while (true)
+            {
+                int start = i;
+                while (i < text.Length && char.IsDigit(text[i])) i++;
+                groups.Add((start, i));
+                if (i + 1 >= text.Length || text[i] is not (' ' or '-' or '\u00A0' or '\u202F') || !char.IsDigit(text[i + 1])) break;
+                i++;
+            }
+            if (i - first < 13) continue;
+            for (int a = 0; a < groups.Count;)
+            {
+                int last = LastOfCard(text, groups, a);
+                if (last >= 0) found.Add((groups[a].Start, groups[last].End));
+                a = last >= 0 ? last + 1 : a + 1;
+            }
+        }
+        return found;
+    }
+
+    /// <summary>The last group of the card number that begins with this one, or -1.</summary>
+    private static int LastOfCard(string text, List<(int Start, int End)> groups, int a)
+    {
+        int Length(int g) => groups[g].End - groups[g].Start;
+        bool IsPartOfWord(int at) => at >= 0 && at < text.Length && (char.IsLetter(text[at]) || text[at] == '_');
+        int start = groups[a].Start, digits = 0, end = -1;
+        if (IsPartOfWord(start - 1) || text[start] is '0' or '1' || text.AsSpan(start) is ['2', '0' or '1', ..]) return -1;
+        bool isEven = true, isLong = true;
+        for (int b = a; b < groups.Count && digits + Length(b) <= 16; b++)
+        {
+            digits += Length(b);
+            isEven &= Length(b) == Length(a);
+            isLong &= b == a || Length(b - 1) >= 3;
+            bool isDecimal = b == a && start >= 2 && text[start - 1] == '.' && char.IsDigit(text[start - 2]);
+            if (digits >= 13 && (isEven || isLong) && !isDecimal && !IsPartOfWord(groups[b].End) && PassesLuhn(text[start..groups[b].End])) end = b;
+        }
+        return end;
     }
 
     public static bool PassesLuhn(string raw)
@@ -381,6 +430,27 @@ public static class PrivacyRedactor
         return pool.OrderByDescending(c => c.Hit.Confidence).First().Hit;
     }
 
+    // Two words stand further apart than this, in heights of their line.
+    private const double LetterGap = 0.35;
+    private static readonly Regex OddCharacterInWord = new(@"(?<=\w)[^\w\s\-](?=\w)", RegexOptions.Compiled | RegexOptions.CultureInvariant, RegexTimeout);
+
+    /// <summary>
+    /// A long key is often read off a picture in pieces, or with a bracket for one of its letters. Pieces that stand no further
+    /// apart than letters do are put together again, and any odd character inside a word counts as a letter.
+    /// </summary>
+    private static string AsMeant(OcrLine line, int imageWidth, int imageHeight)
+    {
+        if (line.Words is not { Count: > 0 } words) return string.Empty;
+        var text = new StringBuilder(words[0].Text);
+        for (int i = 1; i < words.Count; i++)
+        {
+            RectD a = words[i - 1].NormalizedBounds, b = words[i].NormalizedBounds;
+            if ((b.X - a.Right) * imageWidth > LetterGap * Math.Max(a.Height, b.Height) * imageHeight) text.Append(' ');
+            text.Append(words[i].Text);
+        }
+        return OddCharacterInWord.Replace(text.ToString(), "x");
+    }
+
     /// <summary>
     /// Compute pixel-space redaction boxes (top-left origin) for OCR lines containing secrets.
     /// PEM headers expand downward to mask the multi-line private key body.
@@ -414,7 +484,7 @@ public static class PrivacyRedactor
             bool isPemFooter = text.Contains("-----END", StringComparison.OrdinalIgnoreCase) &&
                                text.Contains("PRIVATE KEY-----", StringComparison.OrdinalIgnoreCase);
 
-            if (ContainsSecret(text))
+            if (ContainsSecret(text) || ContainsSecret(AsMeant(line, imageWidth, imageHeight)))
             {
                 bool isPem = text.Contains("BEGIN", StringComparison.OrdinalIgnoreCase) &&
                              text.Contains("PRIVATE KEY", StringComparison.OrdinalIgnoreCase);

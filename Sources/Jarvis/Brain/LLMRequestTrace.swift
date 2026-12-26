@@ -226,6 +226,10 @@ public final class LLMRequestTrace: @unchecked Sendable {
         var count = 0
         for msg in messages where msg.hasImage {
             count += 1
+            if let closeUp = msg.closeUpBase64 {
+                count += 1
+                bytes += closeUp.utf8.count
+            }
             if let b64 = msg.imageBase64 {
                 bytes += b64.utf8.count
             } else if let jpeg = msg.imageJPEG {

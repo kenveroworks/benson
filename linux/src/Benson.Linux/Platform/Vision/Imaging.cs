@@ -61,7 +61,7 @@ internal static class Imaging
     public static SKBitmap Resize(SKBitmap src, int width, int height)
     {
         var info = new SKImageInfo(Math.Max(1, width), Math.Max(1, height), SKColorType.Bgra8888, SKAlphaType.Opaque);
-        var dst = src.Resize(info, SKFilterQuality.Medium);
+        var dst = src.Resize(info, width > src.Width ? SKFilterQuality.High : SKFilterQuality.Medium);
         return dst ?? src.Copy();
     }
 

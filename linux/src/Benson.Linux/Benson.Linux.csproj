@@ -8,7 +8,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <RootNamespace>Benson.Linux</RootNamespace>
     <AssemblyName>Benson</AssemblyName>
-    <Version>0.9.2</Version>
+    <Version>1.0.0</Version>
     <Product>Benson</Product>
     <Company>Kenvero Works</Company>
     <Description>Linux voice and vision desktop agent</Description>
@@ -70,7 +70,7 @@
       <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
       <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
     </Content>
-    <Content Include="../../../windows/resources/LICENSES/EARLYBIRD-LICENSE.txt;../../../windows/resources/LICENSES/SHERPA-ONNX-LICENSE.txt;../../../windows/resources/LICENSES/BOUNCYCASTLE-LICENSE.txt;../../../windows/resources/LICENSES/PARADEE-LICENSE.txt;../../../windows/resources/LICENSES/ONNXRUNTIME-LICENSE.txt;../../resources/LICENSES/*.txt">
+    <Content Include="../../../windows/resources/LICENSES/EARLYBIRD-LICENSE.txt;../../../windows/resources/LICENSES/SHERPA-ONNX-LICENSE.txt;../../../windows/resources/LICENSES/BOUNCYCASTLE-LICENSE.txt;../../../windows/resources/LICENSES/PARADEE-LICENSE.txt;../../../windows/resources/LICENSES/ONNXRUNTIME-LICENSE.txt;../../../windows/resources/LICENSES/PDFPIG-LICENSE.txt;../../resources/LICENSES/*.txt">
       <Link>Resources/LICENSES/%(Filename)%(Extension)</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>

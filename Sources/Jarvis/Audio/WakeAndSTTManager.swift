@@ -1434,6 +1434,8 @@ public final class WakeAndSTTManager {
     public var onConfirmationDecision: ((Bool) -> Void)?
     /// What the user said about a typed message instead of yes or no, and whether it may stand for a yes.
     public var onMessageAnswer: ((_ answer: String, _ mayMeanYes: Bool) -> Void)?
+    /// Said while a card asks for permission, and neither a yes nor a plain no.
+    var onCardWords: ((_ said: String, _ soundsLikeNo: Bool) -> Void)?
     public var onSmartDictationReady: ((String) -> Void)?
     /// Optional ~20 Hz voice-level callback active ONLY while `setListeningMeterActive(true)` (0% idle cost).
     public var onListeningVoiceLevel: (@MainActor (Float) -> Void)?
@@ -1483,7 +1485,7 @@ public final class WakeAndSTTManager {
     private var consecutiveOnDeviceErrors = 0
     private var lastLoggedError = ""
     private var sessionGeneration: Int = 0
-    private var isCommandActive = false {
+    var isCommandActive = false {
         didSet {
             requestBox.setCommandActive(isCommandActive)
             EarlybirdLocalSTT.shared.setCommandActive(isCommandActive)
@@ -1514,7 +1516,13 @@ public final class WakeAndSTTManager {
     private var isReconfiguringForAEC = false
     private var lastEmergencyStopAt: CFAbsoluteTime = 0
     private var hasFiredSpeculativeTarget = false {
-        didSet { syncEarlybirdGuessGate() }
+        didSet {
+            syncEarlybirdGuessGate()
+            if !hasFiredSpeculativeTarget {
+                EarlyOpener.shared.newSentence()
+                EarlyArranger.shared.newSentence()
+            }
+        }
     }
     private var hasFiredSpeculativeDraft = false
     private var hasFiredPerceptionWarmup = false
@@ -1554,7 +1562,7 @@ public final class WakeAndSTTManager {
     private var scrollFlowAtCapture: (direction: LiveScrollDirection?, isOn: Bool) = (nil, false)
     /// The scrolls that ran while the command now being transcribed was spoken.
     private var committedLiveScroll: (done: Int, direction: LiveScrollDirection?, isOn: Bool) = (0, nil, false)
-    private var lastLiveScrollDirection: LiveScrollDirection?
+    private(set) var lastLiveScrollDirection: LiveScrollDirection?
     private var lastLiveScrollAt: CFAbsoluteTime = 0
 
     private var isInScrollFlow: Bool {
@@ -2244,7 +2252,7 @@ public final class WakeAndSTTManager {
     }
 
     public func startListening() {
-        guard !isRunning else { return }
+        guard !isRunning, !AppState.shared.isMuted else { return }
         isRunning = true
 
         observeSession()
@@ -2782,7 +2790,8 @@ public final class WakeAndSTTManager {
 
     /// C8: Hold-to-Talk Push-to-Talk key-down — starts capturing immediately with zero wake word and holds open until key-up.
     public func beginPushToTalkCapture() {
-        guard !capturedViaPushToTalk else { return }
+        // Muted is muted: holding a key by accident does not open the microphone.
+        guard !capturedViaPushToTalk, !AppState.shared.isMuted else { return }
         let mode = AppState.shared.pushToTalkMode
         if DarianTTSPlayer.shared.isSpeaking {
             // The key says when the command starts, not what was said before it.
@@ -2906,7 +2915,7 @@ public final class WakeAndSTTManager {
     /// Called by `JarvisOrchestrator` when a task finishes and returns to `.sleeping`: clears accumulated
     /// background speech from `SpeechAnalyzer` so words spoken while Jarvis was acting never replay as a command!
     public func resetTranscriptBufferForIdle() {
-        LiveCaptionState.shared.clear()
+        clearWordsOfFinishedCommand()
         if !isCommandActive {
             if pendingDisableVoiceProcessing {
                 disableVoiceProcessingNow()
@@ -2950,9 +2959,12 @@ public final class WakeAndSTTManager {
         let state = AppState.shared
         situation.isHearingCommand = isCommandActive && (isCaptureAddressed || state.phase == .listening)
         situation.hasHeardWords = !latestCommandText.isEmpty
-        situation.isOpenMicOn = state.isSessionAwake && state.isWakeListeningEnabled && !state.isListeningPausedForLock
+        situation.isOpenMicOn = state.isSessionAwake && state.isWakeListeningEnabled && !state.isListeningPausedForLock && !state.isMuted
             && !JarvisOrchestrator.shared.hasRunningTask && !isSpeechHeldForMedia()
     }
+
+    /// After "off" nobody is the caller any more. Whose voice called is only remembered on the voice branch (`CallerVoice`).
+    func forgetCaller() {}
 
     /// Listens at once, for a new command or for a change to the task that is running.
     func listenFromShortcut() {
@@ -3085,6 +3097,7 @@ public final class WakeAndSTTManager {
     func closeOpenMicIfUnused(at now: Double) -> Bool {
         let state = AppState.shared
         guard state.isSessionAwake else { return true }
+        guard !state.staysOn, !state.isMuted else { return false }
         let isBusy = JarvisOrchestrator.shared.hasRunningTask || DarianTTSPlayer.shared.isSpeaking
             || state.replyText != nil || [.thinking, .acting, .confirming].contains(state.phase)
         if isBusy {
@@ -3476,6 +3489,25 @@ public final class WakeAndSTTManager {
         }
     }
 
+    /// Any other way to ask for a site or an app, and the apps a sentence names further on. Only where the words are
+    /// surely for Benson: whoever else is talking must not open anything.
+    private func getReadyEarly(for words: String) {
+        guard Self.isEarlybirdConfidentForSpeculativePreOpen(latestEarlybirdUpdate), mayBeActedOnEarly(words) else { return }
+        // "My messages" with a website in front may be that site's own.
+        guard SpokenPlaces.partOfPage(in: words) == nil || !SafetyGate.isBrowserApp(NSWorkspace.shared.frontmostApplication?.localizedName ?? "") else { return }
+        EarlyOpener.shared.heard(words, hasOpened: { [weak self] in self?.hasFiredSpeculativeTarget ?? true }) { [weak self] target in
+            guard let self, self.isCommandActive, !self.isCommittingCommand, !self.isLiveDictating, !self.hasFiredSpeculativeTarget else { return }
+            self.hasFiredSpeculativeTarget = true
+            self.onSpeculativeTarget?(target)
+        }
+    }
+
+    /// Said to Benson, and something to do now.
+    private func mayBeActedOnEarly(_ words: String) -> Bool {
+        !requiresVerificationBeforeLiveActions && (isCaptureAddressed || (isExchangeGoingOn && OpenMicAddressee.assess(words) == .addressed))
+            && !Self.looksLikeThirdPersonOrHypothetical(words) && !SkillAssistant.shared.isDescribing(words)
+    }
+
     /// The last command is on its way: words that came in while it was being transcribed count from here, unless the
     /// recognizer has started over since.
     private func hearWhatWasSaidMeanwhile() {
@@ -3700,6 +3732,7 @@ public final class WakeAndSTTManager {
                 if self.mayActOnLiveWords, !self.isSteeringCapture, !self.isLiveDictating, !self.capturedViaPushToTalk,
                    !self.requiresVerificationBeforeLiveActions {
                     self.processLiveScrollPartial(pass.text, fullText: pass.text)
+                    if self.liveScrolledStepCount == 0, self.mayBeActedOnEarly(pass.text) { EarlyArranger.shared.paused(pass.text) }
                 }
             }
             if self.finalPass?.id == id, self.isCommandActive, self.previewTask != nil, pass.status == .text, self.mayActOnLiveWords {
@@ -4204,6 +4237,12 @@ public final class WakeAndSTTManager {
         LiveCaptionState.shared.update(confirmed: words.confirmed, uncertain: words.uncertain)
     }
 
+    /// A command or a task is over, and its words with it. When the user is already saying the next one, those are the
+    /// words in the bar, and they stay.
+    private func clearWordsOfFinishedCommand() {
+        if !isCommandActive { LiveCaptionState.shared.clear() }
+    }
+
     private func stopLivePreview() {
         previewTask?.cancel()
         previewTask = nil
@@ -4211,11 +4250,11 @@ public final class WakeAndSTTManager {
         LiveCaptionState.shared.clear()
     }
 
-    /// What follows the wake word in open-mic speech, or nil when Benson is not addressed. While something plays it takes
-    /// what wakes a sleeping Benson: a video mentions names in the middle of sentences too.
+    /// What follows Benson's name at the start of open-mic speech, or nil when it does not start with it. While something
+    /// plays it takes what wakes a sleeping Benson: a video mentions names in the middle of sentences too.
     nonisolated static func openMicAddress(in text: String, wakeWord: String, isHeldForMedia: Bool) -> String? {
         guard isHeldForMedia else {
-            return extractAfterWakeWord(in: text, wakeWord: wakeWord, requireDirectAddress: true)
+            return afterLeadingName(in: text, wakeWord: wakeWord)
         }
         if case .direct(let command) = classifyDormantWake(in: text, wakeWord: wakeWord) { return command }
         return nil
@@ -4272,10 +4311,12 @@ public final class WakeAndSTTManager {
                 self.onConfirmationDecision?(true)
             case .rejected(let score):
                 AppState.shared.appendLog("Speaker ID rejected confirmation (score=\(String(format: "%.2f", score)))")
+                AppState.shared.soundsLikeYes(false)
                 self.requestBox.markConfirmationStart()
                 self.hearSpokenAnswer()
             case .tooShort:
                 AppState.shared.appendLog("Voice ID could not verify that approval. Say \"allow\" again or click Allow.")
+                AppState.shared.soundsLikeYes(false)
                 self.requestBox.markConfirmationStart()
                 self.hearSpokenAnswer()
             }
@@ -4286,7 +4327,7 @@ public final class WakeAndSTTManager {
     /// The live words come from a small, quick model that often takes a lone "allow" for another word. So once something
     /// was said and nothing has followed it, it is heard again: by the voice pack, and as one of the expected answers
     /// (`SpokenAnswer`). An answer the live words already gave has closed the card by then. Messages have their own way
-    /// (`takeMessageAnswerOnceSaid`).
+    /// (`takeAnswerOnceSaid`).
     private func hearSpokenAnswer() {
         spokenAnswerTask?.cancel()
         spokenAnswerTask = Task { @MainActor [weak self] in
@@ -4331,25 +4372,41 @@ public final class WakeAndSTTManager {
         }
     }
 
+    /// A no leaves out the step that was asked about, and the task goes on. "Stop" ends the task.
+    private func decline(_ heard: String) {
+        if Self.isExplicitStopIntent(heard, wakeWord: AppState.shared.wakeWord) { onEmergencyStop?() }
+        onConfirmationDecision?(false)
+    }
+
     /// Settles the card with what was heard, by the same rules as the live words. True when that ended the question or
     /// began to check whose voice it was.
     private func takeSpokenAnswer(_ heard: String, isHeldForMedia: Bool) -> Bool {
         let wakeWord = AppState.shared.wakeWord, lexicon = VoiceLexicon.active
         switch Self.confirmationAnswer(in: heard, lexicon: lexicon) {
         case false?:
+            // "I don't know what that is" has a "not" in it too, and may be a question.
+            guard Self.isPlainNo(heard, wakeWord: wakeWord, lexicon: lexicon) else {
+                takeAnswerOnceSaid(heard)
+                return false
+            }
             cancelConfirmationTasks()
             lastProcessedTranscriptLength = lastTranscriptLength
-            onConfirmationDecision?(false)
+            decline(heard)
             beginRecognitionSession()
             return true
         case true?:
             guard !isHeldForMedia || Self.approvesWhileMediaPlays(heard, wakeWord: wakeWord) else { return false }
+            guard Self.isClearGoAhead(heard, wakeWord: wakeWord, lexicon: lexicon) else {
+                takeAnswerOnceSaid(heard)
+                return false
+            }
             acceptSpokenApproval()
             return true
         case nil:
             guard Self.isPlainYes(heard, wakeWord: wakeWord, lexicon: lexicon) else {
                 if heard.contains(where: \.isLetter), !isHeldForMedia {
                     AppState.shared.appendLog("Heard \(Self.answerForLog(heard)) at the question, which is neither allow nor deny")
+                    takeAnswerOnceSaid(heard)
                 }
                 return false
             }
@@ -4387,25 +4444,41 @@ public final class WakeAndSTTManager {
         }
     }
 
-    /// "Make it friendlier", said about a typed message: once it has been said in full, the voice pack hears it again
-    /// and it is handed on. A plain yes or no is still just that.
-    private func takeMessageAnswerOnceSaid(_ live: String) {
+    /// "Make it friendlier", said about a typed message, or "what does that do?" at a card: once it has been said in full,
+    /// the voice pack hears it again and it is handed on. A plain yes or no is still just that.
+    private func takeAnswerOnceSaid(_ live: String) {
         messageAnswer = live
         guard messageAnswerTask == nil else { return }
         let expectedConfirmation = AppState.shared.pendingConfirmation
+        let isMessage = expectedConfirmation?.isMessage == true
         func isStillAsked() -> Bool {
             AppState.shared.phase == .confirming && AppState.shared.pendingConfirmation == expectedConfirmation
         }
         messageAnswerTask = Task { @MainActor [weak self] in
             var lastChange = CFAbsoluteTimeGetCurrent(), seen = "", heard = "", pcm: [Int16] = []
+            var checked: String?
+            let wakeWord = AppState.shared.wakeWord, lexicon = VoiceLexicon.active
             // "Yes" and then "but change the time": what is said while the voice pack listens again counts too.
             repeat {
                 while true {
-                    try? await Task.sleep(for: .milliseconds(80))
+                    try? await Task.sleep(for: .milliseconds(40))
                     guard !Task.isCancelled, let self, isStillAsked() else { return }
                     if self.messageAnswer != seen { seen = self.messageAnswer; lastChange = CFAbsoluteTimeGetCurrent() }
                     let unchangedMs = Int((CFAbsoluteTimeGetCurrent() - lastChange) * 1000)
-                    if min(unchangedMs, self.requestBox.commandSpeech().silenceMs) >= Self.messageAnswerSilenceMs { break }
+                    let quietMs = min(unchangedMs, self.requestBox.commandSpeech().silenceMs)
+                    if quietMs >= Self.messageAnswerSilenceMs { break }
+                    // "Send it": heard again during the short pause after it, so that the card closes with its end.
+                    if isMessage, quietMs >= Self.goAheadCheckMs, checked != seen, !self.isOutputSpeechMuted, !DarianTTSPlayer.shared.isSpeaking,
+                       MessageAnswer.isGoAhead(seen, wakeWord: wakeWord, lexicon: lexicon) {
+                        checked = seen
+                        if await self.isGoAheadAndDone(seen, isStillAsked: isStillAsked) {
+                            guard !Task.isCancelled, isStillAsked() else { return }
+                            self.messageAnswerTask = nil
+                            self.messageAnswer = ""
+                            self.acceptSpokenApproval()
+                            return
+                        }
+                    }
                 }
                 guard let self else { return }
                 pcm = self.requestBox.snapshotConfirmationAudio(maxSeconds: 20)
@@ -4418,14 +4491,20 @@ public final class WakeAndSTTManager {
             self.messageAnswerTask = nil
             self.messageAnswer = ""
             self.lastProcessedTranscriptLength = self.lastTranscriptLength
-            let wakeWord = AppState.shared.wakeWord
-            switch MessageAnswer(heard, wakeWord: wakeWord, lexicon: VoiceLexicon.active, isHeldForMedia: isHeldForMedia,
-                                 filterSideTalk: AppState.shared.useLocalAddresseeFilter) {
+            var answer = MessageAnswer(heard, wakeWord: wakeWord, lexicon: lexicon, isHeldForMedia: isHeldForMedia,
+                                       filterSideTalk: AppState.shared.useLocalAddresseeFilter, modelTellsSideTalk: !isMessage)
+            // "Send it" agrees to a message. A card takes only its own words for a yes (`takeSpokenAnswer`).
+            if !isMessage, answer == .yes { answer = .words(heard) }
+            if !isMessage, CardTalk.isOwnVoice(heard, of: expectedConfirmation, answers: AppState.shared.cardTalk.exchanges.map(\.answer)) {
+                answer = .notForBenson
+            }
+            switch answer {
             case .notForBenson:
+                AppState.shared.soundsLikeYes(false)
                 self.requestBox.markConfirmationStart()
                 self.beginRecognitionSession()
             case .no:
-                self.onConfirmationDecision?(false)
+                self.decline(heard)
                 self.beginRecognitionSession()
             case .yes:
                 self.acceptSpokenApproval()
@@ -4440,19 +4519,42 @@ public final class WakeAndSTTManager {
                     case .accepted, .unavailable: break
                     case .tooShort: mayMeanYes = false
                     case .rejected:
-                        AppState.shared.appendLog("Voice ID: that answer about the message was not your voice")
+                        AppState.shared.appendLog("Voice ID: that answer was not your voice")
                         self.requestBox.markConfirmationStart()
                         self.beginRecognitionSession()
                         return
                     }
                 }
-                self.onMessageAnswer?(said, mayMeanYes)
+                if isMessage {
+                    self.onMessageAnswer?(said, mayMeanYes)
+                } else {
+                    // The card stays, and what is said next is heard by itself.
+                    self.requestBox.markConfirmationStart()
+                    self.onCardWords?(said, Self.confirmationAnswer(in: said, lexicon: lexicon) == false)
+                }
                 self.beginRecognitionSession()
             }
         }
     }
 
+    /// The voice pack hears "send it" too, all of it, and nothing follows for a moment.
+    private func isGoAheadAndDone(_ live: String, isStillAsked: () -> Bool) async -> Bool {
+        guard !isSpeechHeldForMedia() else { return false }
+        let again = await ParakeetLocalSTT.shared.transcribeDetailed(pcm16k: requestBox.snapshotConfirmationAudio(maxSeconds: 20))?.text ?? live
+        guard MessageAnswer.isGoAhead(again, wakeWord: AppState.shared.wakeWord, lexicon: VoiceLexicon.active) else { return false }
+        while !Task.isCancelled, isStillAsked(), messageAnswer == live {
+            let silenceMs = requestBox.commandSpeech().silenceMs
+            if silenceMs >= Self.goAheadSilenceMs { return true }
+            // They went on.
+            if silenceMs < Self.goAheadCheckMs { return false }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        return false
+    }
+
     private nonisolated static let messageAnswerSilenceMs = 800
+    private nonisolated static let goAheadCheckMs = 200
+    private nonisolated static let goAheadSilenceMs = 350
 
     private nonisolated static let spokenAnswerSilenceMs = 350
 
@@ -4504,26 +4606,39 @@ public final class WakeAndSTTManager {
                 lastProcessedTranscriptLength = lower.count
                 return
             }
-            if appState.pendingConfirmation?.isMessage == true {
-                if tailText.contains(where: \.isLetter) { takeMessageAnswerOnceSaid(tailText) }
+            if let question = appState.pendingConfirmation, question.isMessage {
+                if tailText.contains(where: \.isLetter) {
+                    appState.soundsLikeYes(!isHeldForMedia && MessageAnswer(tailText, wakeWord: appState.wakeWord, lexicon: VoiceLexicon.active) == .yes)
+                    takeAnswerOnceSaid(tailText)
+                }
                 return
             }
             let answer = Self.confirmationAnswer(in: tailText, lexicon: VoiceLexicon.active)
+            if answer == false, !Self.isPlainNo(tailText, wakeWord: appState.wakeWord, lexicon: VoiceLexicon.active) {
+                appState.soundsLikeYes(false)
+                plainYesTask?.cancel()
+                plainYesTask = nil
+                takeAnswerOnceSaid(tailText)
+                return
+            }
             if answer == false {
                 lastProcessedTranscriptLength = lower.count
                 cancelConfirmationTasks()
-                onConfirmationDecision?(false)
+                decline(tailText)
                 beginRecognitionSession()
                 return
             }
-            if answer == true {
+            if answer == true, Self.isClearGoAhead(tailText, wakeWord: appState.wakeWord, lexicon: VoiceLexicon.active) {
                 guard !isHeldForMedia || Self.approvesWhileMediaPlays(splitAtUtterance(fullText).words, wakeWord: appState.wakeWord) else { return }
                 acceptSpokenApproval()
             } else if Self.isPlainYes(tailText, wakeWord: appState.wakeWord, lexicon: VoiceLexicon.active) {
+                if !isHeldForMedia { appState.soundsLikeYes(true) }
                 acceptPlainYesOnceAlone()
             } else if tailText.contains(where: \.isLetter) {
+                appState.soundsLikeYes(false)
                 plainYesTask?.cancel()
                 plainYesTask = nil
+                takeAnswerOnceSaid(tailText)
             }
             return
         }
@@ -4599,7 +4714,10 @@ public final class WakeAndSTTManager {
                !capturedViaWakeWord,
                !capturedViaManualTrigger,
                !Self.looksLikeThirdPersonOrHypothetical(fullText),
-               let afterWake = Self.openMicAddress(in: fullText, wakeWord: appState.wakeWord, isHeldForMedia: isHeldForMedia),
+               let afterWake = Self.openMicAddress(
+                   in: isHeldForMedia ? fullText : Self.said(in: fullText, after: baselineTextBeforeCapture),
+                   wakeWord: appState.wakeWord, isHeldForMedia: isHeldForMedia
+               ),
                !(afterWake.isEmpty && !isHeldForMedia && latestCommandText.split(whereSeparator: { $0.isWhitespace }).count > 2) {
                 capturedViaWakeWord = true
                 transcriptWithName = fullText
@@ -4726,6 +4844,7 @@ public final class WakeAndSTTManager {
                     hasFiredSpeculativeTarget = true
                     onSpeculativeTarget?(target)
                 }
+                if mayAct && !isSteeringCapture && !isLiveDictating && !isLiveScrollingPure { getReadyEarly(for: cmd) }
 
                 // Reset fallback silence timer ONLY on non-final word changes (never while holding Push-to-Talk!)
                 if contentActuallyChanged && !effectiveFinal && !capturedViaPushToTalk {
@@ -4744,8 +4863,14 @@ public final class WakeAndSTTManager {
         // ("the Benson team", "I told Benson", "Detective Benson") never does.
         let wakeDecision: DormantWakeDecision
         if appState.isSessionAwake {
-            wakeDecision = Self.openMicAddress(in: fullText, wakeWord: appState.wakeWord, isHeldForMedia: isHeldForMedia)
-                .map { DormantWakeDecision.direct(command: $0) } ?? .none
+            // Where the open mic takes in no speech (Benson talks, or still works out the last command), the name anywhere in
+            // it gets its attention. Otherwise what was said before the name is part of the sentence.
+            let isTakingSpeech = !isCommittingCommand && cloudRefineTask == nil && appState.phase != .confirming
+                && !DarianTTSPlayer.shared.isSpeaking
+            let addressed = isTakingSpeech || isHeldForMedia
+                ? Self.openMicAddress(in: fullText, wakeWord: appState.wakeWord, isHeldForMedia: isHeldForMedia)
+                : Self.extractAfterWakeWord(in: fullText, wakeWord: appState.wakeWord, requireDirectAddress: true)
+            wakeDecision = addressed.map { DormantWakeDecision.direct(command: $0) } ?? .none
         } else {
             wakeDecision = Self.classifyDormantWake(in: fullText, wakeWord: appState.wakeWord)
         }
@@ -5122,6 +5247,7 @@ public final class WakeAndSTTManager {
                 hasFiredSpeculativeTarget = true
                 onSpeculativeTarget?(target)
             }
+            if !isLiveDictating && !isLiveScrollingPure { getReadyEarly(for: latestCommandText) }
         }
 
         // Only play wake chime when explicitly awakened and waiting for a command ("Jarvis" alone or manual trigger)
@@ -5173,7 +5299,7 @@ public final class WakeAndSTTManager {
     ) {
         // It belongs to these words only, whether or not they reach a model.
         defer { lastCommittedAddress = nil }
-        LiveCaptionState.shared.clear()
+        clearWordsOfFinishedCommand()
         let pending = pendingCommitWindow
         pendingCommitWindow = nil
         if pttMode == .smartDictation {
@@ -5276,7 +5402,7 @@ public final class WakeAndSTTManager {
         _ said: String, fromOpenSession: Bool, screenEntities: [String] = [], speech: (began: Double, committedAt: Double)? = nil
     ) {
         defer { lastCommittedAddress = nil }
-        LiveCaptionState.shared.clear()
+        clearWordsOfFinishedCommand()
         // What the page already did while the words came in is not done again.
         let scrolled = committedLiveScroll
         committedLiveScroll.done = 0
@@ -5332,10 +5458,21 @@ public final class WakeAndSTTManager {
     }
 
     /// The user's last command or accepted steering note, and when its speech was committed (uptime).
-    private var lastOwnWords: (text: String, committedAt: Double)?
+    private var lastOwnWords: (text: String, committedAt: Double)? {
+        didSet { if oldValue?.text != lastOwnWords?.text { ownWordsBefore = oldValue } }
+    }
+    private var ownWordsBefore: (text: String, committedAt: Double)?
+
+    /// What the user asked Benson last, up to two minutes ago. `sentence` itself may be noted already.
+    func ownWords(before sentence: String) -> String? {
+        let now = ProcessInfo.processInfo.systemUptime, same = Self.normalizeForTimerComparison(sentence)
+        return [lastOwnWords, ownWordsBefore].compactMap { $0 }.first {
+            now - $0.committedAt < 120 && Self.normalizeForTimerComparison($0.text) != same
+        }?.text
+    }
 
     private func resetPhaseToSleepingIfIdle() {
-        LiveCaptionState.shared.clear()
+        clearWordsOfFinishedCommand()
         StageTimingRecorder.shared.discardActiveTurn()
         if !JarvisOrchestrator.shared.hasRunningTask &&
            (AppState.shared.phase == .listening || AppState.shared.phase == .thinking) {
@@ -6056,6 +6193,9 @@ public final class WakeAndSTTManager {
     /// The user's words are still coming in, so nothing they may change should run yet.
     var isStillHearingWords: Bool { isCommandActive && !latestCommandText.isEmpty }
 
+    /// The same, but for words that are the user's as far as anyone can tell: not what a video says.
+    var isHearingUser: Bool { isStillHearingWords && !isCaptureHeldForMedia }
+
     /// Hears the previous command and its continuation as one utterance (from the previous window's start to now),
     /// and restarts the command with the joined text if nothing irreversible ran meanwhile; otherwise the
     /// continuation goes to the running task as a steering note.
@@ -6340,10 +6480,9 @@ public final class WakeAndSTTManager {
                 continue
             }
 
-            // 2. Explicit "scroll ..." / "keep scrolling ..."
-            let keepScrollingEnd = match(["keep", "scrolling"], at: i)
-            if keepScrollingEnd != nil || words[i] == "scroll" || words[i] == "scrolling" {
-                let verbEnd = keepScrollingEnd ?? (i + 1)
+            // 2. Explicit "scroll ...". "Keep scrolling" goes on until told otherwise: `SteadyScroll`.
+            if words[i] == "scroll" || words[i] == "scrolling" {
+                let verbEnd = i + 1
                 if let n = match(["to", "the", "top"], at: verbEnd) ?? match(["to", "top"], at: verbEnd) {
                     currentDir = .up
                     steps.append(LiveScrollStep(direction: .up, magnitude: .extreme))
@@ -6414,13 +6553,6 @@ public final class WakeAndSTTManager {
                     }
                     steps.append(LiveScrollStep(direction: d.dir, magnitude: .normal))
                     i = d.nextIdx
-                    continue
-                }
-
-                if keepScrollingEnd != nil, let dir = currentDir ?? (inScrollFlow ? .down : nil) {
-                    currentDir = dir
-                    steps.append(LiveScrollStep(direction: dir, magnitude: .normal))
-                    i = verbEnd
                     continue
                 }
 
@@ -6589,6 +6721,32 @@ public final class WakeAndSTTManager {
         return nil
     }
 
+    private nonisolated static let appsByName: [String: String] = [
+        "whatsapp": "WhatsApp",
+        "whats app": "WhatsApp",
+        "brave": "Brave Browser",
+        "brave browser": "Brave Browser",
+        "chrome": "Google Chrome",
+        "google chrome": "Google Chrome",
+        "safari": "Safari",
+        "arc": "Arc",
+        "slack": "Slack",
+        "discord": "Discord",
+        "spotify": "Spotify",
+        "notes": "Notes",
+        "mail": "Mail",
+        "messages": "Messages",
+        "imessage": "Messages",
+        "finder": "Finder",
+        "figma": "Figma",
+        "notion": "Notion",
+        "telegram": "Telegram",
+        "vscode": "Visual Studio Code",
+        "vs code": "Visual Studio Code"
+    ]
+    /// What the apps that open at once are called.
+    nonisolated static let instantApps = appsByName.keys.sorted()
+
     /// Resolve a clean website name, explicit public domain, or app name into a safe `SpeculativeTarget`.
     /// Shared by BOTH mid-speech pre-launch AND Tier-0 `open <site/app>` (~25 ms, $0)!
     public nonisolated static func resolveSiteOrAppTarget(for rawName: String) -> SpeculativeTarget? {
@@ -6640,30 +6798,7 @@ public final class WakeAndSTTManager {
             return .url("https://\(compactDomain)", label: compactDomain)
         }
 
-        let appMap: [String: String] = [
-            "whatsapp": "WhatsApp",
-            "whats app": "WhatsApp",
-            "brave": "Brave Browser",
-            "brave browser": "Brave Browser",
-            "chrome": "Google Chrome",
-            "google chrome": "Google Chrome",
-            "safari": "Safari",
-            "arc": "Arc",
-            "slack": "Slack",
-            "discord": "Discord",
-            "spotify": "Spotify",
-            "notes": "Notes",
-            "mail": "Mail",
-            "messages": "Messages",
-            "imessage": "Messages",
-            "finder": "Finder",
-            "figma": "Figma",
-            "notion": "Notion",
-            "telegram": "Telegram",
-            "vscode": "Visual Studio Code",
-            "vs code": "Visual Studio Code"
-        ]
-        if let appName = appMap[rawTarget] {
+        if let appName = appsByName[rawTarget] {
             return .app(appName)
         }
         return nil
@@ -6735,7 +6870,6 @@ public final class WakeAndSTTManager {
             ]
             let parts = candidate.split(separator: " ").map(String.init)
             if let firstWord = parts.first,
-               firstWord.count >= 2,
                !(firstWord == "google" && parts.count >= 2 && googleSubProducts.contains(parts[1])),
                let resolved = resolveSiteOrAppTarget(for: firstWord) {
                 return resolved
@@ -6908,24 +7042,26 @@ public final class WakeAndSTTManager {
                 return afterWake
             }
         }
-        let delta: String
-        if !baseline.isEmpty, fullText.lowercased().hasPrefix(baseline.lowercased()) {
-            let tail = String(fullText.dropFirst(baseline.count))
-            delta = tail.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters))
-        } else {
-            delta = fullText.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters))
+        let delta = said(in: fullText, after: baseline)
+        guard !capturedViaWakeWord, let afterName = afterLeadingName(in: delta, wakeWord: wakeWord), !afterName.isEmpty else { return delta }
+        return afterName
+    }
+
+    /// What was said since the capture began.
+    nonisolated static func said(in fullText: String, after baseline: String) -> String {
+        let isLonger = !baseline.isEmpty && fullText.lowercased().hasPrefix(baseline.lowercased())
+        return (isLonger ? String(fullText.dropFirst(baseline.count)) : fullText)
+            .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters))
+    }
+
+    /// What follows Benson's name when it opens the sentence, after no more than a "hey" or "okay". Empty when nothing
+    /// follows, nil when the name is not there. A listening Benson takes the name off only here: further in it belongs to
+    /// what was said ("tell him Benson wrote this while I was out"), and the model reads all of it.
+    nonisolated static func afterLeadingName(in text: String, wakeWord: String) -> String? {
+        if let name = addressingWakeRange(in: text, wakeWord: wakeWord, leadingOnly: true) {
+            return String(text[name.upperBound...]).trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters))
         }
-        // Open-Session phone-call / background-chatter wake-prefix trim:
-        // If room/phone speech precedes an explicit direct wake word ("yeah see you at five Jarvis, open YouTube"),
-        // strip everything before the last direct wake address while keeping noun references ("open the Jarvis folder") intact!
-        if !capturedViaWakeWord,
-           !delta.isEmpty,
-           !looksLikeThirdPersonOrHypothetical(delta),
-           let afterWake = extractAfterWakeWord(in: delta, wakeWord: wakeWord, requireDirectAddress: true),
-           !afterWake.isEmpty {
-            return afterWake
-        }
-        return delta
+        return stripLeadingWakeWord(in: text, wakeWord: wakeWord)
     }
 
     /// Unified canonical wake-word variants shared across Apple Speech, Earlybird, and Cloud STT.
@@ -7456,6 +7592,16 @@ public final class WakeAndSTTManager {
         }
         if isNegated || matchesAnyPhrase(in: low, phrases: lexicon.denyWords) { return false }
         return matchesAnyPhrase(in: low, phrases: lexicon.confirmWords) ? true : nil
+    }
+
+    /// "Allow", "yes, go ahead": words that say yes, and nothing else. "What happens if I allow this?" has one of them too.
+    nonisolated static func isClearGoAhead(_ text: String, wakeWord: String, lexicon: VoiceLexicon.Resolved) -> Bool {
+        confirmationAnswer(in: text, lexicon: lexicon) == true && MessageAnswer(text, wakeWord: wakeWord, lexicon: lexicon) == .yes
+    }
+
+    /// "No", "don't do that", "stop", with nothing else in it: it needs no thought.
+    nonisolated static func isPlainNo(_ text: String, wakeWord: String, lexicon: VoiceLexicon.Resolved) -> Bool {
+        isExplicitStopIntent(text, wakeWord: wakeWord) || MessageAnswer(text, wakeWord: wakeWord, lexicon: lexicon) == .no
     }
 
     /// "Yes" and nothing else, except "please" and Benson's name. "Okay" and "sure" are left out: people mutter them

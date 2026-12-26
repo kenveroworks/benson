@@ -91,12 +91,75 @@ public enum ToolCallRepair {
         return best.op
     }
 
-    /// The step with its op corrected, or as Benson's own action when it is a script that only does what one of those
-    /// does (`BuiltInAction`). Nil when the step stays as it is.
+    /// The step with its op and its fields corrected, or as Benson's own action when it is a script that only does what one
+    /// of those does (`BuiltInAction`). Nil when the step stays as it is.
     public static func correctedStep(_ step: ActionStep) -> ActionStep? {
-        if let own = BuiltInAction.step(for: step) { return own }
-        guard let op = correctedOp(step.op) else { return nil }
-        return step.retargeted(op: op, x: step.x, y: step.y)
+        let op = correctedOp(step.op), text = textWithoutOwnName(step.text, op: op ?? step.op)
+        let named = op == nil && text == nil ? nil : step.retargeted(op: op ?? step.op, x: step.x, y: step.y, text: text)
+        let meant = withFieldsAsMeant(named ?? step) ?? named
+        return BuiltInAction.step(for: meant ?? step) ?? meant
+    }
+
+    /// "Where do things stand?type_text": a model that writes fast lets the name of its step run on into the words. They
+    /// would be typed and sent like that. Nil when the text stays as it is.
+    static func textWithoutOwnName(_ text: String?, op: String) -> String? {
+        guard let text, op.contains("_"), text.hasSuffix(op) else { return nil }
+        let words = text.dropLast(op.count)
+        // On its own, or as a word of its own, it is meant.
+        guard let last = words.last, !last.isWhitespace else { return nil }
+        return String(words)
+    }
+
+    /// The model mixes up the fields that hold a script, a command or a name, although what it means is clear. It is put
+    /// right before anything looks at the step, so what is checked and shown to the user is what runs. The same as `AsMeant`
+    /// in `JarvisPrompts.cs`.
+    private static func withFieldsAsMeant(_ step: ActionStep) -> ActionStep? {
+        func words(_ field: String?) -> String? { field.flatMap { $0.contains { !$0.isWhitespace } ? $0 : nil } }
+        switch step.op {
+        case "shell" where words(step.command) == nil:
+            return (words(step.script) ?? words(step.text)).map { step.holding(command: $0) }
+        case "applescript" where words(step.script) == nil, "cdp_eval" where words(step.script) == nil:
+            return (words(step.command) ?? words(step.text)).map { step.holding(script: $0) }
+        case "ax_menu" where words(step.target) == nil:
+            return [step.query, step.command, step.path, step.text, step.key].lazy.compactMap(words).first.map { step.holding(target: $0) }
+        case "press" where words(step.target) == nil && words(step.label) == nil && step.id == nil && step.x == nil:
+            if let key = words(step.key) { return ActionStep(op: "key", key: key, expect: step.expect) }
+            return step.keys.flatMap { $0.isEmpty ? nil : ActionStep(op: "hotkey", keys: $0, expect: step.expect) }
+        case "key" where words(step.key) == nil && step.keys?.isEmpty != false, "hotkey" where words(step.key) == nil && step.keys?.isEmpty != false:
+            let keys = [step.text, step.target, step.label].lazy.compactMap { $0.flatMap(InputInjector.keys) }.first
+            return keys.map { ActionStep(op: "hotkey", keys: $0, expect: step.expect) }
+        // A site is no app, and its address would be taken for a path on this Mac.
+        case "open_app" where step.target.map(isWebAddress) == true:
+            return ActionStep(op: "open_url", url: step.target, expect: step.expect)
+        // A line break alone is the key, for whatever has the keyboard.
+        case "type_text" where ["\n", "\r\n", "\r"].contains(step.text) && words(step.target) == nil && words(step.label) == nil && step.id == nil && step.x == nil:
+            return ActionStep(op: "key", key: "return", expect: step.expect)
+        default: return nil
+        }
+    }
+
+    /// "https://x.com" or "x.com/home". A name with a dot alone is left: "draw.io" is an app.
+    private static func isWebAddress(_ target: String) -> Bool {
+        let text = target.trimmingCharacters(in: .whitespaces), low = text.lowercased()
+        guard !text.contains(where: \.isWhitespace) else { return false }
+        if low.hasPrefix("https://") || low.hasPrefix("http://") { return true }
+        guard let slash = text.firstIndex(of: "/"), !text.contains("://"), !text.contains("..") else { return false }
+        let host = text[..<slash]
+        return !host.lowercased().hasSuffix(".app") && NameMatcher.isAddress(String(host)) && host.allSatisfy { $0.isLetter || $0.isNumber || $0 == "." || $0 == "-" }
+    }
+
+    // MARK: - A step that only says something
+
+    static func isSaying(_ step: ActionStep) -> Bool { step.op == "say" }
+
+    /// Models like to answer with a step, and then leave the field for it empty. What such a step says is the answer, and it
+    /// is nothing to do on the screen. Alone and without words it stays, so that the model hears of it.
+    static func withWhatItSays(_ plan: ModelPlanResponse) -> ModelPlanResponse {
+        let others = plan.actions.filter { !isSaying($0) }
+        guard others.count < plan.actions.count else { return plan }
+        func words(_ text: String?) -> String { (text ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+        let said = words(plan.say).isEmpty ? plan.actions.filter(isSaying).map { words($0.text) }.filter { !$0.isEmpty }.joined(separator: " ") : plan.say ?? ""
+        return said.isEmpty && others.isEmpty ? plan : plan.with(say: said, actions: others)
     }
 
     /// The plan with every correctable op fixed, plus a repair note per fix.
@@ -104,37 +167,26 @@ public enum ToolCallRepair {
         var repairs: [String] = []
         let fixed = plan.actions.map { step -> ActionStep in
             if let c = correctedStep(step) {
-                repairs.append("op \(step.op.prefix(24)) -> \(c.op)")
+                repairs.append(c.op == step.op ? "\(c.op): its fields put right" : "op \(step.op.prefix(24)) -> \(c.op)")
                 return c
             }
             return step
         }
         guard !repairs.isEmpty else { return (plan, []) }
-        return (ModelPlanResponse(
-            say: plan.say,
-            annotate: plan.annotate,
-            actions: fixed,
-            done: plan.done,
-            need_screenshot: plan.need_screenshot,
-            escalate_deep: plan.escalate_deep,
-            ignore: plan.ignore,
-            sleep_listening: plan.sleep_listening,
-            progress: plan.progress,
-            expect: plan.expect
-        ), repairs)
+        return (plan.with(say: plan.say, actions: fixed), repairs)
     }
 
     // MARK: - JSON shape and types
 
     private static let planKeys: Set<String> = [
-        "actions", "done", "say", "ignore", "annotate", "need_screenshot", "escalate_deep",
-        "sleep_listening", "progress", "expect"
+        "actions", "done", "say", "ignore", "annotate", "need_screenshot",
+        "sleep_listening", "more_steps", "tells_how", "expect"
     ]
     private static let wrapperKeys: [String] = [
         "execute_batch", "arguments", "parameters", "input", "args", "plan", "tool_input", "function", "params"
     ]
-    private static let planBoolKeys: Set<String> = ["ignore", "sleep_listening", "done", "need_screenshot", "escalate_deep"]
-    private static let planStringKeys: Set<String> = ["say", "progress", "expect"]
+    private static let planBoolKeys: Set<String> = ["ignore", "sleep_listening", "done", "more_steps", "tells_how", "need_screenshot"]
+    private static let planStringKeys: Set<String> = ["say", "plan", "expect"]
 
     private static let actionDoubleKeys: Set<String> = ["x", "y", "end_x", "end_y", "width", "height"]
     /// Integer fields where rounding a fractional value cannot change what is targeted.
@@ -402,5 +454,24 @@ public enum ToolCallRepair {
     static func dedupe(_ repairs: [String]) -> [String] {
         var seen = Set<String>()
         return repairs.filter { seen.insert($0).inserted }
+    }
+}
+
+private extension ModelPlanResponse {
+    func with(say: String?, actions: [ActionStep]) -> ModelPlanResponse {
+        ModelPlanResponse(
+            say: say, annotate: annotate, actions: actions, done: done, need_screenshot: need_screenshot, ignore: ignore,
+            sleep_listening: sleep_listening, outline: outline, tells_how: tells_how, expect: expect
+        )
+    }
+}
+
+private extension ActionStep {
+    /// The step with these words in the field they belong to, and in no other.
+    func holding(target: String? = nil, script: String? = nil, command: String? = nil) -> ActionStep {
+        ActionStep(
+            op: op, id: id, x: x, y: y, keys: keys, target: target ?? self.target, url: url, script: script, command: command, label: label, role: role, near: near, expect: expect,
+            timeout_ms: timeout_ms
+        )
     }
 }

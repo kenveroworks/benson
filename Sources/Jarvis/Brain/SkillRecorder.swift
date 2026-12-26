@@ -90,6 +90,13 @@ public final class SkillRecorder {
         add(entry)
     }
 
+    /// The task that was finished last goes on after all, so what follows belongs to the same entry.
+    func goOn(command: String) {
+        guard current == nil, let last = entries.last, last.completed, last.command == command else { return }
+        entries.removeLast()
+        current = last
+    }
+
     /// An instant command ran. `steps` is empty when all that is known is what the user said.
     public func instant(command: String, steps: [SemanticStep], app: String? = nil) {
         var steps = steps

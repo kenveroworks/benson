@@ -59,17 +59,63 @@ final class AgentCoreReasoningTests: XCTestCase {
         XCTAssertFalse(TurnReasoningPolicy.rejectsForcedToolChoice(modelID: "claude-opus-5"))
     }
 
-    func testRoutineHaikuTurnsStayForcedAndFast() {
+    func testFastMayThinkTooForAMoment() {
         let body = AnthropicClient.shared.buildRequestBody(payload([ConversationMessage(role: .user, text: "open notes")]))
-        XCTAssertEqual(toolChoiceType(body), "tool")
-        XCTAssertEqual((body["tool_choice"] as? [String: Any])?["name"] as? String, "execute_batch")
+        XCTAssertEqual(toolChoiceType(body), "auto")
         XCTAssertEqual(effort(body), "low")
-        XCTAssertEqual(body["max_tokens"] as? Int, 2048)
+        XCTAssertEqual(body["max_tokens"] as? Int, 8192)
         XCTAssertNil(body["thinking"], "thinking is left at the model default so the cache never sees a config change")
         XCTAssertNil(AnthropicClient.betaHeaderValue(forBody: body))
     }
 
-    func testStuckTurnsSwitchToAutoWithRoomForThinking() {
+    func testOnFastAShortRequestIsActedOnAtOnceAndALongOneMayBeThoughtAbout() {
+        for (request, look, atOnce) in [
+            ("play the next song", 1, true),
+            ("Create a Pivot Table in a new sheet (Sheet2) to count how many times each \"Invoice No.\" appears.", 1, true),
+            ("play the next song", 5, false),
+            ("Set the background color to yellow for any slide that contains one or more images of real people, and set the title of such a slide to blue and make it larger.", 1, false),
+            ("\u{8bf7}\u{5e2e}\u{6211}\u{628a}\u{4eca}\u{5929}\u{4e0b}\u{5348}\u{4e09}\u{70b9}\u{7684}\u{4f1a}\u{8bae}\u{6539}\u{5230}\u{660e}\u{5929}\u{4e0a}\u{5348}\u{5341}\u{70b9}", 1, true),
+            ("", 1, true)
+        ] { XCTAssertEqual(TurnReasoningPolicy.actsAtOnce(request, look: look), atOnce, request) }
+    }
+
+    func testActingAtOnceIsAForcedCall() {
+        for (model, level, atOnce, choice, room) in [
+            ("claude-haiku-5-5", ReasoningEffortLevel.lowest, true, "tool", 4096), ("claude-haiku-5-5", .lowest, false, "auto", 8192),
+            // Balanced, and Fast after something went wrong
+            ("claude-haiku-5-5", .medium, true, "auto", 8192),
+            // Takes no forced call
+            ("claude-sonnet-5-6", .lowest, true, "auto", 8192)
+        ] {
+            var p = payload([ConversationMessage(role: .user, text: "open the calendar")], model: model, effort: level)
+            p.actsAtOnce = atOnce
+            let body = AnthropicClient.shared.buildRequestBody(p)
+            XCTAssertEqual(toolChoiceType(body), choice, "\(model) \(level) \(atOnce)")
+            XCTAssertEqual(body["max_tokens"] as? Int, room, "\(model) \(level) \(atOnce)")
+        }
+    }
+
+    func testAModelThatDoesNotThinkByItselfIsHeldToTheTool() {
+        let body = AnthropicClient.shared.buildRequestBody(payload([ConversationMessage(role: .user, text: "open notes")], model: "claude-haiku-4-5-20251001"))
+        XCTAssertEqual((body["tool_choice"] as? [String: Any])?["name"] as? String, "execute_batch")
+        XCTAssertEqual(body["max_tokens"] as? Int, 4096)
+        for model in ["claude-haiku-5-5", "anthropic/claude-haiku-5.5", "claude-sonnet-5-20260630", "claude-opus-6"] { XCTAssertTrue(TurnReasoningPolicy.thinksByItself(modelID: model), model) }
+        for model in ["claude-haiku-4-5-20251001", "claude-opus-4-8", "claude-3-5-haiku-20241022", "deepseek/deepseek-v4.1-flash", ""] { XCTAssertFalse(TurnReasoningPolicy.thinksByItself(modelID: model), model) }
+    }
+
+    func testAReplyAfterOneThatWasTooLongGetsMoreRoom() {
+        for (model, room) in [("claude-haiku-5-5", 16384), ("claude-haiku-4-5-20251001", 8192)] {
+            var p = payload([ConversationMessage(role: .user, text: "write a story")], model: model)
+            p.moreRoom = true
+            XCTAssertEqual(AnthropicClient.shared.buildRequestBody(p)["max_tokens"] as? Int, room, model)
+        }
+        var p = payload([ConversationMessage(role: .user, text: "write a story")], model: "gpt-6.1-terra")
+        let before = OpenAIClient.shared.buildRequestBody(p)["max_output_tokens"] as? Int
+        p.moreRoom = true
+        XCTAssertEqual(OpenAIClient.shared.buildRequestBody(p)["max_output_tokens"] as? Int, before.map { $0 * 2 })
+    }
+
+    func testAfterTroubleAReplyIsThoughtAbout() {
         var messages = [
             ConversationMessage(role: .user, text: "USER COMMAND: fix it"),
             ConversationMessage(role: .assistant, text: "Ran: click"),
@@ -106,7 +152,7 @@ final class AgentCoreReasoningTests: XCTestCase {
             XCTAssertEqual(toolChoiceType(body), "auto", level.rawValue)
         }
         for level in [ReasoningEffortLevel.lowest, .low] {
-            let body = AnthropicClient.shared.buildRequestBody(payload([ConversationMessage(role: .user, text: "hi")], effort: level))
+            let body = AnthropicClient.shared.buildRequestBody(payload([ConversationMessage(role: .user, text: "hi")], model: "claude-haiku-4-5-20251001", effort: level))
             XCTAssertEqual(toolChoiceType(body), "tool", level.rawValue)
         }
         // The level in effect decides, not only the top-level value: a per-message boost also switches to auto.
@@ -116,10 +162,9 @@ final class AgentCoreReasoningTests: XCTestCase {
     }
 
     func testMaxTokensLeavesRoomOnlyWhenThinkingCanRun() {
-        XCTAssertEqual(TurnReasoningPolicy.anthropicMaxTokens(effort: "low", thinkingPossible: false), 2048)
-        XCTAssertEqual(TurnReasoningPolicy.anthropicMaxTokens(effort: "medium", thinkingPossible: false), 2048)
+        XCTAssertEqual(TurnReasoningPolicy.anthropicMaxTokens(effort: "low", thinkingPossible: false), 4096)
         XCTAssertEqual(TurnReasoningPolicy.anthropicMaxTokens(effort: "high", thinkingPossible: false), 4096)
-        XCTAssertEqual(TurnReasoningPolicy.anthropicMaxTokens(effort: "low", thinkingPossible: true), 4096)
+        XCTAssertEqual(TurnReasoningPolicy.anthropicMaxTokens(effort: "low", thinkingPossible: true), 8192)
         XCTAssertEqual(TurnReasoningPolicy.anthropicMaxTokens(effort: "medium", thinkingPossible: true), 8192)
         XCTAssertEqual(TurnReasoningPolicy.anthropicMaxTokens(effort: "high", thinkingPossible: true), 16384)
         XCTAssertEqual(TurnReasoningPolicy.anthropicMaxTokens(effort: "max", thinkingPossible: true), 32000)
@@ -335,20 +380,13 @@ final class AgentCoreReasoningTests: XCTestCase {
         }
     }
 
-    // MARK: - Text-only replies and escalate_deep
+    // MARK: - Text-only replies
 
     func testTextOnlyReplyGetsOneNudgeMidTask() {
         XCTAssertTrue(TurnReasoningPolicy.shouldNudgeForToolCall(repliedWithoutTool: true, turn: 3, nudgesSoFar: 0))
         XCTAssertFalse(TurnReasoningPolicy.shouldNudgeForToolCall(repliedWithoutTool: true, turn: 3, nudgesSoFar: 1), "the second one is the final answer")
         XCTAssertFalse(TurnReasoningPolicy.shouldNudgeForToolCall(repliedWithoutTool: true, turn: 1, nudgesSoFar: 0), "a first-turn text answer is an answer")
         XCTAssertFalse(TurnReasoningPolicy.shouldNudgeForToolCall(repliedWithoutTool: false, turn: 3, nudgesSoFar: 0))
-    }
-
-    func testEscalateDeepIsSkippedWhenTheRerunWouldBeIdentical() {
-        XCTAssertFalse(TurnReasoningPolicy.shouldRerunForEscalation(modelChanges: false, effortChanges: false, thinkingChanges: false))
-        XCTAssertTrue(TurnReasoningPolicy.shouldRerunForEscalation(modelChanges: true, effortChanges: false, thinkingChanges: false))
-        XCTAssertTrue(TurnReasoningPolicy.shouldRerunForEscalation(modelChanges: false, effortChanges: true, thinkingChanges: false))
-        XCTAssertTrue(TurnReasoningPolicy.shouldRerunForEscalation(modelChanges: false, effortChanges: false, thinkingChanges: true))
     }
 }
 
@@ -370,7 +408,7 @@ final class AgentCoreServerSearchTests: XCTestCase {
             systemPrompt: "sys",
             messages: [ConversationMessage(role: .user, text: "USER COMMAND: what's the weather in NYC")],
             tier: .fast,
-            modelID: "claude-haiku-5-5",
+            modelID: "claude-haiku-4-5-20251001",
             apiKey: "k"
         )
         p.serverWebSearch = search

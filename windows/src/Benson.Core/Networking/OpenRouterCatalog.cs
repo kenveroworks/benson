@@ -12,7 +12,6 @@ public static class OpenRouterCatalog
 {
     public const string BaseUrl = "https://openrouter.ai/api/v1";
     public const string DefaultModel = "anthropic/claude-haiku-5.5";
-    public const string DefaultDeepAnthropicModel = "anthropic/claude-sonnet-5.5";
     /// <summary>DeepSeek V4.1 Flash of 14 December 2026. It takes pictures and calls tools.</summary>
     public const string DeepSeekFlashModel = "deepseek/deepseek-v4.1-flash-1214";
     public const string AppTitle = "Benson";
@@ -23,12 +22,13 @@ public static class OpenRouterCatalog
 
     /// <summary>A model that Settings offers with one press.</summary>
     /// <param name="OnFastestService">OpenRouter is asked for the fastest service that runs the model, which costs more, and only among those that keep no data.</param>
-    public sealed record QuickPick(string Id, string Title, bool OnFastestService = false);
+    /// <param name="FastestPrice">What that service takes. OpenRouter's list of models has the price of the cheapest one.</param>
+    public sealed record QuickPick(string Id, string Title, bool OnFastestService = false, Pricing? FastestPrice = null);
 
     public static IReadOnlyList<QuickPick> QuickPicks { get; } =
     [
         new(DefaultModel, "Claude Haiku 5.5 (cheapest)"),
-        new(DeepSeekFlashModel, "DeepSeek V4.1 Flash (fastest)", OnFastestService: true)
+        new(DeepSeekFlashModel, "DeepSeek V4.1 Flash (fastest)", OnFastestService: true, FastestPrice: new(0.375e-6, 1.50e-6))
     ];
 
     /// <summary>The only companies that may run the DeepSeek quick pick. OpenRouter's lists of 25 December 2026 (GET /providers,
@@ -76,19 +76,6 @@ public static class OpenRouterCatalog
         return modelId.Trim().ToLowerInvariant().StartsWith("anthropic/", StringComparison.Ordinal);
     }
 
-    /// <summary>
-    /// Resolves the deep-escalation target for an OpenRouter model (escalates Haiku 5.5 to Sonnet 5.5 when opted in).
-    /// </summary>
-    public static string ResolveDeepModelId(string? modelId, bool useDeepEscalation)
-    {
-        string trimmed = (modelId ?? string.Empty).Trim();
-        if (!useDeepEscalation)
-            return trimmed;
-        return string.Equals(trimmed, DefaultModel, StringComparison.OrdinalIgnoreCase)
-            ? DefaultDeepAnthropicModel
-            : trimmed;
-    }
-
     public sealed record Pricing(
         double? PromptPerToken = null,
         double? CompletionPerToken = null)
@@ -127,6 +114,8 @@ public static class OpenRouterCatalog
             if (value < 0.001)
                 return string.Create(CultureInfo.InvariantCulture, $"${value:F4}");
             if (value < 0.01)
+                return string.Create(CultureInfo.InvariantCulture, $"${value:F3}");
+            if (value < 1 && Math.Abs(value * 1000 - Math.Round(value * 1000)) < 1e-6 && Math.Round(value * 1000) % 10 != 0)
                 return string.Create(CultureInfo.InvariantCulture, $"${value:F3}");
             if (value < 10.0)
             {
@@ -196,7 +185,7 @@ public static class OpenRouterCatalog
 
             string? rawName = TryGetString(entry, "name");
             string name = string.IsNullOrEmpty(rawName) ? id : rawName;
-            Pricing? pricing = TryParsePricing(entry);
+            Pricing? pricing = QuickPicks.FirstOrDefault(p => p.OnFastestService && p.Id.Equals(id, StringComparison.OrdinalIgnoreCase))?.FastestPrice ?? TryParsePricing(entry);
 
             if (hasImageIn && hasTextOut && hasTools && seenChat.Add(id))
             {

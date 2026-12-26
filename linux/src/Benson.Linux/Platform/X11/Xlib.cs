@@ -225,6 +225,7 @@ internal static unsafe class Xlib
     [DllImport(LibX11)] public static extern int XDisplayHeight(IntPtr display, int screen);
     [DllImport(LibX11)] public static extern IntPtr XSetErrorHandler(XErrorHandler? handler);
     [DllImport(LibX11, EntryPoint = "XSetErrorHandler")] public static extern IntPtr XSetErrorHandlerPtr(IntPtr handler);
+    [DllImport(LibX11)] public static extern int XWarpPointer(IntPtr display, nuint srcWindow, nuint destWindow, int srcX, int srcY, uint srcWidth, uint srcHeight, int destX, int destY);
     [DllImport(LibX11)] public static extern int XSync(IntPtr display, int discard);
     [DllImport(LibX11)] public static extern int XFlush(IntPtr display);
     [DllImport(LibX11)] public static extern int XFree(IntPtr data);
@@ -262,6 +263,9 @@ internal static unsafe class Xlib
 
     [DllImport(LibX11)]
     public static extern int XQueryTree(IntPtr display, nuint window, out nuint root, out nuint parent, out IntPtr children, out uint count);
+
+    /// <param name="attributes">XWindowAttributes: at least 136 bytes.</param>
+    [DllImport(LibX11)] public static extern int XGetWindowAttributes(IntPtr display, nuint window, byte* attributes);
 
     [DllImport(LibX11)] public static extern int XDisplayKeycodes(IntPtr display, out int minKeycode, out int maxKeycode);
     [DllImport(LibX11)] public static extern IntPtr XGetKeyboardMapping(IntPtr display, byte firstKeycode, int count, out int keysymsPerKeycode);

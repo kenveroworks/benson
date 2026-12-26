@@ -59,23 +59,30 @@ public struct SkillDraft: Equatable, Sendable {
 
     /// Where a window goes. A website can also stay a tab of the window in front.
     public enum Place: String, CaseIterable, Sendable {
-        case tab, left, right, full
+        case tab, left, right, full, top, bottom
+        case topLeft = "top_left", topRight = "top_right", bottomLeft = "bottom_left", bottomRight = "bottom_right"
 
         var layout: String? {
             switch self {
             case .tab: return nil
-            case .left: return "left"
-            case .right: return "right"
             case .full: return "maximize"
+            default: return rawValue
             }
         }
 
         init(_ layout: String?) {
-            switch layout.flatMap({ WindowArranger.Layout($0) }) {
-            case .left: self = .left
-            case .right: self = .right
-            case .maximize: self = .full
-            case nil: self = .tab
+            let known = layout.flatMap { WindowArranger.Layout($0) }
+            self = known == .maximize ? .full : known.flatMap { Place(rawValue: $0.rawValue) } ?? .tab
+        }
+
+        /// In the list of places a step can have.
+        func title(isSite: Bool) -> String {
+            switch self {
+            case .tab: return "in a tab"
+            case .full: return isSite ? "own window, full" : "across the screen"
+            default:
+                let side = WindowArranger.Layout(rawValue).map(SkillText.side) ?? rawValue
+                return isSite ? "own window, \(rawValue.replacingOccurrences(of: "_", with: " "))" : side
             }
         }
     }

@@ -98,12 +98,11 @@ public sealed class VisionTests
     }
 
     [Test]
-    public void RegionLuminanceAndRoiHashUseLiveCaptures()
+    public void RegionLuminanceUsesLiveCaptures()
     {
         using var engine = new LinuxScreenVisionEngine(new FakeFrameSource(), _ => []);
         Assert.That(engine.RegionLuminance(new RectD(10, 10, 50, 50)), Is.GreaterThan(0.95));
         Assert.That(engine.RegionLuminance(new RectD(1300, 10, 50, 50)), Is.InRange(0.4, 0.6));
-        Assert.That(engine.CurrentRoiHash(new PointD(800, 450), 160), Is.Not.EqualTo(0UL));
     }
 
     [Test]

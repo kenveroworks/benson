@@ -1,6 +1,7 @@
 using Benson.Core.Abstractions;
 using Benson.Core.Models;
 using Benson.Linux.Platform.Input;
+using Benson.Linux.Platform.Tools;
 using NUnit.Framework;
 
 namespace Benson.Linux.Tests;
@@ -87,6 +88,7 @@ internal sealed class RecordingBackend : IInputBackend
     public readonly List<string> Events = [];
     public PointD Pointer = new(100, 100);
     public bool Caps;
+    public bool Held;
     public string Name => "recording";
     public bool IsAvailable => true;
     public PointD PointerPosition() => Pointer;
@@ -98,6 +100,7 @@ internal sealed class RecordingBackend : IInputBackend
     public void EndTyping() { }
     public void Flush() { }
     public bool IsCapsLockOn() => Caps;
+    public bool HoldsModifier() => Held;
     public void Dispose() { }
 }
 
@@ -151,6 +154,24 @@ public sealed class LinuxInputInjectorTests
     }
 
     [Test]
+    public async Task AKeyThatIsStillHeldIsLetGoFirst()
+    {
+        var backend = new RecordingBackend { Held = true };
+        using var input = new LinuxInputInjector(backend, null);
+        await input.TypeTextAsync("s");
+        Assert.That(backend.Events, Has.Member($"key {KeySyms.SuperL:x} up"));
+        Assert.That(backend.Events[^1], Is.EqualTo("char s"));
+
+        backend.Events.Clear();
+        input.PressHotkey(["ctrl", "s"]);
+        Assert.That(backend.Events.IndexOf($"key {KeySyms.SuperL:x} up"), Is.InRange(0, backend.Events.IndexOf($"key {KeySyms.ControlL:x} down")));
+
+        backend.Events.Clear();
+        await input.ClickAsync(new PointD(300, 300));
+        Assert.That(backend.Events.IndexOf($"key {KeySyms.SuperL:x} up"), Is.InRange(0, backend.Events.IndexOf("button 1 down")));
+    }
+
+    [Test]
     public async Task Typing_InChatApps_TurnsNewlinesIntoShiftEnter()
     {
         var backend = new RecordingBackend();
@@ -174,6 +195,40 @@ public sealed class LinuxInputInjectorTests
         Assert.That(backend.Events, Does.Contain("key ff0d down"));
         Assert.That(backend.Events.Last(), Is.EqualTo("key ffe5 up"));
         Assert.That(backend.Events.Count(e => e == "key ffe1 down"), Is.Zero);
+    }
+
+    private sealed class FakeClipboard(string? text, params string[] formats) : IClipboardBridge
+    {
+        public string? Text = text;
+        public readonly List<string?> Set = [];
+        public string? GetText() => Text;
+        public void SetText(string? value) { Set.Add(value); Text = value; }
+        public bool IsConcealed() => false;
+        public IReadOnlyList<string> Formats() => formats;
+    }
+
+    [Test]
+    public async Task SeveralLinesArePasted_AndTheClipboardComesBack()
+    {
+        var backend = new RecordingBackend();
+        var clipboard = new FakeClipboard("mine", "TARGETS", "UTF8_STRING", "text/html");
+        using var input = new LinuxInputInjector(backend, null) { Clipboard = () => clipboard };
+        await input.TypeTextAsync("def f():\n    return 1\n");
+        Assert.That(backend.Events, Is.EqualTo(new[] { "key ffe3 down", "key 76 down", "key 76 up", "key ffe3 up" }));
+        Assert.That(clipboard.Set, Is.EqualTo(new[] { "def f():\n    return 1\n", "mine" }));
+    }
+
+    [TestCase("a\nb", true, "text/plain", TestName = "a terminal runs each line")]
+    [TestCase("a\nb", false, "image/png", TestName = "a copied picture could not be put back")]
+    [TestCase("a\n", false, "text/plain", TestName = "one line with Enter")]
+    public async Task TheseLinesAreTyped(string text, bool inTerminal, string format)
+    {
+        var backend = new RecordingBackend();
+        var clipboard = new FakeClipboard("mine", format);
+        using var input = new LinuxInputInjector(backend, null) { Clipboard = () => clipboard, IsInTerminal = () => inTerminal };
+        await input.TypeTextAsync(text);
+        Assert.That(backend.Events[0], Is.EqualTo("char a"));
+        Assert.That(clipboard.Set, Is.Empty);
     }
 
     [Test]

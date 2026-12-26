@@ -485,7 +485,7 @@ public class UpdatePolicyTests
             new(Asleep with { IsCommandBarVisible = true }), new(Asleep with { IsGuideActive = true }), new(Asleep with { IsRecording = true }),
             new(Asleep with { IsReplyStreaming = true }), new(Asleep with { IsPausedByUserTakeover = true }),
             new(Asleep, IsSessionAwake: true), new(Asleep, IsWatching: true), new(Asleep, IsDownloading: true),
-            new(Asleep, IsWindowOpen: true), new(Asleep, IsLocked: true)
+            new(Asleep, IsWindowInUse: true), new(Asleep, IsLocked: true)
         ];
         foreach (var activity in busy) Assert.That(UpdateInstallPolicy.IsIdle(activity), Is.False, activity.ToString());
     }
@@ -538,7 +538,8 @@ public class AutoUpdaterTests
         // Most of these tests are about someone who said yes.
         _state.UpdatesAutomatically = true;
         _now = new DateTimeOffset(2026, 12, 1, 12, 0, 0, TimeSpan.Zero);
-        _activity = new UpdateActivity(new KeyboardAbortActivity(JarvisPhase.Sleeping));
+        // Something was said, so a restart would cost the conversation.
+        _activity = new UpdateActivity(new KeyboardAbortActivity(JarvisPhase.Sleeping), HasConversation: true);
         _web["https://api.github.com/repos/kenveroworks/benson/releases/latest"] = "{\"tag_name\":\"v0.6.0\"}"u8.ToArray();
     }
 
@@ -605,7 +606,8 @@ public class AutoUpdaterTests
         // Busy for an hour, then a command every nine minutes: never long enough.
         _activity = _activity with { Work = new KeyboardAbortActivity(JarvisPhase.Acting, HasRunningTask: true) };
         await Run(updater, TimeSpan.FromHours(1));
-        _activity = new UpdateActivity(new KeyboardAbortActivity(JarvisPhase.Sleeping));
+        // Something was said, so a restart would cost the conversation.
+        _activity = new UpdateActivity(new KeyboardAbortActivity(JarvisPhase.Sleeping), HasConversation: true);
         for (int i = 0; i < 4; i++)
         {
             await Run(updater, TimeSpan.FromMinutes(9));
@@ -619,6 +621,91 @@ public class AutoUpdaterTests
         Assert.That(_quits, Is.EqualTo(1));
         updater.OnQuit();
         Assert.That(_helpers, Has.Count.EqualTo(1), "the quit it asked for starts no second helper");
+    }
+
+    [Test]
+    public async Task SomeoneWhoJustOpenedBensonGetsTheUpdateWithinAFewMinutes()
+    {
+        Publish("0.6.0");
+        _activity = _activity with { HasConversation = false };
+        using var updater = NewUpdater();
+        await Run(updater, TimeSpan.FromMinutes(3));
+        Assert.That(_helpers, Is.EqualTo(new[] { true }), "nothing was said yet, so a restart costs nothing");
+        Assert.That(_quits, Is.EqualTo(1));
+    }
+
+    [Test]
+    public async Task ASettingsWindowLeftOpenOnlyMakesTheUpdateWaitLonger()
+    {
+        Publish("0.6.0");
+        _activity = _activity with { HasConversation = false, IsSettingsLeftOpen = true };
+        using var updater = NewUpdater();
+        await Run(updater, TimeSpan.FromMinutes(9));
+        Assert.That(_helpers, Is.Empty);
+        await Run(updater, TimeSpan.FromMinutes(3));
+        Assert.That(_helpers, Is.EqualTo(new[] { true }));
+    }
+
+    [Test]
+    public async Task SaysThatItDownloadsAndRestartsAtOnceWhenAsked()
+    {
+        Publish("0.6.0");
+        var seen = new List<UpdateState>();
+        _state.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(AppState.UpdateStatus)) seen.Add(_state.UpdateStatus.State); };
+        _activity = _activity with { IsWindowInUse = true };
+        using var updater = NewUpdater();
+        updater.InstallNow();
+        Assert.That(_helpers, Is.Empty, "nothing to install yet");
+        await Run(updater, TimeSpan.FromMinutes(2));
+        Assert.That(seen, Is.EqualTo(new[] { UpdateState.Downloading, UpdateState.Ready }));
+
+        updater.InstallNow();
+        updater.InstallNow();
+        Assert.That(seen[^1], Is.EqualTo(UpdateState.Installing));
+        Assert.That(_helpers, Is.EqualTo(new[] { true }), "once, also when pressed twice, and it comes back");
+        Assert.That(_quits, Is.EqualTo(1));
+    }
+
+    [Test]
+    public async Task TheButtonSaysWhyWhenAnotherAppKeepsBensonOpen()
+    {
+        Publish("0.6.0");
+        _usedByAnother = true;
+        using var updater = NewUpdater();
+        await Run(updater, TimeSpan.FromMinutes(2));
+        updater.InstallNow();
+        Assert.That(_quits, Is.Zero);
+        Assert.That(_state.ReplyText, Is.EqualTo(UpdateText.UsedByAnother));
+        Assert.That(_state.UpdateStatus.State, Is.EqualTo(UpdateState.Ready), "it can be pressed again");
+
+        _usedByAnother = false;
+        updater.InstallNow();
+        Assert.That(_helpers, Is.EqualTo(new[] { true }));
+    }
+
+    [Test]
+    public async Task SaysOnceWhichVersionItIsNowOn()
+    {
+        _lab.Swapped();
+        using (var updater = NewUpdater("0.6.0"))
+        {
+            await Run(updater, TimeSpan.FromMinutes(1));
+            Assert.That(_state.ReplyText, Is.EqualTo("Benson is now on 0.6.0."));
+        }
+        _state.HideReply();
+        using var next = NewUpdater("0.6.0");
+        await Run(next, TimeSpan.FromMinutes(1));
+        Assert.That(_state.ReplyText, Is.Null.Or.Empty, "a normal start says nothing");
+    }
+
+    [Test]
+    public async Task ADownloadThatStopsHalfwayDoesNotKeepSayingDownloading()
+    {
+        Publish("0.6.0");
+        _web.Remove(UpdateLab.BaseUrl + "Benson.tar.gz");
+        using var updater = NewUpdater();
+        await Run(updater, TimeSpan.FromMinutes(1));
+        Assert.That(_state.UpdateStatus.State, Is.EqualTo(UpdateState.Idle));
     }
 
     [Test]
@@ -843,7 +930,7 @@ public class AutoUpdaterTests
     [Test]
     public async Task TriesAgainAfterAnHourWithoutANetworkAndThenHourly()
     {
-        _activity = _activity with { IsWindowOpen = true };
+        _activity = _activity with { IsWindowInUse = true };
         using var updater = NewUpdater();
         await Run(updater, TimeSpan.FromMinutes(30));
         Assert.That(_requests, Has.Count.EqualTo(1));

@@ -64,7 +64,7 @@ public enum SkillMaker {
                 front = browser
                 context.siteWasAsked = isAsked(action.url ?? action.target, said: said)
             case "arrange_window":
-                if let target = action.target, !target.isEmpty, WindowArranger.Layout(target) == nil {
+                if let target = action.target, !target.isEmpty, !WindowArranger.Layout.isOnlyAPlace(target) {
                     front = DesktopCommand.isDesktopTarget(target) ? "Desktop" : appName(target)
                     context.app = front
                 }

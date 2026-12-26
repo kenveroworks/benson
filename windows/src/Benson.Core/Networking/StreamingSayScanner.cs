@@ -8,9 +8,12 @@ namespace Benson.Core.Networking;
 /// Ignores nested <c>"say"</c> keys, string values equal to <c>"say"</c>, and properly decodes
 /// chunk-split JSON escape sequences and UTF-16 surrogate pairs without emitting lone surrogates.
 /// </summary>
-public sealed class StreamingSayScanner
+/// <param name="holdsHowTo">Words that only tell how something is done come out with the whole reply, not before.</param>
+public sealed class StreamingSayScanner(bool holdsHowTo = false)
 {
     public const int MaxSayChars = 256 * 1024;
+
+    private const string HowToKey = "tells_how";
 
     private enum Phase
     {
@@ -30,7 +33,8 @@ public sealed class StreamingSayScanner
     private bool _expectingTopLevelKey;
     private bool _inString;
     private bool _escaped;
-    private readonly StringBuilder _keyBuf = new(8);
+    private readonly StringBuilder _keyBuf = new(16);
+    private bool _isHowToValue;
     private int _unicodeDigitsRead;
     private int _unicodeValue;
     private char? _pendingHighSurrogate;
@@ -48,6 +52,7 @@ public sealed class StreamingSayScanner
         _inString = false;
         _escaped = false;
         _keyBuf.Clear();
+        _isHowToValue = false;
         _unicodeDigitsRead = 0;
         _unicodeValue = 0;
         _pendingHighSurrogate = null;
@@ -138,7 +143,7 @@ public sealed class StreamingSayScanner
                 case Phase.ReadingTopLevelKey:
                     if (_escaped)
                     {
-                        if (_keyBuf.Length <= 4)
+                        if (_keyBuf.Length <= HowToKey.Length)
                             _keyBuf.Append(ch);
                         _escaped = false;
                     }
@@ -148,14 +153,11 @@ public sealed class StreamingSayScanner
                     }
                     else if (ch == '"')
                     {
-                        bool isSay = _keyBuf.Length == 3 &&
-                                     _keyBuf[0] == 's' &&
-                                     _keyBuf[1] == 'a' &&
-                                     _keyBuf[2] == 'y';
                         _expectingTopLevelKey = false;
-                        _phase = isSay ? Phase.AwaitingColon : Phase.Scanning;
+                        _isHowToValue = holdsHowTo && _keyBuf.Equals(HowToKey.AsSpan());
+                        _phase = _isHowToValue || _keyBuf.Equals("say".AsSpan()) ? Phase.AwaitingColon : Phase.Scanning;
                     }
-                    else if (_keyBuf.Length <= 4)
+                    else if (_keyBuf.Length <= HowToKey.Length)
                     {
                         _keyBuf.Append(ch);
                     }
@@ -178,7 +180,13 @@ public sealed class StreamingSayScanner
                 case Phase.AwaitingValue:
                     if (char.IsWhiteSpace(ch))
                         break;
-                    if (ch == '"')
+                    if (_isHowToValue)
+                    {
+                        _isHowToValue = false;
+                        _phase = ch == 't' ? Phase.Finished : Phase.Scanning;
+                        if (_phase == Phase.Scanning) ProcessScanning(ch);
+                    }
+                    else if (ch == '"')
                     {
                         _phase = Phase.ReadingSayString;
                     }

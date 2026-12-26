@@ -70,19 +70,6 @@ public sealed class ParityImprovementsTests
     }
 
     [Test]
-    public void RecommendedScreenshotMaxWidth_AdaptsByTaskAppAndRetry()
-    {
-        Assert.That(OrchestratorHelpers.RecommendedScreenshotMaxWidth("open youtube", "Google Chrome", false, false, false), Is.EqualTo(1024));
-        Assert.That(OrchestratorHelpers.RecommendedScreenshotMaxWidth("circle the submit button", "Google Chrome", false, false, false), Is.EqualTo(1280));
-        Assert.That(OrchestratorHelpers.RecommendedScreenshotMaxWidth("read the tiny fine print", "Google Chrome", false, false, false), Is.EqualTo(1280));
-        Assert.That(OrchestratorHelpers.RecommendedScreenshotMaxWidth("click next", "Google Chrome", isRetryOrRecovery: true, false, false), Is.EqualTo(1280));
-        Assert.That(OrchestratorHelpers.RecommendedScreenshotMaxWidth("click next", "Google Chrome", false, hasRetinaCrop: true, false), Is.EqualTo(1280));
-        Assert.That(OrchestratorHelpers.RecommendedScreenshotMaxWidth("click next", "Google Chrome", false, false, isWindowCrop: true), Is.EqualTo(1280));
-        Assert.That(OrchestratorHelpers.RecommendedScreenshotMaxWidth("scroll down", "Visual Studio Code", false, false, false), Is.EqualTo(1280));
-        Assert.That(OrchestratorHelpers.RecommendedScreenshotMaxWidth("scroll down", "Windows Terminal", false, false, false), Is.EqualTo(1280));
-    }
-
-    [Test]
     public void SnapAnnotationRect_HugsTextSplitsGuttersAndGuardsLowCoverage()
     {
         var proposed = new RectD(100, 100, 200, 100);
@@ -266,7 +253,6 @@ public sealed class ParityImprovementsTests
         var settings = new AppSettings();
         Assert.That(settings.OpenAIFastModel, Is.EqualTo("gpt-6-luna"));
         Assert.That(settings.OpenAIVisionModel, Is.EqualTo("gpt-6-luna"));
-        Assert.That(settings.OpenAIDeepModel, Is.EqualTo("gpt-6-luna"));
     }
 
     [Test]

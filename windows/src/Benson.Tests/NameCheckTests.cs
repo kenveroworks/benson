@@ -351,6 +351,21 @@ public sealed class NameCheckTests
         Assert.That(rig.Model.Bodies.Last(), Does.Contain("open the budget file").And.Not.Contain("clicks things"));
     }
 
+    [Test, CancelAfter(60_000)]
+    public async Task ItLeavesNoTraceInTheLookAfterTheNextTaskEither()
+    {
+        // The model may already have been asked about the first sentence when it is judged, so it types twice to be sure.
+        using var rig = new Rig(turn => TypeThenFinish(turn <= 2 ? 1 : turn), sentence => Task.FromResult(sentence.Contains("clicks things") ? About : Said));
+        rig.Brain.LooksAtTheEnd = true;
+        rig.Say("Benson basically clicks things for you");
+        await rig.Resting();
+
+        rig.Say("Benson, open the budget file");
+        string? look = null;
+        await Until(() => (look = rig.Model.Bodies.FirstOrDefault(b => b.Contains("THE REQUEST, in the person"))) is not null, "the look after the task");
+        Assert.That(look, Does.Contain("open the budget file").And.Not.Contain("clicks things"));
+    }
+
     [TestCase(0, true, true)]
     [TestCase(500, true, true)]
     [TestCase(500, false, true)]
@@ -866,12 +881,14 @@ public sealed class NameCheckTests
                 DropTalkAfterMention = Voice.DropTalkAfterMention,
                 TakeBackOpenMicUse = Voice.TakeBackOpenMicUse,
                 Jev = new JevClient(new HttpClient(Jev)),
-                Gemini = new GeminiDecisionClient(new HttpClient(Jev))
+                Gemini = new GeminiDecisionClient(new HttpClient(Jev)),
+                LooksAtTheEnd = false
             };
             Voice.CommandCommitted += (text, open) => Brain.HandleUserCommand(text, open);
             Voice.SteeringNoteReceived += (text, open) => Brain.InjectSteeringNote(text, open);
             Voice.SessionSlept += Brain.ClearSessionOnSleep;
             Voice.ConfirmationResolved += Resolve;
+            Voice.EmergencyStopRequested += Brain.EmergencyStop;
             Voice.MessageAnswered += Brain.TakeMessageAnswer;
             Brain.TaskFinished += Tasks.Enqueue;
             State.PropertyChanged += (_, e) =>

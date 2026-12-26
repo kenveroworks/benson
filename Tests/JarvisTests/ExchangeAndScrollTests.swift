@@ -88,15 +88,15 @@ final class ExchangeAndScrollTests: XCTestCase {
         XCTAssertGreaterThan(ScrollAim.mostInARow, 3)
     }
 
-    func testAScrollThatHadToGetSomewhereIsLookedAt() {
-        func looks(_ command: String, _ actions: [ActionStep], expect: String? = nil) -> Bool {
-            TurnEffectPolicy.scrolledUnseen(actions: actions, expect: expect, command: command)
+    /// Nobody has seen where a scroll ended, or what a search in an app that was only just opened has found.
+    func testWorkThatNobodyHasSeenIsLookedAt() {
+        func looks(_ steps: [ActionStep]) -> Bool {
+            EndCheck.isNeeded(touchedScreen: steps.contains { StepExpectation.touchesScreen($0.op) }, onlyWentSomewhere: steps.allSatisfy { ["open_app", "open_url"].contains($0.op) }, severalParts: false)
         }
-        XCTAssertTrue(looks("scroll up to the beginning of the last answer", [scroll(18)]))
-        XCTAssertTrue(looks("go back to where the recipe starts", [scroll(12)]))
-        XCTAssertFalse(looks("scroll up a bit", [scroll(6)]))
-        XCTAssertFalse(looks("scroll to the prices", [scroll(-18)], expect: "Prices"))
-        XCTAssertFalse(looks("open the second one", [ActionStep(op: "click", x: 1, y: 1)]))
+        XCTAssertTrue(looks([scroll(18)]))
+        XCTAssertTrue(looks([ActionStep(op: "open_app", target: "WhatsApp"), ActionStep(op: "hotkey", keys: ["cmd", "f"]), ActionStep(op: "type_text", text: "Sam")]))
+        XCTAssertFalse(looks([ActionStep(op: "open_app", target: "WhatsApp")]), "only opening stays fast")
+        XCTAssertFalse(looks([]))
     }
 
     func testAWordInFrontOfAScrollChangesNothing() {
@@ -124,19 +124,17 @@ final class ExchangeAndScrollTests: XCTestCase {
     func testASpinnerDoesNotHoldUpTheNextStep() {
         let window = CGRect(x: 0, y: 32, width: 1_500, height: 900)
         let spinner = CGRect(x: 20, y: 800, width: 260, height: 18), counter = CGRect(x: 1_300, y: 860, width: 120, height: 18)
-        func again(_ rects: [CGRect]?, seen: [CGRect]) -> Bool {
-            SettleChangeClassifier.onlyPatchesAgain(rects, seen: seen, windows: [window])
+        let turning = SettleChangeClassifier.movingRegions(Array(repeating: [spinner, counter], count: 5), pointerPath: [])
+        func isNews(_ rects: [CGRect]?, moving: [CGRect]) -> Bool {
+            SettleChangeClassifier.classify(rects: rects, pointerPath: [], background: moving, focus: [window], streamShowsCursor: false) == .pixels
         }
-        XCTAssertTrue(again([spinner], seen: [spinner]))
-        XCTAssertTrue(again([spinner, counter], seen: [counter, spinner]))
+        XCTAssertFalse(isNews([spinner], moving: turning))
+        XCTAssertFalse(isNews([spinner, counter], moving: turning))
         // The scroll itself, a menu that opens, and a frame that says nothing about what changed.
-        XCTAssertFalse(again([window], seen: [spinner, window]))
-        XCTAssertFalse(again([spinner, CGRect(x: 600, y: 300, width: 200, height: 160)], seen: [spinner]))
-        XCTAssertFalse(again(nil, seen: [spinner]))
-        XCTAssertFalse(again([spinner], seen: []))
-        // Where a spinner means "still loading", it is waited out as before.
-        for op in ["click", "press", "key", "hotkey", "open_url"] { XCTAssertEqual(SettleProfile.forOp(op)?.patchesMayMove, false, op) }
-        for op in ["scroll", "type_text", "open_app"] { XCTAssertEqual(SettleProfile.forOp(op)?.patchesMayMove, true, op) }
+        XCTAssertTrue(isNews([window], moving: turning))
+        XCTAssertTrue(isNews([spinner, CGRect(x: 600, y: 300, width: 200, height: 160)], moving: turning))
+        XCTAssertTrue(isNews(nil, moving: turning))
+        XCTAssertTrue(isNews([spinner], moving: []))
     }
 
     func testSmallWordsSoundAsInsideASentence() {

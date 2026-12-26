@@ -10,12 +10,31 @@ public struct TaskStateLedger: Sendable, Equatable {
         public let op: String
         public let summary: String
         public let detail: String
+        var aimed: AimedStep?
 
         public init(turn: Int, op: String, summary: String, detail: String) {
             self.turn = turn
             self.op = op
             self.summary = summary
             self.detail = detail
+        }
+    }
+
+    /// A step with a point in it, and the picture that the point is in.
+    struct AimedStep: Sendable, Equatable {
+        let step: ActionStep
+        let picture: GivenPoints.Picture
+
+        init?(_ step: ActionStep, _ picture: GivenPoints.Picture?) {
+            guard let picture, step.x != nil || step.end_x != nil else { return nil }
+            (self.step, self.picture) = (step, picture)
+        }
+
+        static func == (a: Self, b: Self) -> Bool { a.picture == b.picture && JarvisOrchestrator.formatActionStep(a.step) == JarvisOrchestrator.formatActionStep(b.step) }
+
+        /// A step is told in the pixels of the newest picture: the model takes up points from everything it reads.
+        func summary(in now: GivenPoints.Picture?) -> String? {
+            now.map { JarvisOrchestrator.formatActionStep(GivenPoints.scaled(step, from: picture, to: $0)) }
         }
     }
 
@@ -28,6 +47,7 @@ public struct TaskStateLedger: Sendable, Equatable {
         public let stateFingerprint: String
         /// The app never confirmed it, so it may have happened after all.
         public let mayHaveWorked: Bool
+        var aimed: AimedStep?
 
         public init(
             turn: Int,
@@ -64,11 +84,11 @@ public struct TaskStateLedger: Sendable, Equatable {
 
     /// Trusted instruction injected when pre-done verification overrides `plan.done == true`.
     public static let verifyOnlyInstruction =
-        "VERIFY ONLY: you marked done:true last turn; if the screen confirms success, return actions:[] and done:true without repeating actions."
+        "VERIFY ONLY: you marked more_steps:false last turn; if the screen confirms success, return actions:[] and more_steps:false without repeating actions."
 
     /// Ops whose output lines carry raw external/untrusted content that must remain inside `<untrusted_screen_data_*>`.
     public static let externalOutputOps: Set<String> = [
-        "web_search", "fetch_url", "read_text", "read_file", "find_files",
+        "web_search", "fetch_url", "read_text", "read_file", "find_files", "clipboard_get", "copy_text",
         "cdp_eval", "shell", "applescript", "mcp_call"
     ]
 
@@ -78,7 +98,6 @@ public struct TaskStateLedger: Sendable, Equatable {
     public private(set) var remainingSubgoals: [String] = []
     public private(set) var visitedStates: [StateVisit] = []
     public private(set) var steeringNotes: [String] = []
-    public private(set) var latestProgress: String = ""
     public var verifyOnlyPending: Bool = false
 
     private static let maxCompletedKept = 24
@@ -164,9 +183,22 @@ public struct TaskStateLedger: Sendable, Equatable {
     /// outside `<untrusted_screen_data_*>`.
     public static let trustedNotes: Set<String> = [
         PausePolicy.resumeNote,
+        MovedPage.note,
         OutboundSendPolicy.notSentYetNote,
-        TurnEffectPolicy.tryAnotherWayNote,
+        DeclinedStep.goOnNote,
+        DeclinedStep.somethingElseNote,
+        FinishGate.missedClickNote,
+        FinishGate.onlyOpenedNote,
+        FinishGate.stillOpenNote,
+        FinishGate.unsentNote,
+        FinishGate.stillWorkingNote,
+        FinishGate.unsavedNote,
+        FinishGate.othersWorkedNote,
+        FinishGate.noStepsNote,
         QuickAnswerPolicy.lookFirstNote,
+        HowTo.note,
+        TurnReasoningPolicy.cutOffNote,
+        EndCheck.note,
         "Capturing requested screenshot...",
         "Handed this step to the deeper model.",
         "Re-running this step with deeper reasoning."
@@ -208,28 +240,35 @@ public struct TaskStateLedger: Sendable, Equatable {
         }
     }
 
-    /// Records the executed batch outcomes into `completedSteps` and `failedAttempts`.
-    public mutating func recordExecution(
+    /// Records the executed batch outcomes into `completedSteps` and `failedAttempts`. `goingOn`: the step whose work goes on,
+    /// so it is neither.
+    mutating func recordExecution(
         actions: [ActionStep],
         resultLines: [String],
+        goingOn: Int? = nil,
         stateFingerprint: String,
         turn: Int,
-        coordinateSpace: ModelCoordinateSpace = .pixels
+        coordinateSpace: ModelCoordinateSpace = .pixels,
+        picture: GivenPoints.Picture? = nil
     ) {
-        for (idx, step) in actions.enumerated() {
-            let line = idx < resultLines.count ? resultLines[idx] : "OK \(step.op)"
+        for (idx, step) in actions.enumerated() where idx != goingOn {
+            // Nothing is known about a step without a line, so it is never told as done.
+            guard idx < resultLines.count else { break }
+            let line = resultLines[idx]
             let outcome = Self.classifyOutcome(from: line)
             let summary = JarvisOrchestrator.formatActionStep(step, coordinateSpace: coordinateSpace)
             if outcome == "OK" {
                 let shortDetail = String(line.prefix(140))
-                completedSteps.append(StepRecord(turn: turn, op: step.op, summary: summary, detail: shortDetail))
+                var record = StepRecord(turn: turn, op: step.op, summary: summary, detail: shortDetail)
+                record.aimed = AimedStep(step, picture)
+                completedSteps.append(record)
                 if completedSteps.count > Self.maxCompletedKept {
                     completedSteps.removeFirst(completedSteps.count - Self.maxCompletedKept)
                 }
             } else if outcome == "ERR" || outcome == "UNSURE" {
                 let reason = Self.extractErrorReason(from: line)
                 let sig = LoopBreaker.semanticActionSignature(for: [step])
-                failedAttempts.append(FailedAttempt(
+                var attempt = FailedAttempt(
                     turn: turn,
                     op: step.op,
                     actionSignature: sig,
@@ -237,7 +276,9 @@ public struct TaskStateLedger: Sendable, Equatable {
                     reason: reason,
                     stateFingerprint: stateFingerprint,
                     mayHaveWorked: outcome == "UNSURE"
-                ))
+                )
+                attempt.aimed = AimedStep(step, picture)
+                failedAttempts.append(attempt)
                 if failedAttempts.count > Self.maxFailedKept {
                     failedAttempts.removeFirst(failedAttempts.count - Self.maxFailedKept)
                 }
@@ -245,11 +286,10 @@ public struct TaskStateLedger: Sendable, Equatable {
         }
     }
 
-    /// Updates progress / remaining subgoal hint from the model's `progress` line.
-    public mutating func updateProgress(_ progress: String?) {
-        let cleaned = TurnBudgetPolicy.cleanedProgress(progress)
-        guard !cleaned.isEmpty else { return }
-        latestProgress = cleaned
+    /// The model has made a plan of its own, and it reads that in its own messages. What was split from the command is worth
+    /// less from then on.
+    public mutating func hasPlan(_ plan: String) {
+        if !plan.isEmpty { remainingSubgoals = [] }
     }
 
     /// Records visiting a semantic UI state fingerprint so cycles and revisits are tracked explicitly.
@@ -267,10 +307,11 @@ public struct TaskStateLedger: Sendable, Equatable {
     }
 
     /// Renders a concise trusted status block placed OUTSIDE `<untrusted_screen_data_*>`.
-    public func trustedPromptBlock(
+    func trustedPromptBlock(
         maxCompleted: Int = 8,
         maxFailed: Int = 5,
-        privacyEnabled: Bool = false
+        privacyEnabled: Bool = false,
+        picture: GivenPoints.Picture? = nil
     ) -> String? {
         var sections: [String] = []
         func clean(_ s: String) -> String {
@@ -279,14 +320,14 @@ public struct TaskStateLedger: Sendable, Equatable {
 
         if !completedSteps.isEmpty {
             let recent = completedSteps.suffix(maxCompleted).map {
-                "- T\($0.turn) OK: \(clean($0.summary))"
+                "- T\($0.turn) OK: \(clean($0.aimed?.summary(in: picture) ?? $0.summary))"
             }
             sections.append("COMPLETED STEPS (verified OK, do NOT repeat):\n" + recent.joined(separator: "\n"))
         }
 
         let unsure = failedAttempts.filter(\.mayHaveWorked)
         if !unsure.isEmpty {
-            let recent = unsure.suffix(maxFailed).map { "- T\($0.turn) UNSURE: \(clean($0.summary))" }
+            let recent = unsure.suffix(maxFailed).map { "- T\($0.turn) UNSURE: \(clean($0.aimed?.summary(in: picture) ?? $0.summary))" }
             sections.append(
                 "MAY HAVE WORKED (the app did not confirm; do NOT repeat unless the screen shows it did not happen):\n"
                     + recent.joined(separator: "\n")
@@ -298,14 +339,12 @@ public struct TaskStateLedger: Sendable, Equatable {
             // Why each one failed quotes the screen, so the reasons go inside the untrusted block
             // (`failedAttemptReasons`); here only what was tried.
             let recent = failed.suffix(maxFailed).map {
-                "- T\($0.turn) FAILED: \(clean($0.summary))"
+                "- T\($0.turn) FAILED: \(clean($0.aimed?.summary(in: picture) ?? $0.summary))"
             }
             sections.append("FAILED ATTEMPTS (do NOT repeat unchanged):\n" + recent.joined(separator: "\n"))
         }
 
-        if !latestProgress.isEmpty {
-            sections.append("PROGRESS SO FAR: \(clean(latestProgress))")
-        } else if remainingSubgoals.count > 1 {
+        if remainingSubgoals.count > 1 {
             sections.append("SUBGOALS: " + remainingSubgoals.map(clean).joined(separator: " -> "))
         }
 
@@ -339,7 +378,7 @@ public struct TaskStateLedger: Sendable, Equatable {
         user_said: \(clean(note))
         current_job: \(clean(currentGoal))
         completed_steps: \(completed.isEmpty ? "none" : completed.joined(separator: "; "))
-        If `user_said` adds something, keep going with `current_job` and do this too, in whichever order is quickest. If it corrects or replaces part of the job, change that part at once. If it asks something, answer in `say` now and keep going. If it only thanks or praises, just keep going. Do not repeat completed steps. `done: true` only when everything the user still wants is done.
+        If `user_said` adds something, keep going with `current_job` and do this too, in whichever order is quickest. If it corrects or replaces part of the job, change that part at once. If it asks something, answer in `say` now and keep going. If it only thanks or praises, just keep going. Do not repeat completed steps. `more_steps: false` only when everything the user still wants is done or in this reply.
         """
     }
 

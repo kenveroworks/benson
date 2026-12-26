@@ -33,8 +33,42 @@ public sealed class AgentCoreReasoningTests
         Assert.That(TurnReasoningPolicy.ShouldUseAutoToolChoice("claude-sonnet-4-6", "low"), Is.False);
         Assert.That(TurnReasoningPolicy.ShouldUseAutoToolChoice("claude-sonnet-4-6", "medium"), Is.True);
         Assert.That(TurnReasoningPolicy.ShouldUseAutoToolChoice("claude-sonnet-5-5", "low"), Is.True);
+        Assert.That(TurnReasoningPolicy.ShouldUseAutoToolChoice("claude-haiku-5-5", "low"), Is.True, "Fast may think too, for a moment");
         Assert.That(TurnReasoningPolicy.ShouldUseAutoToolChoice("claude-sonnet-4-6", "low", serverWebSearch: true), Is.True);
         Assert.That(TurnReasoningPolicy.ShouldUseAutoToolChoice("claude-sonnet-4-6", "low", forcedAuto: true), Is.True);
+    }
+
+    [TestCase("claude-haiku-5-5", true)]
+    [TestCase("anthropic/claude-haiku-5.5", true)]
+    [TestCase("claude-sonnet-5-20260630", true)]
+    [TestCase("claude-opus-6", true)]
+    [TestCase("claude-haiku-4-5-20251001", false)]
+    [TestCase("claude-opus-4-8", false)]
+    [TestCase("claude-3-5-haiku-20241022", false)]
+    [TestCase("deepseek/deepseek-v4.1-flash", false)]
+    [TestCase(null, false)]
+    public void WhichModelsThinkByThemselves(string? model, bool thinks) => Assert.That(TurnReasoningPolicy.ThinksByItself(model), Is.EqualTo(thinks));
+
+    /// <summary>On Fast a short request is acted on at once, and a long one may be thought about first.</summary>
+    [TestCase("play the next song", 1, true)]
+    [TestCase("Create a Pivot Table in a new sheet (Sheet2) to count how many times each \"Invoice No.\" appears.", 1, true)]
+    [TestCase("play the next song", 5, false, Description = "it goes on for too long to be that simple")]
+    [TestCase("Set the background color to yellow for any slide that contains one or more images of real people, and set the title of such a slide to blue and make it larger.", 1, false)]
+    [TestCase("\u8bf7\u5e2e\u6211\u628a\u4eca\u5929\u4e0b\u5348\u4e09\u70b9\u7684\u4f1a\u8bae\u6539\u5230\u660e\u5929\u4e0a\u5348\u5341\u70b9", 1, true, Description = "a script without spaces")]
+    [TestCase(null, 1, true)]
+    public void WhatIsActedOnAtOnce(string? request, int look, bool atOnce) => Assert.That(TurnReasoningPolicy.ActsAtOnce(request, look), Is.EqualTo(atOnce));
+
+    [TestCase("claude-haiku-5-5", "low", true, "tool", 4096)]
+    [TestCase("claude-haiku-5-5", "low", false, "auto", 8192)]
+    [TestCase("claude-haiku-5-5", "medium", true, "auto", 8192, Description = "Balanced, and Fast after something went wrong")]
+    [TestCase("claude-sonnet-5-6", "low", true, "auto", 8192, Description = "takes no forced call")]
+    public void ActingAtOnce_IsAForcedCall(string model, string effort, bool atOnce, string choice, int room)
+    {
+        var body = AnthropicClient.BuildRequestNode(
+            new LLMRequestPayload("SYS", [new(ConversationRole.User, "USER COMMAND: open the calendar")], model, "sk-ant-test", ModelTier.Fast, ReasoningEffortLevel.Lowest, ActsAtOnce: atOnce),
+            new AnthropicClient.RequestOptions(EffortOverride: effort), stream: true);
+        Assert.That(body["tool_choice"]!["type"]!.GetValue<string>(), Is.EqualTo(choice));
+        Assert.That(body["max_tokens"]!.GetValue<int>(), Is.EqualTo(room));
     }
 
     /// <summary>
@@ -70,7 +104,7 @@ public sealed class AgentCoreReasoningTests
         var routine = AnthropicClient.BuildRequestNode(
             new LLMRequestPayload("SYS", messages, model, "sk-ant-test", ModelTier.Fast, ReasoningEffortLevel.Lowest),
             new AnthropicClient.RequestOptions(EffortOverride: "low"), stream: false);
-        Assert.That(routine["tool_choice"]!["type"]!.GetValue<string>(), Is.EqualTo(rejectsForced ? "auto" : "tool"));
+        Assert.That(routine["tool_choice"]!["type"]!.GetValue<string>(), Is.EqualTo(rejectsForced || TurnReasoningPolicy.ThinksByItself(model) ? "auto" : "tool"));
 
         messages[2].EffortMarker = "high";
         var harder = AnthropicClient.BuildRequestNode(
@@ -83,11 +117,10 @@ public sealed class AgentCoreReasoningTests
     [Test]
     public void AnthropicMaxTokens_ScalesForThinkingBudgets()
     {
-        Assert.That(TurnReasoningPolicy.AnthropicMaxTokens("low", thinkingPossible: false), Is.EqualTo(2048));
-        Assert.That(TurnReasoningPolicy.AnthropicMaxTokens("medium", thinkingPossible: false), Is.EqualTo(2048));
+        Assert.That(TurnReasoningPolicy.AnthropicMaxTokens("low", thinkingPossible: false), Is.EqualTo(4096));
         Assert.That(TurnReasoningPolicy.AnthropicMaxTokens("high", thinkingPossible: false), Is.EqualTo(4096));
 
-        Assert.That(TurnReasoningPolicy.AnthropicMaxTokens("low", thinkingPossible: true), Is.EqualTo(4096));
+        Assert.That(TurnReasoningPolicy.AnthropicMaxTokens("low", thinkingPossible: true), Is.EqualTo(8192));
         Assert.That(TurnReasoningPolicy.AnthropicMaxTokens("medium", thinkingPossible: true), Is.EqualTo(8192));
         Assert.That(TurnReasoningPolicy.AnthropicMaxTokens("high", thinkingPossible: true), Is.EqualTo(16384));
         Assert.That(TurnReasoningPolicy.AnthropicMaxTokens("max", thinkingPossible: true), Is.EqualTo(32000));
@@ -130,32 +163,16 @@ public sealed class AgentCoreReasoningTests
     }
 
     [Test]
-    public void NudgeEscalationAndResolveTurnEffort_BehaveCorrectly()
+    public void NudgeAndResolveTurnEffort_BehaveCorrectly()
     {
         Assert.That(TurnReasoningPolicy.ShouldNudgeForToolCall(repliedWithoutTool: true, turn: 1, nudgesSoFar: 0), Is.False);
         Assert.That(TurnReasoningPolicy.ShouldNudgeForToolCall(repliedWithoutTool: true, turn: 2, nudgesSoFar: 0), Is.True);
         Assert.That(TurnReasoningPolicy.ShouldNudgeForToolCall(repliedWithoutTool: true, turn: 2, nudgesSoFar: 1), Is.False);
         Assert.That(TurnReasoningPolicy.ShouldNudgeForToolCall(repliedWithoutTool: false, turn: 3, nudgesSoFar: 0), Is.False);
 
-        Assert.That(TurnReasoningPolicy.ShouldRerunForEscalation(false, false, false), Is.False);
-        Assert.That(TurnReasoningPolicy.ShouldRerunForEscalation(true, false, false), Is.True);
-        Assert.That(TurnReasoningPolicy.ShouldRerunForEscalation(false, true, false), Is.True);
-        Assert.That(TurnReasoningPolicy.ShouldRerunForEscalation(false, false, true), Is.True);
-
-        Assert.That(
-            TurnReasoningPolicy.ResolveTurnEffort(ReasoningEffortLevel.Low, isStuck: false, escalateDeep: false, autoEffortBump: true),
-            Is.EqualTo(ReasoningEffortLevel.Low));
-        Assert.That(
-            TurnReasoningPolicy.ResolveTurnEffort(ReasoningEffortLevel.Low, isStuck: true, escalateDeep: false, autoEffortBump: true),
-            Is.EqualTo(ReasoningEffortLevel.Medium));
-        Assert.That(
-            TurnReasoningPolicy.ResolveTurnEffort(ReasoningEffortLevel.Low, isStuck: true, escalateDeep: false, autoEffortBump: true, recoveryCount: 2),
-            Is.EqualTo(ReasoningEffortLevel.High));
-        Assert.That(
-            TurnReasoningPolicy.ResolveTurnEffort(ReasoningEffortLevel.Low, isStuck: false, escalateDeep: true, autoEffortBump: false),
-            Is.EqualTo(ReasoningEffortLevel.High));
-        Assert.That(
-            TurnReasoningPolicy.ResolveTurnEffort(ReasoningEffortLevel.Max, isStuck: true, escalateDeep: true, autoEffortBump: true),
-            Is.EqualTo(ReasoningEffortLevel.Max));
+        Assert.That(TurnReasoningPolicy.ResolveTurnEffort(ReasoningEffortLevel.Low, hadTrouble: false), Is.EqualTo(ReasoningEffortLevel.Low));
+        Assert.That(TurnReasoningPolicy.ResolveTurnEffort(ReasoningEffortLevel.Low, hadTrouble: true), Is.EqualTo(ReasoningEffortLevel.Medium));
+        Assert.That(TurnReasoningPolicy.ResolveTurnEffort(ReasoningEffortLevel.High, hadTrouble: false), Is.EqualTo(ReasoningEffortLevel.High));
+        Assert.That(TurnReasoningPolicy.ResolveTurnEffort(ReasoningEffortLevel.High, hadTrouble: true), Is.EqualTo(ReasoningEffortLevel.High));
     }
 }

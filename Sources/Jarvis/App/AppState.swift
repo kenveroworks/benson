@@ -122,52 +122,20 @@ public enum PushToTalkMode: String, CaseIterable, Identifiable, Codable, Sendabl
     }
 }
 
-public enum NotchBarHotkey: String, CaseIterable, Identifiable, Codable, Sendable {
-    case optionSpace = "optionSpace"
-    case cmdShiftSpace = "cmdShiftSpace"
-    case ctrlSpace = "ctrlSpace"
-    case optionJ = "optionJ"
-
-    public var id: String { rawValue }
-
-    public var displayName: String {
-        switch self {
-        case .optionSpace: return "Option + Space"
-        case .cmdShiftSpace: return "Cmd + Shift + Space"
-        case .ctrlSpace: return "Control + Space"
-        case .optionJ: return "Option + J"
-        }
-    }
-}
-
 struct CommandBarShortcut {
-    let selected: NotchBarHotkey
-    let failed: NotchBarHotkey?
+    /// Nil when the user wants no key for it.
+    let selected: KeyCombo?
+    /// macOS would not give Benson the key.
+    let isFailed: Bool
 
-    var name: String? { selected == failed ? nil : selected.displayName }
+    var name: String? { isFailed ? nil : selected?.name }
     /// How to type with it. One press is for talking.
     var typingHint: String? { name.map { "\($0) twice" } }
     var placeholder: String { typingHint.map { "Command (or press \($0))" } ?? "Type a command" }
 
     var warning: String? {
-        guard selected == failed else { return nil }
-        return "Benson couldn’t register \(selected.displayName). Another app may be using it. Choose a different shortcut, or type to Benson from its menu."
-    }
-}
-
-public enum AbortHotkey: String, CaseIterable, Identifiable, Codable, Sendable {
-    case optionEsc = "optionEsc"
-    case ctrlEsc = "ctrlEsc"
-    case doubleEscOnly = "doubleEscOnly"
-
-    public var id: String { rawValue }
-
-    public var displayName: String {
-        switch self {
-        case .optionEsc: return "Option + Esc / Esc×2"
-        case .ctrlEsc: return "Control + Esc / Esc×2"
-        case .doubleEscOnly: return "Esc×2 only"
-        }
+        guard isFailed, let selected else { return nil }
+        return "Benson couldn’t register \(selected.name). Another app may be using it. Choose a different shortcut, or type to Benson from its menu."
     }
 }
 
@@ -189,6 +157,24 @@ public enum StatusPillPlacement: String, CaseIterable, Identifiable, Codable, Se
     }
 }
 
+/// What the card with a question shows of its answer.
+enum QuestionAnswer: Equatable {
+    case none
+    /// It sounded like a yes and is being checked: the button is pressed in.
+    case heard
+    /// The button turns green and a tick is drawn on it.
+    case yes(always: Bool)
+    case leaving(always: Bool)
+
+    static let tickSeconds = 0.30
+    static let leaveSeconds = 0.15
+
+    var isYes: Bool { isYesOnce || isYesAlways }
+    var isYesOnce: Bool { self == .yes(always: false) || self == .leaving(always: false) }
+    var isYesAlways: Bool { self == .yes(always: true) || self == .leaving(always: true) }
+    var isLeaving: Bool { self == .leaving(always: false) || self == .leaving(always: true) }
+}
+
 public struct PendingConfirmation: Sendable, Equatable {
     public let summary: String
     public let reason: String
@@ -198,6 +184,12 @@ public struct PendingConfirmation: Sendable, Equatable {
     public let canAlwaysAllow: Bool
     /// A message that is typed and waits to be sent.
     public let isMessage: Bool
+    /// The message holds something that must not go out by accident: Allow and Deny instead of a light question.
+    public let isSensitive: Bool
+    /// What a command or a script does, in words. The card never shows the command.
+    public let plain: PlainWords?
+    /// Benson's own question about the message.
+    public let question: String?
 
     public init(
         summary: String,
@@ -205,7 +197,10 @@ public struct PendingConfirmation: Sendable, Equatable {
         commandPreview: String,
         targetRect: CGRect? = nil,
         canAlwaysAllow: Bool = false,
-        isMessage: Bool = false
+        isMessage: Bool = false,
+        isSensitive: Bool = false,
+        plain: PlainWords? = nil,
+        question: String? = nil
     ) {
         self.summary = summary
         self.reason = reason
@@ -213,6 +208,9 @@ public struct PendingConfirmation: Sendable, Equatable {
         self.targetRect = targetRect
         self.canAlwaysAllow = canAlwaysAllow
         self.isMessage = isMessage
+        self.isSensitive = isSensitive
+        self.plain = plain
+        self.question = question
     }
 }
 
@@ -481,10 +479,23 @@ public final class AppState: ObservableObject {
         didSet { if oldValue != phase { handlePhaseChanged(from: oldValue) } }
     }
     /// Listening without the name. `OpenMicWindow` says for how long.
-    @Published public var isSessionAwake: Bool = false
+    @Published public var isSessionAwake: Bool = false {
+        didSet { if !isSessionAwake { staysOn = false } }
+    }
+    /// Turned on with its key: `isSessionAwake` until it is turned off, however long that is (`OnOff`).
+    var staysOn = false
+    /// The microphone is off, but Benson is on: a task goes on, and you can type.
+    @Published public var isMuted = false
+    /// Said by the bar for a moment, where it would otherwise be gone.
+    @Published var barNote: String?
+    private var barNoteTask: Task<Void, Never>?
     /// The master listening switch. Persisted, so turning it off survives a relaunch or login.
     @Published public var isWakeListeningEnabled: Bool {
-        didSet { UserDefaults.standard.set(isWakeListeningEnabled, forKey: "jarvis.wakeListeningEnabled") }
+        didSet {
+            UserDefaults.standard.set(isWakeListeningEnabled, forKey: "jarvis.wakeListeningEnabled")
+            // Off is off, and on starts with the microphone on.
+            if oldValue != isWakeListeningEnabled { isMuted = false }
+        }
     }
     /// Set while the microphone cannot be started, so the failure is visible instead of only logged.
     @Published public var micFailureNote: String? = nil
@@ -539,6 +550,11 @@ public final class AppState: ObservableObject {
     @Published public var lastReplyText: String? = nil
     @Published public var drawings: [HUDDrawing] = []
     private var drawingsOwnerPID: pid_t? = nil
+    /// The Space they were drawn on.
+    private var drawingsSpace: Int? = nil
+    /// The user is in another app or on another desktop now: the drawings wait there, out of sight, until they are back.
+    @Published var areDrawingsAway = false
+    var drawingsInSight: [HUDDrawing] { areDrawingsAway ? [] : drawings }
 
     /// Backwards-compatible accessors routed to isolated `CursorOverlayState` (60 Hz glides never invalidate `AppState`!).
     public var agentCursorPoint: CGPoint? {
@@ -550,7 +566,44 @@ public final class AppState: ObservableObject {
         set { CursorOverlayState.shared.agentCursorClickTick = newValue }
     }
 
-    @Published public var pendingConfirmation: PendingConfirmation?
+    @Published public var pendingConfirmation: PendingConfirmation? {
+        didSet {
+            guard pendingConfirmation != nil, pendingConfirmation != oldValue else { return }
+            answeredQuestion = nil
+            questionAnswer = .none
+            cardTalk = CardTalk.State()
+        }
+    }
+    /// What the user asked about the open card, and the answers. They stand below it.
+    @Published var cardTalk = CardTalk.State()
+    /// The question that just got a yes, while its card shows the tick. What was asked for goes ahead meanwhile.
+    @Published private(set) var answeredQuestion: PendingConfirmation?
+    @Published private(set) var questionAnswer: QuestionAnswer = .none
+    /// The question whose card is on the screen, answered or not.
+    var questionOnScreen: PendingConfirmation? { pendingConfirmation ?? answeredQuestion }
+
+    /// The live words sound like a yes, or no longer do. The button shows it at once, before it is certain.
+    func soundsLikeYes(_ does: Bool) {
+        let answer: QuestionAnswer = does ? .heard : .none
+        guard pendingConfirmation != nil, questionAnswer != answer else { return }
+        questionAnswer = answer
+    }
+
+    /// Call before the question goes, so that its card never blinks.
+    func showYes(always: Bool) {
+        guard let question = pendingConfirmation else { return }
+        questionAnswer = .yes(always: always)
+        answeredQuestion = question
+        Task { @MainActor [weak self] in
+            for (seconds, next) in [(QuestionAnswer.tickSeconds, QuestionAnswer.leaving(always: always)), (QuestionAnswer.leaveSeconds, .none)] {
+                try? await Task.sleep(for: .seconds(seconds))
+                // Another question has taken its place.
+                guard let self, self.pendingConfirmation == nil, self.answeredQuestion == question else { return }
+                if next == .none { self.answeredQuestion = nil }
+                self.questionAnswer = next
+            }
+        }
+    }
     /// C16a: Deterministic single-line status narration shown inside the top pill (0 extra tokens).
     @Published public var liveStatusText: String = "" {
         didSet {
@@ -593,6 +646,8 @@ public final class AppState: ObservableObject {
     @Published public var lastTaskUndoSummary: String = ""
     @Published public var undoChipDuration: Double = 4.2
     @Published public var undoChipStartedAt: Date? = nil
+    /// The undo chip after its press: held in while things are taken back, then a tick.
+    @Published private(set) var undoAnswer: QuestionAnswer = .none
     @Published public var isUndoHoverPaused: Bool = false
     /// C15: Active zero-token local screen watcher summary (nil when none active).
     @Published public var activeWatcherSummary: String? = nil
@@ -614,6 +669,8 @@ public final class AppState: ObservableObject {
         }
     }
     @Published public var sessionTurnCount: Int = 0
+    /// This session goes on from the one before Benson was closed.
+    @Published public var remembersEarlierConversation = false
     @Published public var usageStats = TokenUsageStats()
     @Published public var monthlyUsageStats = TokenUsageStats()
     /// Benson stops before the next paid model call once today's spend reaches this (see `SpendingGuard`).
@@ -666,6 +723,8 @@ public final class AppState: ObservableObject {
     @Published public var availableUpdateTag: String? = nil
     /// Where an automatic update stands (see `AppUpdater`).
     @Published public var updateStatus: UpdateStatus = .idle
+    /// The version Benson was updated to right before this start.
+    @Published public var updatedToVersion: String?
     /// "Update automatically": install new releases on quit or when idle. Off until the user says yes; Benson then only
     /// tells them about new releases.
     @Published public var updatesAutomatically: Bool {
@@ -792,16 +851,78 @@ public final class AppState: ObservableObject {
     @Published public var stealthOnScreenShare: Bool {
         didSet { UserDefaults.standard.set(stealthOnScreenShare, forKey: "jarvis.stealthOnScreenShare") }
     }
-    /// C17b: Configurable Notch Command Bar & Emergency Abort hotkeys.
-    @Published public var notchBarHotkey: NotchBarHotkey {
-        didSet { UserDefaults.standard.set(notchBarHotkey.rawValue, forKey: "jarvis.notchBarHotkey") }
+    /// Keeps the conversation over a restart (`ConversationMemory`). Off deletes what was kept.
+    @Published public var remembersConversation: Bool {
+        didSet {
+            UserDefaults.standard.set(remembersConversation, forKey: ConversationMemory.isOnKey)
+            if !remembersConversation { ConversationMemory.shared.forget() }
+        }
     }
-    @Published var failedNotchBarHotkey: NotchBarHotkey?
+    /// The shortcuts. Nil: the user wants no key for it.
+    @Published public var notchBarHotkey: KeyCombo? { didSet { Self.save(notchBarHotkey, .talk) } }
+    @Published public var abortHotkey: KeyCombo? { didSet { Self.save(abortHotkey, .stop) } }
+    @Published public var onOffHotkey: KeyCombo? { didSet { Self.save(onOffHotkey, .onOff) } }
+    @Published public var muteHotkey: KeyCombo? { didSet { Self.save(muteHotkey, .mute) } }
+    /// The ones macOS would not give Benson.
+    @Published var failedHotkeys: Set<KeyCombo.Use> = []
     var commandShortcut: CommandBarShortcut {
-        CommandBarShortcut(selected: notchBarHotkey, failed: failedNotchBarHotkey)
+        CommandBarShortcut(selected: notchBarHotkey, isFailed: failedHotkeys.contains(.talk))
     }
-    @Published public var abortHotkey: AbortHotkey {
-        didSet { UserDefaults.standard.set(abortHotkey.rawValue, forKey: "jarvis.abortHotkey") }
+    var hotkeys: [KeyCombo.Use: KeyCombo] {
+        var all: [KeyCombo.Use: KeyCombo] = [.confirm: InputInjector.confirmHotKey, .cancel: InputInjector.cancelConfirmHotKey]
+        for use in InputInjector.chosenUses { all[use] = hotkey(for: use) }
+        return all
+    }
+    func hotkey(for use: KeyCombo.Use) -> KeyCombo? {
+        switch use {
+        case .onOff: return onOffHotkey
+        case .mute: return muteHotkey
+        case .talk: return notchBarHotkey
+        case .stop: return abortHotkey
+        case .confirm, .cancel: return nil
+        }
+    }
+    func setHotkey(_ combo: KeyCombo?, for use: KeyCombo.Use) {
+        switch use {
+        case .onOff: onOffHotkey = combo
+        case .mute: muteHotkey = combo
+        case .talk: notchBarHotkey = combo
+        case .stop: abortHotkey = combo
+        case .confirm, .cancel: break
+        }
+    }
+    static func standardHotkey(for use: KeyCombo.Use) -> KeyCombo {
+        switch use {
+        case .onOff: return KeyCombo(.option, KeyboardLayout.key(typing: "b", else: 11))
+        case .mute: return KeyCombo(.option, KeyboardLayout.key(typing: "m", else: 46))
+        case .talk: return .optionSpace
+        case .stop: return .optionEsc
+        case .confirm: return InputInjector.confirmHotKey
+        case .cancel: return InputInjector.cancelConfirmHotKey
+        }
+    }
+    static func hotkeyDefaultsKey(_ use: KeyCombo.Use) -> String {
+        switch use {
+        case .talk: return "jarvis.notchBarHotkey"
+        case .stop: return "jarvis.abortHotkey"
+        default: return "jarvis.hotkey.\(use.rawValue)"
+        }
+    }
+    private static func save(_ combo: KeyCombo?, _ use: KeyCombo.Use) {
+        UserDefaults.standard.set(combo?.text ?? KeyCombo.none, forKey: hotkeyDefaultsKey(use))
+    }
+    static func savedHotkey(_ use: KeyCombo.Use, in defaults: UserDefaults) -> KeyCombo? {
+        KeyCombo.saved(defaults.string(forKey: hotkeyDefaultsKey(use)), else: standardHotkey(for: use))
+    }
+
+    func showBarNote(_ text: String, seconds: Double = 1.4) {
+        barNoteTask?.cancel()
+        barNote = text
+        barNoteTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(seconds))
+            guard !Task.isCancelled else { return }
+            self?.barNote = nil
+        }
     }
     /// Core Audio UID of the microphone to listen on; empty follows the macOS default input.
     @Published public var preferredInputDeviceUID: String {
@@ -889,6 +1010,8 @@ public final class AppState: ObservableObject {
     /// The request the drawings on screen were made for.
     private(set) var drawingsMadeBy: UUID?
     private var cursorHideTask: Task<Void, Never>?
+    /// Where Benson's pointer is on its way to, and whether something was pressed there in the meantime.
+    private var pointerJourney: (to: CGPoint, wasPressed: Bool)?
     private var undoChipHideTask: Task<Void, Never>?
     private var undoChipRemainingSeconds: Double = 4.2
     private var steeringNotedTask: Task<Void, Never>?
@@ -932,8 +1055,11 @@ public final class AppState: ObservableObject {
         self.pushToTalkMode = PushToTalkMode(rawValue: defaults.string(forKey: "jarvis.pushToTalkMode") ?? "") ?? .command
         self.enableSystemAudioEar = defaults.object(forKey: "jarvis.enableSystemAudioEar") as? Bool ?? false
         self.stealthOnScreenShare = defaults.object(forKey: "jarvis.stealthOnScreenShare") as? Bool ?? false
-        self.notchBarHotkey = NotchBarHotkey(rawValue: defaults.string(forKey: "jarvis.notchBarHotkey") ?? "") ?? .optionSpace
-        self.abortHotkey = AbortHotkey(rawValue: defaults.string(forKey: "jarvis.abortHotkey") ?? "") ?? .optionEsc
+        self.remembersConversation = defaults.object(forKey: ConversationMemory.isOnKey) as? Bool ?? true
+        self.notchBarHotkey = Self.savedHotkey(.talk, in: defaults)
+        self.abortHotkey = Self.savedHotkey(.stop, in: defaults)
+        self.onOffHotkey = Self.savedHotkey(.onOff, in: defaults)
+        self.muteHotkey = Self.savedHotkey(.mute, in: defaults)
         self.preferredInputDeviceUID = defaults.string(forKey: "jarvis.preferredInputDeviceUID") ?? ""
         self.topBarPositions = TopBarPositions.load(from: defaults)
 
@@ -941,7 +1067,7 @@ public final class AppState: ObservableObject {
         self.openAIVisionModel = "gpt-6-luna"
         self.openAIDeepModel = "gpt-6.1-sol"
         self.anthropicFastModel = "claude-haiku-5-5"
-        self.anthropicDeepModel = "claude-sonnet-5-5"
+        self.anthropicDeepModel = "claude-sonnet-5-6"
         self.openRouterModelID = defaults.string(forKey: "jarvis.openRouter.modelID") ?? OpenRouterCatalog.defaultModel
         self.customBaseURL = defaults.string(forKey: "jarvis.custom.baseURL") ?? "https://openrouter.ai/api/v1"
         self.customModelID = defaults.string(forKey: "jarvis.custom.modelID") ?? "anthropic/claude-haiku-5-5"
@@ -1275,6 +1401,8 @@ public final class AppState: ObservableObject {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         let isNew = replyText == nil || !isReplyStreaming
+        // An answer to older words does not come up while the user is saying newer ones.
+        if isNew, JarvisOrchestrator.shared.isHearingNewerWords { return }
         // Once shown, a reply stays shown while the rest of it comes in.
         if isNew || isReplyOnlySpoken {
             isReplyOnlySpoken = voiceReplyChoice != .off && !SpokenReplyPolicy.needsText(
@@ -1627,6 +1755,8 @@ public final class AppState: ObservableObject {
         if let resolvedOwner, resolvedOwner != ownPID {
             drawingsOwnerPID = resolvedOwner
         }
+        drawingsSpace = SpaceProbe.spaceInFront()
+        areDrawingsAway = false
         drawings.append(contentsOf: items)
         if items.contains(where: { !$0.persist }) {
             scheduleEphemeralDrawingFade(after: seconds ?? DrawingsOnScreen.secondsToLook(at: drawings))
@@ -1659,6 +1789,7 @@ public final class AppState: ObservableObject {
         drawingsFadeAt = nil
         drawingsOwnerPID = nil
         drawingsMadeBy = nil
+        areDrawingsAway = false
         drawings.removeAll()
     }
 
@@ -1676,27 +1807,71 @@ public final class AppState: ObservableObject {
         if drawings.isEmpty {
             drawingsOwnerPID = nil
             drawingsMadeBy = nil
+            areDrawingsAway = false
         }
     }
 
-    /// Auto-clears on-screen annotations when the app they were drawn on quits or loses focus (ignoring Benson itself).
+    /// Drawings lie over the app and the desktop they were made on, and nowhere else. A mark or two is gone when the user
+    /// leaves; a picture waits for them, for the time it has.
+    /// `activePID`: the app in front now, nil when only the desktop changed. Benson itself doesn't count.
     public func handleWorkspaceAppChanged(
         activePID: pid_t? = nil,
         terminatedPID: pid_t? = nil,
-        ownPID: pid_t = ProcessInfo.processInfo.processIdentifier
+        ownPID: pid_t = ProcessInfo.processInfo.processIdentifier,
+        space given: Int? = nil
     ) {
         guard !drawings.isEmpty, let owner = drawingsOwnerPID else { return }
         if let terminatedPID, terminatedPID == owner {
             clearDrawings()
             return
         }
-        // A mark belongs to the app it points at. A picture of its own belongs to no app and stays for its time.
-        if let activePID, activePID != ownPID, activePID != owner, !DrawingsOnScreen.isPicture(drawings) {
-            clearDrawings()
+        let space = given ?? SpaceProbe.spaceInFront()
+        guard terminatedPID == nil, let front = activePID ?? NSWorkspace.shared.frontmostApplication?.processIdentifier else { return }
+        let isOtherSpace = space != nil && drawingsSpace != nil && space != drawingsSpace
+        let isElsewhere = isOtherSpace || (front == ownPID ? areDrawingsAway : front != owner)
+        if isElsewhere, !DrawingsOnScreen.isPicture(drawings) { return clearDrawings() }
+        guard isElsewhere != areDrawingsAway else { return }
+        areDrawingsAway = isElsewhere
+        // Back again: there is time to look, however little was left.
+        if !isElsewhere, let end = drawingsFadeAt { drawingsFadeAt = max(end, Date().addingTimeInterval(10)) }
+    }
+
+    /// Benson's pointer sets off to a point, for everyone to see, from where it is, else from where the user's own is.
+    /// Nothing waits for it, and a press that comes before it does shows once it is there. `still`: the user has asked the
+    /// system for less movement.
+    func sendAgentCursor(
+        to point: CGPoint, from start: CGPoint? = nil, autoHideAfter seconds: Double = 0.75, still: Bool = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    ) {
+        if let there = pointerJourney?.to, PointerJourney.distance(there, point) < PointerJourney.near { return }
+        let start = agentCursorPoint ?? start ?? CGEvent(source: nil)?.location ?? point
+        let takes = PointerJourney.duration(from: start, to: point, still: still)
+        pointerJourney = nil
+        guard takes > 0 else { return moveAgentCursor(to: point, autoHideAfter: seconds) }
+        cursorHideTask?.cancel()
+        pointerJourney = (point, false)
+        agentCursorPoint = start
+        let began = ProcessInfo.processInfo.systemUptime
+        cursorHideTask = Task { @MainActor [weak self] in
+            while true {
+                try? await Task.sleep(nanoseconds: 12_000_000)
+                guard !Task.isCancelled, let self else { return }
+                let part = (ProcessInfo.processInfo.systemUptime - began) / takes
+                guard part < 1 else { break }
+                agentCursorPoint = PointerJourney.at(start, point, part: part)
+            }
+            guard let self else { return }
+            let wasPressed = pointerJourney?.wasPressed ?? false
+            pointerJourney = nil
+            moveAgentCursor(to: point, clicked: wasPressed, autoHideAfter: seconds)
         }
     }
 
     public func moveAgentCursor(to point: CGPoint, clicked: Bool = false, autoHideAfter seconds: Double = 0.55) {
+        if let there = pointerJourney?.to, PointerJourney.distance(there, point) < PointerJourney.near {
+            if clicked { pointerJourney?.wasPressed = true }
+            return
+        }
+        pointerJourney = nil
         agentCursorPoint = point
         if clicked {
             agentCursorClickTick += 1
@@ -1711,6 +1886,7 @@ public final class AppState: ObservableObject {
 
     public func hideAgentCursor() {
         cursorHideTask?.cancel()
+        pointerJourney = nil
         agentCursorPoint = nil
     }
 
@@ -1752,6 +1928,7 @@ public final class AppState: ObservableObject {
         undoChipHideTask?.cancel()
         undoChipHideTask = nil
         lastTaskUndoSummary = summary
+        undoAnswer = .none
         undoChipDuration = dur
         undoChipRemainingSeconds = dur
         isUndoHoverPaused = false
@@ -1776,7 +1953,7 @@ public final class AppState: ObservableObject {
     }
 
     public func setUndoHoverPaused(_ paused: Bool) {
-        guard isUndoHoverPaused != paused else { return }
+        guard isUndoHoverPaused != paused, undoAnswer == .none else { return }
         isUndoHoverPaused = paused
         if paused {
             undoChipHideTask?.cancel()
@@ -1793,9 +1970,31 @@ public final class AppState: ObservableObject {
         }
     }
 
+    /// Keeps the chip there while things are taken back, and ticks it off when something was. What there is to say is said
+    /// at once: the tick holds nothing up. Nil when an undo is under way already.
+    func undoing(_ takeBack: () async -> ActionJournal.Rewound) async -> ActionJournal.Rewound? {
+        guard undoAnswer == .none else { return nil }
+        undoChipHideTask?.cancel()
+        undoChipHideTask = nil
+        undoAnswer = .heard
+        let result = await takeBack()
+        // A new command has put the chip away.
+        guard undoAnswer == .heard else { return result }
+        guard result.tookBack, canUndoLastTask else { hideUndoChip(); return result }
+        undoAnswer = .yes(always: false)
+        undoChipHideTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(QuestionAnswer.tickSeconds + QuestionAnswer.leaveSeconds))
+            guard !Task.isCancelled, let self else { return }
+            self.hideUndoChip()
+            StatusPillController.shared.syncNow(appState: self)
+        }
+        return result
+    }
+
     public func hideUndoChip() {
         undoChipHideTask?.cancel()
         undoChipHideTask = nil
+        undoAnswer = .none
         canUndoLastTask = false
         lastTaskUndoSummary = ""
         undoChipStartedAt = nil

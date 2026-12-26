@@ -165,6 +165,13 @@ final class AgentCoreResilienceTests: XCTestCase {
             .fail
         )
         XCTAssertEqual(LLMRetryPolicy.decision(for: badKey, attempt: 0, hint: nil, emittedOutput: false), .fail)
+        // A limit per minute is waited for, unless another model can go on.
+        XCTAssertEqual(
+            (0..<5).map { LLMRetryPolicy.decision(for: rateLimited, attempt: $0, hint: nil, emittedOutput: false, jitter: 0.5) },
+            [.retry(afterSeconds: 0.5), .retry(afterSeconds: 1), .retry(afterSeconds: 2), .retry(afterSeconds: 4), .fail]
+        )
+        XCTAssertEqual(LLMRetryPolicy.decision(for: rateLimited, attempt: 0, hint: nil, emittedOutput: false, hasSubstitute: true), .fail)
+        XCTAssertEqual(LLMRetryPolicy.decision(for: overloaded, attempt: 0, hint: nil, emittedOutput: false, jitter: 0.5, hasSubstitute: true), .retry(afterSeconds: 0.5))
     }
 
     // MARK: - Retry loop
@@ -343,7 +350,7 @@ final class AgentCoreResilienceTests: XCTestCase {
     func testRefusalIsReportedAsADeclineNotACrash() throws {
         let body = #"{"role":"assistant","content":[{"type":"text","text":"Hello.."}],"stop_reason":"refusal","stop_details":{"type":"refusal","category":"cyber","explanation":"This request was declined because it could enable cyber harm."}}"#
         XCTAssertThrowsError(try AnthropicClient.shared.parseMessagesAPIResponse(Data(body.utf8), modelID: "claude-haiku-5-5")) { error in
-            guard case LLMClientError.refusal(let explanation) = error else {
+            guard case LLMClientError.refusal(let explanation, _) = error else {
                 return XCTFail("expected a refusal, got \(error)")
             }
             XCTAssertTrue(explanation.contains("declined"))
@@ -355,7 +362,7 @@ final class AgentCoreResilienceTests: XCTestCase {
         // stop_details can be present with null fields: still a refusal, with our own wording.
         let bare = #"{"content":[],"stop_reason":"refusal","stop_details":{"type":"refusal","category":null,"explanation":null}}"#
         XCTAssertThrowsError(try AnthropicClient.shared.parseMessagesAPIResponse(Data(bare.utf8), modelID: "claude-haiku-5-5")) { error in
-            guard case LLMClientError.refusal(let explanation) = error else { return XCTFail("expected refusal") }
+            guard case LLMClientError.refusal(let explanation, _) = error else { return XCTFail("expected refusal") }
             XCTAssertEqual(explanation, "")
         }
     }
@@ -499,7 +506,7 @@ final class AgentCoreResilienceTests: XCTestCase {
         // Non-streaming message with refusal content part
         let partRefusal = #"{"output":[{"type":"message","role":"assistant","content":[{"type":"refusal","refusal":"I cannot assist with that."}]}]}"#
         XCTAssertThrowsError(try OpenAIClient.shared.parseResponsesAPIResponse(Data(partRefusal.utf8), modelID: "gpt-6-luna")) { error in
-            guard case LLMClientError.refusal(let msg) = error else {
+            guard case LLMClientError.refusal(let msg, _) = error else {
                 return XCTFail("expected refusal, got \(error)")
             }
             XCTAssertEqual(msg, "I cannot assist with that.")
@@ -508,7 +515,7 @@ final class AgentCoreResilienceTests: XCTestCase {
         // Non-streaming top-level refusal output item
         let itemRefusal = #"{"output":[{"type":"refusal","refusal":"Policy refusal."}]}"#
         XCTAssertThrowsError(try OpenAIClient.shared.parseResponsesAPIResponse(Data(itemRefusal.utf8), modelID: "gpt-6-luna")) { error in
-            guard case LLMClientError.refusal(let msg) = error else {
+            guard case LLMClientError.refusal(let msg, _) = error else {
                 return XCTFail("expected refusal, got \(error)")
             }
             XCTAssertEqual(msg, "Policy refusal.")
@@ -541,7 +548,7 @@ final class AgentCoreResilienceTests: XCTestCase {
             onSayDelta: { _ in }
         )
         XCTAssertThrowsError(try acc.finalize(using: OpenAIClient.shared, modelID: "gpt-6-luna", fastMode: false)) { error in
-            guard case LLMClientError.refusal(let msg) = error else {
+            guard case LLMClientError.refusal(let msg, _) = error else {
                 return XCTFail("expected refusal, got \(error)")
             }
             XCTAssertEqual(msg, "Sorry, I cannot do that.")

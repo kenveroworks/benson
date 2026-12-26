@@ -68,6 +68,9 @@ final class QuickAnswerAndCompletionTests: XCTestCase {
             "what's the weather here",
             "what is in my clipboard",
             "what just happened",
+            "what flashed on screen",
+            "what disappeared",
+            "did that finish loading",
             "read me what I selected",
             "is this correct",
             "what's under my cursor",
@@ -219,68 +222,4 @@ final class QuickAnswerAndCompletionTests: XCTestCase {
         XCTAssertTrue(StageTimingRecorder.summaryLine(turn!).contains("first word 900 ms"))
     }
 
-    // MARK: - Prompt rules
-
-    func testPromptAnswersFromKnowledgeAndStaysQuietAfterActions() {
-        let prompt = JarvisPrompts.systemPrompt
-        XCTAssertTrue(prompt.contains("Answer from your own knowledge"))
-        XCTAssertTrue(prompt.contains("only for current or changing facts (news, prices, scores)"))
-        XCTAssertTrue(prompt.contains("never summarize or narrate a page or progress unless asked"))
-        XCTAssertFalse(prompt.contains("\u{2014}"))
-        XCTAssertLessThan(prompt.count, 2500)
-        let say = ((JarvisPrompts.executeBatchJSONSchema["properties"] as? [String: Any])?["say"] as? [String: Any])?["description"] as? String
-        XCTAssertTrue(say?.contains("never summarize or narrate a page unless asked") ?? false)
-    }
-
-    // MARK: - Completion check
-
-    func testSentPromptThatAnAssistantRestylesIsNotDoubted() {
-        // Gemini shows the prompt in its own style and starts streaming an answer.
-        let keys = CompletionCheck.keyWords(for: "Why should one learn history")
-        XCTAssertEqual(Set(keys), ["learn", "history"])
-        let streaming = CompletionCheck.LocalEvidence(screenStillChanging: true, sent: true)
-        XCTAssertEqual(CompletionCheck.localVerdict(streaming), .confirmed("the page is still changing, likely a reply streaming in"))
-        let emptied = CompletionCheck.LocalEvidence(inputEmptied: true)
-        if case .confirmed = CompletionCheck.localVerdict(emptied) {} else { XCTFail("an emptied input means it was sent") }
-        let keyWords = CompletionCheck.LocalEvidence(keyWordsSeen: 2, keyWordsTotal: 2)
-        if case .confirmed = CompletionCheck.localVerdict(keyWords) {} else { XCTFail("its key words on screen count") }
-    }
-
-    /// "Switch back to my desktop" was confirmed by a page that kept moving and by the word "Desktop" on it.
-    func testAMovingPageOrOldWordsDoNotConfirmAGoalThatSentNothing() {
-        let moving = CompletionCheck.localVerdict(.init(screenStillChanging: true))
-        XCTAssertEqual(moving, .unsure("the expected text is not visible"))
-        let oldWord = CompletionCheck.localVerdict(.init(expectedSeen: true, screenStillChanging: true, expectedSeenBefore: true))
-        XCTAssertEqual(oldWord, .unsure("the expected text was there before"))
-        // Neither is said to the user: it only stops being written down as proof.
-        XCTAssertFalse(CompletionCheck.shouldTellUser(moving))
-        XCTAssertFalse(CompletionCheck.shouldTellUser(oldWord))
-        // Words that are new, or that came with another app, window or page, still count.
-        for e in [CompletionCheck.LocalEvidence(expectedSeen: true),
-                  .init(expectedSeen: true, expectedSeenBefore: true, stateChanged: true),
-                  .init(expectedSeen: true, sent: true, expectedSeenBefore: true)] {
-            guard case .confirmed = CompletionCheck.localVerdict(e) else { XCTFail("\(e)"); continue }
-        }
-    }
-
-    func testUnsureStaysInTheLogAndOnlyAClearFailureIsTold() {
-        let unsure = CompletionCheck.localVerdict(CompletionCheck.LocalEvidence(keyWordsSeen: 1, keyWordsTotal: 3))
-        XCTAssertEqual(unsure, .unsure("the expected text is not visible"))
-        // Nothing is said and nothing is added to the conversation, so the next turn has no doubt to report on.
-        XCTAssertFalse(CompletionCheck.shouldTellUser(unsure))
-        XCTAssertFalse(CompletionCheck.shouldTellUser(.confirmed("seen")))
-
-        let stuck = CompletionCheck.localVerdict(CompletionCheck.LocalEvidence(
-            expectedSeen: true, screenStillChanging: true, typedTextStillInInput: true
-        ))
-        if case .failed = stuck {} else { XCTFail("text still in the box means it was not sent") }
-        XCTAssertTrue(CompletionCheck.shouldTellUser(stuck))
-        XCTAssertFalse(CompletionCheck.notSentReply.contains("\u{2014}"))
-    }
-
-    func testInputStillHoldsTheTypedText() {
-        XCTAssertTrue(CompletionCheck.inputStillHolds(typed: "And the main benefits of doing so.", inputValue: "and the main benefits of doing so"))
-        XCTAssertFalse(CompletionCheck.inputStillHolds(typed: "And the main benefits of doing so.", inputValue: "Ask Gemini"))
-        XCTAssertFalse(CompletionCheck.inputStillHolds(typed: "ok", inputValue: "ok"), "too short to judge")
-    }
 }

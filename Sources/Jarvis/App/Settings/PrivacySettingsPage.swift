@@ -61,6 +61,13 @@ struct PrivacySettingsPage: View {
                 isOn: $appState.stealthOnScreenShare,
                 entry: SettingsIndex.stealthOnScreenShare
             )
+
+            SettingsToggle(
+                title: "Remember conversations after a restart",
+                detail: "Your last 200 requests and Benson's answers, kept only on this Mac. New session in the menu clears them.",
+                isOn: $appState.remembersConversation,
+                entry: SettingsIndex.remembersConversation
+            )
         } header: {
             Text("Privacy")
         } footer: {

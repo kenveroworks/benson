@@ -9,7 +9,8 @@ enum MessageAnswer: Equatable {
     /// A mutter, a word to someone else, or something that was playing: the question stays.
     case notForBenson
 
-    init(_ heard: String, wakeWord: String, lexicon: VoiceLexicon.Resolved, isHeldForMedia: Bool = false, filterSideTalk: Bool = true) {
+    init(_ heard: String, wakeWord: String, lexicon: VoiceLexicon.Resolved, isHeldForMedia: Bool = false, filterSideTalk: Bool = true,
+         modelTellsSideTalk: Bool = false) {
         let named = WakeAndSTTManager.extractAfterWakeWord(in: heard, wakeWord: wakeWord, requireDirectAddress: true) != nil
         let said = TranscriptHelpers.cleanRefinedTranscript(heard, wakeWord: wakeWord, capturedViaWakeWord: false)
         guard said.contains(where: \.isLetter), named || !isHeldForMedia else { self = .notForBenson; return }
@@ -37,11 +38,19 @@ enum MessageAnswer: Equatable {
         // sentence without the name has to read as said to Benson, or as being about the message.
         let isMutter = ws.allSatisfy { Self.mutters.contains($0) } || WakeAndSTTManager.looksLikeASRHallucinationLoop(said)
         let isAboutIt = ws.count <= 4 || (ws.count <= 8 && Self.opinionLeads.contains { ws.starts(with: $0) })
-        if isMutter || (!named && !isAboutIt && WakeAndSTTManager.shouldDropOpenMicCommand(said, filterEnabled: filterSideTalk, answerWindowOpen: true)) {
+        if isMutter || (!modelTellsSideTalk && !named && !isAboutIt && WakeAndSTTManager.shouldDropOpenMicCommand(said, filterEnabled: filterSideTalk, answerWindowOpen: true)) {
             self = .notForBenson
         } else {
             self = .words(said)
         }
+    }
+
+    /// "Send it", "allow", "post that": a yes that tells Benson to go, which nobody starts another sentence with as they do
+    /// with a plain "yes". It needs no long wait for what may follow.
+    static func isGoAhead(_ heard: String, wakeWord: String, lexicon: VoiceLexicon.Resolved) -> Bool {
+        guard MessageAnswer(heard, wakeWord: wakeWord, lexicon: lexicon) == .yes else { return false }
+        let said = heard.lowercased()
+        return WakeAndSTTManager.matchesAnyPhrase(in: said, phrases: lexicon.confirmWords.union(["send", "post"]))
     }
 
     private static let mutters: Set<String> = ["um", "uh", "hm", "hmm", "mm", "mmm", "er", "erm", "ah", "oh", "huh", "eh", "so", "well"]

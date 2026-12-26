@@ -84,11 +84,11 @@ public enum ModelPromptProfiles {
         profile(for: modelID, in: profiles).toolDescription ?? defaultToolDescription
     }
 
-    /// The ordered `execute_batch` schema JSON for this model. The shared constant unless the profile replaces
-    /// the op description; variants are built once per profile and cached.
+    /// The ordered `execute_batch` schema JSON for this model, with the actions that are on. The same for every model
+    /// unless the profile replaces the op description; variants are built once per profile and cached.
     public static func planSchemaJSON(for modelID: String, in profiles: [ModelPromptProfile] = registered) -> String {
         let p = profile(for: modelID, in: profiles)
-        guard let opDescription = p.opDescription else { return JarvisPrompts.executeBatchSchemaOrderedJSON }
+        guard let opDescription = p.opDescription else { return OfferedActions.schemaJSON(without: OfferedActions.switchedOff()) }
         return SchemaVariantCache.shared.json(profileID: p.id, opDescription: opDescription)
     }
 

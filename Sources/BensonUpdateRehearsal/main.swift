@@ -5,7 +5,8 @@ import JarvisCore
 /// run only by scripts/update_rehearsal.py, under its own bundle ID, so it can never touch an installed Benson.
 ///
 /// It keeps its files in "data" next to the app. `log.txt` says what happened. A file named `busy` stands for Benson
-/// working, `no` for automatic updates being off, and `quit` asks for a normal quit.
+/// working, `no` for automatic updates being off, `restart` presses "Restart to update", and `quit` asks for a normal
+/// quit.
 @MainActor
 final class Rehearsal: NSObject, NSApplicationDelegate {
     private let data = Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("data", isDirectory: true)
@@ -18,11 +19,10 @@ final class Rehearsal: NSObject, NSApplicationDelegate {
         log("started")
         switchIsOn = !has("no")
         AppUpdater.shared.start(automatic: switchIsOn, host: AppUpdater.Host(
-            isIdle: { [weak self] in self.map { !$0.has("busy") } ?? false },
+            quietSecondsNeeded: { [weak self] in self.flatMap { $0.has("busy") ? nil : 3 } },
             statusChanged: { [weak self] in self?.log("status \($0)") },
             showDownloadLink: { [weak self] in self?.log("link") },
             log: { [weak self] in self?.log("updater: \($0)") },
-            quietSeconds: 3,
             pollSeconds: 0.5
         ))
         Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { _ in
@@ -41,6 +41,10 @@ final class Rehearsal: NSObject, NSApplicationDelegate {
             switchIsOn.toggle()
             log("switch \(switchIsOn ? "on" : "off")")
             AppUpdater.shared.switchChanged(to: switchIsOn)
+        }
+        if has("restart") {
+            try? FileManager.default.removeItem(at: data.appendingPathComponent("restart"))
+            AppUpdater.shared.installNow()
         }
         if has("quit") {
             try? FileManager.default.removeItem(at: data.appendingPathComponent("quit"))

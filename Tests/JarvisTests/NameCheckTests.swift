@@ -36,6 +36,33 @@ final class NameCheckTests: XCTestCase {
         XCTAssertNil(sentence("Play the song Bohemian Rhapsody"))
     }
 
+    /// "Tell Sam the soup is ready, Benson typed this for me" used to arrive as its last words only.
+    func testAListeningBensonKeepsWhatWasSaidBeforeItsName() {
+        for said in ["Tell Sam the soup is ready, Benson typed this for me.",
+                     "I said tell her we're late. Benson is driving, so I can't type.",
+                     "Reply that it works now, Benson fixed it while I made coffee",
+                     "See you at five. Benson, open my email",
+                     "No, the part where Benson books the table should come first"] {
+            let kept = TranscriptHelpers.cleanRefinedTranscript(said, wakeWord: "benson", capturedViaWakeWord: false)
+            XCTAssertEqual(kept, said)
+            let edge = CharacterSet(charactersIn: ".")
+            XCTAssertEqual(WakeAndSTTManager.extractActiveCommand(fullText: said, wakeWord: "benson", capturedViaWakeWord: false, baseline: ""),
+                           said.trimmingCharacters(in: edge))
+            XCTAssertNil(WakeAndSTTManager.openMicAddress(in: said, wakeWord: "benson", isHeldForMedia: false), said)
+            // Who it was said to is still judged, by the whole sentence.
+            XCTAssertEqual(SpokenAddress(openMic: said, wakeWord: "benson")?.sentence(command: kept), said)
+        }
+    }
+
+    func testANameAtTheFrontIsTakenOff() {
+        for (said, command) in [("Benson, open my email.", "open my email"), ("Hey Benson open my email", "open my email"),
+                                ("Okay, Benson, tell him Benson wrote this", "tell him Benson wrote this"), ("Benson", "")] {
+            XCTAssertEqual(WakeAndSTTManager.afterLeadingName(in: said, wakeWord: "benson"), command, said)
+        }
+        XCTAssertNil(WakeAndSTTManager.afterLeadingName(in: "open my email", wakeWord: "benson"))
+        XCTAssertEqual(WakeAndSTTManager.said(in: "scroll down. Benson, open my email", after: "scroll down."), "Benson, open my email")
+    }
+
     func testOtherNamesForTheAssistant() {
         XCTAssertEqual(SpokenAddress(live: "so friday can you", wakeWord: "friday", wokeBenson: false).sentence(command: "can you see this"),
                        "so Friday can you see this")
@@ -103,5 +130,13 @@ final class StubJevServer: URLProtocol, @unchecked Sendable {
         client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Data(reply.utf8))
         client?.urlProtocolDidFinishLoading(self)
+    }
+
+    /// "What should the message say?" "Say it's from you, Benson, as a test": an answer is never judged as talk about Benson.
+    func testWhatIsSaidAfterBensonsOwnQuestionIsTheAnswer() {
+        let asked = Date()
+        XCTAssertTrue(JarvisOrchestrator.isAnswer(askedAt: asked, now: asked.addingTimeInterval(7)))
+        XCTAssertFalse(JarvisOrchestrator.isAnswer(askedAt: asked, now: asked.addingTimeInterval(60)), "too long ago")
+        XCTAssertFalse(JarvisOrchestrator.isAnswer(askedAt: nil, now: asked), "nothing was asked")
     }
 }

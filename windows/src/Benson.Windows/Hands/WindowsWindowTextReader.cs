@@ -1,70 +1,46 @@
-using System.Diagnostics;
 using System.Text.Json;
 using Benson.Core.Abstractions;
+using Benson.Core.Accessibility;
 using Benson.Core.Brain;
 using Benson.Core.Security;
 using Benson.Windows.Native;
-using Uia = System.Windows.Automation;
 
 namespace Benson.Windows.Hands;
 
 /// <summary>
 /// Reads visible text from the focused Windows application via UI Automation
-/// (<see cref="Uia.TextPattern"/>, <see cref="Uia.ValuePattern"/>, and bounded reading-order tree walk),
+/// (its text, its value, and all that is on screen in reading order),
 /// with Chrome DevTools Protocol (<see cref="WindowTextReaderHelpers.PageTextScript"/>) fallback for browsers.
 /// Enforces Privacy Shield app exclusions, secure-input checks, sensitive-field skipping, and secret redaction.
 /// </summary>
 public sealed class WindowsWindowTextReader : IWindowTextReader
 {
-    private const int MaxVisitedNodes = 900;
-    private const int MaxTreeDepth = 16;
-    private const long WalkDeadlineMs = 600;
     private const int SafeCdpPageChars = 2700;
-
-    private static readonly string[] SensitiveFieldHints =
-    [
-        "password", "passcode", "pin", "cvv", "cvc", "otp",
-        "secret", "api key", "private key", "token"
-    ];
 
     private static readonly HashSet<int> SkippedChromeTypes =
     [
-        Uia.ControlType.TitleBar.Id,
-        Uia.ControlType.MenuBar.Id,
-        Uia.ControlType.ScrollBar.Id,
-        Uia.ControlType.Thumb.Id,
-        Uia.ControlType.Separator.Id
-    ];
-
-    private static readonly HashSet<int> ContainerTypes =
-    [
-        Uia.ControlType.Window.Id,
-        Uia.ControlType.Pane.Id,
-        Uia.ControlType.Document.Id,
-        Uia.ControlType.Group.Id,
-        Uia.ControlType.Custom.Id,
-        Uia.ControlType.List.Id,
-        Uia.ControlType.Table.Id,
-        Uia.ControlType.Tree.Id,
-        Uia.ControlType.Tab.Id,
-        Uia.ControlType.DataGrid.Id
+        UiaType.TitleBar,
+        UiaType.MenuBar,
+        UiaType.ScrollBar,
+        UiaType.Thumb,
+        UiaType.Separator
     ];
 
     private static readonly HashSet<int> ReadableTextTypes =
     [
-        Uia.ControlType.Text.Id,
-        Uia.ControlType.Edit.Id,
-        Uia.ControlType.Document.Id,
-        Uia.ControlType.ListItem.Id,
-        Uia.ControlType.DataItem.Id,
-        Uia.ControlType.TreeItem.Id,
-        Uia.ControlType.Hyperlink.Id,
-        Uia.ControlType.HeaderItem.Id,
-        Uia.ControlType.TabItem.Id,
-        Uia.ControlType.CheckBox.Id,
-        Uia.ControlType.RadioButton.Id,
-        Uia.ControlType.ComboBox.Id,
-        Uia.ControlType.Button.Id
+        UiaType.Text,
+        UiaType.Edit,
+        UiaType.Document,
+        UiaType.ListItem,
+        UiaType.DataItem,
+        UiaType.TreeItem,
+        UiaType.Hyperlink,
+        UiaType.HeaderItem,
+        UiaType.TabItem,
+        UiaType.CheckBox,
+        UiaType.RadioButton,
+        UiaType.ComboBox,
+        UiaType.Button
     ];
 
     private readonly IAccessibilityEngine _ax;
@@ -202,31 +178,22 @@ public sealed class WindowsWindowTextReader : IWindowTextReader
         // 1. Check focused control first for Document/Edit TextPattern or ValuePattern.
         try
         {
-            var focused = Uia.AutomationElement.FocusedElement;
-            if (focused is not null && !ct.IsCancellationRequested)
+            if (!ct.IsCancellationRequested && Uia.Focused() is { } focused && !IsSensitive(focused) &&
+                (Uia.PidOf(focused) == expectedPid || IsSameNativeWindow(focused, windowHandle)))
             {
-                var fCur = focused.Current;
-                if (!IsSensitiveElement(fCur))
+                string? direct = ReadText(focused, rawBudget) ?? ReadValue(focused);
+                if (!string.IsNullOrWhiteSpace(direct))
                 {
-                    int fPid = fCur.ProcessId;
-                    bool sameApp = fPid == expectedPid || IsSameNativeWindow(focused, windowHandle);
-                    if (sameApp)
+                    if (scope == ReadTextScope.Document && direct.Length >= 40)
                     {
-                        string? direct = TryReadTextPattern(focused, rawBudget) ?? TryReadValuePattern(focused);
-                        if (!string.IsNullOrWhiteSpace(direct))
+                        var (docText, docTrunc) = WindowTextReaderHelpers.Assemble([direct], maxChars, redactSecrets);
+                        if (!string.IsNullOrWhiteSpace(docText))
                         {
-                            if (scope == ReadTextScope.Document && direct.Length >= 40)
-                            {
-                                var (docText, docTrunc) = WindowTextReaderHelpers.Assemble([direct], maxChars, redactSecrets);
-                                if (!string.IsNullOrWhiteSpace(docText))
-                                {
-                                    return new WindowTextReadResult(true, docText, "uia-document", docTrunc);
-                                }
-                            }
-                            fragments.Add(direct);
-                            collectedChars += direct.Length;
+                            return new WindowTextReadResult(true, docText, "uia-document", docTrunc);
                         }
                     }
+                    fragments.Add(direct);
+                    collectedChars += direct.Length;
                 }
             }
         }
@@ -235,129 +202,45 @@ public sealed class WindowsWindowTextReader : IWindowTextReader
             // Continue with full window walk.
         }
 
-        // 2. Depth-first reading-order walk of the foreground window's UI Automation tree.
+        // 2. Everything on screen in the window, in reading order.
         if (collectedChars < rawBudget && !ct.IsCancellationRequested)
         {
-            var sw = Stopwatch.StartNew();
-            int visited = 0;
-
             try
             {
-                var root = Uia.AutomationElement.FromHandle(windowHandle);
-                if (root is not null)
-                {
-                    var walker = Uia.TreeWalker.ControlViewWalker;
-                    var stack = new Stack<(Uia.AutomationElement Element, int Depth)>(64);
-                    stack.Push((root, 0));
-
-                    while (stack.Count > 0 &&
-                           visited < MaxVisitedNodes &&
-                           collectedChars < rawBudget &&
-                           sw.ElapsedMilliseconds < WalkDeadlineMs &&
-                           !ct.IsCancellationRequested)
-                    {
-                        var (el, depth) = stack.Pop();
-                        visited++;
-
-                        Uia.AutomationElement.AutomationElementInformation cur;
-                        try
-                        {
-                            cur = el.Current;
-                        }
-                        catch
-                        {
-                            continue;
-                        }
-
-                        int typeId = cur.ControlType.Id;
-                        if (depth > 0 && SkippedChromeTypes.Contains(typeId))
-                        {
-                            continue;
-                        }
-
-                        if (IsSensitiveElement(cur))
-                        {
-                            continue;
-                        }
-
-                        bool isOffscreen = false;
-                        try { isOffscreen = cur.IsOffscreen; } catch { }
-                        if (depth > 0 && isOffscreen && !ContainerTypes.Contains(typeId))
-                        {
-                            continue;
-                        }
-
-                        bool skipChildren = false;
-                        if (depth > 0 && ReadableTextTypes.Contains(typeId))
-                        {
-                            if (typeId == Uia.ControlType.Document.Id || typeId == Uia.ControlType.Edit.Id)
-                            {
-                                string? docOrEditText = TryReadTextPattern(el, rawBudget - collectedChars)
-                                                        ?? TryReadValuePattern(el);
-                                if (!string.IsNullOrWhiteSpace(docOrEditText))
-                                {
-                                    fragments.Add(docOrEditText);
-                                    collectedChars += docOrEditText.Length;
-                                    if (typeId == Uia.ControlType.Document.Id && docOrEditText.Length >= 80)
-                                    {
-                                        skipChildren = true;
-                                    }
-                                }
-                                else if (!string.IsNullOrWhiteSpace(cur.Name))
-                                {
-                                    fragments.Add(cur.Name);
-                                    collectedChars += cur.Name.Length;
-                                }
-                            }
-                            else
-                            {
-                                string? name = cur.Name;
-                                if (!string.IsNullOrWhiteSpace(name))
-                                {
-                                    fragments.Add(name);
-                                    collectedChars += name.Length;
-                                }
-
-                                string? val = TryReadValuePattern(el);
-                                if (!string.IsNullOrWhiteSpace(val) &&
-                                    !string.Equals(val, name, StringComparison.Ordinal))
-                                {
-                                    fragments.Add(val);
-                                    collectedChars += val.Length;
-                                }
-                            }
-                        }
-
-                        if (!skipChildren && depth < MaxTreeDepth && collectedChars < rawBudget)
-                        {
-                            var children = new List<Uia.AutomationElement>();
-                            try
-                            {
-                                var child = walker.GetFirstChild(el);
-                                int siblingGuard = 0;
-                                while (child is not null && siblingGuard < 200 && sw.ElapsedMilliseconds < WalkDeadlineMs)
-                                {
-                                    children.Add(child);
-                                    siblingGuard++;
-                                    child = walker.GetNextSibling(child);
-                                }
-                            }
-                            catch
-                            {
-                            }
-
-                            // Push in reverse order so DFS visits children in natural top-to-bottom reading order.
-                            for (int i = children.Count - 1; i >= 0; i--)
-                            {
-                                stack.Push((children[i], depth + 1));
-                            }
-                        }
-                    }
-                }
+                Walk(Uia.Read(windowHandle), 0);
             }
             catch
             {
             }
+        }
+
+        void Walk(ControlNode el, int depth)
+        {
+            if (collectedChars >= rawBudget || ct.IsCancellationRequested) return;
+            if (depth > 0 && SkippedChromeTypes.Contains(el.Type)) return;
+            if (IsSensitive(el)) return;
+            if (depth > 0 && ReadableTextTypes.Contains(el.Type))
+            {
+                if (el.Type is UiaType.Document or UiaType.Edit)
+                {
+                    string? text = ReadText(el, rawBudget - collectedChars) ?? ReadValue(el);
+                    Add(string.IsNullOrWhiteSpace(text) ? el.Name : text);
+                    if (el.Type == UiaType.Document && text?.Length >= 80) return;
+                }
+                else
+                {
+                    Add(el.Name);
+                    if (!string.Equals(el.Value, el.Name, StringComparison.Ordinal)) Add(el.Value);
+                }
+            }
+            foreach (var child in el.Children) Walk(child, depth + 1);
+        }
+
+        void Add(string? text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return;
+            fragments.Add(text);
+            collectedChars += text.Length;
         }
 
         if (fragments.Count == 0)
@@ -471,83 +354,23 @@ public sealed class WindowsWindowTextReader : IWindowTextReader
         return null;
     }
 
-    private static string? TryReadTextPattern(Uia.AutomationElement el, int maxChars)
+    private static string? ReadText(ControlNode el, int maxChars)
     {
         try
         {
-            if (el.TryGetCurrentPattern(Uia.TextPattern.Pattern, out var pat) && pat is Uia.TextPattern tp)
-            {
-                int limit = Math.Clamp(maxChars, 128, 32_000);
-                string? text = tp.DocumentRange?.GetText(limit);
-                return string.IsNullOrWhiteSpace(text) ? null : text;
-            }
+            string? text = Uia.TextOf(el, Math.Clamp(maxChars, 128, 32_000));
+            return string.IsNullOrWhiteSpace(text) ? null : text;
         }
         catch
         {
-        }
-        return null;
-    }
-
-    private static string? TryReadValuePattern(Uia.AutomationElement el)
-    {
-        try
-        {
-            if (el.TryGetCurrentPattern(Uia.ValuePattern.Pattern, out var pat) && pat is Uia.ValuePattern vp)
-            {
-                string? val = vp.Current.Value;
-                return string.IsNullOrWhiteSpace(val) ? null : val;
-            }
-        }
-        catch
-        {
-        }
-        return null;
-    }
-
-    private static bool IsSameNativeWindow(Uia.AutomationElement el, IntPtr rootHwnd)
-    {
-        try
-        {
-            int native = el.Current.NativeWindowHandle;
-            if (native == 0) return false;
-            var hwnd = new IntPtr(native);
-            if (hwnd == rootHwnd) return true;
-            var ancestor = Win32.GetAncestor(hwnd, Win32.GA_ROOT);
-            return ancestor == rootHwnd;
-        }
-        catch
-        {
-            return false;
+            return null;
         }
     }
 
-    private static bool IsSensitiveElement(Uia.AutomationElement.AutomationElementInformation cur)
-    {
-        try
-        {
-            if (cur.IsPassword) return true;
-        }
-        catch
-        {
-            return true;
-        }
+    private static string? ReadValue(ControlNode el) => string.IsNullOrWhiteSpace(el.Value) ? null : el.Value;
 
-        foreach (string? raw in new[] { cur.Name, cur.AutomationId, cur.HelpText })
-        {
-            if (string.IsNullOrWhiteSpace(raw)) continue;
-            string low = raw.Trim().ToLowerInvariant();
-            foreach (string hint in SensitiveFieldHints)
-            {
-                if (hint == "pin")
-                {
-                    if (SafetyGate.ContainsWholePhrase(hint, low)) return true;
-                }
-                else if (low.Contains(hint, StringComparison.Ordinal))
-                {
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
+    private static bool IsSameNativeWindow(ControlNode el, IntPtr rootHwnd) =>
+        el.Window != IntPtr.Zero && (el.Window == rootHwnd || Win32.GetAncestor(el.Window, Win32.GA_ROOT) == rootHwnd);
+
+    private static bool IsSensitive(ControlNode el) => ControlTree.IsSecret(el) || ControlTree.SaysASecretBesides(el);
 }

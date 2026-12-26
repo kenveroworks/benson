@@ -42,6 +42,8 @@ internal static class Win32
     internal const uint WM_LBUTTONUP = 0x0202;
     internal const uint WM_RBUTTONDOWN = 0x0204;
     internal const uint WM_RBUTTONUP = 0x0205;
+    internal const uint WM_MBUTTONDOWN = 0x0207;
+    internal const uint WM_XBUTTONDOWN = 0x020B;
 
     internal const uint LLKHF_EXTENDED = 0x01;
     internal const uint LLKHF_INJECTED = 0x10;
@@ -155,6 +157,7 @@ internal static class Win32
     internal const int GWL_EXSTYLE = -20;
     internal const int GWL_STYLE = -16;
     internal const uint WS_EX_TOOLWINDOW = 0x00000080;
+    internal const uint WS_EX_APPWINDOW = 0x00040000;
     internal const uint WS_EX_NOACTIVATE = 0x08000000;
     internal const uint WS_EX_TRANSPARENT = 0x00000020;
     internal const uint WS_EX_LAYERED = 0x00080000;
@@ -162,6 +165,9 @@ internal static class Win32
     internal const uint WS_DISABLED = 0x08000000;
 
     internal const uint GA_ROOT = 2;
+    internal const uint GA_ROOTOWNER = 3;
+    internal const uint GW_OWNER = 4;
+    internal const uint WS_CAPTION = 0x00C00000;
     internal const uint ASFW_ANY = 0xFFFFFFFF;
     internal const uint WDA_NONE = 0x00000000;
     internal const uint WDA_MONITOR = 0x00000001;
@@ -466,6 +472,85 @@ internal static class Win32
     internal static extern int GetWindowLongW(IntPtr hWnd, int nIndex);
 
     [DllImport(User32)]
+    internal static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
+
+    /// <summary>The dialog of a window that was used last; the window itself when it has none.</summary>
+    [DllImport(User32)]
+    internal static extern IntPtr GetLastActivePopup(IntPtr hWnd);
+
+    /// <summary>True when the window has not taken a message for five seconds.</summary>
+    [DllImport(User32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool IsHungAppWindow(IntPtr hWnd);
+
+    public const uint BM_CLICK = 0x00F5;
+    public const uint CB_SHOWDROPDOWN = 0x014F;
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint RealGetWindowClassW(IntPtr hWnd, [Out] char[] name, uint length);
+
+    /// <summary>Whether a window is a button, also when its app has given the class a name of its own.</summary>
+    public static bool IsButton(IntPtr window)
+    {
+        var name = new char[64];
+        uint length = RealGetWindowClassW(window, name, (uint)name.Length);
+        return new string(name, 0, (int)Math.Min(length, (uint)name.Length)).Equals("Button", StringComparison.OrdinalIgnoreCase);
+    }
+
+    [DllImport(User32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool IsWindowEnabled(IntPtr hWnd);
+
+    [DllImport(User32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool PostMessageW(IntPtr hWnd, uint msg, UIntPtr wParam, IntPtr lParam);
+
+    // Classic menus
+
+    [DllImport(User32)]
+    internal static extern IntPtr GetMenu(IntPtr hWnd);
+
+    [DllImport(User32)]
+    internal static extern IntPtr GetSubMenu(IntPtr hMenu, int nPos);
+
+    [DllImport(User32)]
+    internal static extern int GetMenuItemCount(IntPtr hMenu);
+
+    [DllImport(User32, CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool GetMenuItemInfoW(IntPtr hMenu, uint item, [MarshalAs(UnmanagedType.Bool)] bool byPosition, ref MENUITEMINFO info);
+
+    internal const uint MIM_STYLE = 0x10, MNS_NOTIFYBYPOS = 0x08000000;
+    /// <summary>State, number, submenu, text and type.</summary>
+    internal const uint MIIM_ALL = 0x1 | 0x2 | 0x4 | 0x40 | 0x100;
+    internal const uint MFT_RADIOCHECK = 0x200, MFT_SEPARATOR = 0x800, MFS_DISABLED = 0x3, MFS_CHECKED = 0x8;
+
+    internal struct MENUITEMINFO
+    {
+        public int Size;
+        public uint Mask, Type, State, Id;
+        public IntPtr Submenu, CheckedMark, UncheckedMark;
+        public UIntPtr Data;
+        public IntPtr TextAt;
+        public int TextLength;
+        public IntPtr Picture;
+    }
+
+    [DllImport(User32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool GetMenuInfo(IntPtr hMenu, ref MENUINFO info);
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct MENUINFO
+    {
+        public int Size;
+        public uint Mask, Style, MaxHeight;
+        public IntPtr Background;
+        public uint HelpId;
+        public UIntPtr Data;
+    }
+
+    [DllImport(User32)]
     internal static extern IntPtr GetAncestor(IntPtr hWnd, uint gaFlags);
 
     [DllImport(User32)]
@@ -590,6 +675,40 @@ internal static class Win32
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool CloseHandle(IntPtr hObject);
 
+    internal const int JobObjectExtendedLimitInformation = 9;
+    internal const uint JOB_OBJECT_LIMIT_BREAKAWAY_OK = 0x0800;
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+    {
+        public long PerProcessUserTimeLimit;
+        public long PerJobUserTimeLimit;
+        public uint LimitFlags;
+        public UIntPtr MinimumWorkingSetSize;
+        public UIntPtr MaximumWorkingSetSize;
+        public uint ActiveProcessLimit;
+        public UIntPtr Affinity;
+        public uint PriorityClass;
+        public uint SchedulingClass;
+        public ulong ReadOperationCount, WriteOperationCount, OtherOperationCount, ReadTransferCount, WriteTransferCount, OtherTransferCount;
+        public UIntPtr ProcessMemoryLimit, JobMemoryLimit, PeakProcessMemoryUsed, PeakJobMemoryUsed;
+    }
+
+    [DllImport(Kernel32, CharSet = CharSet.Unicode, SetLastError = true)]
+    internal static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateJobObjectW(IntPtr lpJobAttributes, string? lpName);
+
+    [DllImport(Kernel32, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool SetInformationJobObject(Microsoft.Win32.SafeHandles.SafeFileHandle hJob, int infoClass, ref JOBOBJECT_EXTENDED_LIMIT_INFORMATION info, int length);
+
+    [DllImport(Kernel32, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool AssignProcessToJobObject(Microsoft.Win32.SafeHandles.SafeFileHandle hJob, Microsoft.Win32.SafeHandles.SafeProcessHandle hProcess);
+
+    [DllImport(Kernel32, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool TerminateJobObject(Microsoft.Win32.SafeHandles.SafeFileHandle hJob, uint exitCode);
+
     // gdi32.dll
     [DllImport(Gdi32, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -712,6 +831,23 @@ internal static class Win32
         if (SendMessageTimeoutW(dialog, DM_GETDEFID, UIntPtr.Zero, IntPtr.Zero, SMTO_ABORTIFHUNG, 60, out UIntPtr answer) == IntPtr.Zero) return IntPtr.Zero;
         uint value = unchecked((uint)answer.ToUInt64());
         return value >> 16 == DC_HASDEFID ? GetDlgItem(dialog, (int)(value & 0xFFFF)) : IntPtr.Zero;
+    }
+
+    /// <summary>Whether a window or one of its dialogs has the keyboard.</summary>
+    internal static bool IsInFront(IntPtr window)
+    {
+        IntPtr front = GetForegroundWindow();
+        return front != IntPtr.Zero && (front == window || GetAncestor(front, GA_ROOTOWNER) == window);
+    }
+
+    /// <summary>
+    /// Windows lets a program bring a window forward only when that program gave the last input. Without it the button in
+    /// the taskbar just blinks. This is a mouse event that does nothing.
+    /// </summary>
+    internal static void EarnTheForeground()
+    {
+        INPUT[] nothing = [new INPUT { type = INPUT_MOUSE, u = new INPUTUNION { mi = new MOUSEINPUT { dwExtraInfo = ProcessSyntheticEventTag } } }];
+        _ = SendInput(1, nothing, Marshal.SizeOf<INPUT>());
     }
 
     internal static bool IsWindowCloaked(IntPtr hwnd)

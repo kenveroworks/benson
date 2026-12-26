@@ -29,7 +29,8 @@ public sealed class HeadlessRunTests
     [Test]
     public void TryParse_AcceptsEqualsForm_AndDefaults()
     {
-        Assert.That(HeadlessRunArgs.TryParse(["--run=rename the file", "--max-turns=5"], out var o, out _), Is.True);
+        Assert.That(HeadlessRunArgs.TryParse(["--run=rename the file", "--max-turns=5", "--trace"], out var o, out _), Is.True);
+        Assert.That(o!.Trace, Is.True);
         Assert.That(o!.Instruction, Is.EqualTo("rename the file"));
         Assert.That(o.MaxTurns, Is.EqualTo(5));
         Assert.That(o.Json, Is.False);
@@ -135,6 +136,8 @@ public sealed class HeadlessRunTests
     {
         Assert.That(HeadlessEnvironment.TryRead(Env(new()), out _, out var e1), Is.False);
         Assert.That(e1, Does.Contain("BENSON_API_KEY"));
+        Assert.That(HeadlessEnvironment.TryRead(Env(new() { ["BENSON_API_KEY"] = "k", ["BENSON_EFFORT"] = "1" }), out _, out var e0), Is.False);
+        Assert.That(e0, Does.Contain("BENSON_EFFORT"));
         Assert.That(HeadlessEnvironment.TryRead(Env(new() { ["BENSON_API_KEY"] = "k", ["BENSON_PROVIDER"] = "gemini" }), out _, out var e2), Is.False);
         Assert.That(e2, Does.Contain("BENSON_PROVIDER"));
         Assert.That(HeadlessEnvironment.TryRead(Env(new() { ["BENSON_PROVIDER"] = "custom", ["BENSON_MODEL"] = "m" }), out _, out var e3), Is.False);
@@ -336,9 +339,9 @@ public sealed class HeadlessRunTests
     [CancelAfter(90_000)]
     public async Task Run_StopsAtTheTurnBudgetOverride_AndCountsActions()
     {
-        // Every turn types a different line and reports new progress, so only the budget can stop it.
+        // Every turn types a different line and has a new plan, so only the budget can stop it.
         using var server = new FakeModelServer(turn =>
-            $"{{\"actions\":[{{\"op\":\"type_text\",\"text\":\"line {turn}\"}}],\"done\":false,\"need_screenshot\":false,\"escalate_deep\":false,\"progress\":\"typed line {turn}\"}}");
+            $"{{\"plan\":\"type line {turn}\",\"actions\":[{{\"op\":\"type_text\",\"text\":\"line {turn}\"}}],\"done\":false,\"need_screenshot\":false,\"escalate_deep\":false}}");
         var provider = new HeadlessProviderConfig(LLMProviderChoice.Custom, string.Empty, "fake-model", server.BaseUrl);
         var input = new StubInput();
         var report = await HeadlessTaskRunner.RunAsync(new HeadlessRunOptions("type the numbered lines", MaxTurns: 3, TimeoutSeconds: 75), provider, StubPlatform(input));
@@ -365,6 +368,25 @@ public sealed class HeadlessRunTests
         if (report.Status == "declined") Assert.That(report.DeclinedConfirmations, Is.GreaterThanOrEqualTo(1));
     }
 
+    /// <summary>A script must not take a task for done when a part of it was refused.</summary>
+    [Test]
+    [CancelAfter(60_000)]
+    public async Task Run_ThatGoesOnWithoutARefusedStep_IsNotCalledCompleted()
+    {
+        using var server = new FakeModelServer(turn => turn == 1
+            ? "{\"actions\":[{\"op\":\"shell\",\"command\":\"rm -r old-notes\"},{\"op\":\"type_text\",\"text\":\"new notes\"}],\"done\":true,\"need_screenshot\":false,\"escalate_deep\":false}"
+            : turn == 2
+                ? "{\"actions\":[{\"op\":\"type_text\",\"text\":\"new notes\"}],\"done\":false,\"need_screenshot\":false,\"escalate_deep\":false}"
+                : "{\"say\":\"I did not delete the old notes.\",\"actions\":[],\"done\":true,\"need_screenshot\":false,\"escalate_deep\":false}");
+        var provider = new HeadlessProviderConfig(LLMProviderChoice.Custom, string.Empty, "fake-model", server.BaseUrl);
+        var input = new StubInput();
+        var report = await HeadlessTaskRunner.RunAsync(new HeadlessRunOptions("delete my old notes and start new ones", MaxTurns: 5, TimeoutSeconds: 45), provider, StubPlatform(input));
+
+        Assert.That(input.Typed, Is.EqualTo(new[] { "new notes" }), report.ToJson());
+        Assert.That((report.Status, report.ExitCode, report.DeclinedConfirmations), Is.EqualTo(("declined", 1, 1)), report.ToJson());
+        Assert.That(report.Reply, Is.EqualTo("I did not delete the old notes."));
+    }
+
     // ---------------- a press is done once ----------------
 
     /// <summary>An app whose only control answers a press with <paramref name="answer"/>.</summary>
@@ -384,7 +406,7 @@ public sealed class HeadlessRunTests
 
     [TestCase("Export", """{"op":"press","label":"Export"}""")]
     [TestCase("Mute", """{"op":"press","target":"Mute"}""")]
-    [TestCase("Bookmark", """{"op":"ax_press","id":7}""")]
+    [TestCase("Bookmark", """{"op":"ax_press","id":1}""")]
     [CancelAfter(60_000)]
     public async Task APressTheAppDidNotConfirm_IsNotFollowedByAClick_AndTheModelHearsIt(string label, string op)
     {
@@ -412,7 +434,7 @@ public sealed class HeadlessRunTests
     // ---------------- agreeing to a dialog ----------------
 
     [TestCase("""{"op":"press","label":"OK"}""", "14 notes will be permanently deleted.", 0)]
-    [TestCase("""{"op":"ax_press","id":7}""", "14 notes will be permanently deleted.", 0)]
+    [TestCase("""{"op":"ax_press","id":1}""", "14 notes will be permanently deleted.", 0)]
     [TestCase("""{"op":"key","key":"enter"}""", "14 notes will be permanently deleted.", 0)]
     [TestCase("""{"op":"press","label":"OK"}""", "The notes are in the right order now.", 1)]
     [CancelAfter(60_000)]
@@ -467,7 +489,6 @@ public sealed class HeadlessRunTests
         public virtual DialogFacts? DialogWithKeyboard(bool bySpace = false) => null;
         public string? ReadSelectedTextIfSafe() => null;
         public bool IsFocusedElementTextInput() => true;
-        public string? CachedMenuSummary(int pid) => null;
         public ToolExecResult InvokeMenuItem(string query, int pid) => new(false, "");
         public PressOutcome BackgroundPress(PointD globalPoint) => PressOutcome.NotPressed;
         public virtual ToolExecResult Press(int id, bool backgroundOnly = false) => new(false, "");
@@ -479,7 +500,7 @@ public sealed class HeadlessRunTests
         public void ActivateWindow(IntPtr hwnd, string? processName = null) { }
     }
 
-    internal sealed class StubInput : IInputInjector
+    internal class StubInput : IInputInjector
     {
 #pragma warning disable CS0067
         public event Action? DoubleEscapeAbort;
@@ -502,32 +523,33 @@ public sealed class HeadlessRunTests
         public void StopHardwareMonitor() { }
         public PointD CurrentMouseLocation() => new(10, 10);
         public Task GlideMouseAsync(PointD target, CancellationToken ct = default) => Task.CompletedTask;
-        public Task ClickAsync(PointD point, bool rightClick = false, bool doubleClick = false, CancellationToken ct = default) { Clicks++; return Task.CompletedTask; }
+        public virtual Task ClickAsync(PointD point, bool rightClick = false, bool doubleClick = false, CancellationToken ct = default) { Clicks++; return Task.CompletedTask; }
         public Task ClickPreservingCursorAsync(PointD point, bool rightClick = false, bool doubleClick = false, CancellationToken ct = default) { Clicks++; return Task.CompletedTask; }
-        public Task HoverAsync(PointD point, bool preserveCursor = false, CancellationToken ct = default) => Task.CompletedTask;
+        public PointD? HoveredAt { get; private set; }
+        public Task HoverAsync(PointD point, bool preserveCursor = false, CancellationToken ct = default) { HoveredAt = point; return Task.CompletedTask; }
         public Task DragAsync(PointD start, PointD end, bool preserveCursor = false, CancellationToken ct = default) => Task.CompletedTask;
-        public void Scroll(int dx, int dy, PointD? at = null, bool preserveCursor = false) { }
+        public virtual void Scroll(int dx, int dy, PointD? at = null, bool preserveCursor = false) { }
         public int Scrolls { get; private set; }
         public Task ScrollSmoothAsync(int dxPixels, int dyPixels, int steps, PointD? at = null, CancellationToken ct = default) { Scrolls++; return Task.CompletedTask; }
-        public Task TypeTextAsync(string text, CancellationToken ct = default)
+        public virtual Task TypeTextAsync(string text, CancellationToken ct = default)
         {
             lock (Typed) Typed.Add(text);
             return Task.CompletedTask;
         }
         public Task PasteReplacingSelectionAsync(string text, CancellationToken ct = default) => TypeTextAsync(text, ct);
         public List<string> Pressed { get; } = [];
-        public void PressKey(string key)
+        public virtual void PressKey(string key)
         {
             Keys++;
             lock (Pressed) Pressed.Add(key);
         }
-        public void PressHotkey(IReadOnlyList<string> keys) => PressKey(string.Join('+', keys));
+        public virtual void PressHotkey(IReadOnlyList<string> keys) => PressKey(string.Join('+', keys));
         public void PostMediaKey(MediaKeyKind kind, int repeat = 1) { }
         public void ReleaseAllModifiers() { }
         public void Dispose() { }
     }
 
-    internal sealed class StubVision : IScreenVisionEngine
+    internal class StubVision : IScreenVisionEngine
     {
         private int _hash;
         public bool HasPermission => true;
@@ -537,41 +559,39 @@ public sealed class HeadlessRunTests
         public void InvalidateBuffer() { }
         public void UpdateExcludedApps(IReadOnlySet<string> excludedAppNames) { }
         // The screen "changes" after every action so no turn looks stuck.
-        public ulong CurrentRingHash() => (ulong)Interlocked.Increment(ref _hash) * 0x9E3779B97F4A7C15UL;
-        public ulong CurrentRoiHash(PointD center, int size = 160) => CurrentRingHash();
+        public virtual ulong CurrentRingHash() => (ulong)Interlocked.Increment(ref _hash) * 0x9E3779B97F4A7C15UL;
         public double? RegionLuminance(RectD logicalRect) => 0.9;
-        public Task<CapturedFrame> CaptureActiveContextAsync(bool preferActiveWindow = false, int? frontmostPid = null, PointD? cursorGlobalPoint = null,
+        public virtual Task<CapturedFrame> CaptureActiveContextAsync(bool preferActiveWindow = false, int? frontmostPid = null, PointD? cursorGlobalPoint = null,
             bool privacyShieldEnabled = true, IReadOnlySet<string>? excludedAppNames = null, IReadOnlyList<RectD>? secureFieldGlobalRects = null,
             int maxWidth = 1280, int jpegQuality = 65, PointD? retinaCropCenter = null, SizeD? retinaCropSize = null, PointD? retryMarkerLogical = null,
             CancellationToken ct = default) =>
             Task.FromResult(new CapturedFrame([0xFF, 0xD8, 0xFF, 0xD9], new RectD(0, 0, 1280, 720), new SizeD(1280, 720), CurrentRingHash(), 5, false, 0));
-        public Task<CapturedFrame> ApplyMasksAndReencodeAsync(CapturedFrame baseFrame, IReadOnlyList<RectD> extraBlockedLogicalRects, IReadOnlyList<SoMBadge>? badges = null,
+        public virtual Task<CapturedFrame> ApplyMasksAndReencodeAsync(CapturedFrame baseFrame, IReadOnlyList<RectD> extraBlockedLogicalRects, IReadOnlyList<SoMBadge>? badges = null,
             PointD? retryMarkerLogical = null, int jpegQuality = 65, CancellationToken ct = default) => Task.FromResult(baseFrame);
-        public Task WaitForScreenSettleAsync(ulong baselineHash, int maxWaitMs = 1500, bool isHover = false, CancellationToken ct = default) => Task.CompletedTask;
-        public Task<OcrHit?> FindTextOnScreenAsync(string query, bool privacyShieldEnabled = true, PointD? nearPoint = null, bool accurate = false, CancellationToken ct = default) =>
+        public virtual Task<OcrHit?> FindTextOnScreenAsync(string query, bool privacyShieldEnabled = true, PointD? nearPoint = null, bool accurate = false, CancellationToken ct = default) =>
             Task.FromResult<OcrHit?>(null);
         public short[] SnapshotSystemAudio16k(int? lastSeconds = null) => [];
         public void PurgeSystemAudio() { }
         public void Dispose() { }
     }
 
-    internal sealed class StubTools : ISystemToolsEngine
+    internal class StubTools : ISystemToolsEngine
     {
         public string DefaultBrowserName() => "Firefox";
-        public Task<ToolExecResult> OpenAppAsync(string nameOrPath, IReadOnlySet<string>? excludedAppNames = null, CancellationToken ct = default) => Task.FromResult(new ToolExecResult(true, "ok"));
+        public virtual Task<ToolExecResult> OpenAppAsync(string nameOrPath, IReadOnlySet<string>? excludedAppNames = null, CancellationToken ct = default) => Task.FromResult(new ToolExecResult(true, "ok"));
         public List<string> Closed { get; } = [];
         public Task<ToolExecResult> CloseAppAsync(string name, IReadOnlySet<string>? excludedAppNames = null, CancellationToken ct = default)
         {
             lock (Closed) Closed.Add(name);
             return Task.FromResult(new ToolExecResult(true, "ok"));
         }
-        public Task<(bool Ok, string Detail, bool ReusedTab)> OpenUrlAsync(string url, bool activateBrowser = true, bool allowTabReuse = true, int? cdpPort = null, CancellationToken ct = default) => Task.FromResult((true, "ok", false));
+        public virtual Task<(bool Ok, string Detail, bool ReusedTab)> OpenUrlAsync(string url, bool activateBrowser = true, bool allowTabReuse = true, int? cdpPort = null, CancellationToken ct = default) => Task.FromResult((true, "ok", false));
         public Task<ToolExecResult> CloseBrowserTabAsync(string urlOrHost, bool allowScriptReuse = true, int? cdpPort = null, CancellationToken ct = default) => Task.FromResult(new ToolExecResult(true, "ok"));
         public string? GetClipboardIfSafe(bool redactSecrets = true) => null;
         public void SetClipboard(string? text) { }
         public bool IsClipboardConcealed() => false;
         public IReadOnlyList<string> GetExplorerSelectedPaths(bool redactSecrets = true) => [];
-        public Task<ToolExecResult> RunShellAsync(string command, int timeoutSeconds = 15, bool sanitizedEnvironment = true, CancellationToken ct = default) => Task.FromResult(new ToolExecResult(true, "ran"));
+        public virtual Task<ToolExecResult> RunShellAsync(string command, int timeoutSeconds = 15, bool sanitizedEnvironment = true, CancellationToken ct = default) => Task.FromResult(new ToolExecResult(true, "ran"));
         public Task<ToolExecResult> RunScriptAsync(string script, int timeoutSeconds = 8, CancellationToken ct = default) => Task.FromResult(new ToolExecResult(true, ""));
         public Task<ToolExecResult> SetDarkModeAsync(bool? enable, CancellationToken ct = default) => Task.FromResult(new ToolExecResult(true, ""));
         public Task<IReadOnlyList<CdpTabInfo>> ListCdpTabsAsync(int port, CancellationToken ct = default) => Task.FromResult<IReadOnlyList<CdpTabInfo>>([]);

@@ -412,7 +412,7 @@ final class RestingTypeBarController {
         let openMic = StatusPillController.showsOpenMicIndicator(
             phase: appState.phase,
             isSessionAwake: appState.isSessionAwake,
-            isListeningEnabled: appState.isWakeListeningEnabled,
+            isListeningEnabled: appState.isWakeListeningEnabled && !appState.isMuted,
             isPausedForLock: appState.isListeningPausedForLock,
             hasOtherPillContent: blocking
         )

@@ -24,6 +24,34 @@ public sealed class PressCheckTests
     }
 
     [Test]
+    public void ADialogThatKeepsTheAppFromAnswering_IsAnswerEnough()
+    {
+        // The app answers only when its dialog is closed.
+        using var closed = new ManualResetEventSlim();
+        int presses = 0;
+        bool open = false;
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var outcome = PressCheck.Attempt(() => { presses++; open = true; closed.Wait(3000); return PressOutcome.Pressed; }, () => Facts("windows", open ? "2" : "1"));
+        closed.Set();
+        Assert.That(outcome, Is.EqualTo(PressOutcome.Pressed));
+        Assert.That(presses, Is.EqualTo(1));
+        Assert.That(watch.ElapsedMilliseconds, Is.LessThan(1500));
+    }
+
+    [Test]
+    public void ALateAnswerCounts_WhenNothingElseShowsThePress()
+    {
+        var outcome = PressCheck.Attempt(() => { Thread.Sleep(400); return PressOutcome.NotPressed; }, () => Facts("windows", "1"));
+        Assert.That(outcome, Is.EqualTo(PressOutcome.NotPressed));
+        // Facts that never come do not hold up the answer.
+        int asked = 0;
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        outcome = PressCheck.Attempt(() => { Thread.Sleep(300); return PressOutcome.Pressed; }, () => { if (asked++ > 0) Thread.Sleep(2500); return Facts("windows", "1"); });
+        Assert.That(outcome, Is.EqualTo(PressOutcome.Pressed));
+        Assert.That(watch.ElapsedMilliseconds, Is.LessThan(1500));
+    }
+
+    [Test]
     public void AnUnconfirmedPress_WithoutAnySign_StaysUncertain_AndIsNotRepeated()
     {
         int presses = 0, waited = 0;

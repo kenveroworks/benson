@@ -58,16 +58,21 @@ final class TerminalAndFollowUpTests: XCTestCase {
         SafetyGate.evaluateRisk(for: step, frontmostApp: "Terminal", webTainted: true, outbound: context)
     }
 
-    func testTheCardSaysThatTheTextIsSent() {
+    func testAPromptForAnAgentIsAskedAboutWhenItGoes() {
         var context = terminal(agent)
         XCTAssertNil(afterReading(type("The build failed again"), context), "typed words wait there until they are sent")
         context.sendsNext = true
-        let copy = afterReading(type("The build failed again"), context).map { ConfirmCopy(summary: $0.summary, reason: $0.reason, preview: $0.preview) }
-        XCTAssertEqual(copy?.title, "Send this to Claude?")
-        XCTAssertEqual(copy?.detail, "The build failed again")
-        XCTAssertEqual(copy?.detailIsCode, false)
-        // Also when it is asked because of what the text does.
-        XCTAssertEqual(SafetyGate.evaluateRisk(for: type("rm -rf ~/Documents"), frontmostApp: "Terminal", outbound: context)?.summary.hasPrefix("Send to Claude"), true)
+        XCTAssertNil(afterReading(type("The build failed again"), context))
+        context.askedToSend = true
+        context.recentTypedText = "The build failed again"
+        let asked = afterReading(ActionStep(op: "key", key: "return"), context)
+        XCTAssertEqual(asked?.message, "The build failed again")
+        XCTAssertEqual(asked?.isSensitive, false)
+        // The line break in it sends it.
+        XCTAssertEqual(afterReading(type("The build failed again\n"), context)?.message, "The build failed again")
+        // It asks for something that cannot be undone, whatever Benson has read before.
+        context.recentTypedText = "run rm -rf ~/Documents for me"
+        XCTAssertEqual(SafetyGate.evaluateRisk(for: ActionStep(op: "key", key: "return"), frontmostApp: "Terminal", outbound: context)?.isSensitive, true)
     }
 
     func testReturnIsNotAskedAboutAgain() {
@@ -87,25 +92,33 @@ final class TerminalAndFollowUpTests: XCTestCase {
     func testAQuestionAboutReturnShowsWhatItSends() {
         var context = terminal(agent)
         context.recentTypedText = "The build failed again"
+        context.askedToSend = true
         func card(_ context: SafetyOutboundContext) -> ConfirmCopy? {
-            afterReading(ActionStep(op: "key", key: "return"), context).map { ConfirmCopy(summary: $0.summary, reason: $0.reason, preview: $0.preview) }
+            afterReading(ActionStep(op: "key", key: "return"), context).map {
+                ConfirmCopy(summary: $0.summary, reason: $0.reason, preview: $0.preview, isMessage: $0.message != nil, isSensitive: $0.isSensitive, plain: $0.plain)
+            }
         }
-        XCTAssertEqual(card(context)?.title, "Send this to Claude?")
+        XCTAssertEqual(card(context)?.title, ConfirmCopy.messageQuestion)
+        XCTAssertEqual(card(context)?.message, "Claude")
         XCTAssertEqual(card(context)?.detail, "The build failed again")
         context.windowTitle = shell
-        XCTAssertEqual(card(context)?.title, "Run this command?")
+        context.recentTypedText = "rm -rf old"
+        XCTAssertEqual(card(context)?.title, "Delete “old” for good?")
+        XCTAssertEqual(card(context)?.detail, "")
+        context.recentTypedText = "make deploy"
+        XCTAssertEqual(card(context)?.title, "Run what Benson types in Terminal?")
         // Nothing is known to be typed: it still says what the key does, in words.
         context.recentTypedText = ""
-        XCTAssertEqual(card(context)?.title, "Send or run what is typed in Terminal?")
+        XCTAssertEqual(card(context)?.title, "Run what is typed in Terminal?")
         XCTAssertEqual(card(context)?.detail, "")
     }
 
     func testReturnFollowsOnlyWhenItIsNext() {
         let enter = ActionStep(op: "key", key: "return")
-        XCTAssertTrue(JarvisOrchestrator.returnFollows(0, in: [type("hello"), enter]))
-        XCTAssertTrue(JarvisOrchestrator.returnFollows(0, in: [type("hello"), ActionStep(op: "wait_ms", ms: 100), ActionStep(op: "hotkey", keys: ["Return"])]))
-        XCTAssertFalse(JarvisOrchestrator.returnFollows(0, in: [type("hello")]))
-        XCTAssertFalse(JarvisOrchestrator.returnFollows(0, in: [type("hello"), ActionStep(op: "hotkey", keys: ["cmd", "t"]), enter]))
+        XCTAssertTrue(JarvisOrchestrator.returnFollows(behind: [enter]))
+        XCTAssertTrue(JarvisOrchestrator.returnFollows(behind: [ActionStep(op: "pause", seconds: 1), ActionStep(op: "hotkey", keys: ["Return"])]))
+        XCTAssertFalse(JarvisOrchestrator.returnFollows(behind: []))
+        XCTAssertFalse(JarvisOrchestrator.returnFollows(behind: [ActionStep(op: "hotkey", keys: ["cmd", "t"]), enter]))
     }
 
     func testWhetherTheUserAskedForItToBeSent() {
@@ -138,7 +151,7 @@ final class TerminalAndFollowUpTests: XCTestCase {
         XCTAssertNil(SafetyGate.evaluateRisk(for: type(injected), frontmostApp: "Terminal", webTainted: true, outbound: toAgent))
         XCTAssertNotNil(SafetyGate.evaluateRisk(for: type(injected + "\n"), frontmostApp: "Terminal", webTainted: true, outbound: toAgent))
         toAgent.sendsNext = true
-        XCTAssertNotNil(SafetyGate.evaluateRisk(for: type(injected), frontmostApp: "Terminal", webTainted: true, outbound: toAgent))
+        XCTAssertNil(SafetyGate.evaluateRisk(for: type(injected), frontmostApp: "Terminal", webTainted: true, outbound: toAgent))
         XCTAssertNotNil(SafetyGate.evaluateRisk(
             for: type(injected),
             frontmostApp: "Terminal",

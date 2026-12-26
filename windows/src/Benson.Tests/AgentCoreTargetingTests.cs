@@ -23,7 +23,7 @@ public sealed class AgentCoreTargetingTests
         Assert.That(TargetResolver.TextScore("Send", "Send"), Is.EqualTo(100));
         Assert.That(TargetResolver.TextScore("Send", "Send Message"), Is.EqualTo(70));
         Assert.That(TargetResolver.TextScore("Send", "Click Send Now"), Is.EqualTo(55));
-        Assert.That(TargetResolver.TextScore("Send", "Resend"), Is.EqualTo(40));
+        Assert.That(TargetResolver.TextScore("Send", "Resend"), Is.EqualTo(0), "another button, not the one asked for");
         Assert.That(TargetResolver.TextScore("Send Button", "Send"), Is.EqualTo(35));
         Assert.That(TargetResolver.TextScore("Send", "Cancel"), Is.EqualTo(0));
     }
@@ -34,7 +34,7 @@ public sealed class AgentCoreTargetingTests
         var nodes = new List<AXNodeSnapshot>
         {
             new(1, "ControlType.Text", "Email", null, 100, 100, 80, 24),
-            new(2, "ControlType.Button", "Delete", null, 120, 140, 80, 32, IsEnabled: false),
+            new(2, "ControlType.Button", "Delete", null, 120, 180, 80, 32, IsEnabled: false),
             new(3, "ControlType.Button", "Delete", null, 120, 180, 80, 32, IsEnabled: true),
             new(4, "ControlType.Text", "Billing", null, 100, 500, 80, 24),
             new(5, "ControlType.Button", "Delete", null, 120, 530, 80, 32, IsEnabled: true),
@@ -55,30 +55,6 @@ public sealed class AgentCoreTargetingTests
         var searchField = TargetResolver.BestMatch("Search", nodes, role: "field");
         Assert.That(searchField, Is.Not.Null);
         Assert.That(searchField!.Node.Id, Is.EqualTo(6));
-    }
-
-    [Test]
-    public void BestOcrMatch_UsesSpatialNearAcrossOcrAndAxAnchors()
-    {
-        var ocrTargets = new List<OcrTextTarget>
-        {
-            new("Settings", new RectD(50, 100, 80, 20), new PointD(90, 110)),
-            new("Edit", new RectD(150, 100, 50, 20), new PointD(175, 110)),
-            new("Profile", new RectD(50, 400, 80, 20), new PointD(90, 410)),
-            new("Edit", new RectD(150, 400, 50, 20), new PointD(175, 410))
-        };
-
-        var nearProfile = TargetResolver.BestOcrMatch("Edit", ocrTargets, near: "Profile");
-        Assert.That(nearProfile, Is.Not.Null);
-        Assert.That(nearProfile!.Target.Center.Y, Is.EqualTo(410.0));
-
-        var axAnchor = new List<AXNodeSnapshot>
-        {
-            new(1, "ControlType.Text", "Account Banner", null, 50, 95, 100, 25)
-        };
-        var nearAx = TargetResolver.BestOcrMatch("Edit", ocrTargets, near: "Account Banner", axAnchors: axAnchor);
-        Assert.That(nearAx, Is.Not.Null);
-        Assert.That(nearAx!.Target.Center.Y, Is.EqualTo(110.0));
     }
 
     [Test]
@@ -108,7 +84,7 @@ public sealed class AgentCoreTargetingTests
     }
 
     [Test]
-    public void Helpers_SoMBadgesFormatOcrTargetsDescribeWaitPolicyAndClickAccuracyLog()
+    public void Helpers_SoMBadgesFormatOcrTargetsDescribeAndWaitPolicy()
     {
         var frame = new CapturedFrame(
             JpegData: [],
@@ -140,7 +116,6 @@ public sealed class AgentCoreTargetingTests
         Assert.That(TargetResolver.Describe("ControlType.Button", "Send"), Is.EqualTo("Button \"Send\""));
         Assert.That(TargetResolver.Describe("AXButton", "sk-ant-api03-1234567890abcdef1234"), Does.Contain("[REDACTED_SECRET]"));
         Assert.That(TargetResolver.TypedDetail(12, "Search box"), Is.EqualTo("typed 12 chars into Search box"));
-        Assert.That(TargetResolver.RenumberedIdDetail(4), Does.Contain("#4"));
 
         // WaitPolicy caps wait at 2000ms and clamps wait_for timeouts.
         Assert.That(WaitPolicy.ClampedWaitMs(null), Is.EqualTo(WaitPolicy.DefaultWaitMs));
@@ -149,18 +124,5 @@ public sealed class AgentCoreTargetingTests
         Assert.That(WaitPolicy.ClampedTimeout(null, WaitPolicy.DefaultWaitForTimeoutMs), Is.EqualTo(3000));
         Assert.That(WaitPolicy.ClampedTimeout(50, 3000), Is.EqualTo(WaitPolicy.MinTimeoutMs));
         Assert.That(WaitPolicy.ClampedTimeout(60_000, 3000), Is.EqualTo(WaitPolicy.MaxTimeoutMs));
-
-        // ClickAccuracyLog rolling telemetry.
-        var log = new ClickAccuracyLog();
-        log.Record(new ClickSample("claude-sonnet-4-6", LandedOnControl: true, Snapped: false, ChangedNothing: false, Failed: false));
-        log.Record(new ClickSample("claude-sonnet-4-6", LandedOnControl: true, Snapped: true, ChangedNothing: false, Failed: false));
-        var summary = ClickAccuracy.Summarize(log.Samples)["claude-sonnet-4-6"];
-        Assert.That(summary.Clicks, Is.EqualTo(2));
-        Assert.That(summary.OnControl, Is.EqualTo(1));
-        Assert.That(summary.OffControl, Is.EqualTo(1));
-        Assert.That(summary.OnControlRate, Is.EqualTo(0.5).Within(0.001));
-        Assert.That(summary.TroubleRate, Is.EqualTo(0.5).Within(0.001));
-        Assert.That(log.SummaryLine(0), Does.Contain("claude-sonnet-4-6"));
-        Assert.That(log.SummaryLine(2), Is.Null);
     }
 }

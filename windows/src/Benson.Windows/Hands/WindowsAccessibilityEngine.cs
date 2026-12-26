@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Benson.Core.Abstractions;
+using Benson.Core.Accessibility;
 using Benson.Core.Brain;
 using Benson.Core.Browser;
 using Benson.Core.Models;
@@ -9,98 +10,26 @@ using Benson.Core.State;
 using Benson.Windows.Native;
 using Drawing = System.Drawing;
 using Forms = System.Windows.Forms;
-using Uia = System.Windows.Automation;
-using Win = System.Windows;
 
 namespace Benson.Windows.Hands;
 
 /// <summary>
-/// Windows UI Automation (<see cref="System.Windows.Automation"/>) engine providing bounded tree
-/// snapshots, password/sensitive field masking rects, HUD-piercing hit testing, safe selected-text
-/// reading, menu bar caching/invocation, discrete background press, and DWM-border-compensated
-/// window tiling.
+/// The controls of Windows apps through UI Automation (<see cref="Uia"/>): what is in the front window, what is at a
+/// point, what has the keyboard, and pressing without the mouse. Reading a window is in the part called Reading, menus
+/// and sheets have parts of their own. Also arranges windows.
 /// </summary>
-public sealed class WindowsAccessibilityEngine : IAccessibilityEngine
+public sealed partial class WindowsAccessibilityEngine : IAccessibilityEngine
 {
-    private const int MaxVisitedNodes = 750;
-    private const long SnapshotDeadlineMs = 220;
-    private const int MaxMenuItems = 260;
-    private const int MaxMenuDepth = 4;
-    private const long MenuDeadlineMs = 220;
-    private const long MenuCacheTtlMs = 10_000;
     private const int MaxSelectedTextChars = 2500;
+    private const int MaxFieldChars = 20_000;
     private const long ProcessCacheTtlMs = 5_000;
-
-    private static readonly string[] SensitiveFieldHints =
-    [
-        "password", "passcode", "pin", "cvv", "cvc", "otp",
-        "secret", "api key", "private key", "token"
-    ];
-
-    private static readonly HashSet<int> InteractiveControlTypes =
-    [
-        Uia.ControlType.Button.Id,
-        Uia.ControlType.Edit.Id,
-        Uia.ControlType.Document.Id,
-        Uia.ControlType.CheckBox.Id,
-        Uia.ControlType.RadioButton.Id,
-        Uia.ControlType.ComboBox.Id,
-        Uia.ControlType.Hyperlink.Id,
-        Uia.ControlType.TabItem.Id,
-        Uia.ControlType.MenuItem.Id,
-        Uia.ControlType.ListItem.Id,
-        Uia.ControlType.TreeItem.Id,
-        Uia.ControlType.Slider.Id,
-        Uia.ControlType.SplitButton.Id,
-        Uia.ControlType.Spinner.Id,
-        Uia.ControlType.DataItem.Id,
-        Uia.ControlType.ToolBar.Id,
-        Uia.ControlType.Tab.Id
-    ];
-
-    private static readonly HashSet<int> DiscretePressableControlTypes =
-    [
-        Uia.ControlType.Button.Id,
-        Uia.ControlType.CheckBox.Id,
-        Uia.ControlType.RadioButton.Id,
-        Uia.ControlType.Hyperlink.Id,
-        Uia.ControlType.TabItem.Id,
-        Uia.ControlType.MenuItem.Id,
-        Uia.ControlType.ListItem.Id,
-        Uia.ControlType.TreeItem.Id
-    ];
-
-    private static readonly HashSet<int> PositionalOrTextControlTypes =
-    [
-        Uia.ControlType.Slider.Id,
-        Uia.ControlType.ScrollBar.Id,
-        Uia.ControlType.Edit.Id,
-        Uia.ControlType.Document.Id,
-        Uia.ControlType.ComboBox.Id,
-        Uia.ControlType.Thumb.Id,
-        Uia.ControlType.Spinner.Id
-    ];
-
-    private static readonly HashSet<int> LeafControlTypes =
-    [
-        Uia.ControlType.Text.Id,
-        Uia.ControlType.Image.Id,
-        Uia.ControlType.CheckBox.Id,
-        Uia.ControlType.RadioButton.Id,
-        Uia.ControlType.Separator.Id
-    ];
 
     private static readonly object ProcessCacheLock = new();
     private static readonly Dictionary<int, (string ProcessName, string AppName, long ExpiresAt)> ProcessCache = [];
 
     private readonly PopoverMetricsState _metrics;
     private readonly object _lock = new();
-    private readonly Dictionary<int, (Uia.AutomationElement Element, AXNodeSnapshot Snapshot)> _cache = [];
     private IReadOnlySet<string> _liveExcludedApps = PrivacyAppPolicy.ParseExcludedAppNames(AppSettings.DefaultExcludedApps);
-    private (int Pid, long ExpiresAt, List<CachedMenuItem> Items)? _menuCache;
-    private AccessibilitySnapshot? _lastSnapshot;
-
-    private sealed record CachedMenuItem(string Title, string FullPath, Uia.AutomationElement Element);
 
     public WindowsAccessibilityEngine(PopoverMetricsState metrics)
     {
@@ -118,9 +47,10 @@ public sealed class WindowsAccessibilityEngine : IAccessibilityEngine
         lock (_lock)
         {
             _liveExcludedApps = copy;
-            _menuCache = null;
-            _cache.Clear();
-            _lastSnapshot = null;
+            _menus = null;
+            _sheet = null;
+            _listed.Clear();
+            _known.Clear();
         }
     }
 
@@ -129,96 +59,29 @@ public sealed class WindowsAccessibilityEngine : IAccessibilityEngine
         lock (_lock) return _liveExcludedApps;
     }
 
-    public RectD? GetFocusedElementBounds(IReadOnlySet<string>? excludedAppNames = null, bool privacyShieldEnabled = true)
+    // ---------------- the app in front ----------------
+
+    /// <summary>
+    /// The window that the user works in. A menu or list can be the front window by itself, as in Paint; then it is the
+    /// window that it belongs to, and the menu is read as a part of that.
+    /// </summary>
+    private static IntPtr FrontWindow()
     {
-        try
+        IntPtr window = Win32.GetForegroundWindow();
+        for (int i = 0; i < 6 && window != IntPtr.Zero && !HasCaption(window); i++)
         {
-            var front = GetFrontmostApp();
-            if (front.Pid <= 0 || front.MainWindowHandle == IntPtr.Zero) return null;
-            if (PrivacyAppPolicy.IsSystemSecurityOrSelf(front.ProcessName, front.Pid)) return null;
-            var excluded = excludedAppNames ?? GetLiveExcludedApps();
-            if (privacyShieldEnabled && PrivacyAppPolicy.IsPrivacyBlocked(front.AppName, front.ProcessName, excluded))
-                return null;
-
-            var sw = Stopwatch.StartNew();
-            var focused = Uia.AutomationElement.FocusedElement;
-            if (focused is null) return null;
-            RectD? focusedRect = ToFiniteRect(focused.Current.BoundingRectangle);
-
-            var walker = Uia.TreeWalker.ControlViewWalker;
-            var current = focused;
-            int mainHwnd = unchecked((int)front.MainWindowHandle.ToInt64());
-            for (int i = 0; i < 5 && sw.ElapsedMilliseconds < 60; i++)
-            {
-                Uia.AutomationElement? parent;
-                try { parent = walker.GetParent(current); }
-                catch { break; }
-                if (parent is null || Equals(parent, Uia.AutomationElement.RootElement)) break;
-
-                Uia.AutomationElement.AutomationElementInformation cur;
-                try { cur = parent.Current; }
-                catch { break; }
-                if (cur.NativeWindowHandle == mainHwnd && mainHwnd != 0) break;
-
-                bool isDialog = (cur.ControlType.Id == Uia.ControlType.Window.Id && cur.NativeWindowHandle != mainHwnd)
-                    || (cur.LocalizedControlType?.Contains("dialog", StringComparison.OrdinalIgnoreCase) ?? false);
-                if (isDialog && ToFiniteRect(cur.BoundingRectangle) is { Width: >= 120 and <= 1400, Height: >= 80 and <= 1200 } dr)
-                    return dr;
-                current = parent;
-            }
-
-            return focusedRect is { Width: >= 16, Height: >= 12 } fr ? fr : null;
+            IntPtr owner = Win32.GetWindow(window, Win32.GW_OWNER);
+            if (owner == IntPtr.Zero || !Win32.IsWindowVisible(owner)) break;
+            window = owner;
         }
-        catch
-        {
-            return null;
-        }
+        return window;
     }
 
-    public bool IsSecureInputEnabled()
-    {
-        try
-        {
-            var focused = Uia.AutomationElement.FocusedElement;
-            if (focused is null) return false;
-            var cur = focused.Current;
-            if (cur.IsPassword) return true;
-            int typeId = cur.ControlType.Id;
-            bool isInputLike = typeId == Uia.ControlType.Edit.Id ||
-                               typeId == Uia.ControlType.Document.Id ||
-                               typeId == Uia.ControlType.ComboBox.Id ||
-                               typeId == Uia.ControlType.Custom.Id;
-            if (isInputLike && ContainsSensitiveHint(cur.Name, cur.AutomationId, cur.HelpText))
-            {
-                return true;
-            }
-            return false;
-        }
-        catch (UnauthorizedAccessException)
-        {
-            return true;
-        }
-        catch (Uia.ElementNotAvailableException)
-        {
-            return false;
-        }
-        catch (COMException ex) when (ex.HResult == unchecked((int)0x80070005))
-        {
-            return true;
-        }
-        catch (COMException)
-        {
-            return false;
-        }
-        catch
-        {
-            return false;
-        }
-    }
+    private static bool HasCaption(IntPtr window) => (unchecked((uint)Win32.GetWindowLongW(window, Win32.GWL_STYLE)) & Win32.WS_CAPTION) == Win32.WS_CAPTION;
 
     public RunningAppInfo GetFrontmostApp()
     {
-        IntPtr hwnd = Win32.GetForegroundWindow();
+        IntPtr hwnd = FrontWindow();
         if (hwnd == IntPtr.Zero)
         {
             return new RunningAppInfo(0, string.Empty, string.Empty, IntPtr.Zero);
@@ -235,7 +98,7 @@ public sealed class WindowsAccessibilityEngine : IAccessibilityEngine
 
     public string FocusedWindowHint(int pid)
     {
-        IntPtr fg = Win32.GetForegroundWindow();
+        IntPtr fg = FrontWindow();
         if (fg != IntPtr.Zero)
         {
             var (fgPid, _, _) = ResolveEffectiveWindowProcess(fg);
@@ -252,271 +115,147 @@ public sealed class WindowsAccessibilityEngine : IAccessibilityEngine
         return hwnd != IntPtr.Zero ? Win32.ReadWindowText(hwnd) : string.Empty;
     }
 
-    public AccessibilitySnapshot CaptureFrontmostSnapshot(
-        int maxElements = 90,
-        int maxDepth = 9,
-        IReadOnlySet<string>? excludedAppNames = null)
+    private static bool IsBlocked(string appName, string processName, int pid, string title, IReadOnlySet<string> excluded) =>
+        PrivacyAppPolicy.IsSystemSecurityOrSelf(processName, pid) ||
+        PrivacyAppPolicy.IsPrivacyBlocked(appName, processName, excluded) ||
+        (title.Length > 0 && PrivacyAppPolicy.IsPrivacyBlocked(title, processName, excluded));
+
+    // ---------------- what has the keyboard ----------------
+
+    public RectD? GetFocusedElementBounds(IReadOnlySet<string>? excludedAppNames = null, bool privacyShieldEnabled = true)
     {
-        int cap = Math.Clamp(maxElements, 1, 250);
-        int depthCap = Math.Clamp(maxDepth, 1, 16);
-        var excluded = excludedAppNames ?? GetLiveExcludedApps();
-
-        var front = GetFrontmostApp();
-        bool secureInput = IsSecureInputEnabled();
-        RectD? windowFrame = null;
-        if (front.MainWindowHandle != IntPtr.Zero && Win32.TryGetVisibleWindowBounds(front.MainWindowHandle, out var wr))
-        {
-            windowFrame = new RectD(wr.Left, wr.Top, wr.Width, wr.Height);
-        }
-
-        if (front.Pid <= 0 || front.MainWindowHandle == IntPtr.Zero)
-        {
-            var empty = new AccessibilitySnapshot(front.Pid, front.AppName, front.ProcessName, string.Empty, windowFrame, [], [], false, secureInput);
-            lock (_lock)
-            {
-                _cache.Clear();
-                _lastSnapshot = empty;
-            }
-            return empty;
-        }
-
-        _ = Win32.GetWindowThreadProcessId(front.MainWindowHandle, out uint rawFrontPidU);
-        int rawFrontPid = (int)rawFrontPidU;
-        string winTitle = Win32.ReadWindowText(front.MainWindowHandle);
-
-        if (PrivacyAppPolicy.IsSystemSecurityOrSelf(front.ProcessName, front.Pid) ||
-            PrivacyAppPolicy.IsPrivacyBlocked(front.AppName, front.ProcessName, excluded) ||
-            (!string.IsNullOrEmpty(winTitle) && PrivacyAppPolicy.IsPrivacyBlocked(winTitle, front.ProcessName, excluded)))
-        {
-            var blocked = new AccessibilitySnapshot(front.Pid, front.AppName, front.ProcessName, string.Empty, windowFrame, [], [], IsPrivacyBlocked: true, IsSecureInput: secureInput);
-            lock (_lock)
-            {
-                _cache.Clear();
-                _lastSnapshot = blocked;
-            }
-            return blocked;
-        }
-        var nodes = new List<AXNodeSnapshot>(Math.Min(cap, 96));
-        var secureRects = new List<RectD>();
-        var newCache = new Dictionary<int, (Uia.AutomationElement, AXNodeSnapshot)>(Math.Min(cap, 96));
-
-        var sw = Stopwatch.StartNew();
-        int visited = 0;
-        int nextId = 1;
-
         try
         {
-            var root = Uia.AutomationElement.FromHandle(front.MainWindowHandle);
-            if (root is not null)
+            var front = GetFrontmostApp();
+            if (front.Pid <= 0 || front.MainWindowHandle == IntPtr.Zero) return null;
+            if (PrivacyAppPolicy.IsSystemSecurityOrSelf(front.ProcessName, front.Pid)) return null;
+            var excluded = excludedAppNames ?? GetLiveExcludedApps();
+            if (privacyShieldEnabled && PrivacyAppPolicy.IsPrivacyBlocked(front.AppName, front.ProcessName, excluded))
+                return null;
+
+            var sw = Stopwatch.StartNew();
+            if (Uia.Focused() is not { } focused) return null;
+            // In a dialog the whole dialog counts.
+            var current = focused;
+            for (int i = 0; i < 5 && sw.ElapsedMilliseconds < 60; i++)
             {
-                var walker = Uia.TreeWalker.ControlViewWalker;
-                var queue = new Queue<(Uia.AutomationElement El, int Depth)>(128);
-                queue.Enqueue((root, 0));
-
-                while (queue.Count > 0 && visited < MaxVisitedNodes && sw.ElapsedMilliseconds < SnapshotDeadlineMs)
-                {
-                    var (el, depth) = queue.Dequeue();
-                    visited++;
-
-                    Uia.AutomationElement.AutomationElementInformation cur;
-                    try
-                    {
-                        cur = el.Current;
-                    }
-                    catch
-                    {
-                        continue;
-                    }
-
-                    int typeId = cur.ControlType.Id;
-                    bool isPassword = cur.IsPassword;
-                    bool isSensitive = isPassword || ContainsSensitiveHint(cur.Name, cur.AutomationId, cur.HelpText);
-                    RectD? rect = ToFiniteRect(cur.BoundingRectangle);
-
-                    if (isSensitive && rect is { Width: >= 4, Height: >= 4 } sr)
-                    {
-                        secureRects.Add(sr);
-                    }
-
-                    bool isOffscreen = false;
-                    try { isOffscreen = cur.IsOffscreen; } catch { }
-
-                    if (!isPassword && depth > 0 && !isOffscreen && rect is { Width: >= 4, Height: >= 4 } r && nodes.Count < cap)
-                    {
-                        string role = ShortControlRole(cur.ControlType);
-                        string rawTitle = FirstNonEmpty(cur.Name, cur.HelpText, cur.AutomationId) ?? string.Empty;
-                        bool isInteractive = InteractiveControlTypes.Contains(typeId);
-                        bool isContentLeaf = (typeId == Uia.ControlType.Text.Id || typeId == Uia.ControlType.Image.Id) &&
-                                             rawTitle.Length >= 2 && rawTitle.Length <= 80 &&
-                                             r.Width <= 420 && r.Height <= 80;
-
-                        if (isInteractive || isContentLeaf)
-                        {
-                            string safeTitle = isSensitive ? "[Sensitive Field]" : PrivacyRedactor.RedactText(rawTitle);
-                            if (safeTitle.Length > 100) safeTitle = safeTitle[..100];
-
-                            string? safeVal = null;
-                            if (!isSensitive && (typeId == Uia.ControlType.Edit.Id ||
-                                                 typeId == Uia.ControlType.ComboBox.Id ||
-                                                 typeId == Uia.ControlType.Slider.Id ||
-                                                 typeId == Uia.ControlType.CheckBox.Id ||
-                                                 typeId == Uia.ControlType.RadioButton.Id))
-                            {
-                                string? rawVal = TryReadElementValue(el, typeId);
-                                if (!string.IsNullOrEmpty(rawVal))
-                                {
-                                    safeVal = PrivacyRedactor.RedactText(rawVal);
-                                    if (safeVal.Length > 80) safeVal = safeVal[..80];
-                                }
-                            }
-
-                            if (safeTitle.Length > 0 || safeVal is not null || typeId == Uia.ControlType.Edit.Id || typeId == Uia.ControlType.Document.Id)
-                            {
-                                bool isFocused = false;
-                                try { isFocused = cur.HasKeyboardFocus; } catch { }
-                                bool? isEnabled = null;
-                                try { isEnabled = cur.IsEnabled; } catch { }
-                                bool? isSelected = TryReadElementSelected(el, typeId);
-                                bool? isExpanded = TryReadElementExpanded(el, typeId);
-
-                                int id = nextId++;
-                                var snap = new AXNodeSnapshot(
-                                    id,
-                                    role,
-                                    safeTitle,
-                                    safeVal,
-                                    (int)Math.Round(r.X),
-                                    (int)Math.Round(r.Y),
-                                    (int)Math.Round(r.Width),
-                                    (int)Math.Round(r.Height),
-                                    isFocused,
-                                    isEnabled,
-                                    isSelected,
-                                    isExpanded);
-                                nodes.Add(snap);
-                                newCache[id] = (el, snap);
-                            }
-                        }
-                    }
-
-                    if (depth < depthCap && !LeafControlTypes.Contains(typeId) && !isPassword)
-                    {
-                        bool allowChildren = !isOffscreen ||
-                                             typeId == Uia.ControlType.Window.Id ||
-                                             typeId == Uia.ControlType.Pane.Id ||
-                                             typeId == Uia.ControlType.ToolBar.Id ||
-                                             typeId == Uia.ControlType.Tab.Id ||
-                                             typeId == Uia.ControlType.MenuBar.Id;
-                        if (allowChildren)
-                        {
-                            try
-                            {
-                                var child = walker.GetFirstChild(el);
-                                while (child is not null && visited + queue.Count < MaxVisitedNodes * 2 && sw.ElapsedMilliseconds < SnapshotDeadlineMs)
-                                {
-                                    queue.Enqueue((child, depth + 1));
-                                    child = walker.GetNextSibling(child);
-                                }
-                            }
-                            catch
-                            {
-                            }
-                        }
-                    }
-                }
+                if (Uia.ParentOf(current) is not { } parent || parent.Window == front.MainWindowHandle) break;
+                if ((parent.Type == UiaType.Window || parent.SaysDialog) && parent.Box is { Width: >= 120 and <= 1400, Height: >= 80 and <= 1200 } dialog) return dialog;
+                current = parent;
             }
-
-            // Always check the currently focused element so a deep password box past the node cap is still masked.
-            if (secureInput)
-            {
-                try
-                {
-                    var focused = Uia.AutomationElement.FocusedElement;
-                    if (focused is not null)
-                    {
-                        var fCur = focused.Current;
-                        if (fCur.ProcessId == front.Pid || fCur.ProcessId == rawFrontPid)
-                        {
-                            var fr = ToFiniteRect(fCur.BoundingRectangle);
-                            if (fr is { Width: >= 4, Height: >= 4 } fRect && !secureRects.Contains(fRect))
-                            {
-                                secureRects.Add(fRect);
-                            }
-                        }
-                    }
-                }
-                catch
-                {
-                }
-            }
+            // An editor that draws its own text has the keyboard in a box of one pixel at the cursor, or in one without any
+            // size, as VS Code does. The boxes around that one are of no use: they reach under whatever lies over the editor.
+            return focused.Box is { IsEmpty: false } box ? box : Uia.CursorOf(focused);
         }
         catch
         {
+            return null;
         }
-
-        var snapshot = new AccessibilitySnapshot(
-            front.Pid,
-            front.AppName,
-            front.ProcessName,
-            winTitle,
-            windowFrame,
-            nodes,
-            secureRects,
-            IsPrivacyBlocked: false,
-            IsSecureInput: secureInput);
-
-        lock (_lock)
-        {
-            _cache.Clear();
-            foreach (var kv in newCache) _cache[kv.Key] = kv.Value;
-            _lastSnapshot = snapshot;
-        }
-        return snapshot;
     }
 
-    public AXNodeSnapshot? CachedNode(int id)
+    private static bool IsSecret(ControlNode n) => ControlTree.IsSecret(n);
+
+    private static bool IsSecretField(ControlNode n) =>
+        n.IsPassword || (n.Type is UiaType.Edit or UiaType.Document or UiaType.ComboBox or UiaType.Custom && IsSecret(n));
+
+    public bool IsSecureInputEnabled()
     {
-        Uia.AutomationElement el;
-        AXNodeSnapshot snap;
-        lock (_lock)
+        try
         {
-            if (!_cache.TryGetValue(id, out var entry))
-            {
-                return null;
-            }
-            el = entry.Element;
-            snap = entry.Snapshot;
+            return Uia.Focused() is { } focused && IsSecretField(focused);
         }
-
-        // Refresh live bounding rect when still available so cached clicks follow scrolled/relayout controls.
-        if (TryReadFreshRect(el) is { Width: >= 2, Height: >= 2 } freshRect)
+        catch (UnauthorizedAccessException)
         {
-            var refreshed = snap with
-            {
-                X = (int)Math.Round(freshRect.X),
-                Y = (int)Math.Round(freshRect.Y),
-                W = (int)Math.Round(freshRect.Width),
-                H = (int)Math.Round(freshRect.Height)
-            };
-            lock (_lock)
-            {
-                if (_cache.TryGetValue(id, out var cur) && ReferenceEquals(cur.Element, el))
-                {
-                    _cache[id] = (el, refreshed);
-                }
-            }
-            return refreshed;
+            return true;
         }
-
-        return snap;
+        catch
+        {
+            return false;
+        }
     }
+
+    /// <summary>What has the keyboard, unless it is a password field or in a protected or hidden app.</summary>
+    private ControlNode? FocusedElementIfReadable() =>
+        Uia.Focused() is { } focused && !IsSecret(focused) && IsElementAllowed(focused, out _) ? focused : null;
+
+    public FocusedField? ReadFocusedField()
+    {
+        try
+        {
+            if (FocusedElementIfReadable() is not { } focused || focused.IsReadOnly == true) return null;
+            string? value = focused.Value;
+            // A rich text field may keep its text only here. Without a value the text itself says whether it can be
+            // changed: a web page cannot.
+            if (string.IsNullOrEmpty(value) && (value is not null || Uia.IsTextReadOnly(focused) == false)) value = Uia.TextOf(focused, MaxFieldChars) ?? value;
+            if (value is null) return null;
+            string label = new[] { focused.Name, focused.HelpText }.FirstOrDefault(l => !string.IsNullOrWhiteSpace(l)) ?? string.Empty;
+            bool isSearch = OutboundSendPolicy.Field(focused.TypeWord, isSearchField: false) == MessageField.Search;
+            return new FocusedField(value.Length <= MaxFieldChars ? value : value[^MaxFieldChars..], label, isSearch);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public string? ReadSelectedTextIfSafe()
+    {
+        try
+        {
+            if (FocusedElementIfReadable() is not { } focused || Uia.SelectedText(focused, MaxSelectedTextChars + 256) is not { Length: > 0 } raw) return null;
+            string redacted = PrivacyRedactor.RedactText(raw).Trim();
+            if (redacted.Length == 0) return null;
+            return redacted.Length <= MaxSelectedTextChars ? redacted : redacted[..MaxSelectedTextChars];
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public bool IsFocusedElementTextInput()
+    {
+        try
+        {
+            return Uia.Focused() is { } focused &&
+                (focused.IsPassword || focused.Type is UiaType.Edit or UiaType.Document or UiaType.ComboBox || focused.IsReadOnly == false);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public bool? KeyboardTakesText()
+    {
+        try
+        {
+            if (Uia.Focused() is not { } focused) return null;
+            if (focused.IsPassword) return true;
+            // A page that has the keyboard itself, and not a field in it, does nothing with typed text.
+            if (focused.IsPage) return false;
+            return ControlTree.RoleOf(focused) switch
+            {
+                "Edit" or "Spinner" or "ComboBox" => true,
+                "Document" => Uia.IsTextReadOnly(focused) is { } fixedText ? !fixedText : null,
+                "Button" or "SplitButton" or "CheckBox" or "RadioButton" or "Hyperlink" or "MenuItem" or "TabItem" or "Slider" or "Image" => false,
+                _ => null
+            };
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    // ---------------- what is at a point ----------------
 
     /// <summary>The control at a point, looking through Benson's own overlays.</summary>
-    private (Uia.AutomationElement Element, int Pid)? ElementAt(PointD globalPoint)
+    private (ControlNode Element, int Pid)? ElementAt(PointD globalPoint)
     {
-        var el = Uia.AutomationElement.FromPoint(new Win.Point(globalPoint.X, globalPoint.Y));
-        if (el is null) return null;
-        int pid = el.Current.ProcessId;
+        if (Uia.At(globalPoint) is not { } el) return null;
+        int pid = Uia.PidOf(el);
+        if (InHangingMenu(globalPoint) is { } command && Uia.PidOf(command) == pid) return (command, pid);
         if (pid == Environment.ProcessId && ShouldPierceSelfWindow(el, globalPoint))
         {
             // Pierce click-through transparent HUD overlays only; never pierce interactive self windows.
@@ -529,6 +268,140 @@ public sealed class WindowsAccessibilityEngine : IAccessibilityEngine
         }
         return (el, pid);
     }
+
+    private ControlNode? InHangingMenu(PointD at)
+    {
+        ControlNode? listed;
+        lock (_lock) listed = _listed.OrderBy(l => l.Key).Select(l => l.Value.Node).LastOrDefault(n => n.IsInHangingMenu && n.Box?.Contains(at) == true);
+        return listed is not null && Quietly(() => Uia.ReadAgain(listed)) is { } now && now.Box?.Contains(at) == true ? now : null;
+    }
+
+    private static ControlNode? FindDeepestElementAtPoint(IntPtr rootHwnd, PointD globalPoint)
+    {
+        try
+        {
+            var best = Uia.Read(rootHwnd);
+            if (best.Box?.Contains(globalPoint) != true) return null;
+            while (best.Children.Find(c => c.Box?.Contains(globalPoint) == true) is { } next) best = next;
+            return best;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private bool ShouldPierceSelfWindow(ControlNode el, PointD globalPoint)
+    {
+        if (_metrics.IsPointInsideOpenSettingsPopover(globalPoint))
+        {
+            return false;
+        }
+
+        // Fail closed: never pierce our own window unless we can confirm it is click-through.
+        IntPtr root = WindowAround(el);
+        if (root == IntPtr.Zero) return false;
+        _ = Win32.GetWindowThreadProcessId(root, out uint ownerPid);
+        return (int)ownerPid == Environment.ProcessId && IsClickThrough(root);
+    }
+
+    private static bool IsClickThrough(IntPtr window) => (unchecked((uint)Win32.GetWindowLongW(window, Win32.GWL_EXSTYLE)) & Win32.WS_EX_TRANSPARENT) != 0;
+
+    /// <summary>The top-level window that a control is in, or zero.</summary>
+    private static IntPtr WindowAround(ControlNode el)
+    {
+        try
+        {
+            ControlNode? cur = el;
+            for (int hop = 0; hop < 16 && cur is not null; hop++)
+            {
+                if (cur.Window != IntPtr.Zero)
+                {
+                    IntPtr root = Win32.GetAncestor(cur.Window, Win32.GA_ROOT);
+                    return root != IntPtr.Zero ? root : cur.Window;
+                }
+                cur = Uia.ParentOf(cur);
+            }
+        }
+        catch
+        {
+        }
+        return IntPtr.Zero;
+    }
+
+    /// <summary>The app that a control belongs to. Apps from the store live in a window of another process.</summary>
+    private static (int Pid, string ProcessName, string AppName) AppOf(ControlNode el)
+    {
+        int pid = Uia.PidOf(el);
+        var (procName, appName) = ResolveProcessInfo(pid);
+        if (PrivacyAppPolicy.NormalizeProcessName(procName).Equals("applicationframehost", StringComparison.Ordinal) && WindowAround(el) is var root && root != IntPtr.Zero)
+            return ResolveEffectiveWindowProcess(root);
+        return (pid, procName, appName);
+    }
+
+    private bool IsElementAllowed(ControlNode el, out string blockReason)
+    {
+        try
+        {
+            var (pid, procName, appName) = AppOf(el);
+            blockReason = PrivacyAppPolicy.IsSystemSecurityOrSelf(procName, pid) ? "Blocked: protected system or Benson UI element"
+                : PrivacyAppPolicy.IsPrivacyBlocked(appName, procName, GetLiveExcludedApps()) ? "Blocked by Privacy Shield"
+                : string.Empty;
+            return blockReason.Length == 0;
+        }
+        catch
+        {
+            blockReason = "UI element is no longer available";
+            return false;
+        }
+    }
+
+    public HitTestResult? HitTestElement(PointD globalPoint)
+    {
+        try
+        {
+            if (ElementAt(globalPoint) is not { } found) return null;
+            var el = found.Element;
+            var (pid, procName, appName) = Uia.PidOf(el) == found.Pid ? AppOf(el) : (found.Pid, ResolveProcessInfo(found.Pid).ProcessName, ResolveProcessInfo(found.Pid).AppName);
+            bool isSecret = IsSecret(el);
+            var shown = el;
+            // An icon or a word inside a button stands for the button.
+            var up = el;
+            for (int hop = 0; hop < 2 && !el.IsPassword && !ControlTree.IsControl(shown); hop++)
+            {
+                if (Uia.ParentOf(up) is not { } parent || parent.Type == UiaType.Window || Uia.PidOf(parent) != Uia.PidOf(el)) break;
+                isSecret = IsSecret(parent) || (isSecret && !ControlTree.TellsTheWords(parent, el));
+                if (ControlTree.IsControl(parent) && (parent.Name.Trim().Length > 0 || el.Name.Trim().Length == 0)) shown = parent;
+                up = parent;
+            }
+
+            string name = new[] { shown.Name, el.Name, shown.HelpText, shown.AutomationId }.Select(n => ControlTree.Clean(n)).FirstOrDefault(n => n.Length > 0) ?? string.Empty;
+            string title = isSecret ? SensitiveFields.Title : PrivacyRedactor.RedactText(name);
+            if (title.Length > 120) title = title[..120];
+            return new HitTestResult(pid, appName, procName, ControlTree.RoleOf(shown), title, shown.Box, isSecret) 
+            {
+                IsContainer = !isSecret && ControlTree.IsContainer(shown),
+                Behind = BlockerAt(globalPoint, el)
+            };
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The dialog that keeps the window at this point from taking a click. Its controls do not say that they are disabled.</summary>
+    private static string? BlockerAt(PointD at, ControlNode el)
+    {
+        // The way up from a control to its window takes a while, and mostly no window there is blocked.
+        if (!TopWindows().Exists(w => !Win32.IsWindowEnabled(w.Handle) && Win32.TryGetVisibleWindowBounds(w.Handle, out var r) && new RectD(r.Left, r.Top, r.Width, r.Height).Contains(at))) return null;
+        IntPtr window = WindowAround(el);
+        if (window == IntPtr.Zero || Win32.IsWindowEnabled(window)) return null;
+        IntPtr open = Win32.GetLastActivePopup(window);
+        return open == window ? string.Empty : PrivacyRedactor.RedactText(Win32.ReadWindowText(open).Trim());
+    }
+
+    // ---------------- dialogs ----------------
 
     public DialogFacts? DialogAt(PointD globalPoint)
     {
@@ -548,8 +421,7 @@ public sealed class WindowsAccessibilityEngine : IAccessibilityEngine
     {
         try
         {
-            var focused = Uia.AutomationElement.FocusedElement;
-            return focused is null || !IsElementAllowed(focused, out _) ? null : LiveDialogReader().ReadFocused(focused, bySpace);
+            return Uia.Focused() is { } focused && IsElementAllowed(focused, out _) ? LiveDialogReader().ReadFocused(focused, bySpace) : null;
         }
         catch
         {
@@ -558,389 +430,113 @@ public sealed class WindowsAccessibilityEngine : IAccessibilityEngine
     }
 
     /// <summary>Reads live dialogs. A slow app gets 350 ms in all.</summary>
-    private static DialogReader<Uia.AutomationElement> LiveDialogReader()
+    private static DialogReader<ControlNode> LiveDialogReader()
     {
         var clock = Stopwatch.StartNew();
-        var walker = Uia.TreeWalker.ControlViewWalker;
-        return new DialogReader<Uia.AutomationElement>(
-            el =>
-            {
-                try
-                {
-                    var cur = el.Current;
-                    return (DialogPartOf(el, cur), cur.IsPassword ? string.Empty : cur.Name ?? string.Empty);
-                }
-                catch
-                {
-                    return (DialogPart.Other, string.Empty);
-                }
-            },
-            el =>
-            {
-                try { return walker.GetParent(el); }
-                catch { return null; }
-            },
-            el =>
-            {
-                var children = new List<Uia.AutomationElement>();
-                try
-                {
-                    for (var child = walker.GetFirstChild(el); child is not null && children.Count < 80; child = walker.GetNextSibling(child))
-                        children.Add(child);
-                }
-                catch
-                {
-                }
-                return children;
-            },
-            dialog =>
-            {
-                try
-                {
-                    IntPtr button = Win32.DefaultDialogButton(new IntPtr(dialog.Current.NativeWindowHandle));
-                    return button == IntPtr.Zero ? null : Uia.AutomationElement.FromHandle(button);
-                }
-                catch
-                {
-                    return null;
-                }
-            },
+        return new DialogReader<ControlNode>(
+            el => (ControlTree.DialogPartOf(el), el.IsPassword ? string.Empty : el.Name),
+            el => Quietly(() => Uia.ParentOf(el)),
+            el => Quietly(() => Uia.ChildrenOf(el).Take(80).ToList()) ?? [],
+            dialog => Quietly(() => Win32.DefaultDialogButton(dialog.Window) is var button && button != IntPtr.Zero ? Uia.Window(button) : null),
             () => clock.ElapsedMilliseconds > 350);
     }
 
-    private static bool SaysItIsADialog(Uia.AutomationElement el)
+    private static T? Quietly<T>(Func<T?> ask) where T : class
     {
-        try { return el.GetCurrentPropertyValue(Uia.AutomationElementIdentifiers.IsDialogProperty, ignoreDefaultValue: true) is true; }
-        catch { return false; }
+        try { return ask(); }
+        catch { return null; }
     }
 
-    private static DialogPart DialogPartOf(Uia.AutomationElement el, Uia.AutomationElement.AutomationElementInformation cur)
+    // ---------------- pressing ----------------
+
+    /// <summary>How long an app may take to say that it was pressed. After that nobody knows.</summary>
+    private const int PressMs = 3000;
+
+    /// <summary>Presses once. When the app does not confirm it, looks for a sign that it worked.</summary>
+    private static PressOutcome PressOnce(ControlNode el)
     {
-        int type = cur.ControlType.Id;
-        // A web page's dialog is only a group, marked as a dialog. Older apps give it just the name of its type.
-        if (SaysItIsADialog(el) || cur.LocalizedControlType?.Contains("dialog", StringComparison.OrdinalIgnoreCase) == true) return DialogPart.Dialog;
-        if (type == Uia.ControlType.Window.Id)
-        {
-            bool isModal = el.TryGetCurrentPattern(Uia.WindowPattern.Pattern, out var raw) && raw is Uia.WindowPattern window && window.Current.IsModal;
-            return isModal || cur.ClassName is "#32770" or "ContentDialog" ? DialogPart.Dialog : DialogPart.Group;
-        }
-        if (type == Uia.ControlType.Text.Id) return DialogPart.Text;
-        if (type == Uia.ControlType.Button.Id || type == Uia.ControlType.SplitButton.Id) return DialogPart.Button;
-        if (type == Uia.ControlType.Hyperlink.Id) return DialogPart.Link;
-        if (type == Uia.ControlType.Pane.Id || type == Uia.ControlType.Group.Id || type == Uia.ControlType.Custom.Id ||
-            type == Uia.ControlType.List.Id || type == Uia.ControlType.ListItem.Id) return DialogPart.Group;
-        if (type == Uia.ControlType.Document.Id)
-        {
-            // A page holds the dialog's texts; an editor is a field of several lines.
-            return el.TryGetCurrentPattern(Uia.ValuePattern.Pattern, out var value) && value is Uia.ValuePattern { Current.IsReadOnly: false }
-                ? DialogPart.LongText
-                : DialogPart.Group;
-        }
-        return DialogPart.Other;
+        int pid = 0;
+        try { pid = Uia.PidOf(el); } catch { }
+        return PressCheck.Attempt(() => InTime(() => Uia.Press(el), PressMs, PressOutcome.Uncertain), () => PressFacts(el, pid));
     }
 
-    public HitTestResult? HitTestElement(PointD globalPoint)
+    /// <summary>Does something that an app may never answer. Then <paramref name="late"/> counts, and nobody waits any longer.</summary>
+    private static T InTime<T>(Func<T> work, int atMostMs, T late)
     {
+        var working = Task.Run(work);
+        return Task.WaitAny([working], atMostMs) == 0 ? working.GetAwaiter().GetResult() : late;
+    }
+
+    /// <summary>What shows that a press did something: the control, the focus and the app's windows. For comparison only.</summary>
+    private static Dictionary<string, string> PressFacts(ControlNode el, int pid)
+    {
+        // Read first: this works while the app is busy, and the rest asks the app.
+        var facts = WindowFacts(pid);
         try
         {
-            if (ElementAt(globalPoint) is not { } found) return null;
-            var (el, pid) = found;
-
-            var cur = el.Current;
-            var (procName, appName) = ResolveProcessInfo(pid);
-            if (PrivacyAppPolicy.NormalizeProcessName(procName).Equals("applicationframehost", StringComparison.Ordinal))
-            {
-                IntPtr rootHwnd = ResolveRootHwnd(el, globalPoint);
-                if (rootHwnd != IntPtr.Zero)
-                {
-                    (pid, procName, appName) = ResolveEffectiveWindowProcess(rootHwnd);
-                }
-            }
-
-            bool isPassword = cur.IsPassword || ContainsSensitiveHint(cur.Name, cur.AutomationId, cur.HelpText);
-            string role = ShortControlRole(cur.ControlType);
-            string rawTitle = FirstNonEmpty(cur.Name, cur.HelpText, cur.AutomationId) ?? string.Empty;
-            RectD? rect = ToFiniteRect(cur.BoundingRectangle);
-
-            // When hit-testing lands on an unlabeled decorative leaf (e.g. an icon inside a button/link),
-            // promote up to two hops within the same process to report the clickable interactive control clearly.
-            if (!isPassword &&
-                !InteractiveControlTypes.Contains(cur.ControlType.Id) &&
-                (rawTitle.Length == 0 || cur.ControlType.Id == Uia.ControlType.Image.Id || cur.ControlType.Id == Uia.ControlType.Text.Id))
-            {
-                try
-                {
-                    var walker = Uia.TreeWalker.ControlViewWalker;
-                    var parent = walker.GetParent(el);
-                    for (int hop = 0; hop < 2 && parent is not null; hop++)
-                    {
-                        var pCur = parent.Current;
-                        if (pCur.ProcessId != cur.ProcessId || pCur.ControlType.Id == Uia.ControlType.Window.Id)
-                        {
-                            break;
-                        }
-                        if (pCur.IsPassword || ContainsSensitiveHint(pCur.Name, pCur.AutomationId, pCur.HelpText))
-                        {
-                            isPassword = true;
-                            break;
-                        }
-                        if (InteractiveControlTypes.Contains(pCur.ControlType.Id))
-                        {
-                            string pTitle = FirstNonEmpty(pCur.Name, pCur.HelpText, pCur.AutomationId) ?? string.Empty;
-                            if (pTitle.Length > 0 || rawTitle.Length == 0)
-                            {
-                                role = ShortControlRole(pCur.ControlType);
-                                if (pTitle.Length > 0) rawTitle = pTitle;
-                                rect = ToFiniteRect(pCur.BoundingRectangle) ?? rect;
-                            }
-                            break;
-                        }
-                        parent = walker.GetParent(parent);
-                    }
-                }
-                catch
-                {
-                }
-            }
-
-            string title = isPassword
-                ? "[Sensitive Field]"
-                : PrivacyRedactor.RedactText(rawTitle);
-            if (title.Length > 120) title = title[..120];
-            return new HitTestResult(pid, appName, procName, role, title, rect, isPassword);
+            var now = Uia.ReadAgain(el);
+            facts["control"] = now is null ? "gone" : $"{now.Name}|{now.IsEnabled}|{now.IsOn}|{now.IsSelected}|{now.IsExpanded}";
         }
         catch
         {
-            return null;
         }
-    }
-
-    /// <summary>What has the keyboard, unless it is a password field or in a protected or hidden app.</summary>
-    private Uia.AutomationElement? FocusedElementIfReadable()
-    {
-        if (IsSecureInputEnabled()) return null;
-        var focused = Uia.AutomationElement.FocusedElement;
-        if (focused is null) return null;
-
-        var cur = focused.Current;
-        if (cur.IsPassword || ContainsSensitiveHint(cur.Name, cur.AutomationId, cur.HelpText))
-        {
-            return null;
-        }
-
-        int focusedPid = cur.ProcessId;
-        var (procName, appName) = ResolveProcessInfo(focusedPid);
-        if (PrivacyAppPolicy.NormalizeProcessName(procName).Equals("applicationframehost", StringComparison.Ordinal))
-        {
-            IntPtr hwnd = FindNativeWindowHandle(focused);
-            if (hwnd != IntPtr.Zero)
-            {
-                IntPtr root = Win32.GetAncestor(hwnd, Win32.GA_ROOT);
-                (focusedPid, procName, appName) = ResolveEffectiveWindowProcess(root != IntPtr.Zero ? root : hwnd);
-            }
-        }
-        return PrivacyAppPolicy.IsSystemSecurityOrSelf(procName, focusedPid) ||
-               PrivacyAppPolicy.IsPrivacyBlocked(appName, procName, GetLiveExcludedApps())
-            ? null
-            : focused;
-    }
-
-    public FocusedField? ReadFocusedField()
-    {
         try
         {
-            if (FocusedElementIfReadable() is not { } focused) return null;
-            var cur = focused.Current;
-            string? value = null;
-            if (focused.TryGetCurrentPattern(Uia.ValuePattern.Pattern, out var valuePattern) && valuePattern is Uia.ValuePattern vp)
-            {
-                if (vp.Current.IsReadOnly) return null;
-                value = vp.Current.Value ?? string.Empty;
-            }
-            // A rich text field may keep its text only here. Without a value the text itself says whether it can be
-            // changed: a web page cannot.
-            if (string.IsNullOrEmpty(value) &&
-                focused.TryGetCurrentPattern(Uia.TextPattern.Pattern, out var textPattern) && textPattern is Uia.TextPattern tp &&
-                (value is not null || tp.DocumentRange.GetAttributeValue(Uia.TextPattern.IsReadOnlyAttribute) is false))
-            {
-                value = tp.DocumentRange.GetText(MaxFieldChars);
-            }
-            if (value is null) return null;
-            string label = new[] { cur.Name, cur.HelpText }.FirstOrDefault(l => !string.IsNullOrWhiteSpace(l)) ?? string.Empty;
-            bool isSearch = OutboundSendPolicy.Field(cur.LocalizedControlType, isSearchField: false) == MessageField.Search;
-            return new FocusedField(value.Length <= MaxFieldChars ? value : value[^MaxFieldChars..], label, isSearch);
+            // The focus of this app only: the user may be moving about in another one.
+            if (Uia.Focused() is { } focused && Uia.PidOf(focused) == pid) facts["focus"] = $"{focused.Key}|{focused.Type}|{focused.Name}";
         }
         catch
         {
-            return null;
         }
+        return facts;
     }
 
-    private const int MaxFieldChars = 20_000;
-
-    public string? ReadSelectedTextIfSafe()
+    /// <summary>The app's windows as Windows lists them.</summary>
+    private static Dictionary<string, string> WindowFacts(int pid)
     {
-        try
+        var facts = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (pid <= 0) return facts;
+        var open = new List<string>();
+        Win32.EnumWindows((hwnd, _) =>
         {
-            if (FocusedElementIfReadable() is not { } focused) return null;
-
-            if (focused.TryGetCurrentPattern(Uia.TextPattern.Pattern, out var pat) && pat is Uia.TextPattern textPat)
-            {
-                var ranges = textPat.GetSelection();
-                if (ranges is { Length: > 0 })
-                {
-                    string raw = ranges[0].GetText(MaxSelectedTextChars + 256) ?? string.Empty;
-                    if (raw.Length == 0) return null;
-                    string redacted = PrivacyRedactor.RedactText(raw).Trim();
-                    if (redacted.Length == 0) return null;
-                    return redacted.Length <= MaxSelectedTextChars ? redacted : redacted[..MaxSelectedTextChars];
-                }
-            }
-            return null;
-        }
-        catch
-        {
-            return null;
-        }
+            Win32.GetWindowThreadProcessId(hwnd, out uint owner);
+            if (owner == (uint)pid && Win32.IsWindowVisible(hwnd)) open.Add(hwnd.ToString());
+            return true;
+        }, IntPtr.Zero);
+        open.Sort(StringComparer.Ordinal);
+        facts["windows"] = string.Join(",", open);
+        return facts;
     }
 
-    public bool IsFocusedElementTextInput()
-    {
-        try
-        {
-            var focused = Uia.AutomationElement.FocusedElement;
-            if (focused is null) return false;
-            var cur = focused.Current;
-            int id = cur.ControlType.Id;
-            if (id == Uia.ControlType.Edit.Id ||
-                id == Uia.ControlType.Document.Id ||
-                id == Uia.ControlType.ComboBox.Id ||
-                cur.IsPassword)
-            {
-                return true;
-            }
-            if (focused.TryGetCurrentPattern(Uia.ValuePattern.Pattern, out var pat) && pat is Uia.ValuePattern vp)
-            {
-                return !vp.Current.IsReadOnly;
-            }
-            return false;
-        }
-        catch
-        {
-            return false;
-        }
-    }
-
-    public string? CachedMenuSummary(int pid)
-    {
-        if (pid <= 0) return null;
-        var (procName, appName) = ResolveProcessInfo(pid);
-        if (PrivacyAppPolicy.IsSystemSecurityOrSelf(procName, pid) ||
-            PrivacyAppPolicy.IsPrivacyBlocked(appName, procName, GetLiveExcludedApps()))
-        {
-            return null;
-        }
-
-        var items = GetOrLoadMenuItems(pid);
-        if (items.Count == 0) return null;
-        return string.Join(", ", items.Take(24).Select(i => i.FullPath));
-    }
-
-    public ToolExecResult InvokeMenuItem(string query, int pid)
-    {
-        string q = (query ?? string.Empty).Trim();
-        if (q.Length == 0) return new ToolExecResult(false, "Empty menu query");
-        if (pid <= 0) pid = GetFrontmostApp().Pid;
-        if (pid <= 0) return new ToolExecResult(false, "No active window");
-
-        var (procName, appName) = ResolveProcessInfo(pid);
-        if (PrivacyAppPolicy.IsSystemSecurityOrSelf(procName, pid) ||
-            PrivacyAppPolicy.IsPrivacyBlocked(appName, procName, GetLiveExcludedApps()))
-        {
-            return new ToolExecResult(false, "Blocked by Privacy Shield");
-        }
-
-        var items = GetOrLoadMenuItems(pid);
-        if (items.Count == 0)
-        {
-            return new ToolExecResult(false, $"No menu bar items exposed by {appName}");
-        }
-
-        static string Norm(string s) => s.Trim().Replace("...", string.Empty, StringComparison.Ordinal).ToLowerInvariant();
-        string qLow = Norm(q);
-
-        var match =
-            items.FirstOrDefault(i => Norm(i.FullPath) == qLow) ??
-            items.FirstOrDefault(i => Norm(i.Title) == qLow) ??
-            items.FirstOrDefault(i => Norm(i.Title).StartsWith(qLow, StringComparison.Ordinal)) ??
-            items.FirstOrDefault(i => Norm(i.FullPath).EndsWith($"> {qLow}", StringComparison.Ordinal)) ??
-            items.FirstOrDefault(i => Norm(i.Title).Contains(qLow, StringComparison.Ordinal) || Norm(i.FullPath).Contains(qLow, StringComparison.Ordinal));
-
-        if (match is null)
-        {
-            return new ToolExecResult(false, $"Menu item '{q}' not found in {appName}");
-        }
-
-        // Many menu items open a dialog, and some apps answer only once that dialog is closed.
-        return PressOnce(match.Element) switch
-        {
-            PressOutcome.Pressed => new ToolExecResult(true, $"Menu '{match.FullPath}' invoked"),
-            PressOutcome.Uncertain => PressCheck.Uncertain($"Menu '{match.FullPath}'"),
-            _ => new ToolExecResult(false, $"Failed to invoke menu '{match.FullPath}'")
-        };
-    }
+    internal static bool TryInvokeElement(ControlNode el) => Uia.Press(el) == PressOutcome.Pressed;
 
     public PressOutcome BackgroundPress(PointD globalPoint)
     {
         bool pressing = false;
         try
         {
-            var el = Uia.AutomationElement.FromPoint(new Win.Point(globalPoint.X, globalPoint.Y));
-            if (el is null) return PressOutcome.NotPressed;
-
-            if (el.Current.ProcessId == Environment.ProcessId)
+            if (Uia.At(globalPoint) is not { } el) return PressOutcome.NotPressed;
+            if (Uia.PidOf(el) == Environment.ProcessId)
             {
-                if (!ShouldPierceSelfWindow(el, globalPoint))
-                {
-                    return PressOutcome.NotPressed;
-                }
+                if (!ShouldPierceSelfWindow(el, globalPoint)) return PressOutcome.NotPressed;
                 var front = GetFrontmostApp();
-                if (front.Pid <= 0 || front.Pid == Environment.ProcessId || front.MainWindowHandle == IntPtr.Zero)
+                if (front.Pid <= 0 || front.Pid == Environment.ProcessId || front.MainWindowHandle == IntPtr.Zero ||
+                    FindDeepestElementAtPoint(front.MainWindowHandle, globalPoint) is not { } under)
                 {
                     return PressOutcome.NotPressed;
                 }
-                el = FindDeepestElementAtPoint(front.MainWindowHandle, globalPoint);
-                if (el is null) return PressOutcome.NotPressed;
+                el = under;
             }
+            if (!IsElementAllowed(el, out _)) return PressOutcome.NotPressed;
 
-            if (!IsElementAllowed(el, out _))
-            {
-                return PressOutcome.NotPressed;
-            }
-
-            if (PositionalOrTextControlTypes.Contains(el.Current.ControlType.Id))
-            {
-                return PressOutcome.NotPressed;
-            }
-
-            var walker = Uia.TreeWalker.ControlViewWalker;
-            Uia.AutomationElement? current = el;
+            ControlNode? current = el;
             for (int hop = 0; hop < 4 && current is not null; hop++)
             {
-                var cur = current.Current;
-                int typeId = cur.ControlType.Id;
-                if (typeId == Uia.ControlType.Window.Id || PositionalOrTextControlTypes.Contains(typeId))
+                // Where in it matters, or it takes text: that needs a real click.
+                if (current.Type is UiaType.Window or UiaType.Slider or UiaType.ScrollBar or UiaType.Edit or UiaType.Document or UiaType.ComboBox or UiaType.Thumb or UiaType.Spinner) break;
+                if (current.Type is UiaType.Button or UiaType.CheckBox or UiaType.RadioButton or UiaType.Hyperlink or UiaType.TabItem or UiaType.MenuItem or UiaType.ListItem or UiaType.TreeItem)
                 {
-                    break;
-                }
-
-                if (DiscretePressableControlTypes.Contains(typeId))
-                {
-                    var rect = ToFiniteRect(cur.BoundingRectangle);
-                    if (rect is { } r && (r.Width > 360 || r.Height > 120))
-                    {
-                        return PressOutcome.NotPressed;
-                    }
+                    if (current.Box is { } r && (r.Width > 360 || r.Height > 120)) return PressOutcome.NotPressed;
                     // On to what contains it only when this control was certainly not pressed: a row often does
                     // the same as the button in it.
                     pressing = true;
@@ -948,8 +544,7 @@ public sealed class WindowsAccessibilityEngine : IAccessibilityEngine
                     if (outcome != PressOutcome.NotPressed) return outcome;
                     pressing = false;
                 }
-
-                current = walker.GetParent(current);
+                current = Uia.ParentOf(current);
             }
             return PressOutcome.NotPressed;
         }
@@ -959,166 +554,7 @@ public sealed class WindowsAccessibilityEngine : IAccessibilityEngine
         }
     }
 
-    public ToolExecResult Press(int id, bool backgroundOnly = false)
-    {
-        Uia.AutomationElement? el;
-        AXNodeSnapshot? snap;
-        lock (_lock)
-        {
-            if (!_cache.TryGetValue(id, out var entry))
-            {
-                return new ToolExecResult(false, $"UI element #{id} not found in cache");
-            }
-            el = entry.Element;
-            snap = entry.Snapshot;
-        }
-
-        if (!IsElementAllowed(el, out string blockReason))
-        {
-            return new ToolExecResult(false, blockReason);
-        }
-
-        switch (PressOnce(el))
-        {
-            case PressOutcome.Pressed: return new ToolExecResult(true, $"Invoked UI element #{id}");
-            case PressOutcome.Uncertain: return PressCheck.Uncertain($"Invoked UI element #{id}");
-        }
-
-        PointD? clickPoint = null;
-        if (TryReadFreshRect(el) is { Width: >= 2, Height: >= 2 } freshRect)
-        {
-            clickPoint = freshRect.Center;
-        }
-        else if (snap is { W: > 0, H: > 0 })
-        {
-            var hit = HitTestElement(snap.Center);
-            if (hit is not null && !TargetResolver.CachedCenterStillMatches(snap.Role, snap.Title, hit.Role, hit.Title))
-            {
-                return new ToolExecResult(false, $"UI element #{id} moved or is no longer at its previous position");
-            }
-            clickPoint = snap.Center;
-        }
-
-        if (clickPoint is { } targetPt)
-        {
-            if (!IsElementAllowed(el, out blockReason) || !IsPointAllowedForRawInput(targetPt, out blockReason))
-            {
-                return new ToolExecResult(false, blockReason);
-            }
-            Win32.SendTaggedLeftClick(targetPt.X, targetPt.Y, backgroundOnly);
-            return new ToolExecResult(true, backgroundOnly
-                ? $"Background clicked UI element #{id}"
-                : $"Clicked center of UI element #{id}");
-        }
-
-        return new ToolExecResult(false, $"UI element #{id} does not support invoke");
-    }
-
-    public ToolExecResult SetValue(int id, string value, bool backgroundOnly = false)
-    {
-        if (IsSecureInputEnabled())
-        {
-            return new ToolExecResult(false, "Paused: secure password field is focused");
-        }
-
-        Uia.AutomationElement? el;
-        AXNodeSnapshot? snap;
-        lock (_lock)
-        {
-            if (!_cache.TryGetValue(id, out var entry))
-            {
-                return new ToolExecResult(false, $"UI element #{id} not found in cache");
-            }
-            el = entry.Element;
-            snap = entry.Snapshot;
-        }
-
-        if (!IsElementAllowed(el, out string blockReason))
-        {
-            return new ToolExecResult(false, blockReason);
-        }
-
-        try
-        {
-            if (el.Current.IsPassword)
-            {
-                return new ToolExecResult(false, "Blocked: password input");
-            }
-            if (!backgroundOnly)
-            {
-                try { el.SetFocus(); } catch { }
-            }
-            if (el.TryGetCurrentPattern(Uia.ValuePattern.Pattern, out var pat) &&
-                pat is Uia.ValuePattern vp &&
-                !vp.Current.IsReadOnly)
-            {
-                vp.SetValue(value ?? string.Empty);
-                return new ToolExecResult(true, $"Set value on UI element #{id}");
-            }
-        }
-        catch (Exception ex)
-        {
-            return new ToolExecResult(false, $"SetValue #{id} failed: {ex.Message}");
-        }
-
-        PointD? focusPoint = TryReadFreshRect(el) is { Width: >= 2, Height: >= 2 } freshEditRect
-            ? freshEditRect.Center
-            : (snap is { W: > 0, H: > 0 } ? snap.Center : null);
-
-        if (focusPoint is { } editPt)
-        {
-            if (!IsElementAllowed(el, out blockReason) || !IsPointAllowedForRawInput(editPt, out blockReason))
-            {
-                return new ToolExecResult(false, blockReason);
-            }
-            try { el.SetFocus(); } catch { }
-            if (!backgroundOnly)
-            {
-                if (IsSecureInputEnabled())
-                {
-                    return new ToolExecResult(false, "Paused: secure password field is focused");
-                }
-                Win32.SendTaggedLeftClick(editPt.X, editPt.Y, preserveCursor: false);
-            }
-            return new ToolExecResult(false, $"UI element #{id} is read-only or lacks ValuePattern");
-        }
-
-        return new ToolExecResult(false, $"UI element #{id} lacks ValuePattern");
-    }
-
-    public AXNodeSnapshot? FindBestMatch(string query, AccessibilitySnapshot? snapshot = null)
-    {
-        string q = (query ?? string.Empty).Trim();
-        if (q.Length == 0) return null;
-        var excluded = GetLiveExcludedApps();
-        var snap = snapshot ?? CaptureFrontmostSnapshot(maxElements: 100, maxDepth: 9, excludedAppNames: excluded);
-        if (snap.IsPrivacyBlocked || IsSnapshotBlocked(snap, excluded) || snap.Nodes.Count == 0) return null;
-
-        return snap.Nodes.FirstOrDefault(n => n.Title.Equals(q, StringComparison.OrdinalIgnoreCase))
-               ?? snap.Nodes.FirstOrDefault(n => n.Title.StartsWith(q, StringComparison.OrdinalIgnoreCase))
-               ?? snap.Nodes.FirstOrDefault(n => n.Title.Contains(q, StringComparison.OrdinalIgnoreCase));
-    }
-
-    public AXNodeSnapshot? FindBestTextField(string query, AccessibilitySnapshot? snapshot = null)
-    {
-        string q = (query ?? string.Empty).Trim();
-        var excluded = GetLiveExcludedApps();
-        var snap = snapshot ?? CaptureFrontmostSnapshot(maxElements: 90, maxDepth: 9, excludedAppNames: excluded);
-        if (snap.IsPrivacyBlocked || IsSnapshotBlocked(snap, excluded)) return null;
-        var textInputs = snap.Nodes.Where(n =>
-            n.Role.Equals("Edit", StringComparison.OrdinalIgnoreCase) ||
-            n.Role.Equals("Document", StringComparison.OrdinalIgnoreCase) ||
-            n.Role.Equals("ComboBox", StringComparison.OrdinalIgnoreCase)).ToList();
-
-        if (q.Length > 0)
-        {
-            var hit = textInputs.FirstOrDefault(n => n.Title.Contains(q, StringComparison.OrdinalIgnoreCase));
-            if (hit is not null) return hit;
-            var any = FindBestMatch(q, snap);
-            if (any is not null) return any;
-        }
-        return textInputs.FirstOrDefault();
-    }
+    // ---------------- windows ----------------
 
     public ToolExecResult ArrangeFrontmostWindow(WindowTileLayout layout)
     {
@@ -1193,7 +629,7 @@ public sealed class WindowsAccessibilityEngine : IAccessibilityEngine
 
     public bool FillFrontmostWindowIfCompact(int pid)
     {
-        IntPtr hwnd = Win32.GetForegroundWindow();
+        IntPtr hwnd = FrontWindow();
         if (hwnd == IntPtr.Zero && pid > 0)
         {
             hwnd = FindPrimaryWindowForPid(pid);
@@ -1270,7 +706,8 @@ public sealed class WindowsAccessibilityEngine : IAccessibilityEngine
                 Win32.ShowWindow(hwnd, Win32.SW_RESTORE);
             }
 
-            if (Win32.SetForegroundWindow(hwnd)) return;
+            Win32.EarnTheForeground();
+            if (Win32.SetForegroundWindow(hwnd) && Win32.IsInFront(hwnd)) return;
 
             uint curTid = Win32.GetCurrentThreadId();
             IntPtr fg = Win32.GetForegroundWindow();
@@ -1399,440 +836,6 @@ public sealed class WindowsAccessibilityEngine : IAccessibilityEngine
         className.Equals("WorkerW", StringComparison.OrdinalIgnoreCase) ||
         className.Equals("SHELLDLL_DefView", StringComparison.OrdinalIgnoreCase);
 
-    private List<CachedMenuItem> GetOrLoadMenuItems(int pid)
-    {
-        long now = Environment.TickCount64;
-        lock (_lock)
-        {
-            if (_menuCache is { } cached && cached.Pid == pid && now < cached.ExpiresAt)
-            {
-                return cached.Items;
-            }
-        }
-
-        var items = new List<CachedMenuItem>();
-        IntPtr hwnd = FindPrimaryWindowForPid(pid);
-        if (hwnd != IntPtr.Zero)
-        {
-            var sw = Stopwatch.StartNew();
-            try
-            {
-                var root = Uia.AutomationElement.FromHandle(hwnd);
-                var menuBars = root?.FindAll(
-                    Uia.TreeScope.Descendants,
-                    new Uia.PropertyCondition(Uia.AutomationElement.ControlTypeProperty, Uia.ControlType.MenuBar));
-                if (menuBars is not null)
-                {
-                    var walker = Uia.TreeWalker.ControlViewWalker;
-                    for (int i = 0; i < menuBars.Count && items.Count < MaxMenuItems && sw.ElapsedMilliseconds < MenuDeadlineMs; i++)
-                    {
-                        var bar = menuBars[i];
-                        WalkMenuNode(walker, bar, string.Empty, 0, items, sw);
-                    }
-                }
-            }
-            catch
-            {
-            }
-        }
-
-        lock (_lock)
-        {
-            _menuCache = (pid, now + MenuCacheTtlMs, items);
-        }
-        return items;
-    }
-
-    private static void WalkMenuNode(
-        Uia.TreeWalker walker,
-        Uia.AutomationElement node,
-        string prefix,
-        int depth,
-        List<CachedMenuItem> items,
-        Stopwatch sw)
-    {
-        if (depth > MaxMenuDepth || items.Count >= MaxMenuItems || sw.ElapsedMilliseconds >= MenuDeadlineMs)
-            return;
-
-        Uia.AutomationElement? child;
-        try { child = walker.GetFirstChild(node); }
-        catch { return; }
-
-        while (child is not null && items.Count < MaxMenuItems && sw.ElapsedMilliseconds < MenuDeadlineMs)
-        {
-            try
-            {
-                var cur = child.Current;
-                if (cur.ControlType.Id == Uia.ControlType.MenuItem.Id)
-                {
-                    string name = (cur.Name ?? string.Empty).Trim();
-                    if (name.Length > 0 && cur.IsEnabled)
-                    {
-                        string path = prefix.Length == 0 ? name : $"{prefix} > {name}";
-                        items.Add(new CachedMenuItem(name, path, child));
-                        WalkMenuNode(walker, child, path, depth + 1, items, sw);
-                    }
-                }
-                else if (cur.ControlType.Id == Uia.ControlType.Menu.Id)
-                {
-                    WalkMenuNode(walker, child, prefix, depth + 1, items, sw);
-                }
-                child = walker.GetNextSibling(child);
-            }
-            catch
-            {
-                break;
-            }
-        }
-    }
-
-    private static Uia.AutomationElement? FindDeepestElementAtPoint(IntPtr rootHwnd, PointD globalPoint)
-    {
-        try
-        {
-            var root = Uia.AutomationElement.FromHandle(rootHwnd);
-            if (root is null) return null;
-            var rootRect = ToFiniteRect(root.Current.BoundingRectangle);
-            if (rootRect is null || !rootRect.Value.Contains(globalPoint)) return null;
-
-            var walker = Uia.TreeWalker.ControlViewWalker;
-            Uia.AutomationElement best = root;
-            for (int depth = 0; depth < 12; depth++)
-            {
-                Uia.AutomationElement? next = null;
-                var child = walker.GetFirstChild(best);
-                while (child is not null)
-                {
-                    try
-                    {
-                        var r = ToFiniteRect(child.Current.BoundingRectangle);
-                        if (r is { } cr && cr.Contains(globalPoint) && !child.Current.IsOffscreen)
-                        {
-                            next = child;
-                            break;
-                        }
-                        child = walker.GetNextSibling(child);
-                    }
-                    catch
-                    {
-                        break;
-                    }
-                }
-                if (next is null) break;
-                best = next;
-            }
-            return best;
-        }
-        catch
-        {
-            return null;
-        }
-    }
-
-    /// <summary>Presses once. When the app does not confirm it, looks for a sign that it worked.</summary>
-    private static PressOutcome PressOnce(Uia.AutomationElement el)
-    {
-        int pid = 0;
-        try { pid = el.Current.ProcessId; } catch { }
-        return PressCheck.Attempt(() => InvokeElement(el), () => PressFacts(el, pid));
-    }
-
-    /// <summary>What shows that a press did something: the control, the focus and the app's windows. For comparison only.</summary>
-    private static Dictionary<string, string> PressFacts(Uia.AutomationElement el, int pid)
-    {
-        var facts = new Dictionary<string, string>(StringComparer.Ordinal);
-        void Read(string name, Func<string?> read)
-        {
-            try { if (read() is { } value) facts[name] = value; }
-            catch (Uia.ElementNotAvailableException) { if (name == "control") facts[name] = "gone"; }
-            catch { }
-        }
-        // The windows as Windows lists them, which works while the app is busy. Read first: the rest asks the app.
-        if (pid > 0)
-        {
-            Read("windows", () =>
-            {
-                var open = new List<string>();
-                Win32.EnumWindows((hwnd, _) =>
-                {
-                    Win32.GetWindowThreadProcessId(hwnd, out uint owner);
-                    if (owner == (uint)pid && Win32.IsWindowVisible(hwnd)) open.Add(hwnd.ToString());
-                    return true;
-                }, IntPtr.Zero);
-                open.Sort(StringComparer.Ordinal);
-                return string.Join(",", open);
-            });
-        }
-        Read("control", () => $"{el.Current.Name}|{el.Current.IsEnabled}");
-        Read("toggle", () => el.TryGetCurrentPattern(Uia.TogglePattern.Pattern, out var p) ? ((Uia.TogglePattern)p).Current.ToggleState.ToString() : null);
-        Read("selected", () => el.TryGetCurrentPattern(Uia.SelectionItemPattern.Pattern, out var p) ? ((Uia.SelectionItemPattern)p).Current.IsSelected.ToString() : null);
-        Read("expanded", () => el.TryGetCurrentPattern(Uia.ExpandCollapsePattern.Pattern, out var p) ? ((Uia.ExpandCollapsePattern)p).Current.ExpandCollapseState.ToString() : null);
-        // The focus of this app only: the user may be moving about in another one.
-        Read("focus", () => Uia.AutomationElement.FocusedElement is { } focused && focused.Current.ProcessId == pid
-            ? string.Join(".", focused.GetRuntimeId())
-            : null);
-        return facts;
-    }
-
-    internal static bool TryInvokeElement(Uia.AutomationElement el) => InvokeElement(el) == PressOutcome.Pressed;
-
-    private static PressOutcome InvokeElement(Uia.AutomationElement el)
-    {
-        // Set just before the control is asked to act; an error before that proves that nothing happened.
-        bool asked = false;
-        try
-        {
-            if (el.TryGetCurrentPattern(Uia.InvokePattern.Pattern, out var inv) && inv is Uia.InvokePattern invoke)
-            {
-                asked = true;
-                invoke.Invoke();
-                return PressOutcome.Pressed;
-            }
-            if (el.TryGetCurrentPattern(Uia.TogglePattern.Pattern, out var tog) && tog is Uia.TogglePattern toggle)
-            {
-                asked = true;
-                toggle.Toggle();
-                return PressOutcome.Pressed;
-            }
-            if (el.TryGetCurrentPattern(Uia.SelectionItemPattern.Pattern, out var sel) && sel is Uia.SelectionItemPattern select)
-            {
-                asked = true;
-                select.Select();
-                return PressOutcome.Pressed;
-            }
-            if (el.TryGetCurrentPattern(Uia.ExpandCollapsePattern.Pattern, out var exp) && exp is Uia.ExpandCollapsePattern expand)
-            {
-                bool isOpen = expand.Current.ExpandCollapseState == Uia.ExpandCollapseState.Expanded;
-                asked = true;
-                if (isOpen) expand.Collapse();
-                else expand.Expand();
-                return PressOutcome.Pressed;
-            }
-        }
-        // Documented answers of a control that cannot do it: disabled, or no such action in its present state.
-        catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException or NotImplementedException)
-        {
-            return PressOutcome.NotPressed;
-        }
-        catch
-        {
-            // A timeout, a lost connection, or the control going away while it was pressed: it may have acted.
-            return asked ? PressOutcome.Uncertain : PressOutcome.NotPressed;
-        }
-        return PressOutcome.NotPressed;
-    }
-
-    private static string? TryReadElementValue(Uia.AutomationElement el, int typeId)
-    {
-        try
-        {
-            if (typeId == Uia.ControlType.CheckBox.Id || typeId == Uia.ControlType.RadioButton.Id)
-            {
-                if (el.TryGetCurrentPattern(Uia.TogglePattern.Pattern, out var tp) && tp is Uia.TogglePattern toggle)
-                {
-                    return toggle.Current.ToggleState.ToString();
-                }
-                if (el.TryGetCurrentPattern(Uia.SelectionItemPattern.Pattern, out var sp) && sp is Uia.SelectionItemPattern sel)
-                {
-                    return sel.Current.IsSelected ? "Selected" : "Unselected";
-                }
-                return null;
-            }
-
-            if (el.TryGetCurrentPattern(Uia.ValuePattern.Pattern, out var vp) && vp is Uia.ValuePattern valuePat)
-            {
-                string? v = valuePat.Current.Value?.Trim();
-                return string.IsNullOrEmpty(v) ? null : v;
-            }
-        }
-        catch
-        {
-        }
-        return null;
-    }
-
-    private static RectD? TryReadFreshRect(Uia.AutomationElement el)
-    {
-        try
-        {
-            var cur = el.Current;
-            if (cur.IsOffscreen) return null;
-            return ToFiniteRect(cur.BoundingRectangle);
-        }
-        catch
-        {
-            return null;
-        }
-    }
-
-    private static bool? TryReadElementSelected(Uia.AutomationElement el, int typeId)
-    {
-        try
-        {
-            if (typeId == Uia.ControlType.TabItem.Id ||
-                typeId == Uia.ControlType.ListItem.Id ||
-                typeId == Uia.ControlType.RadioButton.Id ||
-                typeId == Uia.ControlType.TreeItem.Id ||
-                typeId == Uia.ControlType.DataItem.Id ||
-                typeId == Uia.ControlType.MenuItem.Id)
-            {
-                if (el.TryGetCurrentPattern(Uia.SelectionItemPattern.Pattern, out var sp) &&
-                    sp is Uia.SelectionItemPattern sel)
-                {
-                    return sel.Current.IsSelected;
-                }
-            }
-
-            if (typeId == Uia.ControlType.CheckBox.Id ||
-                typeId == Uia.ControlType.Button.Id ||
-                typeId == Uia.ControlType.RadioButton.Id ||
-                typeId == Uia.ControlType.MenuItem.Id)
-            {
-                if (el.TryGetCurrentPattern(Uia.TogglePattern.Pattern, out var tp) &&
-                    tp is Uia.TogglePattern toggle)
-                {
-                    return toggle.Current.ToggleState switch
-                    {
-                        Uia.ToggleState.On => true,
-                        Uia.ToggleState.Off => false,
-                        _ => null
-                    };
-                }
-            }
-        }
-        catch
-        {
-        }
-        return null;
-    }
-
-    private static bool? TryReadElementExpanded(Uia.AutomationElement el, int typeId)
-    {
-        try
-        {
-            if (typeId == Uia.ControlType.ComboBox.Id ||
-                typeId == Uia.ControlType.TreeItem.Id ||
-                typeId == Uia.ControlType.MenuItem.Id ||
-                typeId == Uia.ControlType.Button.Id ||
-                typeId == Uia.ControlType.SplitButton.Id ||
-                typeId == Uia.ControlType.ListItem.Id ||
-                typeId == Uia.ControlType.DataItem.Id)
-            {
-                if (el.TryGetCurrentPattern(Uia.ExpandCollapsePattern.Pattern, out var ep) &&
-                    ep is Uia.ExpandCollapsePattern exp)
-                {
-                    return exp.Current.ExpandCollapseState switch
-                    {
-                        Uia.ExpandCollapseState.Expanded or Uia.ExpandCollapseState.PartiallyExpanded => true,
-                        Uia.ExpandCollapseState.Collapsed => false,
-                        _ => null
-                    };
-                }
-            }
-        }
-        catch
-        {
-        }
-        return null;
-    }
-
-    private bool ShouldPierceSelfWindow(Uia.AutomationElement el, PointD globalPoint)
-    {
-        if (_metrics.IsPointInsideOpenSettingsPopover(globalPoint))
-        {
-            return false;
-        }
-
-        IntPtr hwnd = FindNativeWindowHandle(el);
-        if (hwnd == IntPtr.Zero)
-        {
-            // Fail closed: never pierce our own window unless we can confirm it is click-through.
-            return false;
-        }
-
-        IntPtr root = Win32.GetAncestor(hwnd, Win32.GA_ROOT);
-        if (root == IntPtr.Zero) root = hwnd;
-
-        _ = Win32.GetWindowThreadProcessId(root, out uint ownerPid);
-        if ((int)ownerPid != Environment.ProcessId)
-        {
-            return false;
-        }
-
-        uint exStyle = unchecked((uint)Win32.GetWindowLongW(root, Win32.GWL_EXSTYLE));
-        return (exStyle & Win32.WS_EX_TRANSPARENT) != 0;
-    }
-
-    private static IntPtr FindNativeWindowHandle(Uia.AutomationElement el)
-    {
-        try
-        {
-            Uia.AutomationElement? cur = el;
-            var walker = Uia.TreeWalker.ControlViewWalker;
-            for (int hop = 0; hop < 16 && cur is not null; hop++)
-            {
-                int native = cur.Current.NativeWindowHandle;
-                if (native != 0)
-                {
-                    return new IntPtr(native);
-                }
-                cur = walker.GetParent(cur);
-            }
-        }
-        catch
-        {
-        }
-        return IntPtr.Zero;
-    }
-
-    private static IntPtr ResolveRootHwnd(Uia.AutomationElement el, PointD globalPoint)
-    {
-        IntPtr hwnd = FindNativeWindowHandle(el);
-        if (hwnd == IntPtr.Zero)
-        {
-            hwnd = Win32.WindowFromPoint(new Win32.POINT((int)Math.Round(globalPoint.X), (int)Math.Round(globalPoint.Y)));
-        }
-        if (hwnd == IntPtr.Zero) return IntPtr.Zero;
-        IntPtr root = Win32.GetAncestor(hwnd, Win32.GA_ROOT);
-        return root != IntPtr.Zero ? root : hwnd;
-    }
-
-    private bool IsElementAllowed(Uia.AutomationElement el, out string blockReason)
-    {
-        try
-        {
-            int pid = el.Current.ProcessId;
-            var (procName, appName) = ResolveProcessInfo(pid);
-            if (PrivacyAppPolicy.NormalizeProcessName(procName).Equals("applicationframehost", StringComparison.Ordinal))
-            {
-                IntPtr hwnd = FindNativeWindowHandle(el);
-                if (hwnd != IntPtr.Zero)
-                {
-                    IntPtr root = Win32.GetAncestor(hwnd, Win32.GA_ROOT);
-                    (pid, procName, appName) = ResolveEffectiveWindowProcess(root != IntPtr.Zero ? root : hwnd);
-                }
-            }
-
-            if (PrivacyAppPolicy.IsSystemSecurityOrSelf(procName, pid))
-            {
-                blockReason = "Blocked: protected system or Benson UI element";
-                return false;
-            }
-            if (PrivacyAppPolicy.IsPrivacyBlocked(appName, procName, GetLiveExcludedApps()))
-            {
-                blockReason = "Blocked by Privacy Shield";
-                return false;
-            }
-            blockReason = string.Empty;
-            return true;
-        }
-        catch
-        {
-            blockReason = "UI element is no longer available";
-            return false;
-        }
-    }
-
     private bool IsPointAllowedForRawInput(PointD globalPoint, out string blockReason)
     {
         try
@@ -1866,10 +869,6 @@ public sealed class WindowsAccessibilityEngine : IAccessibilityEngine
             return false;
         }
     }
-
-    private static bool IsSnapshotBlocked(AccessibilitySnapshot snap, IReadOnlySet<string> excluded) =>
-        PrivacyAppPolicy.IsSystemSecurityOrSelf(snap.ProcessIdOrBundle, snap.Pid) ||
-        PrivacyAppPolicy.IsPrivacyBlocked(snap.AppName, snap.ProcessIdOrBundle, excluded);
 
     internal static (int Pid, string ProcessName, string AppName) ResolveEffectiveWindowProcess(IntPtr hwnd)
     {
@@ -1913,53 +912,6 @@ public sealed class WindowsAccessibilityEngine : IAccessibilityEngine
         }
 
         return (pid, procName, appName);
-    }
-
-    private static bool ContainsSensitiveHint(string? name, string? automationId, string? helpText)
-    {
-        foreach (string? raw in new[] { name, automationId, helpText })
-        {
-            if (string.IsNullOrWhiteSpace(raw)) continue;
-            string low = raw.Trim().ToLowerInvariant();
-            foreach (string hint in SensitiveFieldHints)
-            {
-                if (hint == "pin")
-                {
-                    if (SafetyGate.ContainsWholePhrase(hint, low)) return true;
-                }
-                else if (low.Contains(hint, StringComparison.Ordinal))
-                {
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
-
-    private static string ShortControlRole(Uia.ControlType ct)
-    {
-        string prog = ct.ProgrammaticName ?? string.Empty;
-        const string prefix = "ControlType.";
-        return prog.StartsWith(prefix, StringComparison.Ordinal) ? prog[prefix.Length..] : prog;
-    }
-
-    private static RectD? ToFiniteRect(Win.Rect r)
-    {
-        if (r.IsEmpty || !double.IsFinite(r.X) || !double.IsFinite(r.Y) || !double.IsFinite(r.Width) || !double.IsFinite(r.Height))
-        {
-            return null;
-        }
-        if (r.Width <= 0 || r.Height <= 0) return null;
-        return new RectD(r.X, r.Y, r.Width, r.Height);
-    }
-
-    private static string? FirstNonEmpty(params string?[] candidates)
-    {
-        foreach (string? c in candidates)
-        {
-            if (!string.IsNullOrWhiteSpace(c)) return c.Trim();
-        }
-        return null;
     }
 
     internal static IntPtr FindPrimaryWindowForPid(int pid)

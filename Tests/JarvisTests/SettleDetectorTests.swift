@@ -4,79 +4,8 @@ import os
 import XCTest
 @testable import JarvisCore
 
-/// Smart waiting: when a step counts as settled, when a click counts as having changed nothing, and how
-/// changed frames are told apart from the pointer moving or a video playing.
+/// How changed frames are told apart from the pointer moving, a blinking caret or a video playing.
 final class SettleDetectorTests: XCTestCase {
-
-    private func sig(_ ms: Int, _ kind: SettleSignal.Kind) -> SettleSignal { SettleSignal(ms: ms, kind: kind) }
-
-    // MARK: SettlePolicy
-
-    func testNothingYetKeepsWaitingUntilTheFirstChangeWindow() {
-        let d = SettlePolicy.decide(signals: [], nowMs: 50, profile: .click)
-        XCTAssertEqual(d, .wait(untilMs: SettleProfile.click.firstChangeMs))
-    }
-
-    func testNoChangeWithinTheWindowIsNothingChanged() {
-        let d = SettlePolicy.decide(signals: [], nowMs: SettleProfile.click.firstChangeMs, profile: .click)
-        XCTAssertEqual(d, .nothingChanged(atMs: SettleProfile.click.firstChangeMs))
-    }
-
-    func testPointerAndBackgroundAndIdleFramesAreNotAnEffect() {
-        let signals = [sig(10, .pointer), sig(40, .background), sig(90, .idle), sig(200, .pointer)]
-        let d = SettlePolicy.decide(signals: signals, nowMs: 330, profile: .click)
-        XCTAssertEqual(d, .nothingChanged(atMs: 330))
-    }
-
-    func testChangeThenQuietWindowIsSettled() {
-        let signals = [sig(30, .pixels), sig(60, .accessibility)]
-        XCTAssertEqual(SettlePolicy.decide(signals: signals, nowMs: 100, profile: .click), .wait(untilMs: 60 + SettleProfile.click.quietMs))
-        XCTAssertEqual(SettlePolicy.decide(signals: signals, nowMs: 150, profile: .click), .settled(atMs: 150, firstChangeMs: 30))
-    }
-
-    func testIdleFrameAfterTheChangeSettlesEarly() {
-        // A frame with no change one frame after the last change: no need to sit out the whole quiet window.
-        let signals = [sig(30, .pixels), sig(113, .idle)]
-        XCTAssertEqual(SettlePolicy.decide(signals: signals, nowMs: 115, profile: .click), .settled(atMs: 115, firstChangeMs: 30))
-    }
-
-    func testIdleFrameRightAfterAnAccessibilityEventDoesNotSettle() {
-        let signals = [sig(30, .pixels), sig(100, .accessibility), sig(110, .idle)]
-        let d = SettlePolicy.decide(signals: signals, nowMs: 112, profile: .click)
-        XCTAssertEqual(d, .wait(untilMs: 100 + SettleProfile.click.quietMs))
-    }
-
-    func testAnAnimationIsWaitedOut() {
-        // A sheet sliding in: a change every frame for 300 ms, then still.
-        let signals = stride(from: 20, through: 320, by: 83).map { sig($0, .pixels) }
-        XCTAssertEqual(SettlePolicy.decide(signals: signals, nowMs: 330, profile: .click), .wait(untilMs: 269 + 90))
-        XCTAssertEqual(SettlePolicy.decide(signals: signals, nowMs: 360, profile: .click), .settled(atMs: 360, firstChangeMs: 20))
-    }
-
-    func testAScreenThatNeverStopsIsCapped() {
-        let signals = stride(from: 20, through: 1300, by: 40).map { sig($0, .pixels) }
-        let d = SettlePolicy.decide(signals: signals, nowMs: SettleProfile.click.maxMs, profile: .click)
-        XCTAssertEqual(d, .capped(atMs: SettleProfile.click.maxMs, firstChangeMs: 20))
-    }
-
-    func testMinimumWaitIsKept() {
-        let profile = SettleProfile(quietMs: 50, firstChangeMs: 500, maxMs: 2000, minMs: 300)
-        let signals = [sig(20, .pixels)]
-        XCTAssertEqual(SettlePolicy.decide(signals: signals, nowMs: 100, profile: profile), .wait(untilMs: 300))
-        XCTAssertEqual(SettlePolicy.decide(signals: signals, nowMs: 300, profile: profile), .settled(atMs: 300, firstChangeMs: 20))
-    }
-
-    func testProfilesForSteps() {
-        XCTAssertEqual(SettleProfile.forOp("click"), .click)
-        XCTAssertEqual(SettleProfile.forOp("press"), .click)
-        XCTAssertTrue(SettleProfile.forOp("click")!.judgesEffect)
-        XCTAssertFalse(SettleProfile.forOp("hotkey")!.judgesEffect, "a shortcut that shows nothing is not a miss")
-        XCTAssertFalse(SettleProfile.forOp("type_text")!.judgesEffect)
-        XCTAssertFalse(SettleProfile.forOp("right_click")!.judgesEffect)
-        XCTAssertEqual(SettleProfile.forOp("open_url"), .navigation)
-        XCTAssertNil(SettleProfile.forOp("wait_ms"))
-        XCTAssertNil(SettleProfile.forOp("web_search"))
-    }
 
     // MARK: SettleChangeClassifier
 
@@ -130,9 +59,67 @@ final class SettleDetectorTests: XCTestCase {
 
     func testABlinkingCaretIsNotAChange() {
         let caret = CGRect(x: 300, y: 200, width: 2, height: 17)
-        XCTAssertEqual(SettleChangeClassifier.classify(rects: [caret], pointerPath: [CGPoint(x: 800, y: 600)], background: []), .background)
-        let glyphs = CGRect(x: 300, y: 200, width: 60, height: 17)
-        XCTAssertEqual(SettleChangeClassifier.classify(rects: [glyphs], pointerPath: [CGPoint(x: 800, y: 600)], background: []), .pixels)
+        let path = [CGPoint(x: 800, y: 600)]
+        let field = CGRect(x: 280, y: 190, width: 400, height: 40)
+        // In the field that had the focus, or where one was already blinking.
+        XCTAssertEqual(SettleChangeClassifier.classify(rects: [caret], pointerPath: path, background: [], carets: [field]), .background)
+        XCTAssertEqual(SettleChangeClassifier.classify(rects: [caret], pointerPath: path, background: [], carets: [caret]), .background)
+        let glyphs = CGRect(x: 300, y: 200, width: 9, height: 17)
+        XCTAssertEqual(SettleChangeClassifier.classify(rects: [glyphs], pointerPath: path, background: [], carets: [field]), .pixels)
+    }
+
+    func testAThinChangeAnywhereElseIsAChange() {
+        // The digit of a counter, a caret in a field that just got the focus.
+        let digit = CGRect(x: 900, y: 500, width: 5, height: 14)
+        let path = [CGPoint(x: 800, y: 600)]
+        XCTAssertEqual(SettleChangeClassifier.classify(rects: [digit], pointerPath: path, background: []), .pixels)
+        XCTAssertEqual(
+            SettleChangeClassifier.classify(rects: [digit], pointerPath: path, background: [], carets: [CGRect(x: 280, y: 190, width: 400, height: 40)]), .pixels
+        )
+        // A blinking caret does not hide it.
+        let caret = CGRect(x: 300, y: 200, width: 2, height: 17)
+        XCTAssertEqual(SettleChangeClassifier.classify(rects: [caret, digit], pointerPath: path, background: [], carets: [caret]), .pixels)
+    }
+
+    func testCaretsAreTheThinChangesBeforeTheStep() {
+        let caret = CGRect(x: 300, y: 200, width: 2, height: 17)
+        XCTAssertEqual(SettleChangeClassifier.slivers([[caret], [CGRect(x: 0, y: 0, width: 300, height: 200)], [caret]]), [caret])
+        XCTAssertEqual(SettleChangeClassifier.slivers([]), [])
+    }
+
+    // MARK: - Nothing changed
+
+    private func reading(
+        _ from: Double, _ to: Double, title: String = "Form", value: String = "1", text: String = "Pressed 1", focused: Bool = false, cap: Int = 110
+    ) -> ScreenReading {
+        let snapshot = DesktopContextSnapshot(
+            appName: "App", bundleID: "x", pid: 7, windowTitle: title, windowFrame: .zero, screenSize: .zero,
+            elements: [AXNodeSnapshot(id: 1, role: "CheckBox", title: "Alerts", value: value, x: 1, y: 2, w: 30, h: 20, isFocused: focused)],
+            secureFieldRects: [], elapsedMs: 1,
+            staticAnchors: [AXNodeSnapshot(id: -1, role: "StaticText", title: text, value: nil, x: 1, y: 40, w: 60, h: 20)]
+        )
+        return ScreenReading(digest: ScreenDigest(snapshot), startedAt: from, finishedAt: to, maxElements: cap)
+    }
+
+    private func nothingChanged(_ before: ScreenReading?, _ after: ScreenReading, acted: Double = 10, input: Double = 5) -> Bool {
+        ScreenReading.nothingChanged(before: before, after: after, stepActedAt: acted, lastInputBeforeStep: input)
+    }
+
+    func testNothingChangedNeedsEverythingToBeTheSame() {
+        let before = reading(8, 8.01)
+        XCTAssertTrue(nothingChanged(before, reading(10.3, 10.31)))
+        XCTAssertFalse(nothingChanged(before, reading(10.3, 10.31, text: "Pressed 2")))
+        XCTAssertFalse(nothingChanged(before, reading(10.3, 10.31, value: "0")))
+        XCTAssertFalse(nothingChanged(before, reading(10.3, 10.31, focused: true)))
+        XCTAssertFalse(nothingChanged(before, reading(10.3, 10.31, title: "Done")))
+    }
+
+    func testWithoutASureLookFromBeforeItIsNotSaid() {
+        let after = reading(10.3, 10.31)
+        XCTAssertFalse(nothingChanged(nil, after))
+        XCTAssertFalse(nothingChanged(reading(9.9, 10.1), after), "the look was still running when the step acted")
+        XCTAssertFalse(nothingChanged(reading(4, 4.01), after), "something was pressed after the look")
+        XCTAssertFalse(nothingChanged(reading(8, 8.01, cap: 140), after), "another limit")
     }
 
     func testUnknownRectsCountAsAChange() {
@@ -166,49 +153,7 @@ final class SettleDetectorTests: XCTestCase {
         XCTAssertEqual(regions, [CGRect(x: 1200, y: 40, width: 200, height: 120)])
     }
 
-    // MARK: Batch rules after a click that changed nothing
-
-    func testStopsTheBatchAfterAClickThatChangedNothing() {
-        XCTAssertTrue(BatchExecutionPolicy.shouldStopAfterNoEffect(nextOp: "click", focusIsTextInput: false))
-        XCTAssertTrue(BatchExecutionPolicy.shouldStopAfterNoEffect(nextOp: "press", focusIsTextInput: true))
-        XCTAssertTrue(BatchExecutionPolicy.shouldStopAfterNoEffect(nextOp: "wait_for", focusIsTextInput: false))
-        XCTAssertTrue(BatchExecutionPolicy.shouldStopAfterNoEffect(nextOp: "type_text", focusIsTextInput: false))
-    }
-
-    func testTypingIntoAFocusedFieldStillGoesAhead() {
-        XCTAssertFalse(BatchExecutionPolicy.shouldStopAfterNoEffect(nextOp: "type_text", focusIsTextInput: true))
-        XCTAssertFalse(BatchExecutionPolicy.shouldStopAfterNoEffect(nextOp: "key", focusIsTextInput: true))
-    }
-
-    func testStepsThatDoNotTouchTheScreenGoAhead() {
-        for op in ["web_search", "fetch_url", "clipboard_set", "read_text", "wait_ms", "zoom"] {
-            XCTAssertFalse(BatchExecutionPolicy.shouldStopAfterNoEffect(nextOp: op, focusIsTextInput: false), op)
-        }
-    }
-
-    func testNoEffectWording() {
-        XCTAssertEqual(BatchExecutionPolicy.noEffectDetail(withinMs: 320), "nothing changed on screen or in accessibility within 320 ms")
-        XCTAssertTrue(BatchExecutionPolicy.noEffectStopNote.hasPrefix("ERR click:"))
-        XCTAssertFalse(BatchExecutionPolicy.noEffectStopNote.contains("\u{2014}"))
-        XCTAssertEqual(BatchExecutionPolicy.effectJudgedOps, ["click", "double_click", "ocr_click", "press", "ax_press"])
-    }
-
-    // MARK: Setting and log
-
-    func testSmartWaitingIsOnByDefault() {
-        let key = SmartWaiting.defaultsKey
-        let saved = UserDefaults.standard.object(forKey: key)
-        defer { UserDefaults.standard.set(saved, forKey: key) }
-        UserDefaults.standard.removeObject(forKey: key)
-        XCTAssertTrue(SmartWaiting.isOn)
-        UserDefaults.standard.set(false, forKey: key)
-        XCTAssertFalse(SmartWaiting.isOn)
-    }
-
-    func testThereIsNoVisibleSetting() {
-        XCTAssertFalse(SettingsIndex.all.contains { $0.id.lowercased().contains("smartwaiting") })
-        XCTAssertFalse(SettingsIndex.all.contains { $0.title.lowercased().contains("smart waiting") })
-    }
+    // MARK: Log
 
     func testWaitsAreRecordedPerTurnAndSummarized() throws {
         let clock = OSAllocatedUnfairLock(initialState: 100.0)

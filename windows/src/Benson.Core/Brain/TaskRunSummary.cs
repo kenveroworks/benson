@@ -9,7 +9,7 @@ public enum TaskRunOutcome
     Stalled,
     /// <summary>The turn budget ran out before the task finished.</summary>
     TurnLimit,
-    /// <summary>A step needed confirmation and it was refused.</summary>
+    /// <summary>The user said no to a step, and nothing was left to do without it, or they said no a second time.</summary>
     Declined,
     /// <summary>SafetyGate hard-blocked a step.</summary>
     Blocked,

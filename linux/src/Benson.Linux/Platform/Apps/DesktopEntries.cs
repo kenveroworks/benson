@@ -291,13 +291,26 @@ internal sealed class AppCatalog
         {
             lock (_lock)
             {
-                if (Environment.TickCount64 - _loadedAt > 60_000)
-                {
-                    try { _entries = DesktopEntries.LoadAll(); } catch { }
-                    _loadedAt = Environment.TickCount64;
-                }
+                if (Environment.TickCount64 - _loadedAt > 60_000) Load();
                 return _entries;
             }
         }
+    }
+
+    /// <summary>Reads them again, because an app can have been installed a moment ago. False when they are as good as new.</summary>
+    public bool Renew()
+    {
+        lock (_lock)
+        {
+            if (Environment.TickCount64 - _loadedAt < 1000) return false;
+            Load();
+            return true;
+        }
+    }
+
+    private void Load()
+    {
+        try { _entries = DesktopEntries.LoadAll(); } catch { }
+        _loadedAt = Environment.TickCount64;
     }
 }

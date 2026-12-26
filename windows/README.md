@@ -45,7 +45,7 @@
   - OS-layer **SafetyGate** hard-blocks credential/DPAPI/SAM/SSH/AWS/self-tampering commands and UAC dialogs, confirms destructive actions (voice or button, 15s timeout), and includes instant controls (move mouse to pause, `"STOP"`, `Alt + Esc`, or `Esc × 2` when active).
 - **OS-layer controls & roadmap:** Move your mouse to pause with a **Resume** button, say **"sleep"** to end the open-mic window early, or stop immediately via **"stop"**, `Alt + Esc`, or `Esc × 2`. Dedicated local GUI models and real-time modes are on the roadmap.
 - **Built-in MCP server (`Benson.exe --mcp`):** Drive Windows safely over JSON-RPC 2.0 stdio (`2024-11-05`, `benson-windows`) from Claude Code, Cursor, or Codex using `benson_*` tools (legacy `jarvis_*` aliases remain accepted).
-- **One-shot runs (`Benson.exe --run "<task>" [--max-turns N] [--json]`):** Carry out one instruction with the normal agent loop and no UI, with the key and model from `BENSON_API_KEY`, `BENSON_PROVIDER` and `BENSON_MODEL`. Confirmations are declined, and a JSON summary (status, turns, actions, time, cost) is printed. Shared with the Linux app; see the [Linux README](../linux/README.md#one-shot-runs---run) for the details.
+- **One-shot runs (`Benson.exe --run "<task>" [--max-turns N] [--json] [--trace]`):** Carry out one instruction with the normal agent loop and no UI, with the key and model from `BENSON_API_KEY`, `BENSON_PROVIDER` and `BENSON_MODEL`. Steps that need a confirmation are left out, and a JSON summary (status, turns, actions, time, cost) is printed. Shared with the Linux app; see the [Linux README](../linux/README.md#one-shot-runs---run) for the details.
 
 ## Keyboard Shortcuts (Windows)
 
@@ -94,3 +94,4 @@ dotnet run --project src/Benson.Windows/Benson.Windows.csproj -- --voice-regress
 - **sherpa-onnx:** Apache License 2.0 (`resources/LICENSES/SHERPA-ONNX-LICENSE.txt`)
 - **NAudio:** MIT License (`resources/LICENSES/NAUDIO-LICENSE.txt`)
 - **Bouncy Castle** (update signatures): MIT License (`resources/LICENSES/BOUNCYCASTLE-LICENSE.txt`)
+- **PdfPig** (text of PDF files): Apache License 2.0 (`resources/LICENSES/PDFPIG-LICENSE.txt`)

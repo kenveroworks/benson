@@ -21,13 +21,16 @@ public sealed class ConversationMessage
         set
         {
             _imageJpeg = value;
-            if (value is null) ImageBase64 = null;
+            if (value is null) ImageBase64 = CloseUpBase64 = null;
         }
     }
 
     public string? ImageBase64 { get; set; }
     public int? ImageWidth { get; set; }
     public int? ImageHeight { get; set; }
+
+    /// <summary>A part of the picture once more and larger, see <see cref="Brain.CloseUp"/>.</summary>
+    public string? CloseUpBase64 { get; set; }
 
     /// <summary>
     /// Anthropic per-message effort marker: when set on a user message, an effort-only <c>system</c> message with this
@@ -59,12 +62,15 @@ public sealed class ConversationMessage
     public void ClearImage()
     {
         _imageJpeg = null;
-        ImageBase64 = null;
+        ImageBase64 = CloseUpBase64 = null;
     }
 
     public string? ResolvedImageBase64() => ImageBase64 ?? (_imageJpeg is not null ? Convert.ToBase64String(_imageJpeg) : null);
 
-    public ConversationMessage Clone() => new(Role, Text, null, ResolvedImageBase64(), ImageWidth, ImageHeight, EffortMarker);
+    /// <summary>The pictures in the order they are shown in.</summary>
+    public IEnumerable<string> PicturesBase64() => new[] { ResolvedImageBase64(), CloseUpBase64 }.OfType<string>().Where(p => p.Length > 0);
+
+    public ConversationMessage Clone() => new(Role, Text, null, ResolvedImageBase64(), ImageWidth, ImageHeight, EffortMarker) { CloseUpBase64 = CloseUpBase64 };
 }
 
 public sealed record PlanAnnotation(
@@ -139,10 +145,17 @@ public sealed record ModelPlanResponse
     [JsonPropertyName("ignore")] public bool Ignore { get; init; }
     [JsonPropertyName("sleep_listening")] public bool SleepListening { get; init; }
     [JsonPropertyName("done")] public bool Done { get; init; }
+    /// <summary>
+    /// The same the other way round, and this is what the model is asked. "Is it done?" it tends to deny while it has not
+    /// seen what its steps did, and then a whole reply goes into saying that nothing is left.
+    /// </summary>
+    [JsonPropertyName("more_steps"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? MoreSteps { get => null; init { if (value is { } more) Done = !more; } }
+    /// <summary>What is said tells how something is done, and Benson does not do it. See <see cref="Brain.HowTo"/>.</summary>
+    [JsonPropertyName("tells_how")] public bool TellsHow { get; init; }
     [JsonPropertyName("need_screenshot")] public bool NeedScreenshot { get; init; }
-    [JsonPropertyName("escalate_deep")] public bool EscalateDeep { get; init; }
-    [JsonPropertyName("progress")] public string? Progress { get; init; }
-    [JsonPropertyName("expect")] public string? Expect { get; init; }
+    /// <summary>What is still to be done and where, in the model's own words. It is written before the steps, so that they follow from it.</summary>
+    [JsonPropertyName("plan")] public string? Outline { get; init; }
     [JsonPropertyName("annotate")] public List<PlanAnnotation>? Annotate { get; init; }
     [JsonPropertyName("actions")] public List<ActionStep> Actions { get; init; } = [];
 }
@@ -167,7 +180,14 @@ public sealed record LLMRequestPayload(
     bool? ToolChoiceAuto = null,
     string? TopLevelEffortToken = null,
     Action? OnServerSearchStarted = null,
-    Action<bool>? OnIgnoreKnown = null);
+    Action<bool>? OnIgnoreKnown = null,
+    bool HoldsHowTo = false,
+    bool MoreRoom = false,
+    bool ActsAtOnce = false)
+{
+    /// <summary>How long the reply may be: twice as long as usual after one that was cut off.</summary>
+    public int Room(int tokens) => MoreRoom ? tokens * 2 : tokens;
+}
 
 public sealed record LLMResponseResult(
     ModelPlanResponse Plan,
@@ -221,14 +241,15 @@ public sealed class LLMClientException : Exception
         return new(LLMClientErrorKind.ServerStreamError, $"API stream error ({type}): {truncated}", detail: msg, errorType: type);
     }
 
-    public static LLMClientException Refusal(string? explanation = null)
+    /// <param name="category">What the provider's filter says it is about, when it does.</param>
+    public static LLMClientException Refusal(string? explanation = null, string? category = null)
     {
         string exp = (explanation ?? string.Empty).Trim();
         string truncated = exp.Length > 240 ? exp[..240] : exp;
         string msg = exp.Length == 0
             ? "The model declined this request."
             : $"The model declined this request: {truncated}";
-        return new(LLMClientErrorKind.Refusal, msg, detail: exp);
+        return new(LLMClientErrorKind.Refusal, msg, detail: exp, errorType: category);
     }
 }
 

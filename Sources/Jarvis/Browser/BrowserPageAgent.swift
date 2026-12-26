@@ -83,6 +83,8 @@ public final class BrowserPageAgent: @unchecked Sendable {
         let docId: String
         let elementID: String
         let node: AXNodeSnapshot
+        /// The options of a drop-down list of the page. Empty when it is none, or when the page did not send them all.
+        var options: [String] = []
     }
 
     struct PageContext: Sendable {
@@ -141,6 +143,8 @@ public final class BrowserPageAgent: @unchecked Sendable {
         /// Focus and windows of the browser, for a sign that a click did something (a dialog, a new window).
         var facts: @Sendable (pid_t) -> PressFacts
         var sleep: @Sendable (_ ms: Int) -> Void
+        /// Why a click at a point would land in another app than this browser. nil when it may go ahead.
+        var refusal: @Sendable (CGPoint, _ browser: pid_t, _ bringForward: Bool) -> String? = { _, _, _ in nil }
 
         static let live = Desk(
             isInFront: { $0 > 0 && NSWorkspace.shared.frontmostApplication?.processIdentifier == $0 },
@@ -152,7 +156,8 @@ public final class BrowserPageAgent: @unchecked Sendable {
                 }
             },
             facts: { AccessibilityEngine.shared.appFacts(pid: $0) },
-            sleep: { usleep(UInt32($0) * 1_000) }
+            sleep: { usleep(UInt32($0) * 1_000) },
+            refusal: { AccessibilityEngine.shared.refusal(toPressAt: $0, for: [$1], bringForward: $2) }
         )
     }
 
@@ -167,7 +172,7 @@ public final class BrowserPageAgent: @unchecked Sendable {
     func beginSnapshot(pid: pid_t, maxElements: Int) -> PendingSnapshot? {
         let candidates = BrowserBridge.shared.connections(forBrowserPID: pid)
         guard !candidates.isEmpty else { return nil }
-        let cap = min(max(maxElements, 20), 200)
+        let cap = min(max(maxElements, 20), 400)
         let requests = candidates.map { connection in
             (connection: connection, answer: connection.begin(.snapshot, SnapshotParams(maxElements: cap), timeout: Self.snapshotBudget + 0.2))
         }
@@ -175,10 +180,10 @@ public final class BrowserPageAgent: @unchecked Sendable {
     }
 
     /// Collects the page started by `beginSnapshot` and turns its controls into accessibility-style
-    /// elements numbered from `firstID`, positioned through the window's `webAreas`. nil when the page did
+    /// elements numbered from `firstID` (one the page listed before keeps its number when that is `reuseFrom` or more), positioned through the window's `webAreas`. nil when the page did
     /// not answer in time, refused (a bank or password manager site, a browser page), or shows another
     /// window than `windowFrame`.
-    func finishSnapshot(_ pending: PendingSnapshot, windowFrame: CGRect, webAreas: [CGRect], firstID: Int) -> MergedPage? {
+    func finishSnapshot(_ pending: PendingSnapshot, windowFrame: CGRect, webAreas: [CGRect], firstID: Int, reuseFrom: Int? = nil) -> MergedPage? {
         let deadline = pending.started + Self.snapshotBudget
         for request in pending.requests {
             guard let snapshot = try? request.answer.wait(until: deadline, as: PageSnapshot.self),
@@ -195,6 +200,7 @@ public final class BrowserPageAgent: @unchecked Sendable {
                 connection: request.connection,
                 geometry: geometry,
                 firstID: firstID,
+                reuseFrom: reuseFrom,
                 existingDOMRefIDs: reusedMap
             )
             // Nothing listed (a canvas, a page still blank): the browser's own tree may still know more.
@@ -227,6 +233,7 @@ public final class BrowserPageAgent: @unchecked Sendable {
         connection: BrowserConnection,
         geometry: PageGeometry,
         firstID: Int,
+        reuseFrom: Int? = nil,
         existingDOMRefIDs: [String: Int] = [:]
     ) -> MergedPage {
         var nodes: [AXNodeSnapshot] = []
@@ -241,7 +248,7 @@ public final class BrowserPageAgent: @unchecked Sendable {
         for element in snapshot.elements {
             let assignedID: Int
             let allocatedNew: Bool
-            if let existing = existingDOMRefIDs[element.id], existing >= firstID, !usedIDs.contains(existing) {
+            if let existing = existingDOMRefIDs[element.id], existing >= reuseFrom ?? firstID, !usedIDs.contains(existing) {
                 assignedID = existing
                 allocatedNew = false
             } else {
@@ -253,7 +260,7 @@ public final class BrowserPageAgent: @unchecked Sendable {
             if allocatedNew { nextID += 1 }
             usedIDs.insert(assignedID)
             nodes.append(node)
-            refs[assignedID] = ElementRef(connection: connection, tabId: snapshot.tab.id, docId: snapshot.docId, elementID: element.id, node: node)
+            refs[assignedID] = ElementRef(connection: connection, tabId: snapshot.tab.id, docId: snapshot.docId, elementID: element.id, node: node, options: Self.wholeOptions(element.options))
             domRefToID[element.id] = assignedID
             if let ctx = node.context, !ctx.isEmpty {
                 anchors.append(AXNodeSnapshot(
@@ -316,6 +323,9 @@ public final class BrowserPageAgent: @unchecked Sendable {
             context: (ctx ?? "").isEmpty ? nil : ctx
         )
     }
+
+    /// The options of a drop-down list, unless the page may have left some out (it sends 30 at most).
+    static func wholeOptions(_ options: [String]?) -> [String] { options.map { $0.count < 30 ? $0 : [] } ?? [] }
 
     /// The accessibility role name (without "AX") that the rest of Benson already understands.
     public static func axRole(for element: PageElement) -> String {
@@ -408,6 +418,14 @@ public final class BrowserPageAgent: @unchecked Sendable {
 
     private func ref(_ id: Int) -> ElementRef? {
         lock.withLock { refs[id] }
+    }
+
+    /// What the page itself knows element `id` by, for as long as it is that page.
+    func key(id: Int) -> String? { ref(id).map { "\($0.tabId) \($0.docId) \($0.elementID)" } }
+
+    /// Where the page says element `id` is, from its last read, and when that was. nil when it lists no such element.
+    func listed(id: Int) -> (node: AXNodeSnapshot, readAt: TimeInterval)? {
+        lock.withLock { refs[id].map { ($0.node, refsReadAt) } }
     }
 
     // MARK: - Actions on listed elements (called by AccessibilityEngine, off the main thread)
@@ -516,6 +534,9 @@ public final class BrowserPageAgent: @unchecked Sendable {
         guard desk.isInFront(ref.connection.browserPID) else {
             return PressResult(.notPressed, detail: "The browser is no longer in front, so #\(id) was not clicked.")
         }
+        if let why = desk.refusal(ref.node.center, ref.connection.browserPID, !backgroundOnly) {
+            return PressResult(.notPressed, detail: why)
+        }
         desk.click(ref.node.center, backgroundOnly)
         return PressResult(
             .pressed, point: ref.node.center,
@@ -524,11 +545,30 @@ public final class BrowserPageAgent: @unchecked Sendable {
     }
 
     /// Types `value` into page element `id` (replacing what is there), chooses it in a drop-down list, or
-    /// turns a checkbox on or off. nil when `id` is not a page element.
-    func setValue(id: Int, value: String, backgroundOnly: Bool) -> (ok: Bool, point: CGPoint?, detail: String)? {
+    /// turns a checkbox on or off. nil when `id` is not a page element. `dropdown` chooses in a list that the page
+    /// built itself, which it cannot be told to do; nil when the control is no such list. `mayChoose`: see `DropdownPolicy.mayTake`.
+    func setValue(
+        id: Int, value: String, backgroundOnly: Bool, mayChoose: (String) -> Bool = { _ in true },
+        dropdown: (_ node: AXNodeSnapshot, _ browser: pid_t) -> (ok: Bool, point: CGPoint?, detail: String)? = { _, _ in nil }
+    ) -> (ok: Bool, point: CGPoint?, detail: String)? {
         guard let ref = ref(id) else { return nil }
         var params = ElementParams(tabId: ref.tabId, id: ref.elementID, docId: ref.docId)
         params.text = value
+        if !ref.options.isEmpty {
+            switch DropdownPolicy.option(for: value, in: ref.options) {
+            // The page cuts long names short; those it finds by what was asked.
+            case .one(let index):
+                let option = ref.options[index]
+                guard DropdownPolicy.mayTake(option, asked: value, mayChoose: mayChoose) else {
+                    return (false, ref.node.center, "#\(id): \(DropdownPolicy.fullNameDetail(option: option))")
+                }
+                if option.count < DropdownPolicy.pageNameLimit { params.text = option }
+            case .several(let found):
+                return (false, ref.node.center, "#\(id): \(DropdownPolicy.severalDetail(asked: value, options: found.map { ref.options[$0] }, isOpen: false))")
+            case .none:
+                return (false, ref.node.center, "#\(id): \(DropdownPolicy.noneDetail(asked: value, options: ref.options, isOpen: false))")
+            }
+        }
         params.replace = true
         do {
             InputClock.noteInput()
@@ -548,10 +588,13 @@ public final class BrowserPageAgent: @unchecked Sendable {
                 }
                 return (false, ref.node.center, PressResult.uncertain("Set #\(id) in the page").detail)
             }
-            guard error.code.allowsFallback else { return (false, nil, Self.explain(error, id: id)) }
+            guard error.code.allowsFallback || error.code == .notEditable else { return (false, nil, Self.explain(error, id: id)) }
             guard desk.isInFront(ref.connection.browserPID) else {
                 return (false, nil, "The browser is no longer in front, so #\(id) was not typed into.")
             }
+            if let chosen = dropdown(ref.node, ref.connection.browserPID) { return chosen }
+            guard error.code.allowsFallback else { return (false, nil, Self.explain(error, id: id)) }
+            if let why = desk.refusal(ref.node.center, ref.connection.browserPID, !backgroundOnly) { return (false, nil, why) }
             // The usual path: click the field, select what is there and type.
             guard !InputInjector.shared.isSecureInputActive() else {
                 return (false, ref.node.center, "Paused: macOS Secure Input active")

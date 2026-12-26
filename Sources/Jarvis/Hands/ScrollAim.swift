@@ -30,7 +30,7 @@ public enum ScrollAim {
 
     /// Nothing but scrolling, and the view went along. Reading on takes as many scrolls as it takes.
     static func isScrollingOn(actions: [ActionStep], results: [String]) -> Bool {
-        actions.contains { $0.op == "scroll" } && actions.allSatisfy { $0.op == "scroll" || $0.op == "wait_ms" }
+        actions.contains { $0.op == "scroll" } && actions.allSatisfy { $0.op == "scroll" || WaitPolicy.onlyWaits($0.op) }
             && !results.contains { $0.contains(nothingMoved) }
     }
 

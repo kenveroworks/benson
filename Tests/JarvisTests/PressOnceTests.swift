@@ -40,6 +40,57 @@ final class PressOnceTests: XCTestCase {
         }
     }
 
+    /// A value that two threads share.
+    private final class Shared<Value>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: Value
+        init(_ value: Value) { stored = value }
+        var value: Value {
+            get { lock.withLock { stored } }
+            set { lock.withLock { stored = newValue } }
+        }
+    }
+
+    func testADialogThatKeepsTheAppFromAnsweringIsAnswerEnough() {
+        // The app answers only when its dialog is closed.
+        let closed = DispatchSemaphore(value: 0), presses = Shared(0)
+        let began = Date()
+        let tried = PressCheck.attempt(
+            offersPress: true, facts: { PressFacts(["windows": presses.value > 0 ? "2" : "1"]) },
+            perform: {
+                presses.value += 1
+                _ = closed.wait(timeout: .now() + 3)
+                return .success
+            }
+        )
+        XCTAssertLessThan(Date().timeIntervalSince(began), 1.5)
+        closed.signal()
+        XCTAssertEqual(tried.outcome, .pressed)
+        XCTAssertEqual(tried.change, "windows")
+        XCTAssertNil(tried.error)
+        XCTAssertEqual(presses.value, 1)
+    }
+
+    func testALateAnswerCountsWhenNothingElseShowsThePress() {
+        func press(answers answer: AXError, afterMs: Int, slowFacts: Bool = false) -> (outcome: PressOutcome, seconds: Double) {
+            let asked = Shared(0), began = Date()
+            let outcome = PressCheck.attempt(
+                offersPress: true,
+                facts: {
+                    asked.value += 1
+                    if slowFacts, asked.value > 1 { usleep(2_500_000) }
+                    return PressFacts(["windows": "1"])
+                },
+                perform: { usleep(UInt32(afterMs) * 1_000); return answer }
+            ).outcome
+            return (outcome, Date().timeIntervalSince(began))
+        }
+        XCTAssertEqual(press(answers: .actionUnsupported, afterMs: 400).outcome, .notPressed)
+        let slow = press(answers: .success, afterMs: 300, slowFacts: true)
+        XCTAssertEqual(slow.outcome, .pressed)
+        XCTAssertLessThan(slow.seconds, 1.5, "facts that never come do not hold up the answer")
+    }
+
     func testAPressThatTheAppAnswersLateIsNotRepeated() {
         let cases: [(what: String, app: FakeApp)] = [
             ("a modal dialog", FakeApp(["windows": "12"], answers: ["Export": .cannotComplete]) { $0["windows"] = "12,13" }),

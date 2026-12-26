@@ -28,6 +28,15 @@ public final class SettingsWindowController: NSObject, NSWindowDelegate {
         window?.isVisible ?? false
     }
 
+    /// The window, or something in front of it, has the user's attention: it is the active window, a sheet is open (the
+    /// skill editor, Voice ID) or text is being typed. An update must not close it then.
+    var isInUse: Bool {
+        guard let window, window.isVisible else { return false }
+        return (NSApp.isActive && window.isKeyWindow) || window.attachedSheet != nil || window.firstResponder is NSText
+    }
+
+    func owns(_ other: NSWindow) -> Bool { other === window }
+
     /// Shows the window (creating it if needed) and optionally jumps to a page.
     public func show(page: SettingsPage? = nil) {
         if let page {

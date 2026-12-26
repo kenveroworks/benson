@@ -93,16 +93,16 @@ final class SpokenPlacesTests: XCTestCase {
     // MARK: - Scrolling during a task
 
     func testOnlyAStepAimedAtTheOldPictureWaits() {
-        for step in [ActionStep(op: "click", x: 10, y: 20), ActionStep(op: "ax_press", id: 4), ActionStep(op: "hover", id: 2), ActionStep(op: "drag", x: 1, y: 2)] {
+        for step in [ActionStep(op: "click", x: 10, y: 20), ActionStep(op: "zoom", x: 4, y: 4), ActionStep(op: "hover", x: 2, y: 2), ActionStep(op: "drag", x: 1, y: 2)] {
             XCTAssertTrue(MovedPage.aimsAtPicture(step), step.op)
         }
         for step in [
-            ActionStep(op: "press", label: "Reply"), ActionStep(op: "open_url", url: "https://a.com"), ActionStep(op: "type_text", text: "hi"),
+            ActionStep(op: "press", label: "Reply"), ActionStep(op: "ax_press", id: 4), ActionStep(op: "click", id: 4), ActionStep(op: "open_url", url: "https://a.com"), ActionStep(op: "type_text", text: "hi"),
             ActionStep(op: "key", key: "return"), ActionStep(op: "scroll", dy: -6), ActionStep(op: "close_app", target: "Notes")
         ] {
             XCTAssertFalse(MovedPage.aimsAtPicture(step), step.op)
         }
-        XCTAssertTrue(MovedPage.wasSkipped(in: ["OK open_url", MovedPage.skipped(ActionStep(op: "click", x: 1, y: 2))]))
+        XCTAssertTrue(MovedPage.wasSkipped(in: ["OK open_url", "ERR click: \(MovedPage.skippedDetail)"]))
         XCTAssertFalse(MovedPage.wasSkipped(in: ["ERR click: missed"]))
     }
 }

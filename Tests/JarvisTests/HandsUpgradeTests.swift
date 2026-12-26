@@ -289,8 +289,18 @@ final class HandsUpgradeTests: XCTestCase {
         XCTAssertFalse(openResult.ok)
     }
 
+    func testAFileNameIsOneNameWithAnEnding() {
+        for name in ["plan.pdf", "small copy (2).png", "Zürich_2.tar.gz", "clip.mp4"] { XCTAssertTrue(TypedTextPolicy.isFileName(name), name) }
+        for other in ["plan", "1.5", "anna@example.com", "See plan.pdf now", "Hello.", "a.pdf\nb.pdf", ""] { XCTAssertFalse(TypedTextPolicy.isFileName(other), other) }
+        XCTAssertFalse(TypedTextPolicy.isFileName(nil))
+    }
+
     func testInputInjectorChatAppNewlineRouting() {
         XCTAssertEqual(InputInjector.inlineTypingMaxLength, 120)
+        XCTAssertTrue(InputInjector.isPasted("one\ntwo", into: "TextEdit"), "an editor adds indents of its own to typed lines")
+        XCTAssertFalse(InputInjector.isPasted("one two\n", into: "TextEdit"), "one line, and then Enter")
+        XCTAssertFalse(InputInjector.isPasted("one\ntwo", into: "Terminal"))
+        XCTAssertTrue(InputInjector.isPasted(String(repeating: "a", count: 121), into: "TextEdit"))
 
         for app in ["Slack", "slack", "Discord", "WhatsApp", "Messages", "Telegram", "ChatGPT", "Microsoft Teams", "Microsoft Teams (work or school)"] {
             XCTAssertTrue(
@@ -410,23 +420,5 @@ final class HandsUpgradeTests: XCTestCase {
         XCTAssertEqual(SystemToolsEngine.canonicalSupportedBrowserName(appName: "Orion"), "Orion")
         XCTAssertEqual(SystemToolsEngine.canonicalSupportedBrowserName(appName: nil, bundleID: "com.brave.Browser"), "Brave Browser")
         XCTAssertNil(SystemToolsEngine.canonicalSupportedBrowserName(appName: "Notes", bundleID: "com.apple.Notes"))
-    }
-
-    func testCarbonHotKeySpecCoversAllNotchBarHotkeys() {
-        let optSpace = InputInjector.carbonHotKeySpec(for: .optionSpace)
-        XCTAssertEqual(optSpace.keyCode, 49) // kVK_Space
-        XCTAssertNotEqual(optSpace.modifiers, 0)
-
-        let cmdShiftSpace = InputInjector.carbonHotKeySpec(for: .cmdShiftSpace)
-        XCTAssertEqual(cmdShiftSpace.keyCode, 49)
-        XCTAssertNotEqual(cmdShiftSpace.modifiers, optSpace.modifiers)
-
-        let ctrlSpace = InputInjector.carbonHotKeySpec(for: .ctrlSpace)
-        XCTAssertEqual(ctrlSpace.keyCode, 49)
-        XCTAssertNotEqual(ctrlSpace.modifiers, optSpace.modifiers)
-
-        let optJ = InputInjector.carbonHotKeySpec(for: .optionJ)
-        XCTAssertEqual(optJ.keyCode, 38) // kVK_ANSI_J
-        XCTAssertEqual(optJ.modifiers, optSpace.modifiers)
     }
 }

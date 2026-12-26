@@ -111,6 +111,7 @@ public struct MenuBarPanelView: View {
         let micStatus = AVCaptureDevice.authorizationStatus(for: .audio)
         var input = MenuBarPanelInputs()
         input.isListeningEnabled = appState.isWakeListeningEnabled
+        input.isMuted = appState.isMuted
         input.hasMicPermission = appState.permissions.microphone
         input.isMicAccessDenied = micStatus == .denied || micStatus == .restricted
         input.micFailureNote = appState.micFailureNote
@@ -128,6 +129,7 @@ public struct MenuBarPanelView: View {
         input.canContinueSetup = onRerunSetup != nil
         input.canTryDemo = SettingsActions.canTryDemo(appState)
         input.sessionTurnCount = appState.sessionTurnCount
+        input.remembersEarlier = appState.remembersEarlierConversation
         input.hasDrawings = !appState.drawings.isEmpty
         input.watcherSummary = appState.activeWatcherSummary
         input.currentTaskCommand = appState.recentHeardCommand()
@@ -135,11 +137,12 @@ public struct MenuBarPanelView: View {
         input.lastError = appState.lastErrorSummary
         input.lastErrorAt = appState.lastErrorAt
         input.updateTag = appState.availableUpdateTag
+        input.updateStatus = appState.updateStatus
         let monthly = appState.monthlyUsageStats
         input.hasMonthlyUsage = monthly.totalInputTokens > 0 || monthly.totalCachedReadTokens > 0 || monthly.totalEstimatedUSD > 0
         input.monthlySpendUSD = monthly.totalEstimatedUSD
         input.sessionSpendUSD = appState.usageStats.totalEstimatedUSD
-        input.commandBarShortcut = appState.commandShortcut.name == nil ? nil : appState.notchBarHotkey.menuGlyphs
+        input.commandBarShortcut = appState.commandShortcut.name == nil ? nil : appState.notchBarHotkey?.glyphs
         input.hasCommandBar = onOpenNotchBar != nil
         input.effort = SimpleEffortLevel(effort: appState.reasoningEffort)
         input.providerChoice = appState.providerChoice
@@ -172,6 +175,8 @@ public struct MenuBarPanelView: View {
                 onOpenSettings?(.permissions)
             case .update:
                 NSWorkspace.shared.open(UpdateChecker.releasesPageURL)
+            case .updateReady:
+                AppUpdater.shared.installNow()
             case .pausedForLock, .mediaHoldsOpenMic:
                 break
             }
@@ -229,7 +234,7 @@ public struct MenuBarPanelView: View {
         }
     }
 
-    /// The model menu: the current model ticked, the recommended one when it differs, and
+    /// The model menu: the current model ticked, the quick picks, and
     /// More Models… for the full list in Settings.
     private func showModelMenu(_ model: MenuBarPanelContent.Model) {
         guard let anchor = keyboard.modelAnchor else {
@@ -241,8 +246,7 @@ public struct MenuBarPanelView: View {
         menu.autoenablesItems = false
         menu.addItem(.sectionHeader(title: model.place))
         for choice in model.choices {
-            let title = choice.note.map { "\(choice.name) (\($0))" } ?? choice.name
-            let item = actions.item(title, state: choice.isCurrent ? .on : .off) { [appState] in
+            let item = actions.item(choice.name, state: choice.isCurrent ? .on : .off) { [appState] in
                 guard !choice.isCurrent, model.provider == .openRouter else { return }
                 appState.openRouterModelID = choice.id
             }

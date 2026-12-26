@@ -89,4 +89,14 @@ final class LongReplyCardTests: XCTestCase {
         wait(4)
         XCTAssertEqual(scroll.documentVisibleRect.minY, 200, accuracy: 2)
     }
+
+    /// "New session started" is as narrow as the notch. What does not fit on one line there is not.
+    func testAFewWordsAreAsNarrowAsTheNotch() {
+        let wide = StatusPillController.compactBarWidth
+        func width(_ text: String, notch: CGFloat? = 185, isMore: Bool = false) -> CGFloat { TypewriterReplyCardView.width(for: text, notchWidth: notch, isMore: isMore) }
+        for short in ["New session started", "Nothing to undo", "Done"] { XCTAssertEqual(width(short), 185, short) }
+        for long in ["There are three open tabs, and one of them plays music.", "One\nTwo"] { XCTAssertEqual(width(long), wide, long) }
+        XCTAssertEqual(width("Done", notch: nil), wide, "the bar is somewhere else")
+        XCTAssertEqual(width("Done", isMore: true), wide, "a button or more words are to come")
+    }
 }

@@ -42,6 +42,13 @@ public readonly record struct RectD(double X, double Y, double Width, double Hei
     }
 
     public bool Intersects(RectD other) => !Intersect(other).IsEmpty;
+
+    /// <summary>The smallest one that holds both.</summary>
+    public RectD Union(RectD other)
+    {
+        double x = Math.Min(Left, other.Left), y = Math.Min(Top, other.Top);
+        return new RectD(x, y, Math.Max(Right, other.Right) - x, Math.Max(Bottom, other.Bottom) - y);
+    }
 }
 
 public readonly record struct RectI(int X, int Y, int Width, int Height)

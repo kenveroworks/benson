@@ -36,6 +36,36 @@ public sealed class LlmAndNetworkingTests
         Assert.That(scanner.EmittedCount, Is.EqualTo(2));
     }
 
+    [TestCase("""{"op":"shell","label":"List","script":"ls"}""", "shell", "ls", null, null)]
+    [TestCase("""{"op":"shell","label":"List","text":"ls"}""", "shell", "ls", null, null)]
+    [TestCase("""{"op":"shell","command":"ls","script":"rm x"}""", "shell", "ls", "rm x", null)]
+    [TestCase("""{"op":"cdp_eval","command":"1+1"}""", "cdp_eval", null, "1+1", null)]
+    [TestCase("""{"op":"ax_menu","text":"File > Print"}""", "ax_menu", null, null, "File > Print")]
+    [TestCase("""{"op":"ax_menu","query":"File > Print"}""", "ax_menu", null, null, "File > Print")]
+    [TestCase("""{"op":"ax_menu","command":"File > Print"}""", "ax_menu", null, null, "File > Print")]
+    [TestCase("""{"op":"ax_menu","label":"Open the print dialog","command":"File > Print"}""", "ax_menu", null, null, "File > Print")]
+    [TestCase("""{"op":"ax_menu","path":"File > Print"}""", "ax_menu", null, null, "File > Print")]
+    [TestCase("""{"op":"ax_menu","target":"File > Print","query":"Print"}""", "ax_menu", null, null, "File > Print")]
+    [TestCase("""{"op":"press","key":"Tab"}""", "key", null, null, null)]
+    [TestCase("""{"op":"type_text","text":"\n"}""", "key", null, null, null)]
+    [TestCase("""{"op":"press","target":"Tab","key":"Tab"}""", "press", null, null, "Tab")]
+    public void AFieldThatWasMixedUpIsPutRight_InTheStreamAndInThePlan(string json, string op, string? command, string? script, string? target)
+    {
+        var streamed = new List<ActionStep>();
+        string plan = $$"""{"actions":[{{json}}],"done":false}""";
+        new StreamingActionScanner().Feed(plan, streamed.Add);
+        foreach (var step in new[] { streamed.Single(), JarvisPrompts.ParsePlanJson(plan).Actions.Single() })
+            Assert.That((step.Op, step.Command, step.Script, step.Target, step.Text), Is.EqualTo((op, command, script, target, (string?)null)));
+    }
+
+    /// <summary>The model is asked whether more steps are needed. Some answer with the old "done" all the same.</summary>
+    [TestCase("""{"actions":[],"more_steps":false}""", true)]
+    [TestCase("""{"actions":[],"more_steps":true}""", false)]
+    [TestCase("""{"actions":[],"done":true}""", true)]
+    [TestCase("""{"actions":[],"done":true,"more_steps":null}""", true)]
+    [TestCase("""{"actions":[]}""", false)]
+    public void NoMoreStepsMeansDone(string reply, bool done) => Assert.That(JarvisPrompts.ParsePlanJson(reply).Done, Is.EqualTo(done));
+
     [Test]
     public void JarvisPrompts_CostEstimationAndSchemaOps()
     {
@@ -46,6 +76,13 @@ public sealed class LlmAndNetworkingTests
         var schema = JarvisPrompts.GetExecuteBatchSchemaNode();
         var ops = schema["properties"]!["actions"]!["items"]!["properties"]!["op"]!["enum"]!.AsArray();
         Assert.That(ops.Count, Is.EqualTo(36));
+        Assert.That(ops.Select(o => (string)o!), Has.None.EqualTo("wait_ms").And.None.EqualTo("wait_for"), "every step waits for its own control");
+        // Models write the fields in this order: the steps first, so that the first one runs early, and what is not asked for is left out.
+        Assert.That(schema["properties"]!.AsObject().Select(p => p.Key).Take(4), Is.EqualTo(new[] { "ignore", "sleep_listening", "plan", "actions" }));
+        Assert.That(schema["required"]!.AsArray().Select(r => (string)r!), Is.EqualTo(new[] { "plan", "actions", "more_steps" }));
+        // Without this some hosts of open models let made-up field names through, such as "key_name" for "key", and the step is lost.
+        foreach (var part in new[] { schema, schema["properties"]!["actions"]!["items"]!, schema["properties"]!["annotate"]!["items"]! })
+            Assert.That((bool)part["additionalProperties"]!, Is.False);
     }
 
     [Test]
@@ -60,7 +97,8 @@ public sealed class LlmAndNetworkingTests
         var payload = new LLMRequestPayload("SYS", msgs, "claude-haiku-5-5", "sk-ant-test", ModelTier.Vision, ReasoningEffortLevel.Lowest);
         var json = AnthropicClient.BuildRequestJson(payload, "low", stream: true);
         var root = JsonNode.Parse(json)!;
-        Assert.That(root["max_tokens"]!.GetValue<int>(), Is.EqualTo(2048));
+        Assert.That(root["max_tokens"]!.GetValue<int>(), Is.EqualTo(8192));
+        Assert.That((int)JsonNode.Parse(AnthropicClient.BuildRequestJson(payload with { MoreRoom = true }, "low", stream: true))!["max_tokens"]!, Is.EqualTo(16384), "after a reply that was cut off");
         Assert.That(root["output_config"]!["effort"]!.GetValue<string>(), Is.EqualTo("low"));
         Assert.That(root["system"]![0]!["cache_control"]!["type"]!.GetValue<string>(), Is.EqualTo("ephemeral"));
         Assert.That(root["system"]![0]!["cache_control"]!["ttl"]!.GetValue<string>(), Is.EqualTo("1h"));
@@ -72,6 +110,23 @@ public sealed class LlmAndNetworkingTests
         var turn1Payload = new LLMRequestPayload("SYS", [new(ConversationRole.User, "hello")], "claude-haiku-5-5", "sk-ant-test", ModelTier.Fast, ReasoningEffortLevel.Lowest);
         var turn1Root = JsonNode.Parse(AnthropicClient.BuildRequestJson(turn1Payload, "low", stream: false))!;
         Assert.That(turn1Root["messages"]![0]!["content"]!.AsArray().Last()!["cache_control"]!["type"]!.GetValue<string>(), Is.EqualTo("ephemeral"));
+    }
+
+    [Test]
+    public void WhatLiesBeforeTheFirstPictureIsCachedOnItsOwn()
+    {
+        var msgs = new List<ConversationMessage>
+        {
+            new(ConversationRole.User, "look 1, without its picture by now"),
+            new(ConversationRole.Assistant, "Ran: step 1"),
+            new(ConversationRole.User, "look 2", imageBase64: "AAAA"),
+            new(ConversationRole.Assistant, "Ran: step 2"),
+            new(ConversationRole.User, "look 3", imageBase64: "BBBB")
+        };
+        var payload = new LLMRequestPayload("SYS", msgs, "claude-haiku-5-5", "sk-ant-test", ModelTier.Vision, ReasoningEffortLevel.Lowest);
+        var root = JsonNode.Parse(AnthropicClient.BuildRequestJson(payload, "low", stream: true))!;
+        var cached = root["messages"]!.AsArray().Select(m => m!["content"]!.AsArray().Last()!["cache_control"] is not null);
+        Assert.That(cached, Is.EqualTo(new[] { false, true, false, false, true }));
     }
 
     [Test]
@@ -121,12 +176,12 @@ public sealed class LlmAndNetworkingTests
     [Test]
     public void ReasoningEffort_ProviderTranslations()
     {
-        Assert.That(ReasoningEffortLevel.Lowest.AnthropicValue("claude-haiku-5-5", ModelTier.Fast), Is.EqualTo("low"));
-        Assert.That(ReasoningEffortLevel.Lowest.AnthropicValue("claude-sonnet-5-5", ModelTier.Deep), Is.EqualTo("medium"));
-        Assert.That(ReasoningEffortLevel.Lowest.OpenAIValue("gpt-6.1-terra", ModelTier.Vision), Is.EqualTo("none"));
-        Assert.That(ReasoningEffortLevel.Lowest.OpenAIValue("gpt-6-luna", ModelTier.Fast), Is.EqualTo("none"));
-        Assert.That(ReasoningEffortLevel.Max.OpenAIValue("gpt-6-luna", ModelTier.Fast), Is.EqualTo("high"));
-        Assert.That(ReasoningEffortLevel.Max.OpenAIValue("gpt-6.1-sol", ModelTier.Deep), Is.EqualTo("xhigh"));
+        Assert.That(ReasoningEffortLevel.Lowest.AnthropicValue(), Is.EqualTo("low"));
+        Assert.That(ReasoningEffortLevel.High.AnthropicValue(), Is.EqualTo("high"));
+        Assert.That(ReasoningEffortLevel.Lowest.OpenAIValue("gpt-6.1-terra"), Is.EqualTo("none"));
+        Assert.That(ReasoningEffortLevel.Lowest.OpenAIValue("gpt-6-luna"), Is.EqualTo("none"));
+        Assert.That(ReasoningEffortLevel.Max.OpenAIValue("gpt-6-luna"), Is.EqualTo("high"));
+        Assert.That(ReasoningEffortLevel.Max.OpenAIValue("gpt-6.1-sol"), Is.EqualTo("xhigh"));
         Assert.That(ReasoningEffortLevel.Lowest.CustomOpenAIValue(isLocal: true), Is.Null);
         Assert.That(ReasoningEffortLevel.Lowest.CustomOpenAIValue(isLocal: false), Is.Null);
     }

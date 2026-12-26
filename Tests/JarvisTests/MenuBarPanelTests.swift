@@ -85,6 +85,9 @@ final class MenuBarPanelTests: XCTestCase {
         // Before onboarding finishes these are the setup checklist, not a stale-permission alert.
         XCTAssertEqual(content { $0.hasAccessibility = false; $0.hasCompletedOnboarding = false }.alerts, [])
         XCTAssertEqual(content { $0.updateTag = "  " }.alerts, [])
+        XCTAssertEqual(content { $0.updateStatus = .downloading(version: "0.6.0") }.alerts, [], "nothing to do yet")
+        XCTAssertEqual(content { $0.updateStatus = .ready(version: "0.6.0") }.alerts, [.updateReady(version: "0.6.0")])
+        XCTAssertEqual(MenuBarPanelAlert.updateReady(version: "0.6.0").actionTitle, "Restart")
     }
 
     // MARK: - Effort and model
@@ -222,14 +225,16 @@ final class MenuBarPanelTests: XCTestCase {
         XCTAssertEqual(router.place, "OpenRouter")
         XCTAssertEqual(router.choices, [
             .init(id: "google/gemini-3-flash", name: "Gemini 3 Flash", isCurrent: true),
-            .init(id: OpenRouterCatalog.defaultModel, name: "Claude Haiku 5.5", isCurrent: false, note: "Recommended")
+            .init(id: OpenRouterCatalog.defaultModel, name: "Claude Haiku 5.5 (cheapest)", isCurrent: false),
+            .init(id: OpenRouterCatalog.deepSeekFlashDecModel, name: "DeepSeek V4.1 Flash (fastest)", isCurrent: false)
         ])
         let onDefault = model {
             $0.providerChoice = .openRouter
             $0.hasOpenRouterKey = true
             $0.openRouterModelID = OpenRouterCatalog.defaultModel
         }
-        XCTAssertEqual(onDefault.choices.count, 1)
+        XCTAssertEqual(onDefault.choices.map(\.id), OpenRouterCatalog.quickPicks.map(\.id))
+        XCTAssertEqual(onDefault.choices.map(\.isCurrent), [true, false])
     }
 
     // MARK: - Session
@@ -368,10 +373,8 @@ final class MenuBarPanelTests: XCTestCase {
     }
 
     func testShortcutGlyphs() {
-        XCTAssertEqual(NotchBarHotkey.optionSpace.menuGlyphs, "\u{2325}Space")
-        XCTAssertEqual(NotchBarHotkey.cmdShiftSpace.menuGlyphs, "\u{21E7}\u{2318}Space")
-        XCTAssertEqual(NotchBarHotkey.ctrlSpace.menuGlyphs, "\u{2303}Space")
-        XCTAssertEqual(NotchBarHotkey.optionJ.menuGlyphs, "\u{2325}J")
+        XCTAssertEqual(KeyCombo(text: "optionSpace")?.glyphs, "\u{2325}Space")
+        XCTAssertEqual(KeyCombo(text: "cmdShiftSpace")?.glyphs, "\u{21E7}\u{2318}Space")
         XCTAssertNil(content { $0.hasCommandBar = false }.commandBarShortcut)
     }
 
@@ -380,7 +383,7 @@ final class MenuBarPanelTests: XCTestCase {
     func testCopyIsPlain() {
         let alerts: [MenuBarPanelAlert] = [
             .micBlocked(note: "n"), .micFailed(note: "n"), .pausedForLock, .mediaHoldsOpenMic,
-            .permissionsStale([.accessibility]), .update(tag: "v1")
+            .permissionsStale([.accessibility]), .update(tag: "v1"), .updateReady(version: "1")
         ]
         let models = [model(), model { $0.hasAnthropicKey = false }, model { $0.providerChoice = .custom; $0.hasAnthropicKey = false }]
         let words = alerts.flatMap { [$0.title, $0.subtitle] }

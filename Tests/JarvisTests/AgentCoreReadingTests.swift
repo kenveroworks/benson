@@ -82,17 +82,6 @@ final class AgentCoreReadingTests: XCTestCase {
     func testReadTextIsAnObserveFirstReadOnlyAction() throws {
         // Its output has to be seen on a follow-up turn before the task can finish.
         XCTAssertTrue(JarvisOrchestrator.observeRequiredOps.contains("read_text"))
-        XCTAssertTrue(JarvisOrchestrator.shouldForceObserveNext(
-            actions: [ActionStep(op: "read_text")],
-            ranHover: false,
-            ranNavigationOrSearch: false,
-            anyActionFailed: false,
-            isMultiPartGoal: false,
-            planDone: true,
-            reusedExistingTab: false,
-            turn: 1,
-            maxTurns: 30
-        ))
         XCTAssertEqual(JarvisOrchestrator.narratingStatusLabel(for: ActionStep(op: "read_text")), "Reading")
         // Reading needs no confirmation, in or out of a tainted session.
         XCTAssertNil(SafetyGate.evaluateRisk(for: ActionStep(op: "read_text"), frontmostApp: "Mail", webTainted: true))

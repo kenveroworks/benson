@@ -73,6 +73,8 @@ public enum LLMRetryContext {
 /// Once an action or a reply fragment has streamed out, the request is never repeated.
 public enum LLMRetryPolicy {
     public static let maxRetries = 2
+    /// A limit per minute is over after some seconds. Waiting for that is better than giving up a task halfway.
+    public static let rateLimitRetries = 4
     /// A `retry-after` longer than this is not waited out: the user gets a clear message instead of a hang.
     public static let maxHonoredRetryAfterSeconds: Double = 10
     public static let baseBackoffSeconds: Double = 0.5
@@ -148,15 +150,22 @@ public enum LLMRetryPolicy {
         }
     }
 
+    /// `hasSubstitute`: another model can go on at once, so nobody waits for a limit.
+    static func mostRetries(_ error: Error, hasSubstitute: Bool) -> Int {
+        guard LLMErrorClassifier.kind(of: error) == .rateLimited else { return maxRetries }
+        return hasSubstitute ? 0 : rateLimitRetries
+    }
+
     /// `attempt` counts retries already made (0 for the first failure). `jitter` is 0...1.
     public static func decision(
         for error: Error,
         attempt: Int,
         hint: LLMRetryHint?,
         emittedOutput: Bool,
-        jitter: Double = 0.5
+        jitter: Double = 0.5,
+        hasSubstitute: Bool = false
     ) -> Decision {
-        guard !emittedOutput, attempt < maxRetries, isTransient(error, hint: hint) else { return .fail }
+        guard !emittedOutput, attempt < mostRetries(error, hasSubstitute: hasSubstitute), isTransient(error, hint: hint) else { return .fail }
         if let retryAfter = hint?.retryAfterSeconds {
             guard retryAfter <= maxHonoredRetryAfterSeconds else { return .fail }
             return .retry(afterSeconds: max(0.05, retryAfter))
@@ -207,6 +216,7 @@ public enum LLMRetryPolicy {
         onActionReady: @escaping @Sendable (ActionStep) -> Void,
         onSayDelta: @escaping @Sendable (String) -> Void,
         onIgnoreKnown: @escaping @Sendable (Bool) -> Void,
+        hasSubstitute: Bool = false,
         sleeper: Sleeper = defaultSleeper,
         onRetry: (@Sendable (_ attempt: Int, _ delay: Double, _ error: Error) -> Void)? = nil,
         attempt: @Sendable (
@@ -243,7 +253,8 @@ public enum LLMRetryPolicy {
                     attempt: retries,
                     hint: box.hint,
                     emittedOutput: emitted.value,
-                    jitter: Double.random(in: 0...1)
+                    jitter: Double.random(in: 0...1),
+                    hasSubstitute: hasSubstitute
                 )
                 guard case .retry(let delay) = verdict else { throw error }
                 retries += 1
@@ -345,6 +356,13 @@ public enum LLMErrorClassifier {
         let details = err["details"] as? [String: Any]
         let code = (details?["error_code"] as? String) ?? (err["code"] as? String)
         return (type, message, code)
+    }
+
+    /// Asked once more, the next reply is nearly always fine: this one could not be read, or a filter took the plan in it for the
+    /// model's own thoughts. That says nothing about what the user wants, unlike any other refusal.
+    static func isWorthAskingAgain(_ error: Error) -> Bool {
+        if case .refusal(_, "reasoning_extraction")? = error as? LLMClientError { return true }
+        return kind(of: error) == .invalidOutput
     }
 
     public static func kind(of error: Error) -> LLMErrorKind {
@@ -543,7 +561,7 @@ public enum LLMErrorClassifier {
             )
         case .refusal:
             var explanation = ""
-            if case .refusal(let text)? = error as? LLMClientError, !text.isEmpty {
+            if case .refusal(let text, _)? = error as? LLMClientError, !text.isEmpty {
                 explanation = " " + String(text.prefix(160))
             }
             return LLMErrorPresentation(
@@ -633,6 +651,9 @@ public struct LLMFallbackTarget: Sendable {
             reasoningEffort: payload.reasoningEffort
         )
         copy.toolChoiceAuto = payload.toolChoiceAuto
+        copy.actsAtOnce = payload.actsAtOnce
+        copy.holdsHowTo = payload.holdsHowTo
+        copy.moreRoom = payload.moreRoom
         copy.perception = payload.perception
         return copy
     }
@@ -682,7 +703,7 @@ public final class ResilientLLMClient: JarvisLLMClient, @unchecked Sendable {
 
     private func noteRetry(_ attempt: Int, _ delay: Double, _ error: Error) {
         let kind = LLMErrorClassifier.kind(of: error).rawValue
-        onNotice?("\(primaryLabel) \(kind): retry \(attempt) of \(LLMRetryPolicy.maxRetries) in \(String(format: "%.1f", delay))s")
+        onNotice?("\(primaryLabel) \(kind): retry \(attempt) of \(LLMRetryPolicy.mostRetries(error, hasSubstitute: false)) in \(String(format: "%.1f", delay))s")
     }
 
     public func executePlan(_ payload: LLMRequestPayload) async throws -> LLMResponseResult {
@@ -757,6 +778,7 @@ public final class ResilientLLMClient: JarvisLLMClient, @unchecked Sendable {
                 onActionReady: trackedAction,
                 onSayDelta: trackedSay,
                 onIgnoreKnown: trackedIgnore,
+                hasSubstitute: payload.hasSubstitute,
                 sleeper: sleeper,
                 onRetry: { [weak self] a, d, e in self?.noteRetry(a, d, e) }
             ) { onA, onS, onI in

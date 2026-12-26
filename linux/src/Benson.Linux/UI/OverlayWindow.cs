@@ -22,6 +22,7 @@ internal sealed class OverlayWindow : Window
     private readonly Screen _screen;
     private readonly Canvas _canvas = new() { IsHitTestVisible = false };
     private readonly Path _cursor;
+    private readonly Ellipse _ring = new() { Stroke = UiKit.Hex("#FF2A8CFA"), StrokeThickness = 2 };
 
     public OverlayWindow(Screen screen)
     {
@@ -75,7 +76,7 @@ internal sealed class OverlayWindow : Window
         };
     }
 
-    public bool Render(IReadOnlyList<HUDDrawing> drawings, PointD? cursor, GuideStepItem? guideStep, string guideLabel, PendingConfirmation? pending)
+    public bool Render(IReadOnlyList<HUDDrawing> drawings, PointD? cursor, GuideStepItem? guideStep, string guideLabel, PendingConfirmation? pending, double? pressed = null)
     {
         _canvas.Children.Clear();
         var area = Bounds_.InsetBy(-80, -80);
@@ -188,6 +189,15 @@ internal sealed class OverlayWindow : Window
             Canvas.SetLeft(_cursor, p.X);
             Canvas.SetTop(_cursor, p.Y);
             _canvas.Children.Add(_cursor);
+            if (pressed is { } part)
+            {
+                double size = 14 + 26 * part;
+                _ring.Width = _ring.Height = size;
+                _ring.Opacity = 1 - part;
+                Canvas.SetLeft(_ring, p.X - size / 2);
+                Canvas.SetTop(_ring, p.Y - size / 2);
+                _canvas.Children.Add(_ring);
+            }
         }
         return any;
     }
@@ -242,7 +252,23 @@ internal sealed class OverlayManager : IDisposable
         if (e.PropertyName is nameof(AppState.PendingConfirmation)) Refresh();
     }
 
-    private void OnCursor(object? sender, PropertyChangedEventArgs e) => Refresh();
+    private const int RingMs = 260;
+    private long _pressedAt = -RingMs;
+
+    private void OnCursor(object? sender, PropertyChangedEventArgs e)
+    {
+        Refresh();
+        if (e.PropertyName != nameof(CursorOverlayState.AgentCursorClickTick) || _state.KeepsStill) return;
+        Interlocked.Exchange(ref _pressedAt, Environment.TickCount64);
+        _ = Task.Run(async () =>
+        {
+            for (int at = 0; at < RingMs + 30 && !_disposed; at += 30)
+            {
+                Refresh();
+                await Task.Delay(30).ConfigureAwait(false);
+            }
+        });
+    }
 
     public void Rebuild()
     {
@@ -277,7 +303,8 @@ internal sealed class OverlayManager : IDisposable
             }
             foreach (var o in _overlays)
             {
-                bool show = o.Render(drawings, cursor, step, _guide.StepProgressLabel, pending);
+                double part = (Environment.TickCount64 - Interlocked.Read(ref _pressedAt)) / (double)RingMs;
+                bool show = o.Render(drawings, cursor, step, _guide.StepProgressLabel, pending, part < 1 ? part : null);
                 if (show && !o.IsVisible) o.Show();
                 else if (!show && o.IsVisible) o.Hide();
             }

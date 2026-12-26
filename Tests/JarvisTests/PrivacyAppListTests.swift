@@ -127,4 +127,13 @@ final class PrivacyAppListTests: XCTestCase {
             XCTAssertFalse(PrivacyAppPolicy.isPrivacyBlocked(appName: name, bundleID: bundleID, userExcludedApps: []), name)
         }
     }
+
+    /// The same examples as in `ControlTreeTests.cs`. "pin" is in "Shipping address" as well, and that one was hidden and
+    /// written into without marking what stood there.
+    func testAFieldThatHoldsASecretIsToldByItsName() {
+        for (name, isSecret) in [
+            ("Shopping list", false), ("Shipping address", false), ("Spinning", false), ("", false),
+            ("PIN", true), ("Enter your PIN here", true), ("Old password", true), ("API token", true), ("Passphrase", true)
+        ] { XCTAssertEqual(SensitiveFields.suggests(name), isSecret, name) }
+    }
 }

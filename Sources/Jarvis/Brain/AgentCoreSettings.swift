@@ -53,13 +53,6 @@ public extension AppState {
     /// `defaults write com.kenveroworks.benson jarvis.highResScreenshots -bool YES`.
     var highResScreenshots: Bool { agentCoreBool("jarvis.highResScreenshots", default: false) }
 
-    /// Always on: after a task that changed something reports done, Benson looks for the text the model said
-    /// should be visible and speaks up only if it is missing. Local, no model call.
-    var verifyCompletionLocally: Bool { true }
-
-    /// Never: the extra model call that double-checked a finished task was removed.
-    var modelCompletionCheck: Bool { false }
-
     /// Always on: a click that lands within 10 points of a button, link or field moves onto that control
     /// (checked against the live element first).
     var snapNearMissClicks: Bool { true }

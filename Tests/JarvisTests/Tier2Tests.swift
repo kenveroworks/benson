@@ -274,13 +274,6 @@ final class Tier2Tests: XCTestCase {
         XCTAssertFalse(JarvisOrchestrator.looksLikeClarificationOrWait("Opened YouTube."))
     }
 
-    func testV052EffectiveEffortAutoBoost() {
-        XCTAssertEqual(JarvisOrchestrator.effectiveEffortForTurn(configured: .lowest, repetitionRecovery: false), .lowest)
-        XCTAssertEqual(JarvisOrchestrator.effectiveEffortForTurn(configured: .lowest, repetitionRecovery: false, unchangedStreak: 2), .medium)
-        XCTAssertEqual(JarvisOrchestrator.effectiveEffortForTurn(configured: .lowest, repetitionRecovery: true, recoveryCount: 2), .high)
-        XCTAssertEqual(JarvisOrchestrator.effectiveEffortForTurn(configured: .medium, repetitionRecovery: false, unchangedStreak: 3), .high)
-        XCTAssertEqual(JarvisOrchestrator.effectiveEffortForTurn(configured: .max, repetitionRecovery: true, unchangedStreak: 4, recoveryCount: 3), .max)
-        XCTAssertEqual(JarvisOrchestrator.effectiveEffortForTurn(configured: .lowest, repetitionRecovery: true, autoEffortBump: false, unchangedStreak: 4, recoveryCount: 3), .lowest)
     }
 
     func testV054CursorThisCommandExcludesWholePage() {
@@ -346,35 +339,6 @@ final class Tier2Tests: XCTestCase {
         let kwargs = body["chat_template_kwargs"] as? [String: Any]
         XCTAssertEqual(kwargs?["enable_thinking"] as? Bool, false)
 
-        let click = [ActionStep(op: "click", x: 100, y: 200)]
-        // Blind roiUnchanged no longer forces a red-crosshair retry when planDone == true;
-        // settled post-done verification is owned by `startCompletionCheck(...)`.
-        XCTAssertFalse(JarvisOrchestrator.shouldForceObserveNext(
-            actions: click, ranHover: false, ranNavigationOrSearch: false, anyActionFailed: false,
-            isMultiPartGoal: false, planDone: true, reusedExistingTab: false, turn: 1, maxTurns: 10,
-            roiUnchanged: true, canRetryUnchangedClick: true
-        ))
-        XCTAssertTrue(JarvisOrchestrator.shouldForceObserveNext(
-            actions: click, ranHover: false, ranNavigationOrSearch: false, anyActionFailed: true,
-            isMultiPartGoal: false, planDone: true, reusedExistingTab: false, turn: 1, maxTurns: 10,
-            roiUnchanged: false, canRetryUnchangedClick: false
-        ))
-        // "Open Sam's chat": the search in the newly opened app was typed before the model saw that app.
-        let search = [ActionStep(op: "open_app", target: "WhatsApp"), ActionStep(op: "hotkey", keys: ["cmd", "f"]), ActionStep(op: "type_text", text: "Sam")]
-        XCTAssertTrue(TurnEffectPolicy.finishedUnseen(actions: search, expect: nil, frontApp: "Finder"))
-        XCTAssertTrue(TurnEffectPolicy.finishedUnseen(actions: search, expect: "  ", frontApp: "Finder"))
-        XCTAssertFalse(TurnEffectPolicy.finishedUnseen(actions: search, expect: "Sam, online", frontApp: "Finder"), "checked after done")
-        XCTAssertFalse(TurnEffectPolicy.finishedUnseen(actions: search, expect: nil, frontApp: "whatsapp"), "it was in front already")
-        XCTAssertFalse(TurnEffectPolicy.finishedUnseen(actions: [search[0]], expect: nil, frontApp: "Finder"), "only opening stays fast")
-        XCTAssertFalse(TurnEffectPolicy.finishedUnseen(actions: [search[2]], expect: nil, frontApp: "Finder"))
-        XCTAssertFalse(TurnEffectPolicy.finishedUnseen(actions: [search[2], search[0]], expect: nil, frontApp: "Finder"))
-        let clickType = [ActionStep(op: "click", x: 100, y: 200), ActionStep(op: "type_text", text: "hi")]
-        XCTAssertFalse(JarvisOrchestrator.shouldForceObserveNext(
-            actions: clickType, ranHover: false, ranNavigationOrSearch: false, anyActionFailed: false,
-            isMultiPartGoal: false, planDone: true, reusedExistingTab: false, turn: 1, maxTurns: 10,
-            roiUnchanged: true, canRetryUnchangedClick: true
-        ))
-
         XCTAssertEqual(JarvisOrchestrator.recommendedScreenshotMaxWidth(
             command: "pick a date on the calendar", frontmostAppName: "Brave Browser",
             isRetryOrRecovery: false, hasRetinaCrop: false, isWindowCrop: false
@@ -384,4 +348,3 @@ final class Tier2Tests: XCTestCase {
             isRetryOrRecovery: false, hasRetinaCrop: false, isWindowCrop: false
         ), 1280)
     }
-}

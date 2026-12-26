@@ -1,5 +1,3 @@
-using Benson.Core.Models;
-
 namespace Benson.Core.Brain;
 
 /// <summary>
@@ -14,15 +12,10 @@ internal static class MovedPage
         "The user had the page scrolled while you worked. Carry on from what is on screen now, and do not scroll back.";
 
     /// <summary>
-    /// Steps that go to a point or a numbered element of the picture they were planned on. Opening, typing, keys and
-    /// pressing by name find their target when they run.
+    /// For a step that goes to a bare point of the picture. A control is found again where it is now, and so is what
+    /// opening, typing and pressing by name go to.
     /// </summary>
-    public static bool AimsAtPicture(ActionStep step) =>
-        step.Op is "click" or "double_click" or "right_click" or "hover" or "drag" or "ax_press" or "zoom" &&
-        (step.Id is not null || (step.X.HasValue && step.Y.HasValue));
-
-    public static string Skipped(ActionStep step) =>
-        BatchExecutionPolicy.ResultLine(step.Op, $"Not done, {Marker}. Aim again from the new screenshot.", failed: true);
+    public const string Skipped = $"not done, {Marker}. Aim again from the new screenshot";
 
     public static bool WasSkipped(IEnumerable<string> results) => results.Any(r => r.Contains(Marker, StringComparison.Ordinal));
 }

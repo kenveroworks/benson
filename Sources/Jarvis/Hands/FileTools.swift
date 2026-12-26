@@ -32,6 +32,8 @@ public enum FileTools {
     public static let defaultMaxChars = 8000
     /// Plain-text and document files larger than this are refused instead of read into memory.
     public static let maxTextFileBytes = 5 * 1024 * 1024
+    /// So much of a document is searched for the places that a question is about: some 150 pages.
+    static let mostSearchedChars = 500_000
     /// PDF files larger than this are refused before opening.
     public static let maxPDFBytes = 25 * 1024 * 1024
 
@@ -158,6 +160,43 @@ public enum FileTools {
         }
     }
 
+    /// Saves a picture of the screen on the Desktop, where macOS puts them too, and never over another file.
+    public static func saveScreenshot(named name: String?, homeDirectory: String = NSHomeDirectory(), at time: Date = Date(),
+                                      take: (String) -> Bool = takeScreenshot) -> ReadOutcome {
+        let path = screenshotPath(named: name, homeDirectory: homeDirectory, at: time)
+        guard take(path), FileManager.default.fileExists(atPath: path) else {
+            return ReadOutcome(ok: false, text: "macOS saved no picture of the screen.")
+        }
+        return ReadOutcome(ok: true, text: "Saved the screenshot on the Desktop: \(path)")
+    }
+
+    static func screenshotPath(named name: String?, homeDirectory: String, at time: Date) -> String {
+        let given = (name ?? "").components(separatedBy: CharacterSet(charactersIn: "/:\\\n\r")).joined(separator: " ")
+            .trimmingCharacters(in: CharacterSet(charactersIn: ". ").union(.whitespacesAndNewlines))
+        let clock = DateFormatter()
+        clock.locale = Locale(identifier: "en_US_POSIX")
+        clock.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
+        var base = given.isEmpty ? "Screenshot \(clock.string(from: time))" : String(given.prefix(80))
+        if base.lowercased().hasSuffix(".png") { base = String(base.dropLast(4)) }
+        let folder = homeDirectory + "/Desktop/"
+        var path = folder + base + ".png"
+        var n = 2
+        while FileManager.default.fileExists(atPath: path) {
+            path = folder + "\(base) \(n).png"
+            n += 1
+        }
+        return path
+    }
+
+    public static func takeScreenshot(to path: String) -> Bool {
+        let camera = Process()
+        camera.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        camera.arguments = ["-x", path]
+        do { try camera.run() } catch { return false }
+        camera.waitUntilExit()
+        return camera.terminationStatus == 0
+    }
+
     /// Safely moves or renames a file/folder inside user space, refusing system/credential paths and refusing overwrites.
     public static func moveFile(
         from rawSource: String,
@@ -205,21 +244,18 @@ public enum FileTools {
         "php", "sh", "zsh", "sql", "html", "htm", "css", "tex", "srt", "vtt", "plist", "strings"
     ]
 
-    private static let richTextExtensions: Set<String> = ["rtf", "doc", "docx", "odt"]
-
     private static func richTextDocumentType(forExtension ext: String) -> NSAttributedString.DocumentType? {
         switch ext {
         case "rtf": return .rtf
         case "doc": return .docFormat
-        case "docx": return .officeOpenXML
-        case "odt": return .openDocument
         default: return nil
         }
     }
 
     /// Reads a file's text: PDF through PDFKit, rich text and Word documents through AppKit with explicit
-    /// non-WebKit document types, everything else as plain text. Returns at most `maxChars` characters.
-    public static func readFile(atPath rawPath: String, maxChars: Int = defaultMaxChars) -> ReadOutcome {
+    /// non-WebKit document types, everything else as plain text. Of one that is longer than `maxChars` it gives the
+    /// beginning, or with `about` the places about that. A file that is open in its app can be read all the same.
+    public static func readFile(atPath rawPath: String, maxChars: Int = defaultMaxChars, about: String? = nil) -> ReadOutcome {
         guard let path = normalizedPath(rawPath) else {
             return ReadOutcome(ok: false, text: "Give an absolute path (or one starting with ~).")
         }
@@ -261,54 +297,54 @@ public enum FileTools {
         guard let rawSize = (attrs[.size] as? NSNumber)?.int64Value, rawSize >= 0 else {
             return ReadOutcome(ok: false, text: "Could not determine the size of that file.")
         }
-        let maxBytes = Int64(ext == "pdf" ? maxPDFBytes : maxTextFileBytes)
+        let maxBytes = Int64(ext == "pdf" || OfficeText.isKnown(ext) ? maxPDFBytes : maxTextFileBytes)
         if rawSize > maxBytes {
             let sizeMB = max(1, rawSize / (1024 * 1024))
             let limitMB = maxBytes / (1024 * 1024)
             return ReadOutcome(ok: false, text: "That file is \(sizeMB) MB, too large to read (limit is \(limitMB) MB).")
         }
 
-        let header: (String, Bool) -> String = { source, truncated in
-            "FILE \(path) (\(source)\(truncated ? ", cut off at \(maxChars) characters" : "")):\n"
-        }
-
+        // For a question all of it is read, because the answer may be on the last page.
+        let question = about?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "", most = question.isEmpty ? maxChars : mostSearchedChars
+        let words: String, source: String
         if ext == "pdf" {
-            guard let pdf = WindowTextReader.readPDFText(at: url, maxChars: maxChars) else {
-                return ReadOutcome(ok: false, text: "Could not open that PDF.")
+            guard let pdf = WindowTextReader.readPDFText(at: url, maxChars: most + 1) else { return ReadOutcome(ok: false, text: "Could not open that PDF.") }
+            guard pdf.ok else { return ReadOutcome(ok: false, text: pdf.text) }
+            (words, source) = (pdf.text, "pdf")
+        } else {
+            guard let data = FileManager.default.contents(atPath: path) else {
+                return ReadOutcome(ok: false, text: "Could not read that file (permission may be needed for this folder).")
             }
-            return ReadOutcome(ok: pdf.ok, text: pdf.ok ? header("pdf", pdf.truncated) + pdf.text : pdf.text)
+            if let docType = richTextDocumentType(forExtension: ext) {
+                guard let attributed = try? NSAttributedString(data: data, options: [.documentType: docType], documentAttributes: nil) else {
+                    return ReadOutcome(ok: false, text: "Could not read that document.")
+                }
+                (words, source) = (WindowTextReader.assemble([attributed.string], maxChars: most + 1).text, "document")
+            } else if OfficeText.isKnown(ext) {
+                guard let text = OfficeText.read(data, most: most) else {
+                    return ReadOutcome(ok: false, text: "Could not read that document. It may be locked with a password. Open it in its app instead.")
+                }
+                (words, source) = (text, "document")
+            } else {
+                // Refuse binary files rather than returning noise.
+                if data.prefix(4096).contains(0), !plainTextExtensions.contains(ext) {
+                    return ReadOutcome(ok: false, text: "That file is not text (\(ext.isEmpty ? "no extension" : ext)).")
+                }
+                (words, source) = (String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self), "text")
+            }
+        }
+        guard !words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return ReadOutcome(ok: false, text: source == "document" ? "That document has no text." : "That file is empty.")
         }
 
-        if richTextExtensions.contains(ext), let docType = richTextDocumentType(forExtension: ext) {
-            guard let data = FileManager.default.contents(atPath: path),
-                  let attributed = try? NSAttributedString(
-                      data: data,
-                      options: [.documentType: docType],
-                      documentAttributes: nil
-                  ) else {
-                return ReadOutcome(ok: false, text: "Could not read that document.")
-            }
-            let assembled = WindowTextReader.assemble([attributed.string], maxChars: maxChars)
-            guard !assembled.text.isEmpty else { return ReadOutcome(ok: false, text: "That document has no text.") }
-            return ReadOutcome(ok: true, text: header("document", assembled.truncated) + assembled.text)
+        guard words.count > maxChars else { return ReadOutcome(ok: true, text: "FILE \(path) (\(source)):\n\(words)") }
+        guard !question.isEmpty else {
+            return ReadOutcome(ok: true, text: "FILE \(path) (\(source), cut off at \(maxChars) characters):\n\(words.prefix(maxChars))\n[It goes on. `read_file` with `query` finds the places about something.]")
         }
-
-        guard let data = FileManager.default.contents(atPath: path) else {
-            return ReadOutcome(ok: false, text: "Could not read that file (permission may be needed for this folder).")
+        guard let places = TextSearch.around(words, about: question, most: maxChars) else {
+            return ReadOutcome(ok: false, text: "None of the words \"\(question)\" is in that file. Try other words, or read it without `query`.")
         }
-        // Refuse binary files rather than returning noise.
-        let sample = data.prefix(4096)
-        let looksBinary = sample.contains(0) && !plainTextExtensions.contains(ext)
-        if looksBinary {
-            return ReadOutcome(ok: false, text: "That file is not text (\(ext.isEmpty ? "no extension" : ext)).")
-        }
-        let decoded = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
-        let truncated = decoded.count > maxChars
-        let body = truncated ? String(decoded.prefix(maxChars)) : decoded
-        guard !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return ReadOutcome(ok: false, text: "That file is empty.")
-        }
-        return ReadOutcome(ok: true, text: header("text", truncated) + body)
+        return ReadOutcome(ok: true, text: "FILE \(path) (\(source), only the places about \"\(question)\"):\n\(places)")
     }
 
     // MARK: - Finding (Spotlight)

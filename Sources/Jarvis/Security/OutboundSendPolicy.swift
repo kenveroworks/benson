@@ -5,9 +5,10 @@ import Foundation
 /// A message to a person is typed where it goes, and then Benson asks whether to send it: the user hears "text Anna
 /// I'm late" become a real message and gets to say whether it is right. Only a prompt to an AI assistant (Gemini,
 /// ChatGPT, Claude and the like) goes at once, and only when it is plainly the user's own:
-/// - the text is the user's own words (dictated in this command or a recent one), so nothing Benson read from a page
-///   or the screen leaves the Mac; and
-/// - the site or app is one the user asked for.
+/// - the text is the user's own words (dictated in this command or a recent one) and the site or app is one they asked
+///   for; or
+/// - they asked to have something passed on, and the text is that, reworded (`isUsersRequest`).
+/// What Benson read on a page or on the screen is neither, and neither is a risky order the user did not give.
 /// The hard-block list is never affected.
 public enum OutboundSendPolicy {
     /// AI assistant sites: a prompt sent there is not a message to a person. One list for the whole app.
@@ -45,11 +46,16 @@ public enum OutboundSendPolicy {
     public static func isAssistantDestination(app: String, windowTitle: String, pageHost: String) -> Bool {
         let host = pageHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             .replacingOccurrences(of: "www.", with: "")
-        if !host.isEmpty {
-            return assistantHosts.contains { host == $0 || host.hasSuffix(".\($0)") }
-        }
         let ws = words(app + " " + windowTitle)
+        if !host.isEmpty {
+            return isGrokOnX(windowTitle, host: host) || assistantHosts.contains { host == $0 || host.hasSuffix(".\($0)") }
+        }
         return assistantNames.contains { containsPhrase($0, inWords: ws) }
+    }
+
+    /// Grok is a page of X's own site ("Grok / X"), where everything else that is sent is public.
+    static func isGrokOnX(_ windowTitle: String, host: String = "") -> Bool {
+        (host.isEmpty || ["x.com", "twitter.com"].contains(host)) && Array(words(windowTitle).prefix(2)) == ["grok", "x"]
     }
 
     /// What the field with the keyboard is for, when someone writes a message.
@@ -136,7 +142,8 @@ public enum OutboundSendPolicy {
             w = String(w.dropLast(suffix.count))
             break
         }
-        return w
+        // "estimates" and "estimate"
+        return w.count > 4 && w.hasSuffix("e") ? String(w.dropLast()) : w
     }
 
     /// True when `typed` is made of the user's own words: every word in it that carries meaning was said in
@@ -164,6 +171,42 @@ public enum OutboundSendPolicy {
         return contentWords > 0
     }
 
+    /// How many words with a meaning in a row the user need not have said.
+    private static let newWordsInARow = 3
+
+    /// True when `typed` says what the user said, in other words: in every sentence most words with a meaning are theirs,
+    /// and no longer stretch of it is new. Words that came from somewhere else show up as such a stretch, or as a link, a
+    /// path, a piece of code or a number that nobody said.
+    static func isUsersRequest(_ typed: String, said: String) -> Bool {
+        let own = Set(words(said)), stems = Set(own.map(stem))
+        guard !own.isEmpty else { return false }
+        func isOwn(_ word: String) -> Bool { own.contains(word) || stems.contains(stem(word)) }
+        for token in typed.split(whereSeparator: \.isWhitespace) {
+            let core = token.trimmingCharacters(in: .punctuationCharacters)
+            let isCode = token.contains { "/\\@$`|<>=_~{}[]#^".contains($0) } || token.hasPrefix("--")
+                || core.contains(".") || core.contains(":") || core.filter(\.isNumber).count > 2
+            if isCode, !words(String(token)).allSatisfy(own.contains) || words(String(token)).isEmpty { return false }
+        }
+        var ofUser = 0, new = 0
+        for sentence in typed.split(whereSeparator: { ".!?;\n".contains($0) }) {
+            var newHere = 0, ownHere = 0, inARow = 0
+            for word in words(String(sentence)) where !ignoredWords.contains(word) {
+                if isOwn(word) { (ownHere, inARow) = (ownHere + 1, 0) } else { (newHere, inARow) = (newHere + 1, inARow + 1) }
+                if inARow > newWordsInARow { return false }
+            }
+            if newHere > max(1, ownHere) { return false }
+            (ofUser, new) = (ofUser + ownHere, new + newHere)
+        }
+        return ofUser > 0 && ofUser >= new
+    }
+
+    /// "Send it", "great, send", "okay you can send that now", said about a draft that is on screen.
+    static func saysSend(_ command: String) -> Bool {
+        let ws = words(command)
+        guard ws.count <= 8, let at = ws.firstIndex(where: { ["send", "post"].contains($0) }), !isHeldBack(ws, at: at) else { return false }
+        return ws[(at + 1)...].allSatisfy { ["it", "that", "this", "them", "now", "please", "then", "thanks", "off", "away", "benson"].contains($0) }
+    }
+
     /// True when this is a prompt to an AI assistant and plainly the user's own (see the type doc), so it is sent
     /// without asking.
     public static func isUserRequestedSend(
@@ -176,7 +219,7 @@ public enum OutboundSendPolicy {
     }
 
     /// The step result the model gets when the user answered the question about a message with something else.
-    static let notSentYetNote = "NOT SENT: the message is still typed there. Benson asked the user whether to send it, and LIVE USER STEERING is their answer. If they are happy with it, press Send again. If they want it different, replace the whole text, then press Send: Benson asks again."
+    static let notSentYetNote = "NOT SENT: the message is still typed there. Benson asked the user whether to send it, and LIVE USER STEERING is their answer. If they are happy with it, press Send again. If they want it different, replace the whole text (in a terminal, ctrl+u clears the line), then press Send: Benson asks again."
 
     /// False when the answer holds anything back ("wait", "not like that", "before you send it"). Otherwise the model
     /// may take it as a yes ("that's perfect") and send exactly the message that was asked about.

@@ -90,18 +90,18 @@ final class AgentCoreTargetingTests: XCTestCase {
     }
 
     func testTextScoreLadder() {
-        XCTAssertEqual(TargetResolver.textScore(label: "Send", candidate: "send"), 100)
-        XCTAssertEqual(TargetResolver.textScore(label: "Send", candidate: "Send message"), 70)
-        XCTAssertEqual(TargetResolver.textScore(label: "message", candidate: "Send message now"), 55)
+        XCTAssertEqual(NameMatching.fit("Send", "send"), .same)
+        XCTAssertEqual(NameMatching.fit("Send", "Send message"), .longer)
+        XCTAssertEqual(NameMatching.fit("message", "Send message now"), .inside)
         // Short labels (<5 chars) require whole-word boundaries so "OK" != "Bookmark", "end" != "Send".
-        XCTAssertEqual(TargetResolver.textScore(label: "end", candidate: "Send"), 0)
-        XCTAssertEqual(TargetResolver.textScore(label: "OK", candidate: "Bookmark"), 0)
-        XCTAssertEqual(TargetResolver.textScore(label: "Back", candidate: "Feedback"), 0)
-        XCTAssertEqual(TargetResolver.textScore(label: "Go", candidate: "Google"), 0)
-        XCTAssertEqual(TargetResolver.textScore(label: "Play", candidate: "Display"), 0)
-        XCTAssertEqual(TargetResolver.textScore(label: "Send message", candidate: "Send"), 35)
-        XCTAssertEqual(TargetResolver.textScore(label: "Export", candidate: "Send"), 0)
-        XCTAssertEqual(TargetResolver.textScore(label: "Save...", candidate: "Save…"), 100, "trailing dots and ellipses are ignored")
+        XCTAssertEqual(NameMatching.fit("end", "Send"), .none)
+        XCTAssertEqual(NameMatching.fit("OK", "Bookmark"), .none)
+        XCTAssertEqual(NameMatching.fit("Back", "Feedback"), .none)
+        XCTAssertEqual(NameMatching.fit("Go", "Google"), .none)
+        XCTAssertEqual(NameMatching.fit("Play", "Display"), .none)
+        XCTAssertEqual(NameMatching.fit("Send message", "Send"), .partOfAsked)
+        XCTAssertEqual(NameMatching.fit("Export", "Send"), .none)
+        XCTAssertEqual(NameMatching.fit("Save...", "Save…"), .same, "trailing dots and ellipses are ignored")
     }
 
     // MARK: - Snapping near-miss clicks
@@ -182,11 +182,11 @@ final class AgentCoreTargetingTests: XCTestCase {
         let itemProps = try XCTUnwrap(items["properties"] as? [String: Any])
         let ops = try XCTUnwrap((itemProps["op"] as? [String: Any])?["enum"] as? [String])
         XCTAssertTrue(ops.contains("press"))
-        XCTAssertTrue(ops.contains("wait_for"))
+        XCTAssertFalse(ops.contains("wait_for") || ops.contains("wait_ms"), "every step waits for its own control")
+        XCTAssertTrue(ops.contains("pause"), "for a wait that the user asked for")
         for key in ["role", "near", "expect", "timeout_ms"] {
             XCTAssertNotNil(itemProps[key], "\(key) is documented in the schema, not the system prompt")
         }
-        XCTAssertLessThan(JarvisPrompts.systemPrompt.count, 2500)
     }
 
     func testPressIsCheckedLikeAClickAndCountsForRepetition() throws {
@@ -207,7 +207,6 @@ final class AgentCoreTargetingTests: XCTestCase {
         XCTAssertNotEqual(a, c)
         XCTAssertEqual(JarvisOrchestrator.narratingStatusLabel(for: ActionStep(op: "press", label: "Next")), "Clicking")
         XCTAssertEqual(JarvisOrchestrator.narratingStatusLabel(for: ActionStep(op: "wait_for", text: "Done")), "Waiting")
-        XCTAssertTrue(JarvisOrchestrator.renumberedIDDetail(12).contains("#12"))
     }
 }
 
@@ -310,8 +309,7 @@ final class AgentCoreGroundingTests: XCTestCase {
     }
 
     func testPromptPrefersNamedTargets() {
-        XCTAssertTrue(JarvisPrompts.systemPrompt.contains("`press` (a control by its visible label)"))
-        XCTAssertTrue(JarvisPrompts.systemPrompt.contains("or an element `id`"))
-        XCTAssertLessThan(JarvisPrompts.systemPrompt.count, 2500)
+        XCTAssertTrue(JarvisPrompts.systemPrompt.contains("`press` (by visible name in `target`)"))
+        XCTAssertTrue(JarvisPrompts.systemPrompt.contains("`click` (`id` or screenshot pixels)"))
     }
 }

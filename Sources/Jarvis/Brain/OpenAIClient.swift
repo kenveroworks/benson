@@ -250,6 +250,7 @@ public final class OpenAIClient: JarvisLLMClient, @unchecked Sendable {
             modelID: payload.modelID,
             tier: payload.tier,
             reasoningEffort: payload.reasoningEffort,
+            moreRoom: payload.moreRoom,
             effortOverride: effortOverride,
             imageDetailOverride: imageDetailOverride,
             fastModeOverride: fastMode
@@ -275,7 +276,7 @@ public final class OpenAIClient: JarvisLLMClient, @unchecked Sendable {
             }
 
             var sseDecoder = SSELineDecoder()
-            var accumulator = ResponsesStreamAccumulator()
+            var accumulator = ResponsesStreamAccumulator(holdsHowTo: payload.holdsHowTo)
             accumulator.onIgnoreKnown = onIgnoreKnown
             let tracedAction: @Sendable (ActionStep) -> Void = { step in
                 trace.markFirstAction()
@@ -344,6 +345,7 @@ public final class OpenAIClient: JarvisLLMClient, @unchecked Sendable {
             modelID: payload.modelID,
             tier: payload.tier,
             reasoningEffort: payload.reasoningEffort,
+            moreRoom: payload.moreRoom,
             effortOverride: effortOverride,
             imageDetailOverride: imageDetailOverride,
             fastModeOverride: fastModeOverride
@@ -372,6 +374,7 @@ public final class OpenAIClient: JarvisLLMClient, @unchecked Sendable {
             modelID: payload.modelID,
             tier: payload.tier,
             reasoningEffort: payload.reasoningEffort,
+            moreRoom: payload.moreRoom,
             effortOverride: effortOverride,
             imageDetailOverride: imageDetailOverride
         )
@@ -402,6 +405,7 @@ public final class OpenAIClient: JarvisLLMClient, @unchecked Sendable {
             modelID: payload.modelID,
             tier: payload.tier,
             reasoningEffort: payload.reasoningEffort,
+            moreRoom: payload.moreRoom,
             effortOverride: effortOverride,
             imageDetailOverride: imageDetailOverride
         )
@@ -462,6 +466,7 @@ public final class OpenAIClient: JarvisLLMClient, @unchecked Sendable {
             modelID: payload.modelID,
             tier: payload.tier,
             reasoningEffort: payload.reasoningEffort,
+            moreRoom: payload.moreRoom,
             effortOverride: effortOverride,
             imageDetailOverride: imageDetailOverride,
             fastModeOverride: fastMode
@@ -483,6 +488,7 @@ public final class OpenAIClient: JarvisLLMClient, @unchecked Sendable {
         modelID: String,
         tier: ModelTier,
         reasoningEffort: ReasoningEffortLevel,
+        moreRoom: Bool,
         effortOverride: String?,
         imageDetailOverride: String?,
         fastModeOverride: Bool? = nil
@@ -501,7 +507,7 @@ public final class OpenAIClient: JarvisLLMClient, @unchecked Sendable {
                 var content: [[String: Any]] = [
                     ["type": "input_text", "text": msg.text]
                 ]
-                if let b64 = msg.resolvedImageBase64() {
+                for b64 in msg.picturesBase64 {
                     content.append([
                         "type": "input_image",
                         "image_url": "data:image/jpeg;base64,\(b64)",
@@ -528,7 +534,7 @@ public final class OpenAIClient: JarvisLLMClient, @unchecked Sendable {
         ]
 
         let effort = effortOverride ?? reasoningEffort.openAIValue(modelID: modelID, tier: tier)
-        body["max_output_tokens"] = Self.maxOutputTokens(forEffort: effort)
+        body["max_output_tokens"] = Self.maxOutputTokens(forEffort: effort) * (moreRoom ? 2 : 1)
         body["reasoning"] = ["effort": effort]
 
         if fastModeOverride ?? useFastMode {
@@ -619,6 +625,7 @@ public final class OpenAIClient: JarvisLLMClient, @unchecked Sendable {
         h.combine(msg.hasImage)
         h.combine(msg.imageWidth)
         h.combine(msg.imageHeight)
+        h.combine(msg.closeUpBase64?.count)
         if let b64 = msg.imageBase64 {
             h.combine(b64.count)
             h.combine(b64.prefix(32))
@@ -741,7 +748,7 @@ public final class OpenAIClient: JarvisLLMClient, @unchecked Sendable {
 /// Shared incremental event accumulator used by both REST SSE and WebSocket Responses API transports.
 struct ResponsesStreamAccumulator {
     private var scanner = StreamingActionScanner()
-    private var sayScanner = StreamingSayScanner()
+    private var sayScanner: StreamingSayScanner
     private var ignoreScanner = StreamingIgnoreFlagScanner()
     /// Fired at most once when the plan's top-level `ignore` flag has streamed in.
     var onIgnoreKnown: (@Sendable (Bool) -> Void)?
@@ -756,6 +763,8 @@ struct ResponsesStreamAccumulator {
     private(set) var responseID: String?
     private(set) var emittedStreamingOutput = false
     private(set) var isTerminal = false
+
+    init(holdsHowTo: Bool = false) { sayScanner = StreamingSayScanner(holdsHowTo: holdsHowTo) }
 
     mutating func handleEvent(
         _ data: Data,
@@ -1147,7 +1156,7 @@ private actor OpenAIWebSocketSession {
             throw WebSocketFallbackError(underlying: error, alreadyEmittedOutput: false)
         }
 
-        var accumulator = ResponsesStreamAccumulator()
+        var accumulator = ResponsesStreamAccumulator(holdsHowTo: payload.holdsHowTo)
         accumulator.onIgnoreKnown = onIgnoreKnown
         let cancelSlot = self.slot
 

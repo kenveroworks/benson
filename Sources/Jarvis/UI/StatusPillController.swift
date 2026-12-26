@@ -117,9 +117,10 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
 
     private static let syntheticEventTag: Int64 = 0x4A52_5653_0001
     private static let maxHistoryCount = 30
-    /// Width of the bar while resting or working (wider only for a notch over 220 pt). The reply card
-    /// uses the same width, so a reply reads as part of the bar.
+    /// Width of the bar while resting or working, away from the notch (wider only for a notch over 220 pt).
     public nonisolated static let compactBarWidth: CGFloat = 264
+    /// What Benson says hangs from the bar and is always this wide, as text needs the room. The bar itself has the notch's
+    /// width under the notch, and never changes it for a reply.
     private static let compactPanelWidth: CGFloat = 420
     private static let confirmPanelWidth: CGFloat = 468
     private static let typingPanelWidth: CGFloat = NotchBarLayout.barWidth + NotchBarLayout.sidePadding * 2.0
@@ -133,10 +134,8 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
     /// Space the background tab preview needs next to the bar.
     private static let backgroundTabCardExtent: CGFloat = 166
     /// Widths of what can sit next to the bar, so it can be kept on screen.
-    nonisolated static let confirmCardWidth: CGFloat = ConfirmCard.width
     nonisolated static let backgroundTabCardWidth: CGFloat = 192
     nonisolated static let pausedRowWidth: CGFloat = 344
-    nonisolated static let undoRowMaxWidth: CGFloat = 296
     /// How long the pointer rests on the small bar before it opens up.
     private static let hoverDwellNanos: UInt64 = 150_000_000
     /// How long the full bar stays open after the pointer leaves or Benson finishes.
@@ -173,6 +172,8 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
 
     private var panel: StatusPillPanel?
     private let barState = UnifiedBarState()
+    /// The bar's width while it is as narrow as the notch.
+    var widthAtNotch: CGFloat? { barState.isNotchWide ? barState.notchWidth : nil }
     private var cancellables: Set<AnyCancellable> = []
     private var observers: [(center: NotificationCenter, token: NSObjectProtocol)] = []
     private var hideDebounceTask: Task<Void, Never>?
@@ -197,7 +198,7 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
     private var pointer: PointerSession?
     private var mouseUpMonitor: Any?
     private var layout: BarLayout?
-    private var measuredConfirmCard: (pending: PendingConfirmation, height: CGFloat)?
+    private var measuredConfirmCard: (pending: PendingConfirmation, reply: String?, height: CGFloat)?
     private var lastAnnouncedRestFrame: CGRect?
     private var previousApp: NSRunningApplication?
     private var commandHistory: [String] = []
@@ -385,7 +386,9 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
         canUndoLastTask: Bool,
         errorPillLabel: String?,
         pausedByUserTakeover: Bool,
-        isGuideActive: Bool
+        isGuideActive: Bool,
+        isMuted: Bool = false,
+        note: String? = nil
     ) -> UnifiedBarDisplayMode {
         if isTyping {
             return .typing(isSteering: isSteeringTyping)
@@ -419,12 +422,14 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
             isSessionAwake: isSessionAwake,
             isListeningEnabled: isListeningEnabled,
             isPausedForLock: isPausedForLock,
-            hasOtherPillContent: false
+            hasOtherPillContent: isMuted
         )
         if openMic {
             return .ready(isOpenMic: true)
         }
-        return alwaysShowCommandBar ? .ready(isOpenMic: false) : .hidden
+        if note != nil || isMuted { return .ready(isOpenMic: false) }
+        // Off is off: the bar goes too.
+        return alwaysShowCommandBar && isListeningEnabled ? .ready(isOpenMic: false) : .hidden
     }
 
     /// Left edge of the panel for a placement on a given screen.
@@ -449,15 +454,13 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
         max(compactBarWidth, notchWidth + 44)
     }
 
-    /// Width of the full bar in a state, for keeping it on screen. Rows that size themselves
-    /// (undo, guide) use their widest.
+    /// Width of the full bar in a state, for keeping it on screen.
     nonisolated static func fullBarWidth(mode: UnifiedBarDisplayMode, notchWidth: CGFloat, isPaused: Bool, isNotchWide: Bool = false) -> CGFloat {
         let resting = restingBarWidth(notchWidth: notchWidth)
         switch mode {
         case .typing: return NotchBarLayout.barWidth
-        case .undoChip: return max(undoRowMaxWidth, notchWidth + 28)
-        case .working: return isPaused ? pausedRowWidth : isNotchWide ? notchWidth : resting
-        case .ready, .hidden: return isNotchWide ? notchWidth : resting
+        case .working where isPaused: return pausedRowWidth
+        case .working, .ready, .hidden, .undoChip: return isNotchWide ? notchWidth : resting
         }
     }
 
@@ -465,9 +468,9 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
     /// more buttons.
     nonisolated static func fitsNotch(mode: UnifiedBarDisplayMode, isPaused: Bool, hasError: Bool, isGuiding: Bool) -> Bool {
         switch mode {
-        case .ready, .hidden: return true
+        case .ready, .hidden, .undoChip: return true
         case .working: return !isPaused && !hasError && !isGuiding
-        case .typing, .undoChip: return false
+        case .typing: return false
         }
     }
 
@@ -494,8 +497,10 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
         barState.alwaysShowCommandBar = lastKnownAlwaysShow
 
         appState.$phase
-            .combineLatest(appState.$pendingConfirmation, appState.$canUndoLastTask, appState.$backgroundPiPThumbnail)
-            .combineLatest(appState.$isScreenRecording, appState.$screenRecordingCountdown)
+            .combineLatest(
+                appState.$pendingConfirmation.combineLatest(appState.$answeredQuestion), appState.$canUndoLastTask, appState.$backgroundPiPThumbnail
+            )
+            .combineLatest(appState.$isScreenRecording, appState.$screenRecordingCountdown, appState.$cardTalk.removeDuplicates())
             .combineLatest(GuideModeController.shared.$activeSteps)
             .receive(on: RunLoop.main)
             .sink { [weak self] _, _ in
@@ -512,8 +517,16 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
             }
             .store(in: &cancellables)
 
+        appState.$isMuted
+            .combineLatest(appState.$barNote)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _, _ in
+                self?.sync(appState: appState)
+            }
+            .store(in: &cancellables)
+
         appState.$notchBarHotkey
-            .combineLatest(appState.$failedNotchBarHotkey)
+            .combineLatest(appState.$failedHotkeys)
             .receive(on: RunLoop.main)
             .sink { [weak self] _, _ in
                 self?.refreshHotkeyLabels(appState: appState)
@@ -830,12 +843,24 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
     }
 
     private func triggerVoiceFromBar() {
+        if AppState.shared.isMuted { return OnOff.unmute() }
         triggerVoice { WakeAndSTTManager.shared.triggerManualListen() }
+    }
+
+    /// Listens at once. `staysOn`: until it is turned off, not only for as long as Settings says.
+    func listen(staysOn: Bool) {
+        guard AudioInputDevices.defaultInputDeviceID() != nil else { return showCommandBar() }
+        triggerVoice {
+            WakeAndSTTManager.shared.listenFromShortcut()
+            AppState.shared.staysOn = staysOn
+        }
     }
 
     /// Turns listening on if it was off, then runs `listen`. Without permission it opens Settings instead.
     private func triggerVoice(_ listen: () -> Void) {
         let state = AppState.shared
+        // A key or a click that starts it opens the microphone again.
+        state.isMuted = false
         if !state.isWakeListeningEnabled {
             let status = AVCaptureDevice.authorizationStatus(for: .audio)
             if status == .authorized {
@@ -876,7 +901,7 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
         guard let panel, panel.isVisible, let layout, let primaryH = NSScreen.screens.first?.frame.height else { return nil }
         let appState = AppState.shared
         let rect: CGRect
-        if appState.pendingConfirmation != nil || appState.backgroundPiPThumbnail != nil || barState.isTyping {
+        if appState.questionOnScreen != nil || appState.backgroundPiPThumbnail != nil || barState.isTyping {
             rect = panel.frame
         } else {
             // Just the bar, so clicks beside it never trigger needless dodges.
@@ -1027,7 +1052,9 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
             canUndoLastTask: appState.canUndoLastTask,
             errorPillLabel: appState.errorPillLabel,
             pausedByUserTakeover: appState.pausedByUserTakeover,
-            isGuideActive: GuideModeController.shared.isActive
+            isGuideActive: GuideModeController.shared.isActive,
+            isMuted: appState.isMuted,
+            note: appState.barNote
         )
     }
 
@@ -1039,7 +1066,7 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
         if barState.isTyping {
             return Self.typingPanelWidth
         }
-        if appState.pendingConfirmation != nil {
+        if appState.questionOnScreen != nil {
             return Self.confirmPanelWidth
         }
         return Self.compactPanelWidth
@@ -1047,8 +1074,8 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
 
     /// The confirmation card or the background tab preview, when one shows next to the bar.
     private func cardInfo(for appState: AppState) -> (width: CGFloat, extent: CGFloat)? {
-        if let pending = appState.pendingConfirmation {
-            return (Self.confirmCardWidth, confirmCardHeight(for: pending) + Self.barFarPadding)
+        if let pending = appState.questionOnScreen {
+            return (ConfirmCard.width(for: pending), confirmCardHeight(for: pending) + Self.barFarPadding)
         }
         if appState.backgroundPiPThumbnail != nil && !barState.isTyping {
             return (Self.backgroundTabCardWidth, Self.backgroundTabCardExtent)
@@ -1056,15 +1083,17 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
         return nil
     }
 
-    /// Measured once per question.
+    /// Measured once per question and answer.
     private func confirmCardHeight(for pending: PendingConfirmation) -> CGFloat {
-        if let measured = measuredConfirmCard, measured.pending == pending { return measured.height }
+        let reply = AppState.shared.cardTalk.words
+        if let measured = measuredConfirmCard, measured.pending == pending, measured.reply == reply { return measured.height }
         let height = ConfirmCard.height(
             copy: ConfirmCopy(pending),
             canSay: AppState.shared.requireVoiceConfirmation,
-            canAlwaysAllow: pending.canAlwaysAllow
+            canAlwaysAllow: pending.canAlwaysAllow,
+            reply: reply
         )
-        measuredConfirmCard = (pending, height)
+        measuredConfirmCard = (pending, reply, height)
         return height
     }
 
@@ -1414,13 +1443,14 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
         let mode = currentDisplayMode(appState: appState)
         let isDragging = pointer?.isMoving == true
         // Benson finishing (or a reply closing) keeps the full bar open a moment before it shrinks.
-        let formInputsBase = TopBarFormPolicy.Inputs(
+        var formInputsBase = TopBarFormPolicy.Inputs(
             mode: mode,
             isDragging: isDragging,
             isReplyShowing: appState.replyText != nil,
             spot: placement.spot,
             hasNotch: placement.hasNotch
         )
+        formInputsBase.hasNote = appState.isMuted || appState.barNote != nil
         let activeExpanded = TopBarFormPolicy.needsFullBar(formInputsBase)
         if wasActiveExpanded && !activeExpanded && !isPointerOverBar && collapseHoldTask == nil {
             startCollapseHold()
@@ -1772,33 +1802,43 @@ private struct UnifiedVoiceIndicatorButton: View {
     let isOpenMic: Bool
     let isListeningEnabled: Bool
     let isPausedForLock: Bool
+    let isMuted: Bool
     let isBarVisible: Bool
     let onTap: () -> Void
 
     @State private var isHovered: Bool = false
 
     var body: some View {
-        let micAvailable = isListeningEnabled && !isPausedForLock
+        let micAvailable = isListeningEnabled && !isPausedForLock && !isMuted
         Button(action: onTap) {
-            BensonMark(
-                size: UnifiedTopBarView.markSize,
-                palette: isOpenMic || micAvailable ? .blue : .softBlue,
-                motion: isOpenMic && isBarVisible ? .voice : .still,
-                strength: isOpenMic || isHovered ? 1 : 0.92
-            )
-            .contentShape(Rectangle())
+            if isMuted {
+                Image(systemName: "mic.slash.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color.white.opacity(isHovered ? 1 : 0.85))
+                    .frame(width: UnifiedTopBarView.markSize, height: UnifiedTopBarView.markSize)
+                    .contentShape(Rectangle())
+            } else {
+                BensonMark(
+                    size: UnifiedTopBarView.markSize,
+                    palette: isOpenMic || micAvailable ? .blue : .softBlue,
+                    motion: isOpenMic && isBarVisible ? .voice : .still,
+                    strength: isOpenMic || isHovered ? 1 : 0.92
+                )
+                .contentShape(Rectangle())
+            }
         }
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }
         .help(
             isOpenMic
                 ? "Listening for follow-ups. Click to sleep."
-                : (micAvailable ? "Click to speak to Benson" : "Microphone listening is off. Click to enable.")
+                : (isMuted ? "The microphone is muted. Click to turn it on."
+                    : micAvailable ? "Click to speak to Benson" : "Microphone listening is off. Click to enable.")
         )
         .accessibilityLabel(
             isOpenMic
                 ? "Listening for follow-ups"
-                : (micAvailable ? "Start voice command" : "Microphone off")
+                : (isMuted ? "Microphone muted" : micAvailable ? "Start voice command" : "Microphone off")
         )
         .accessibilityHint(isOpenMic ? "Stops open-mic listening" : "Starts listening immediately")
     }
@@ -1871,7 +1911,9 @@ private struct UnifiedTopBarView: View {
             canUndoLastTask: appState.canUndoLastTask,
             errorPillLabel: appState.errorPillLabel,
             pausedByUserTakeover: appState.pausedByUserTakeover,
-            isGuideActive: guideController.isActive
+            isGuideActive: guideController.isActive,
+            isMuted: appState.isMuted,
+            note: appState.barNote
         )
     }
 
@@ -2091,14 +2133,14 @@ private struct UnifiedTopBarView: View {
     @ViewBuilder
     private var barCards: some View {
         // SafetyGate Confirm popover unfolds cleanly next to the unified bar.
-        if let pending = appState.pendingConfirmation {
+        if let pending = appState.questionOnScreen {
             confirmPill(pending)
-                .offset(x: barState.offset(forWidth: StatusPillController.confirmCardWidth))
+                .offset(x: barState.offset(forWidth: ConfirmCard.width(for: pending)))
         }
 
         // Background Browser Mini-PiP tucked cleanly next to the bar.
         if !barState.isTyping,
-           appState.pendingConfirmation == nil,
+           appState.questionOnScreen == nil,
            let thumbData = appState.backgroundPiPThumbnail,
            let nsImage = NSImage(data: thumbData) {
             backgroundPiPCard(
@@ -2144,7 +2186,7 @@ private struct UnifiedTopBarView: View {
         .frame(width: shellSize?.width, height: shellSize?.height)
         .background(Color.black)
         .overlay(alignment: .bottom) {
-            if isFull && displayMode == .undoChip {
+            if isFull && displayMode == .undoChip && appState.undoAnswer == .none {
                 DrainingHairlineBar(
                     startedAt: appState.undoChipStartedAt,
                     duration: appState.undoChipDuration,
@@ -2189,7 +2231,7 @@ private struct UnifiedTopBarView: View {
 
     /// The compact resting pill shows only a small, still mark.
     private var compactRestingGlyph: some View {
-        let micAvailable = appState.isWakeListeningEnabled && !appState.isListeningPausedForLock
+        let micAvailable = appState.isWakeListeningEnabled && !appState.isListeningPausedForLock && !appState.isMuted
         return BensonMark(size: 18, palette: micAvailable ? .blue : .softBlue, strength: 0.92)
             .accessibilityElement()
             .accessibilityLabel("Ask Benson")
@@ -2222,6 +2264,8 @@ private struct UnifiedTopBarView: View {
 
     /// Why Benson let the last words go, when it did.
     private var readyText: String {
+        if let note = appState.barNote { return note }
+        if appState.isMuted { return "Muted. Click to type…" }
         if appState.isVoiceIDRejectionShown { return "Voice ID: not you?" }
         // Follow-ups need the wake word while something plays.
         return appState.isOpenMicHeldForMedia ? "Say \(appState.wakeWord.capitalized) first" : "Ask Benson…"
@@ -2233,6 +2277,7 @@ private struct UnifiedTopBarView: View {
                 isOpenMic: isOpenMic,
                 isListeningEnabled: appState.isWakeListeningEnabled,
                 isPausedForLock: appState.isListeningPausedForLock,
+                isMuted: appState.isMuted,
                 isBarVisible: barState.isVisible,
                 onTap: {
                     StatusPillController.shared.handleVoiceIndicatorTap(isOpenMic: isOpenMic)
@@ -2248,7 +2293,7 @@ private struct UnifiedTopBarView: View {
                         fallbackWeight: .medium
                     )
                 } else {
-                    Text(appState.isVoiceIDRejectionShown ? readyText : "Ask Benson…")
+                    Text(appState.isVoiceIDRejectionShown || appState.isMuted || appState.barNote != nil ? readyText : "Ask Benson…")
                         .font(.system(size: 12.5, weight: .medium))
                         .foregroundStyle(Color.white.opacity(isHoveringReady ? 0.88 : 0.58))
                         .lineLimit(1)
@@ -2256,8 +2301,8 @@ private struct UnifiedTopBarView: View {
 
                 Spacer(minLength: 6)
 
-                // No room for both at the notch's width; the shortcut is also in the tooltip.
-                if !barState.isNotchWide {
+                // No room for both at the notch's width; the shortcut is also in the tooltip. A note needs the room, and there may be no key.
+                if !barState.isNotchWide, appState.barNote == nil, !barState.hotkeyHint.isEmpty {
                     Text(barState.hotkeyHint)
                         .font(.system(size: 10, weight: .semibold, design: .rounded))
                         .foregroundStyle(Color.white.opacity(isHoveringReady ? 0.56 : 0.42))
@@ -2486,10 +2531,13 @@ private struct UnifiedTopBarView: View {
                         .font(.system(size: 11.5, weight: .medium))
                         .foregroundStyle(Color.white.opacity(0.72))
                         .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                 }
             }
-            .padding(.horizontal, 14)
-            .frame(minWidth: max(224, barState.notchWidth + 28), maxWidth: 296)
+            .opacity(appState.undoAnswer.isYes ? 0 : appState.undoAnswer == .heard ? 0.6 : 1)
+            .overlay { TickBadge(isTicked: appState.undoAnswer.isYes) }
+            .padding(.horizontal, 12)
+            .frame(width: currentFullBarWidth)
             .frame(maxHeight: .infinity)
             .contentShape(Rectangle())
         }
@@ -2593,8 +2641,10 @@ private struct UnifiedTopBarView: View {
         let copy = ConfirmCopy(pending)
         return ConfirmCard(
             copy: copy,
-            isReady: confirmReady,
+            isReady: confirmReady || appState.questionAnswer.isYes,
             canSay: appState.requireVoiceConfirmation,
+            answer: appState.questionAnswer,
+            reply: appState.cardTalk.words,
             onDeny: { SafetyGate.shared.resolveConfirmation(approved: false) },
             onAllow: { approveConfirmation(always: false) },
             onAlwaysAllow: pending.canAlwaysAllow ? { approveConfirmation(always: true) } : nil

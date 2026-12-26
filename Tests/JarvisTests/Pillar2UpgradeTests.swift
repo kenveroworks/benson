@@ -6,29 +6,28 @@ import XCTest
 
 final class Pillar2UpgradeTests: XCTestCase {
 
-    // MARK: - 2.1 TargetResolver word boundaries, icon synonyms, fuzzy typos, static anchors
+    // MARK: - 2.1 TargetResolver word boundaries, static anchors
 
     func testShortLabelsRequireWordBoundariesAndNeverFalseMatchSubstrings() {
-        XCTAssertEqual(TargetResolver.textScore(label: "OK", candidate: "Bookmark"), 0)
-        XCTAssertEqual(TargetResolver.textScore(label: "Back", candidate: "Feedback"), 0)
-        XCTAssertEqual(TargetResolver.textScore(label: "Go", candidate: "Google"), 0)
-        XCTAssertEqual(TargetResolver.textScore(label: "Play", candidate: "Display"), 0)
+        XCTAssertEqual(NameMatching.fit("OK", "Bookmark"), .none)
+        XCTAssertEqual(NameMatching.fit("Back", "Feedback"), .none)
+        XCTAssertEqual(NameMatching.fit("Go", "Google"), .none)
+        XCTAssertEqual(NameMatching.fit("Play", "Display"), .none)
         // Genuine word-boundary matches still score high.
-        XCTAssertEqual(TargetResolver.textScore(label: "OK", candidate: "Click OK"), 55)
-        XCTAssertEqual(TargetResolver.textScore(label: "Go", candidate: "Go back"), 70)
-        XCTAssertEqual(TargetResolver.textScore(label: "Back", candidate: "Back to inbox"), 70)
-        XCTAssertEqual(TargetResolver.textScore(label: "Play", candidate: "Play video"), 70)
+        XCTAssertEqual(NameMatching.fit("OK", "Click OK"), .inside)
+        XCTAssertEqual(NameMatching.fit("Go", "Go back"), .longer)
+        XCTAssertEqual(NameMatching.fit("Back", "Back to inbox"), .longer)
+        XCTAssertEqual(NameMatching.fit("Play", "Play video"), .longer)
     }
 
-    func testIconSynonymsAndFuzzySTTMatch() {
-        XCTAssertEqual(TargetResolver.textScore(label: "Settings", candidate: "Preferences"), 60)
-        XCTAssertEqual(TargetResolver.textScore(label: "Close", candidate: "Dismiss dialog"), 60)
-        XCTAssertEqual(TargetResolver.textScore(label: "Delete", candidate: "Move to Trash"), 60)
-        // Minor STT typos (edit distance 1-2 on >= 4 char words) resolve cleanly.
-        XCTAssertEqual(TargetResolver.textScore(label: "Submt", candidate: "Submit"), 45)
-        XCTAssertEqual(TargetResolver.textScore(label: "Setings", candidate: "Account Settings"), 45)
-        // Unrelated words stay 0.
-        XCTAssertEqual(TargetResolver.textScore(label: "Upload", candidate: "Cancel"), 0)
+    func testAnotherWordOrATypoIsNotTheName() {
+        // What a synonym or a misspelt word means is for the model to say, not for a list in here.
+        for (label, candidate) in [
+            ("Settings", "Preferences"), ("Close", "Dismiss dialog"), ("Delete", "Move to Trash"),
+            ("Submt", "Submit"), ("Setings", "Account Settings"), ("Upload", "Cancel")
+        ] {
+            XCTAssertEqual(NameMatching.fit(label, candidate), .none, "\(label) for \(candidate)")
+        }
     }
 
     func testNearAnchorUsesSeparateStaticTextAnchorsAndRowContext() throws {
@@ -149,7 +148,6 @@ final class Pillar2UpgradeTests: XCTestCase {
             fromBrowserExtension: true,
             interactiveElementCount: 6,
             forced: false,
-            hasExplicitZoom: false,
             hasFilmstrip: false,
             recovering: false
         ))
@@ -159,7 +157,6 @@ final class Pillar2UpgradeTests: XCTestCase {
             fromBrowserExtension: false,
             interactiveElementCount: 12,
             forced: false,
-            hasExplicitZoom: false,
             hasFilmstrip: false,
             recovering: false
         ))
@@ -169,7 +166,6 @@ final class Pillar2UpgradeTests: XCTestCase {
             fromBrowserExtension: true,
             interactiveElementCount: 40,
             forced: false,
-            hasExplicitZoom: false,
             hasFilmstrip: false,
             recovering: false
         ))
@@ -179,7 +175,6 @@ final class Pillar2UpgradeTests: XCTestCase {
             fromBrowserExtension: false,
             interactiveElementCount: 3,
             forced: false,
-            hasExplicitZoom: false,
             hasFilmstrip: false,
             recovering: false
         ))

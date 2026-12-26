@@ -21,7 +21,7 @@ struct DrawingsOnScreen: Equatable, Sendable {
         status = "YOUR DRAWINGS ARE ON SCREEN; the screenshot leaves them out. "
             + (center.map { "Shapes: \(items.count), center: \($0). `move_drawings` with x, y puts that center there. " } ?? "Shapes: \(items.count), on another display. ")
             + "`clear_drawings` removes them. `annotate` adds to them; to change one, clear and draw again."
-            + (justDrawn ? " You drew them for this request and the user sees them: don't draw them again. If nothing is missing, `done: true`." : "")
+            + (justDrawn ? " You drew them for this request and the user sees them: don't draw them again. If nothing is missing, `more_steps: false`." : "")
         list = "YOUR DRAWINGS:\n" + items.prefix(40).map { item in
             let r = HUDDrawing.Kind.box == item.kind || item.kind == .highlight
             let from = at(CGPoint(x: item.x, y: item.y)) ?? "off screen"

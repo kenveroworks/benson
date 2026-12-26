@@ -55,6 +55,24 @@ internal sealed class X11Desktop : IDisposable
         return list.ToList();
     }
 
+    /// <summary>
+    /// The dialog that lies over a window and has to be answered before anything can be done there, the last one when
+    /// there are several. The window itself when there is none.
+    /// </summary>
+    public nuint DialogOver(nuint window)
+    {
+        if (window == 0) return window;
+        var stack = StackingOrder();
+        // A dialog over the dialog comes after it.
+        for (int i = stack.IndexOf(window) + 1; i > 0 && i < stack.Count; i++)
+        {
+            if (_conn.GetWindowCardinal(stack[i], "WM_TRANSIENT_FOR", Xlib.XA_WINDOW) != window) continue;
+            var states = _conn.GetWindowArrayProperty(stack[i], "_NET_WM_STATE", Xlib.XA_ATOM);
+            if (states.Contains(_conn.Atom("_NET_WM_STATE_MODAL")) && !states.Contains(_conn.Atom("_NET_WM_STATE_HIDDEN")) && IsViewable(stack[i])) window = stack[i];
+        }
+        return window;
+    }
+
     /// <summary>Visible windows from top to bottom, optionally filtered.</summary>
     public List<X11WindowInfo> VisibleWindowsTopDown(Func<X11WindowInfo, bool>? filter = null)
     {
@@ -67,6 +85,55 @@ internal sealed class X11Desktop : IDisposable
             if (filter is null || filter(info)) result.Add(info);
         }
         return result;
+    }
+
+    /// <summary>The windows a person can go to, from top to bottom, the minimized ones last.</summary>
+    public List<X11WindowInfo> WindowsTopDown()
+    {
+        var found = new List<X11WindowInfo>();
+        var stack = StackingOrder();
+        for (int i = stack.Count - 1; i >= 0; i--)
+        {
+            if (_conn.GetWindowArrayProperty(stack[i], "_NET_WM_STATE", Xlib.XA_ATOM).Contains(_conn.Atom("_NET_WM_STATE_SKIP_TASKBAR"))) continue;
+            if (Describe(stack[i]) is { } window && (window.Hidden || window.Frame is { Width: > 1, Height: > 1 })) found.Add(window);
+        }
+        return [.. found.OrderBy(static w => w.Hidden)];
+    }
+
+    // Where map_state and override_redirect are in XWindowAttributes on 64 bits. It begins with x, y, width and height.
+    private const int SizeOfAttributes = 192, MapState = 92, OverrideRedirect = 120, Viewable = 2;
+
+    /// <summary>Whether a window is on screen now. One that is minimized or has just closed is not.</summary>
+    public unsafe bool IsViewable(nuint window)
+    {
+        lock (_conn.Sync)
+        {
+            byte* about = stackalloc byte[SizeOfAttributes];
+            return Xlib.XGetWindowAttributes(_conn.Display, window, about) != 0 && *(int*)(about + MapState) == Viewable;
+        }
+    }
+
+    /// <summary>
+    /// Menus, lists and tooltips that are open now, the one on top last. They are windows that the window manager has no
+    /// part in, so they are in none of its lists.
+    /// </summary>
+    public unsafe List<(nuint Window, RectD Frame)> OpenPopups()
+    {
+        var found = new List<(nuint, RectD)>();
+        lock (_conn.Sync)
+        {
+            if (Xlib.XQueryTree(_conn.Display, _conn.Root, out _, out _, out IntPtr children, out uint count) == 0 || children == IntPtr.Zero) return found;
+            byte* about = stackalloc byte[SizeOfAttributes];
+            var windows = (nuint*)children;
+            for (uint i = 0; i < Math.Min(count, 600); i++)
+            {
+                if (Xlib.XGetWindowAttributes(_conn.Display, windows[i], about) == 0 || *(int*)(about + MapState) != Viewable || *(int*)(about + OverrideRedirect) == 0) continue;
+                var at = (int*)about;
+                if (at[2] > 20 && at[3] > 10) found.Add((windows[i], new RectD(at[0], at[1], at[2], at[3])));
+            }
+            Xlib.XFree(children);
+        }
+        return found;
     }
 
     public void Activate(nuint window)

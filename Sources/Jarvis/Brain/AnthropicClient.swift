@@ -174,6 +174,7 @@ public final class AnthropicClient: JarvisLLMClient, @unchecked Sendable {
             || payload.toolChoiceAuto
             || Self.usesServerWebSearch(payload, options: options)
             || Self.modelRejectsForcedToolChoice(payload.modelID)
+            || (TurnReasoningPolicy.thinksByItself(modelID: payload.modelID) && !payload.actsAtOnce)
             || TurnReasoningPolicy.effortAllowsThinking(activeEffort)
     }
 
@@ -492,7 +493,7 @@ public final class AnthropicClient: JarvisLLMClient, @unchecked Sendable {
 
         var sseDecoder = SSELineDecoder()
         var scanner = StreamingActionScanner()
-        var sayScanner = StreamingSayScanner()
+        var sayScanner = StreamingSayScanner(holdsHowTo: payload.holdsHowTo)
         var ignoreScanner = StreamingIgnoreFlagScanner()
         var toolJSONBuffer = ""
         var activeToolBlockIndex: Int? = nil
@@ -608,7 +609,7 @@ public final class AnthropicClient: JarvisLLMClient, @unchecked Sendable {
                     }
                     if stopReason == "refusal" {
                         let details = (delta["stop_details"] as? [String: Any]) ?? (event["stop_details"] as? [String: Any])
-                        throw LLMClientError.refusal(Self.refusalExplanation(from: details))
+                        throw LLMClientError.refusal(Self.refusalExplanation(from: details), category: details?["category"] as? String)
                     }
                 }
 
@@ -766,6 +767,8 @@ public final class AnthropicClient: JarvisLLMClient, @unchecked Sendable {
     func buildRequestBody(_ payload: LLMRequestPayload, options: RequestOptions) -> [String: Any] {
         let normalized = Self.normalizeAlternatingMessages(payload.messages)
         let cacheIdx = normalized.isEmpty ? -1 : normalized.count - 1
+        // What stands before the first screenshot stays as it is when older ones are taken out, so it gets a mark of its own.
+        let settledIdx = (normalized.firstIndex(where: \.hasImage) ?? 0) - 1
         let emitEffortMessages = options.perMessageEffort
             && !Self.perMessageEffortDisabled
             && TurnReasoningPolicy.supportsPerMessageEffort(modelID: payload.modelID)
@@ -797,7 +800,7 @@ public final class AnthropicClient: JarvisLLMClient, @unchecked Sendable {
                     "text": msg.text
                 ]
             ]
-            if let b64 = msg.resolvedImageBase64() {
+            for b64 in msg.picturesBase64 {
                 blocks.append([
                     "type": "image",
                     "source": [
@@ -807,7 +810,7 @@ public final class AnthropicClient: JarvisLLMClient, @unchecked Sendable {
                     ]
                 ])
             }
-            if idx == cacheIdx {
+            if idx == cacheIdx || idx == settledIdx {
                 blocks[blocks.count - 1]["cache_control"] = ["type": "ephemeral"]
             }
             apiMessages.append([
@@ -817,17 +820,13 @@ public final class AnthropicClient: JarvisLLMClient, @unchecked Sendable {
         }
 
         let effort = resolvedTopLevelEffort(payload, options: options)
-        // Never force the tool on a model that rejects it. `auto` also lets adaptive thinking run, so it is
-        // used whenever the turn asked for it and whenever the effort in effect is Medium or higher: a user
-        // who configured Medium, High or Max wants the thinking that a forced call would skip.
+        // Never force the tool on a model that rejects it. `auto` also lets adaptive thinking run, so it is used for every
+        // model that thinks by itself, and whenever the turn asked for it or the effort in effect is Medium or higher.
         // The server-side web search tool can only be called when the tool is not forced.
         let offerServerSearch = Self.usesServerWebSearch(payload, options: options)
         let activeEffort = effortInEffect ?? effort
         let autoToolChoice = resolvedAutoToolChoice(payload, options: options, effortInEffect: activeEffort)
-        let maxTokens = TurnReasoningPolicy.anthropicMaxTokens(
-            effort: activeEffort,
-            thinkingPossible: autoToolChoice
-        )
+        let maxTokens = payload.room(TurnReasoningPolicy.anthropicMaxTokens(effort: activeEffort, thinkingPossible: autoToolChoice))
         let toolChoice: [String: Any] = autoToolChoice
             ? ["type": "auto", "disable_parallel_tool_use": true]
             : ["type": "tool", "name": "execute_batch", "disable_parallel_tool_use": true]
@@ -871,6 +870,7 @@ public final class AnthropicClient: JarvisLLMClient, @unchecked Sendable {
                 if msg.hasImage {
                     merged.imageJPEG = msg.imageJPEG
                     merged.imageBase64 = msg.imageBase64
+                    merged.closeUpBase64 = msg.closeUpBase64
                     merged.imageWidth = msg.imageWidth
                     merged.imageHeight = msg.imageHeight
                 }
@@ -905,7 +905,8 @@ public final class AnthropicClient: JarvisLLMClient, @unchecked Sendable {
         }
         // A refusal is a normal 200 response, not an error status.
         if (root["stop_reason"] as? String) == "refusal" {
-            throw LLMClientError.refusal(Self.refusalExplanation(from: root["stop_details"] as? [String: Any]))
+            let details = root["stop_details"] as? [String: Any]
+            throw LLMClientError.refusal(Self.refusalExplanation(from: details), category: details?["category"] as? String)
         }
         guard let content = root["content"] as? [[String: Any]] else {
             throw LLMClientError.invalidResponse("Missing content blocks in Anthropic response")
@@ -917,6 +918,9 @@ public final class AnthropicClient: JarvisLLMClient, @unchecked Sendable {
         let serverWebSearches = max(usageSearches, max(serverToolBlocks, searchResultBlocks))
 
         let usage = Self.parseUsage(from: root, modelID: modelID, serverWebSearches: serverWebSearches, endpointURL: endpointURL)
+        if (root["stop_reason"] as? String) == "max_tokens" {
+            throw LLMClientError.invalidResponse("Anthropic response truncated at max_tokens")
+        }
 
         for block in content {
             if (block["type"] as? String) == "tool_use",
@@ -945,9 +949,6 @@ public final class AnthropicClient: JarvisLLMClient, @unchecked Sendable {
             throw ServerSearchPausedError()
         }
 
-        if (root["stop_reason"] as? String) == "max_tokens" {
-            throw LLMClientError.invalidResponse("Anthropic response truncated at max_tokens")
-        }
         throw LLMClientError.invalidResponse("No tool_use or text block found")
     }
 

@@ -34,7 +34,7 @@ public final class ActionJournal {
     private var currentEntries: [ReversibleEntry] = []
     public private(set) var lastCompletedTask: TaskSnapshot?
 
-    private init() {}
+    init() {}
 
     public func beginTask(command: String, priorFrontmostBundleID: String?, priorFrontmostName: String?) {
         currentCommand = command
@@ -53,6 +53,18 @@ public final class ActionJournal {
             return
         }
         currentEntries.append(entry)
+    }
+
+    var entryCount: Int { currentEntries.count }
+
+    /// A step did not happen after all. If its note stayed, undo would take back something of the user's own.
+    func forget(after count: Int) { currentEntries.removeLast(max(0, currentEntries.count - count)) }
+
+    /// The task that was finished last goes on after all, so what follows belongs to the same undo.
+    func goOn() {
+        guard currentCommand == nil, let last = lastCompletedTask else { return }
+        currentCommand = last.command
+        currentEntries = last.entries
     }
 
     /// Finalize the active task; returns a concise summary if at least one mutating reversible action occurred.
@@ -126,12 +138,16 @@ public final class ActionJournal {
     }
 
     /// Execute rewind for the last completed task cleanly.
-    public func rewindLastTask(allowAppleScript: Bool, cdpPort: Int?) async -> String {
+    struct Rewound {
+        let said: String
+        let tookBack: Bool
+    }
+
+    func rewindLastTask(allowAppleScript: Bool, cdpPort: Int?) async -> Rewound {
         guard let snap = lastCompletedTask else {
-            return "Nothing recent to undo."
+            return Rewound(said: "Nothing recent to undo.", tookBack: false)
         }
         lastCompletedTask = nil
-        AppState.shared.canUndoLastTask = false
 
         var undoneParts: [String] = []
         var priorBundleToRestore: String? = nil
@@ -184,10 +200,10 @@ public final class ActionJournal {
         }
 
         if undoneParts.isEmpty {
-            return "Rewound previous step."
+            return Rewound(said: "There was nothing to take back.", tookBack: false)
         }
         let unique = Array(NSOrderedSet(array: undoneParts)) as? [String] ?? undoneParts
-        return "Undid: " + unique.joined(separator: ", ") + "."
+        return Rewound(said: "Undid: " + unique.joined(separator: ", ") + ".", tookBack: true)
     }
 }
 

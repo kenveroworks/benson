@@ -9,7 +9,7 @@ internal static class ProcessRunner
     /// <summary>Environment variables that must never reach an app or command Benson starts.</summary>
     public static readonly string[] PrivateVariables =
     [
-        "BENSON_API_KEY", "BENSON_PROVIDER", "BENSON_MODEL", "BENSON_BASE_URL",
+        "BENSON_API_KEY", "BENSON_PROVIDER", "BENSON_MODEL", "BENSON_STRONGER_MODEL", "BENSON_BASE_URL",
         "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY", "GROQ_API_KEY", "GEMINI_API_KEY"
     ];
 
@@ -78,6 +78,35 @@ internal static class ProcessRunner
         }
     }
 
+    /// <summary>
+    /// How a command of the model is started. What it opens, such as a document, stays open after the command and after
+    /// Benson. A program ends when it writes to an output that nobody holds any more, so the first <c>cat</c> hands on what
+    /// it writes, and once Benson is gone the second one goes on taking it.
+    /// </summary>
+    internal static ProcessStartInfo ForCommand(string shell, string command, IDictionary<string, string>? environment)
+    {
+        var psi = new ProcessStartInfo(shell) { WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) };
+        psi.ArgumentList.Add("-c");
+        if (Path.GetFileName(shell) == "bash")
+        {
+            psi.ArgumentList.Add("exec > >(cat; exec cat >/dev/null) 2> >(cat >&2; exec cat >/dev/null); exec \"$BASH\" -c \"$0\"");
+        }
+        psi.ArgumentList.Add(command);
+        SetEnvironment(psi, environment);
+        return psi;
+    }
+
+    private static void SetEnvironment(ProcessStartInfo psi, IDictionary<string, string>? replace)
+    {
+        if (replace is null)
+        {
+            ScrubEnvironment(psi);
+            return;
+        }
+        psi.Environment.Clear();
+        foreach (var kv in replace) psi.Environment[kv.Key] = kv.Value;
+    }
+
     public sealed record RunResult(bool Started, int ExitCode, string Stdout, string Stderr, bool TimedOut);
 
     /// <summary>Runs a command and captures capped output. Never throws.</summary>
@@ -99,15 +128,7 @@ internal static class ProcessRunner
             WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
         };
         foreach (var a in args) psi.ArgumentList.Add(a);
-        if (replaceEnvironment is not null)
-        {
-            psi.Environment.Clear();
-            foreach (var kv in replaceEnvironment) psi.Environment[kv.Key] = kv.Value;
-        }
-        else
-        {
-            ScrubEnvironment(psi);
-        }
+        SetEnvironment(psi, replaceEnvironment);
 
         Process? proc = null;
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct);

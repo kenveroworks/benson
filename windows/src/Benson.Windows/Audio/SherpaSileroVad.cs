@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.IO;
 using System.Net.Http;
-using System.Security.Cryptography;
 using System.Threading.Channels;
 using Benson.Core.Abstractions;
 using Benson.Core.Audio;
@@ -20,22 +19,8 @@ namespace Benson.Windows.Audio;
 /// </summary>
 public sealed class SherpaSileroVad : ISileroVad, IAsyncDisposable
 {
-    // Pinned lowercase hex SHA-256 of ModelDownloadUrl (k2-fsa/sherpa-onnx asr-models/silero_vad.onnx).
-    private const bool RequireVerifiedSha256 = true;
-    public const string ExpectedModelSha256 = "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6";
-
-    private const string ModelDownloadUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx";
-    private const long MaxModelBytes = 20_971_520L; // 20 MiB
-    private const int MaxRedirects = 5;
     private const int ChunkSize = 512;
     private const int MaxAccumulatorSamples = 4096;
-
-    private static readonly HashSet<string> AllowedDownloadHosts = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "github.com",
-        "objects.githubusercontent.com",
-        "release-assets.githubusercontent.com"
-    };
 
     private readonly object _lock = new();
     private readonly SemaphoreSlim _lifecycleGate = new(1, 1);
@@ -180,79 +165,13 @@ public sealed class SherpaSileroVad : ISileroVad, IAsyncDisposable
             string targetPath = BensonPaths.SileroVadModelPath;
             if (!IsModelCachedOnDisk)
             {
-                string? dir = Path.GetDirectoryName(targetPath);
-                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-                string tempPath = $"{targetPath}.{Guid.NewGuid():N}.tmp";
-
                 try
                 {
-                    status?.Report("Downloading Silero VAD (~2 MB)...");
+                    status?.Report("Downloading Silero VAD (~1 MB)...");
+                    Directory.CreateDirectory(Path.GetDirectoryName(targetPath)!);
                     using var handler = new HttpClientHandler { AllowAutoRedirect = false };
-                    using var http = new HttpClient(handler) { Timeout = TimeSpan.FromMinutes(2) };
-                    using var resp = await GetWithAllowlistedRedirectsAsync(http, ModelDownloadUrl, ct).ConfigureAwait(false);
-                    resp.EnsureSuccessStatusCode();
-
-                    long? totalBytes = resp.Content.Headers.ContentLength;
-                    if (totalBytes is > MaxModelBytes)
-                    {
-                        status?.Report("Silero VAD model exceeds the 20 MB size limit.");
-                        return false;
-                    }
-
-                    long downloaded = 0;
-                    byte[] buffer = new byte[81_920];
-                    string computedSha256;
-                    using (var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
-                    {
-                        await using (var src = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false))
-                        await using (var dst = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 81_920, useAsync: true))
-                        {
-                            int read;
-                            while ((read = await src.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
-                            {
-                                downloaded += read;
-                                if (downloaded > MaxModelBytes)
-                                {
-                                    status?.Report("Silero VAD download exceeded the 20 MB size limit.");
-                                    return false;
-                                }
-                                hasher.AppendData(buffer, 0, read);
-                                await dst.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
-                            }
-                        }
-                        computedSha256 = Convert.ToHexString(hasher.GetHashAndReset()).ToLowerInvariant();
-                    }
-
-                    var fi = new FileInfo(tempPath);
-                    if (!fi.Exists || fi.Length < 10_000)
-                    {
-                        status?.Report("Silero VAD download was incomplete.");
-                        return false;
-                    }
-
-                    string expectedSha256 = ExpectedModelSha256.Trim();
-                    if (expectedSha256.Length > 0)
-                    {
-                        if (!string.Equals(computedSha256, expectedSha256, StringComparison.OrdinalIgnoreCase))
-                        {
-                            status?.Report($"Silero VAD SHA-256 mismatch (got {computedSha256}).");
-                            return false;
-                        }
-                    }
-#pragma warning disable CS0162
-                    else if (RequireVerifiedSha256)
-                    {
-                        status?.Report($"Silero VAD SHA-256 is not pinned (got {computedSha256}); refusing unverified download.");
-                        return false;
-                    }
-                    else
-                    {
-                        Trace.TraceWarning($"SherpaSileroVad: ExpectedModelSha256 is empty; skipping SHA-256 verification for downloaded model (SHA-256: {computedSha256}).");
-                        status?.Report($"Warning: Silero VAD SHA-256 verification skipped (unpinned; got {computedSha256}).");
-                    }
-#pragma warning restore CS0162
-
-                    File.Move(tempPath, targetPath, overwrite: true);
+                    using var http = new HttpClient(handler);
+                    await VoicePackFiles.SpeechDetection.FetchAsync(http, targetPath, progress: null, ct).ConfigureAwait(false);
                     status?.Report("Loading Silero VAD...");
                 }
                 catch (OperationCanceledException)
@@ -264,10 +183,6 @@ public sealed class SherpaSileroVad : ISileroVad, IAsyncDisposable
                 {
                     status?.Report($"Silero VAD download failed: {ex.Message}");
                     return false;
-                }
-                finally
-                {
-                    try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
                 }
             }
 
@@ -284,54 +199,6 @@ public sealed class SherpaSileroVad : ISileroVad, IAsyncDisposable
         {
             try { _downloadGate.Release(); } catch (ObjectDisposedException) { }
         }
-    }
-
-    private static bool IsAllowedDownloadUri(Uri uri) =>
-        uri.IsAbsoluteUri &&
-        string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) &&
-        string.IsNullOrEmpty(uri.UserInfo) &&
-        uri.IsDefaultPort &&
-        AllowedDownloadHosts.Contains(uri.Host);
-
-    private static async Task<HttpResponseMessage> GetWithAllowlistedRedirectsAsync(
-        HttpClient http,
-        string initialUrl,
-        CancellationToken ct)
-    {
-        if (!Uri.TryCreate(initialUrl, UriKind.Absolute, out var currentUri) || !IsAllowedDownloadUri(currentUri))
-        {
-            throw new InvalidOperationException("Download URL is not permitted.");
-        }
-
-        for (int hop = 0; hop <= MaxRedirects; hop++)
-        {
-            using var req = new HttpRequestMessage(HttpMethod.Get, currentUri);
-            var resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
-            int code = (int)resp.StatusCode;
-            if (code is 301 or 302 or 303 or 307 or 308)
-            {
-                var location = resp.Headers.Location;
-                resp.Dispose();
-                if (location is null)
-                {
-                    throw new InvalidOperationException("Redirect response missing Location header.");
-                }
-                if (hop == MaxRedirects)
-                {
-                    throw new InvalidOperationException("Too many HTTP redirects while downloading model.");
-                }
-                var nextUri = location.IsAbsoluteUri ? location : new Uri(currentUri, location);
-                if (!IsAllowedDownloadUri(nextUri))
-                {
-                    throw new InvalidOperationException($"Blocked redirect to disallowed host: {nextUri.Host}");
-                }
-                currentUri = nextUri;
-                continue;
-            }
-            return resp;
-        }
-
-        throw new InvalidOperationException("Too many HTTP redirects while downloading model.");
     }
 
     public void PushAudioFloat16k(ReadOnlySpan<float> samples)

@@ -96,6 +96,44 @@ public enum NativeOSTools {
             ?? windows.first(where: { $0.title.lowercased().contains(q) })
             ?? windows.first(where: { $0.appName.lowercased().contains(q) })
             ?? windows.first(where: { "\($0.appName) \($0.title)".lowercased().contains(q) })
+            ?? {
+                // By the words alone: a title can hold a sign that moves (Terminal's shows a program at work), and a model may
+                // put the app behind the title.
+                func words(_ text: String) -> [String] { text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init) }
+                let wanted = words(q)
+                return wanted.isEmpty ? nil : windows.first { window in
+                    let has = Set(words(window.appName + " " + window.title))
+                    return wanted.allSatisfy(has.contains)
+                }
+            }()
+    }
+
+    /// Whether an open window's title names `name` as a word of its own: "Claude" is no app here, but it runs in the terminal
+    /// window "work \u{2014} claude \u{2014} 90\u{00D7}41". Short names are in too many titles to go by.
+    static func isInATitle(_ name: String, of windows: [WindowSummary]) -> Bool {
+        func words(_ text: String) -> [String] { text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init) }
+        let wanted = words(name)
+        guard name.filter(\.isLetter).count >= 4, !wanted.isEmpty else { return false }
+        return windows.contains { window in
+            let has = words(window.title)
+            return has.indices.contains { has[$0...].starts(with: wanted) }
+        }
+    }
+
+    /// Brings the window forward that shows `name`, for a name that is no app. nil when none does.
+    static func focusWindow(showing name: String, excludedAppNames: Set<String>, privacyShieldEnabled: Bool) -> ToolExecResult? {
+        let open = listWindows(excludedAppNames: excludedAppNames, privacyShieldEnabled: privacyShieldEnabled, limit: 40)
+        guard isInATitle(name, of: open)
+            || isInATitle(name, of: windowsElsewhere(excludedAppNames: excludedAppNames, privacyShieldEnabled: privacyShieldEnabled)) else { return nil }
+        let result = focusWindow(matching: name, excludedAppNames: excludedAppNames, privacyShieldEnabled: privacyShieldEnabled)
+        return result.ok ? result : nil
+    }
+
+    /// The windows on other desktops and in full screen. The strips without a title that macOS keeps there are left out.
+    static func windowsElsewhere(excludedAppNames: Set<String>, privacyShieldEnabled: Bool) -> [WindowSummary] {
+        let here = Set(listWindows(excludedAppNames: excludedAppNames, privacyShieldEnabled: privacyShieldEnabled, limit: 80).map(\.windowID))
+        return listWindows(excludedAppNames: excludedAppNames, privacyShieldEnabled: privacyShieldEnabled, limit: 200, otherSpaces: true)
+            .filter { !here.contains($0.windowID) && !$0.title.isEmpty && $0.bounds.height > 120 }
     }
 
     /// Focuses an open window matching `query` (by app name or window title) via `NSRunningApplication.activate()` + `kAXRaiseAction`.
@@ -107,11 +145,17 @@ public enum NativeOSTools {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !q.isEmpty else { return ToolExecResult(ok: false, output: "Missing window query") }
         let windows = listWindows(excludedAppNames: excludedAppNames, privacyShieldEnabled: privacyShieldEnabled, limit: 40)
-        guard let target = bestWindow(matching: q, in: windows) else {
-            return ToolExecResult(ok: false, output: "No open window matching \"\(query.prefix(60))\"")
+        let isHere = bestWindow(matching: q, in: windows)
+        guard let target = isHere
+            ?? bestWindow(matching: q, in: windowsElsewhere(excludedAppNames: excludedAppNames, privacyShieldEnabled: privacyShieldEnabled)) else {
+            // A minimized one is on no list of what shows.
+            return AccessibilityEngine.shared.bringForward(windowCalled: query, excludedAppNames: excludedAppNames, privacyShieldEnabled: privacyShieldEnabled)
+                ?? ToolExecResult(ok: false, output: "No open window matching \"\(query.prefix(60))\"")
         }
         if let app = NSRunningApplication(processIdentifier: target.pid) {
             app.activate()
+            // The desktop slides over first; the app lists only the windows of the one in front.
+            if isHere == nil { usleep(500_000) }
         }
         if AccessibilityEngine.shared.isTrusted(prompt: false) {
             let appEl = AXUIElementCreateApplication(target.pid)

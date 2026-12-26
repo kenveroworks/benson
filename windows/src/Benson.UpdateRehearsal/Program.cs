@@ -76,6 +76,7 @@ using var updater = new AutoUpdater(
         CurrentVersion = version,
         Windows = windows,
         QuietTime = TimeSpan.FromSeconds(3),
+        FreshQuietTime = TimeSpan.FromSeconds(3),
         ConfirmAfter = TimeSpan.FromSeconds(1),
         FirstCheckAfter = TimeSpan.Zero,
         LastCheckPath = Path.Combine(data, "last-check.txt")

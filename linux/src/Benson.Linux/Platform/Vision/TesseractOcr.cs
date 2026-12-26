@@ -2,7 +2,6 @@ using System.Diagnostics;
 using System.Globalization;
 using Benson.Core.Models;
 using Benson.Linux.Platform.Tools;
-using SkiaSharp;
 
 namespace Benson.Linux.Platform.Vision;
 
@@ -18,26 +17,52 @@ internal static class TesseractOcr
 
     public static bool IsAvailable => Binary.Value is not null;
 
-    public static async Task<List<OcrLine>?> RecognizeAsync(byte[] bgra, int width, int height, int stride, TimeSpan timeout, CancellationToken ct)
+    // Small text is read far better at twice the size. On larger screens than this, text is large already.
+    private const int LargeScreen = 2600;
+    // What is read with less certainty is mostly a picture. Long words are kept: no picture looks like one, but keys and passwords
+    // are in no dictionary and always read with little certainty.
+    private const float Unsure = 20;
+    private const int LongWord = 8;
+
+    // Until it has loaded what it knows, Tesseract needs about 50 ms, longer than to read a line. These have, and wait for a picture.
+    private static readonly Queue<Process> Waiting = new();
+    private static readonly Timer EndUnused = new(_ => EndWaiting());
+    private const int UnusedMs = 15_000;
+    private static int _starting;
+
+    /// <summary>Sees to it that so many are ready to read. Those that nobody needs end after a while.</summary>
+    public static void Prepare(int count)
     {
-        string? exe = Binary.Value;
-        if (exe is null || width < 8 || height < 8) return null;
-
-        byte[] png;
-        using (var bmp = Imaging.ToBitmap(bgra, width, height, stride))
+        if (Binary.Value is null) return;
+        EndUnused.Change(UnusedMs, Timeout.Infinite);
+        lock (Waiting)
+            if (Waiting.Count >= count) return;
+        if (Interlocked.Exchange(ref _starting, 1) == 1) return;
+        _ = Task.Run(() =>
         {
-            // Tesseract reads small UI text better at 2x; very large screens are already big enough.
-            if (width < 1400)
+            try
             {
-                using var up = Imaging.Resize(bmp, width * 2, height * 2);
-                png = Imaging.EncodePng(up);
+                while (true)
+                {
+                    lock (Waiting)
+                        if (Waiting.Count >= count) return;
+                    if (Start() is not { } reader) return;
+                    lock (Waiting) Waiting.Enqueue(reader);
+                }
             }
-            else
-            {
-                png = Imaging.EncodePng(bmp);
-            }
-        }
+            finally { Volatile.Write(ref _starting, 0); }
+        });
+    }
 
+    private static void EndWaiting()
+    {
+        lock (Waiting)
+            while (Waiting.TryDequeue(out var reader)) End(reader);
+    }
+
+    private static Process? Start()
+    {
+        if (Binary.Value is not { } exe) return null;
         var psi = new ProcessStartInfo
         {
             FileName = exe,
@@ -47,36 +72,64 @@ internal static class TesseractOcr
             RedirectStandardError = true,
             CreateNoWindow = true
         };
-        foreach (var a in new[] { "stdin", "stdout", "--psm", "11", "tsv" }) psi.ArgumentList.Add(a);
+        // The writing is always darker than its ground here, so Tesseract need not try it the other way round.
+        foreach (var a in (string[])["stdin", "stdout", "--psm", "11", "-c", "tessedit_do_invert=0", "tsv"]) psi.ArgumentList.Add(a);
         ProcessRunner.ScrubEnvironment(psi);
-        psi.Environment["OMP_THREAD_LIMIT"] = "2";
+        // Several threads of one Tesseract mostly wait for each other. Several of them side by side do not.
+        psi.Environment["OMP_THREAD_LIMIT"] = "1";
+        try { return Process.Start(psi); }
+        catch { return null; }
+    }
 
+    private static void End(Process reader)
+    {
+        try { if (!reader.HasExited) reader.Kill(entireProcessTree: true); } catch { }
+        reader.Dispose();
+    }
+
+    /// <summary>Reads a part of a picture. The lines lie in that part, from 0 to 1.</summary>
+    public static async Task<List<OcrLine>?> RecognizeAsync(Ink picture, RectI part, TimeSpan timeout, CancellationToken ct)
+    {
+        if (Binary.Value is null || part.Width < 8 || part.Height < 8) return null;
+        int scale = picture.Width > LargeScreen ? 1 : 2;
+        byte[] pgm = picture.ToPgm(part, scale);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct);
         linked.CancelAfter(timeout);
-        Process? proc = null;
-        try
+        string? tsv = null;
+        // One that has waited may have been ended by the system meanwhile.
+        if (TakeWaiting() is { } ready) tsv = await ReadWithAsync(ready, pgm, linked.Token).ConfigureAwait(false);
+        if (tsv is null && !linked.IsCancellationRequested && Start() is { } reader) tsv = await ReadWithAsync(reader, pgm, linked.Token).ConfigureAwait(false);
+        return tsv is null ? null : ParseTsv(tsv, part.Width * scale, part.Height * scale);
+    }
+
+    private static Process? TakeWaiting()
+    {
+        lock (Waiting)
         {
-            proc = Process.Start(psi);
-            if (proc is null) return null;
-            var readOut = proc.StandardOutput.ReadToEndAsync(linked.Token);
-            var readErr = proc.StandardError.ReadToEndAsync(linked.Token);
-            await proc.StandardInput.BaseStream.WriteAsync(png, linked.Token).ConfigureAwait(false);
-            proc.StandardInput.Close();
-            await proc.WaitForExitAsync(linked.Token).ConfigureAwait(false);
-            string tsv = await readOut.ConfigureAwait(false);
-            _ = await readErr.ConfigureAwait(false);
-            if (proc.ExitCode != 0) return null;
-            return width < 1400 ? ParseTsv(tsv, width * 2, height * 2) : ParseTsv(tsv, width, height);
-        }
-        catch
-        {
-            try { if (proc is { HasExited: false }) proc.Kill(entireProcessTree: true); } catch { }
+            while (Waiting.TryDequeue(out var reader))
+            {
+                if (!reader.HasExited) return reader;
+                reader.Dispose();
+            }
             return null;
         }
-        finally
+    }
+
+    private static async Task<string?> ReadWithAsync(Process reader, byte[] picture, CancellationToken ct)
+    {
+        try
         {
-            proc?.Dispose();
+            var readOut = reader.StandardOutput.ReadToEndAsync(ct);
+            var readErr = reader.StandardError.ReadToEndAsync(ct);
+            await reader.StandardInput.BaseStream.WriteAsync(picture, ct).ConfigureAwait(false);
+            reader.StandardInput.Close();
+            await reader.WaitForExitAsync(ct).ConfigureAwait(false);
+            string tsv = await readOut.ConfigureAwait(false);
+            _ = await readErr.ConfigureAwait(false);
+            return reader.ExitCode == 0 ? tsv : null;
         }
+        catch { return null; }
+        finally { End(reader); }
     }
 
     /// <summary>
@@ -106,7 +159,7 @@ internal static class TesseractOcr
                 !double.TryParse(f[8], NumberStyles.Float, CultureInfo.InvariantCulture, out double w) ||
                 !double.TryParse(f[9], NumberStyles.Float, CultureInfo.InvariantCulture, out double h)) continue;
             float conf = float.TryParse(f[10], NumberStyles.Float, CultureInfo.InvariantCulture, out float c) ? c : -1f;
-            if (conf >= 0 && conf < 20) continue;
+            if (conf is >= 0 and < Unsure && text.Length < LongWord) continue;
             var key = (page, block, par, ln);
             if (!groups.TryGetValue(key, out var list))
             {

@@ -51,27 +51,6 @@ public static class ScreenHistoryPolicy
     public const int FilmstripMaxWidth = 1280;
     public const int FilmstripJpegQuality = 65;
 
-    private static readonly string[] DirectActionExclusions =
-    [
-        " click ", " tap ", " press ", " type ", " open ", " close ", " scroll ",
-        " drag ", " delete ", " send ", " reply ", " compose ", " go to ", " navigate ",
-        " circle ", " highlight ", " underline ", " draw ", " arrow "
-    ];
-
-    private static readonly string[] TemporalCues =
-    [
-        "what just happened", "what happened just now", "what happened",
-        "just happened", "what was that", "what popped up", "what just popped up",
-        "what flashed", "what just flashed", "what disappeared", "what just disappeared",
-        "what changed", "just changed", "a second ago", "few seconds ago",
-        "last few seconds", "last 10 seconds", "last ten seconds", "moment ago",
-        "what moved", "what is happening in this video", "what's happening in this video",
-        "whats happening in this video", "what is happening on screen",
-        "what's happening on screen", "whats happening on screen", "watch this",
-        "did that finish", "did it finish", "is it still loading", "is that still loading",
-        "has anything changed", "what did it just"
-    ];
-
     public static double ClampedWindowSeconds(int? requested) =>
         Math.Clamp(requested ?? MaxAgeSeconds, MinWindowSeconds, MaxAgeSeconds);
 
@@ -234,27 +213,8 @@ public static class ScreenHistoryPolicy
         return new ScreenFilmstripGridLayout(new SizeD(canvasW, canvasH), columns, rows, tiles);
     }
 
-    /// <summary>
-    /// True when a Turn-1 user command asks about recent screen motion, videos, loading, or vanished popups
-    /// WITHOUT requesting a direct pixel click/edit/navigation action (so clicking never loses full-res coords).
-    /// </summary>
-    public static bool ShouldAutoAttachFilmstripOnTurn1(string command)
-    {
-        if (string.IsNullOrWhiteSpace(command)) return false;
-        string cleaned = command.Replace('\u2019', '\'').Trim().ToLowerInvariant();
-        if (cleaned.Length == 0 || cleaned.Length > 220) return false;
-        string padded = $" {cleaned} ";
-
-        foreach (var ex in DirectActionExclusions)
-        {
-            if (padded.Contains(ex, StringComparison.Ordinal)) return false;
-        }
-        foreach (var cue in TemporalCues)
-        {
-            if (cleaned.Contains(cue, StringComparison.Ordinal)) return true;
-        }
-        return false;
-    }
+    /// <summary>For a model that asked for the last seconds when there are none, as right after Benson was started.</summary>
+    public const string NothingKept = "SCREEN HISTORY: there are no pictures of the last seconds. Go by what is on screen now, and say so if that does not answer the question.";
 
     public static string TurnPromptNote(ScreenFilmstrip filmstrip)
     {
@@ -263,7 +223,7 @@ public static class ScreenHistoryPolicy
         string line =
             $"RECENT SCREEN FILMSTRIP ATTACHED ({filmstrip.FrameCount} frames across last {span}s, {(int)filmstrip.EncodedSize.Width}x{(int)filmstrip.EncodedSize.Height} px, tiles left-to-right top-to-bottom: {labels}): " +
             "This is a time-series contact sheet showing recent screen motion and changes, NOT clickable pixel coordinates. " +
-            "If you need to click by coordinates, use press(label) or set need_screenshot:true for a full-res clickable screenshot.";
+            "Use press with a name from the list; the next look comes with a picture you can click in.";
         if (filmstrip.RedactedCount > 0)
         {
             line += $" [Privacy Shield locally redacted {filmstrip.RedactedCount} sensitive box(es).]";

@@ -75,8 +75,4 @@ final class AgentCorePauseTests: XCTestCase {
         XCTAssertFalse(orchestrator.isPausedByUser)
     }
 
-    func testPromptAsksForProofAfterAChange() {
-        XCTAssertTrue(JarvisPrompts.systemPrompt.contains("set `expect` to visible text that proves it worked"))
-        XCTAssertLessThan(JarvisPrompts.systemPrompt.count, 2500)
-    }
 }

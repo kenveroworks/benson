@@ -6,19 +6,25 @@ import Foundation
 /// The model names what it wants ("Send", a button near "Billing address") and the target is found at execution
 /// time, so a step still lands after the UI changed earlier in the same batch and no pixel has to be transcribed.
 public enum TargetResolver {
-    public struct Match: Sendable, Equatable {
+    public struct Match: Sendable {
         public let node: AXNodeSnapshot
-        public let score: Int
-        /// How many other elements scored the same. More than zero means the label was ambiguous.
-        public let ties: Int
+        /// `.same`, or `.part` or `.longer` when a shortened name was allowed.
+        public let fit: NameFit
+        /// Every control that answers just as well, `node` first. Nested parts of one control count once.
+        public let rivals: [AXNodeSnapshot]
+        /// It is called something else, and only holds the words.
+        public let onlyHoldsIt: Bool
 
-        public static func == (lhs: Match, rhs: Match) -> Bool {
-            lhs.node.id == rhs.node.id && lhs.score == rhs.score && lhs.ties == rhs.ties
+        public init(node: AXNodeSnapshot, fit: NameFit = .same, rivals: [AXNodeSnapshot]? = nil, onlyHoldsIt: Bool = false) {
+            self.node = node
+            self.onlyHoldsIt = onlyHoldsIt
+            self.fit = fit
+            self.rivals = rivals ?? [node]
         }
-    }
 
-    /// Lowest score that counts as a match (a plain substring hit).
-    public static let minimumScore = 40
+        /// How many other controls answer just as well. More than zero means the label was ambiguous.
+        public var ties: Int { rivals.count - 1 }
+    }
 
     private static let interactiveRoles: Set<String> = [
         "button", "link", "checkbox", "radiobutton", "popupbutton", "menubutton", "menuitem", "menubaritem",
@@ -45,271 +51,318 @@ public enum TargetResolver {
         "slider": ["slider"]
     ]
 
-    private static let iconSynonyms: [String: Set<String>] = [
-        "settings": ["settings", "preferences", "gear", "cog", "config", "configuration", "options"],
-        "preferences": ["settings", "preferences", "gear", "cog", "options"],
-        "gear": ["settings", "preferences", "gear", "cog", "options"],
-        "close": ["close", "dismiss", "cancel", "x"],
-        "dismiss": ["close", "dismiss", "cancel"],
-        "search": ["search", "find", "lookup", "magnifying glass"],
-        "find": ["search", "find"],
-        "share": ["share", "forward", "export"],
-        "delete": ["delete", "trash", "remove", "bin"],
-        "trash": ["delete", "trash", "remove", "bin"],
-        "remove": ["delete", "trash", "remove"],
-        "add": ["add", "plus", "new", "create"],
-        "plus": ["add", "plus", "new", "create"],
-        "new": ["add", "plus", "new", "create"],
-        "menu": ["menu", "more", "hamburger", "options", "actions"],
-        "more": ["menu", "more", "options", "actions"],
-        "back": ["back", "previous", "return"],
-        "previous": ["back", "previous"],
-        "refresh": ["refresh", "reload"],
-        "reload": ["refresh", "reload"],
-        "edit": ["edit", "pencil", "modify", "rename"],
-        "download": ["download", "save"],
-        "upload": ["upload", "attach"],
-        "attach": ["attach", "upload", "paperclip"],
-        "profile": ["profile", "account", "avatar"],
-        "account": ["account", "profile"],
-        "notifications": ["notifications", "bell", "alerts"],
-        "bell": ["notifications", "bell", "alerts"],
-        "favorite": ["favorite", "favourite", "star", "bookmark"],
-        "star": ["star", "favorite", "favourite"],
-        "mute": ["mute", "silence"],
-        "play": ["play", "resume"],
-        "pause": ["pause", "stop"],
-        "send": ["send", "submit", "post"]
-    ]
-
     public static func normalizedRole(_ role: String) -> String {
         let low = role.lowercased().filter { $0.isLetter }
         return low.hasPrefix("ax") ? String(low.dropFirst(2)) : low
     }
 
+    /// "CheckBox/Switch" is both.
+    private static func kinds(_ role: String) -> [String] { role.split(separator: "/").map { normalizedRole(String($0)) } }
+
     public static func isInteractive(role: String) -> Bool {
-        interactiveRoles.contains(normalizedRole(role))
+        kinds(role).contains(where: interactiveRoles.contains)
     }
 
-    private static func normalizedText(_ text: String) -> String {
-        text.lowercased()
-            .split(whereSeparator: { $0.isWhitespace })
-            .joined(separator: " ")
-            .trimmingCharacters(in: CharacterSet(charactersIn: " .:…"))
+    // MARK: Kinds of controls
+
+    /// Something that is on or off, and that a second press would set back. Some apps list a switch as a button that says "on".
+    public static func isSwitch(_ node: AXNodeSnapshot) -> Bool { isSwitch(role: node.role, value: node.value) }
+
+    static func isSwitch(role: String, value: String?) -> Bool {
+        let kinds = kinds(role)
+        return kinds.contains { ["checkbox", "switch", "toggle", "togglebutton"].contains($0) } || (kinds.contains("button") && onOrOff(value) != nil)
     }
 
-    private static func words(in normalized: String) -> [String] {
-        normalized.split { !$0.isLetter && !$0.isNumber }.map(String.init)
-    }
-
-    private static func containsWholeWords(_ needle: String, in haystack: String) -> Bool {
-        guard !needle.isEmpty else { return false }
-        var searchStart = haystack.startIndex
-        while let range = haystack.range(of: needle, range: searchStart..<haystack.endIndex) {
-            let leftOK = range.lowerBound == haystack.startIndex
-                || !(haystack[haystack.index(before: range.lowerBound)].isLetter || haystack[haystack.index(before: range.lowerBound)].isNumber)
-            let rightOK = range.upperBound == haystack.endIndex
-                || !(haystack[range.upperBound].isLetter || haystack[range.upperBound].isNumber)
-            if leftOK && rightOK { return true }
-            searchStart = haystack.index(after: range.lowerBound)
+    public static func onOrOff(_ value: String?) -> Bool? {
+        switch value?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "on", "true", "checked", "1": return true
+        case "off", "false", "unchecked", "0": return false
+        default: return nil
         }
-        return false
     }
 
-    private static func hasWordBoundaryPrefix(_ needle: String, in haystack: String) -> Bool {
-        guard haystack.hasPrefix(needle) else { return false }
-        if haystack.count == needle.count { return true }
-        let nextChar = haystack[haystack.index(haystack.startIndex, offsetBy: needle.count)]
-        return !(nextChar.isLetter || nextChar.isNumber)
+    /// A control that takes typed text as soon as it has the keyboard.
+    public static func isTextField(role: String) -> Bool { kinds(role).contains { ["textfield", "textarea", "searchfield"].contains($0) } }
+
+    /// A field for a number, with or without arrows to change it.
+    static func isNumberField(role: String) -> Bool { kinds(role).contains { ["spinner", "stepper", "incrementor"].contains($0) } }
+
+    /// A control that holds something the user can set: a field, a switch, a list, an amount.
+    static func holdsAChoice(_ node: AXNodeSnapshot) -> Bool { holdsAChoice(role: node.role, value: node.value) }
+
+    static func holdsAChoice(role: String, value: String?) -> Bool {
+        isTextField(role: role) || isSwitch(role: role, value: value)
+            || kinds(role).contains { ["combobox", "popupbutton", "radiobutton", "slider", "spinner", "stepper", "incrementor"].contains($0) }
     }
 
-    /// Bounded Levenshtein edit distance (returns `maxDistance + 1` early if exceeded).
-    public static func editDistance(_ a: String, _ b: String, maxDistance: Int = 2) -> Int {
-        let s = Array(a)
-        let t = Array(b)
-        let n = s.count
-        let m = t.count
-        if abs(n - m) > maxDistance { return maxDistance + 1 }
-        if n == 0 { return m }
-        if m == 0 { return n }
-        var prev = Array(0...m)
-        var curr = Array(repeating: 0, count: m + 1)
-        for i in 1...n {
-            curr[0] = i
-            var rowMin = curr[0]
-            for j in 1...m {
-                let cost = s[i - 1] == t[j - 1] ? 0 : 1
-                curr[j] = min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost)
-                if curr[j] < rowMin { rowMin = curr[j] }
-            }
-            if rowMin > maxDistance { return maxDistance + 1 }
-            swap(&prev, &curr)
-        }
-        return prev[m]
+    static func isTab(role: String) -> Bool { kinds(role).contains { ["tab", "tabbutton"].contains($0) } }
+
+    /// Safari says of everything in a page that it is closed, also of a checkbox and of plain text, and with that it says
+    /// nothing. Leaves "closed" only at what opens a list, unless some controls of the page say nothing about it: then the
+    /// others mean it.
+    static func leaveOutEmptyStates(_ nodes: inout [AXNodeSnapshot], inPage: Set<Int>) {
+        let page = nodes.indices.filter { inPage.contains(nodes[$0].id) }
+        guard page.allSatisfy({ nodes[$0].isExpanded != nil }) else { return }
+        for i in page where nodes[i].isExpanded == false && !opensByKind(nodes[i].role) { nodes[i].isExpanded = nil }
     }
 
-    private static func matchesIconSynonym(want: String, have: String) -> Bool {
-        guard let syns = iconSynonyms[want] else { return false }
-        for syn in syns {
-            if have == syn || containsWholeWords(syn, in: have) {
-                return true
-            }
-        }
-        return false
+    private static func opensByKind(_ role: String) -> Bool { kinds(role).contains { ["combobox", "popupbutton", "menubutton"].contains($0) } }
+
+    /// A press on it may open a list over the window.
+    static func opensAList(_ node: AXNodeSnapshot) -> Bool {
+        opensByKind(node.role) || node.isExpanded != nil
     }
 
-    private static func fuzzyWordMatch(want: String, have: String) -> Bool {
-        // Require >= 4 chars so short labels ("OK", "Go") never fuzzy-collide with unrelated words.
-        guard want.count >= 4 else { return false }
-        let maxDist = want.count >= 7 ? 2 : 1
-        if editDistance(want, have, maxDistance: maxDist) <= maxDist {
-            return true
-        }
-        // Single-word STT typo against multi-word candidate (e.g. "Setings" -> "Account Settings").
-        if !want.contains(" ") {
-            for token in words(in: have) where token.count >= 4 {
-                if editDistance(want, token, maxDistance: maxDist) <= maxDist {
-                    return true
-                }
-            }
-        }
-        return false
-    }
+    /// A press on it only opens a list or shows what is in a folder, and nothing is done before something there is pressed.
+    static func onlyOpens(role: String) -> Bool { opensByKind(role) || kinds(role).contains { ["disclosuretriangle", "outlinerow"].contains($0) } }
 
-    /// How well `candidate` (a title or a value) answers `label`:
-    /// - 100 exact
-    /// - 70 word-boundary prefix ("Send" -> "Send message", NOT "Go" -> "Google")
-    /// - 60 shared icon synonym ("Settings" -> "Preferences", "Close" -> "Dismiss")
-    /// - 55 whole words ("OK" -> "Click OK", NOT "OK" -> "Bookmark")
-    /// - 45 fuzzy STT typo fallback (labels >= 4 chars within edit distance 1–2)
-    /// - 40 substring (ONLY for labels >= 5 chars so short labels never false-match inside longer words)
-    /// - 35 candidate whole-word contained in verbose label ("Send message" -> "Send")
-    public static func textScore(label: String, candidate: String) -> Int {
-        let want = normalizedText(label)
-        let have = normalizedText(candidate)
-        guard !want.isEmpty, !have.isEmpty else { return 0 }
-        if want == have { return 100 }
-        if hasWordBoundaryPrefix(want, in: have) { return 70 }
-        if matchesIconSynonym(want: want, have: have) { return 60 }
-        if containsWholeWords(want, in: have) { return 55 }
-        if want.count >= 5 && have.contains(want) { return 40 }
-        if fuzzyWordMatch(want: want, have: have) { return 45 }
-        // The label spells out more than the control shows ("Send message" for a button titled "Send").
-        if have.count >= 3 && containsWholeWords(have, in: want) { return 35 }
-        return 0
-    }
+    static func isPlainButton(role: String) -> Bool { kinds(role).contains { $0.contains("button") && !$0.hasPrefix("radio") && $0 != "tabbutton" } }
 
-    private static func roleMatches(_ wanted: String, node: AXNodeSnapshot) -> Bool {
+    private static func roleMatches(_ wanted: String, _ node: AXNodeSnapshot) -> Bool {
         let want = normalizedRole(wanted)
         guard !want.isEmpty else { return true }
+        if want == roleWithValue { return holdsAChoice(node) }
         let have = normalizedRole(node.role)
         if have == want || have.contains(want) { return true }
         return (roleSynonyms[want] ?? []).contains(have)
     }
 
-    private static func distance(from point: CGPoint, to node: AXNodeSnapshot) -> CGFloat {
-        let c = node.center
-        return hypot(c.x - point.x, c.y - point.y)
-    }
-
-    /// Best element for `label`, optionally of a given `role` and closest to whatever matches `near`.
-    /// `anchors` may supply non-interactive headings/static text indexed outside the interactive element cap.
-    /// Returns nil when nothing scores at least `minimumScore`.
+    /// The control called `label`: only one with that very name. When none has it and `orLonger` is set, one whose name
+    /// has it as a whole part or begins with it will do; that is for a name shortened by someone who has the screen in front of them. `role` and
+    /// `near` choose between several of one name. `anchors` are texts that are no controls, for `near`.
+    /// Whoever presses has to check `ties` and whether it is greyed out.
     public static func bestMatch(
         label: String,
         role: String? = nil,
         near: String? = nil,
         in elements: [AXNodeSnapshot],
-        anchors: [AXNodeSnapshot] = []
+        anchors: [AXNodeSnapshot] = [],
+        orLonger: Bool = false
     ) -> Match? {
-        let scored = rankedMatches(label: label, role: role, near: near, in: elements, anchors: anchors)
-        guard let best = scored.first else { return nil }
-        let ties = scored.dropFirst().filter { $0.score == best.score }.count
-        return Match(node: best.node, score: best.score, ties: ties)
+        var fit = NameFit.same
+        var called = called(label, in: elements, anchors: anchors, fit: fit)
+        for shortened in [NameFit.part, .longer] where called.isEmpty && orLonger {
+            fit = shortened
+            called = self.called(label, in: elements, anchors: anchors, fit: fit)
+        }
+        guard !called.isEmpty else { return nil }
+
+        let spots = places(of: near, in: elements, anchors: anchors)
+        let wanted = (role ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        // What was asked for comes first, then what can be pressed at all, then the nearest. A greyed-out one only gives
+        // way to another in the same place: the "Delete" of the next row is not what was asked for.
+        let ranked = called.map { node in
+            (
+                node: node,
+                kind: (wanted.isEmpty || roleMatches(wanted, node) ? 2 : 0) + (isInteractive(role: node.role) ? 1 : 0),
+                away: away(node, from: spots),
+                isGrey: node.isEnabled == false,
+                isAsWritten: isAsWritten(label, node)
+            )
+        }.sorted { a, b in
+            (-a.kind, a.away, a.isGrey ? 1 : 0, a.isAsWritten ? 0 : 1, a.node.y, a.node.x) < (-b.kind, b.away, b.isGrey ? 1 : 0, b.isAsWritten ? 0 : 1, b.node.y, b.node.x)
+        }
+        let first = ranked[0]
+        let rivals = withoutNested(ranked.filter { $0.kind == first.kind && $0.away == first.away && $0.isGrey == first.isGrey && $0.isAsWritten == first.isAsWritten }.map(\.node))
+        return Match(node: rivals[0], fit: fit, rivals: rivals)
     }
 
-    /// Ids of every element that shares the best score for `label` (the best match and its ties).
-    public static func tiedCandidateIDs(
+    /// The option that a name means in a menu or list that is open. Nobody can know its exact words before it shows, so it
+    /// may be called something longer ("4 guests" for "4", "January 12" for "12"). All that answer are rivals. `anywhere`:
+    /// the words may stand anywhere in it. Without it only a number may, because "Turn off sound" is not "Sound".
+    /// `role` chooses between a field and the text or button of the same name next to it.
+    static func optionCalled(_ name: String, among offered: [AXNodeSnapshot], anywhere: Bool = false, role: String? = nil) -> Match? {
+        let isNumber = name.contains(where: \.isNumber) && !name.contains(where: \.isLetter)
+        for fit in [NameFit.same, .part, .longer, .inside] where fit != .inside || anywhere || isNumber {
+            // A field and the words in front of it are often called the same. The words are not what is meant.
+            var called = preferring(offered.filter { NameMatching.fit(name, $0.title) == fit }) { isInteractive(role: $0.role) }
+            if let role, !role.isEmpty { called = preferring(called) { roleMatches(role, $0) } }
+            let options = withoutNested(preferring(called) { isAsWritten(name, $0) })
+            if !options.isEmpty { return Match(node: options[0], fit: fit, rivals: options) }
+        }
+        return nil
+    }
+
+    /// Called exactly that, down to the last sign: a dialog can have "Font Color" over a group and "Font color:" in it.
+    private static func isAsWritten(_ name: String, _ node: AXNodeSnapshot) -> Bool {
+        name.trimmingCharacters(in: .whitespacesAndNewlines) == node.title.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Only the better ones when there are any.
+    private static func preferring(_ nodes: [AXNodeSnapshot], _ isBetter: (AXNodeSnapshot) -> Bool) -> [AXNodeSnapshot] {
+        let better = nodes.filter(isBetter)
+        return better.isEmpty ? nodes : better
+    }
+
+    /// Stands for every role that holds something the user can set. For a step that sets a value and names no role.
+    static let roleWithValue = "value"
+
+    /// A field no higher than this holds one line.
+    static let oneLineHeight = 48
+
+    /// The control that words on screen are a part of: the "Choose a date" that a closed list shows is that list. A row, a
+    /// cell and a page of text hold more than one thing, so they do not count.
+    static func controlAround(_ words: AXNodeSnapshot, in elements: [AXNodeSnapshot]) -> AXNodeSnapshot? {
+        elements.filter { node in
+            isInteractive(role: node.role) && node.w > 0 && node.h > 0 && node.frame.contains(words.center) && !(isTextField(role: node.role) && node.h > oneLineHeight)
+                && !kinds(node.role).contains { ["row", "cell", "outlinerow", "slider"].contains($0) }
+        }.min { $0.w * $0.h < $1.w * $1.h }
+    }
+
+    /// The field to write in that is called `label`. Writing in a field does nothing by itself, so "Album name" may be the
+    /// one called "New album name", when there is only one like that.
+    static func field(called label: String, near: String? = nil, in elements: [AXNodeSnapshot], anchors: [AXNodeSnapshot] = []) -> AXNodeSnapshot? {
+        let fields = elements.filter { isTextField(role: $0.role) }
+        if let match = bestMatch(label: label, near: near, in: fields, anchors: anchors, orLonger: true) { return match.ties == 0 ? match.node : nil }
+        let near = fields.filter { [.inside, .partOfAsked].contains(NameMatching.fit(label, $0.title)) }
+        return near.count == 1 ? near[0] : nil
+    }
+
+    /// A number typed into a number field, or right after one was pressed, replaces the old one. The app keeps the old one
+    /// there when it was no mouse that pressed it, and "3" would become "23". `pressed`: what the step before pressed.
+    static func numberField(for step: ActionStep, pressed: AXNodeSnapshot?, in seen: [AXNodeSnapshot]) -> AXNodeSnapshot? {
+        guard let text = step.text?.trimmingCharacters(in: .whitespaces), !text.isEmpty, text.allSatisfy({ $0.isNumber || ".,-".contains($0) }), text.contains(where: \.isNumber) else { return nil }
+        let fields = seen.filter { isNumberField(role: $0.role) }, pressed = pressed.flatMap { isNumberField(role: $0.role) ? $0 : nil }
+        if let id = step.id { return fields.first { $0.id == id } }
+        let name = (step.target ?? step.label ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if name.isEmpty || pressed.map({ NameMatching.fit(name, $0.title) != .none }) == true { return pressed }
+        return bestMatch(label: name, near: step.near, in: fields).flatMap { $0.ties == 0 ? $0.node : nil }
+    }
+
+    /// Controls whose name fits like that. A field without a name is known by what it holds ("Type a message"), unless words
+    /// outside of it are called so: after "Oslo" was typed, "Oslo" is what the app suggests under the field.
+    private static func called(_ label: String, in elements: [AXNodeSnapshot], anchors: [AXNodeSnapshot], fit: NameFit) -> [AXNodeSnapshot] {
+        let shown = elements.filter { $0.w > 0 && $0.h > 0 }
+        let byTitle = shown.filter { NameMatching.fit(label, $0.title) == fit }
+        guard byTitle.isEmpty, fit == .same else { return byTitle }
+        let words = anchors.filter { NameMatching.fit(label, $0.title) == .same }
+        return shown.filter { node in
+            NameMatching.fit(label, node.value) == .same && !(isTextField(role: node.role) && words.contains { !node.frame.contains($0.center) })
+        }
+    }
+
+    /// The names on screen that share a word with `label`, for telling the model what is there instead.
+    public static func similarNames(_ label: String, in elements: [AXNodeSnapshot], atMost limit: Int = 6) -> [String] {
+        func words(_ text: String) -> Set<Substring> { Set(NameMatching.plain(text).split { " -/,()".contains($0) }) }
+        let asked = words(label)
+        var seen: Set<String> = []
+        return elements.enumerated()
+            .filter { $0.element.w > 0 && $0.element.h > 0 && isInteractive(role: $0.element.role) && $0.element.title != "(unlabeled)" }
+            .map { (at: $0.offset, title: String($0.element.title.prefix(60)), shared: words($0.element.title).intersection(asked).count) }
+            .filter { $0.shared > 0 }
+            .sorted { ($1.shared, $0.at) < ($0.shared, $1.at) }
+            .map(\.title).filter { seen.insert($0).inserted }
+            .prefix(limit).map { $0 }
+    }
+
+    /// Where the text that `near` names is: every place whose name fits best. A control is also known by its row's title.
+    private static func places(of near: String?, in elements: [AXNodeSnapshot], anchors: [AXNodeSnapshot]) -> [CGPoint] {
+        guard let near, !near.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
+        let fits = (anchors + elements).map { node in
+            (node: node, fit: max(NameMatching.fit(near, node.title), NameMatching.fit(near, node.value), NameMatching.fit(near, node.context)))
+        }
+        guard let best = fits.map(\.fit).max(), best > .partOfAsked else { return [] }
+        return fits.filter { $0.fit == best }.map(\.node.center)
+    }
+
+    /// Where the text `near` names is. nil when it is not on screen.
+    public static func place(of near: String, in elements: [AXNodeSnapshot]) -> CGPoint? {
+        places(of: near, in: elements, anchors: []).first
+    }
+
+    private static func away(_ node: AXNodeSnapshot, from spots: [CGPoint]) -> CGFloat {
+        spots.map { distance(from: $0, to: node).rounded() }.min() ?? 0
+    }
+
+    /// How far a control is from a piece of text. In the same row it is close, however wide the window is: the "Edit" at
+    /// the far right belongs to the name at the far left.
+    private static func distance(from point: CGPoint, to node: AXNodeSnapshot) -> CGFloat {
+        let dx = node.center.x - point.x, dy = node.center.y - point.y
+        return abs(dy) <= max(CGFloat(node.h) * 0.5, 8) ? abs(dx) / 10 : hypot(dx, dy)
+    }
+
+    /// A row, its cell and the link in it often carry the same name in the same place. They are one thing to press, the
+    /// innermost one, and not a choice between three.
+    private static func withoutNested(_ nodes: [AXNodeSnapshot]) -> [AXNodeSnapshot] {
+        var kept: [AXNodeSnapshot] = []
+        for node in nodes {
+            // An entry that does not show has only the place of its list.
+            if !node.isOutOfView, let same = kept.firstIndex(where: { !$0.isOutOfView && $0.title == node.title && ($0.frame.contains(node.center) || node.frame.contains($0.center)) }) {
+                if node.w * node.h < kept[same].w * kept[same].h { kept[same] = node }
+            } else {
+                kept.append(node)
+            }
+        }
+        return kept
+    }
+
+    /// What a press by name comes down to.
+    public enum Pick: Sendable {
+        /// One control. `needsScroll` when it is outside the visible part of the window.
+        case one(Match, needsScroll: Bool)
+        /// Several fit equally well: press none of them.
+        case several([AXNodeSnapshot])
+        /// The right one is there and cannot be pressed yet. Another name never takes its place.
+        case greyedOut(AXNodeSnapshot)
+        case none
+    }
+
+    /// The control to press for `label`: among the visible ones, else among those further down.
+    /// `orLonger`: see `bestMatch`; only while the model has the screen before it, or when the user said the name.
+    /// `address` gives where a link leads, when known: links with one name and one address are the same choice.
+    public static func pick(
         label: String,
         role: String? = nil,
         near: String? = nil,
-        in elements: [AXNodeSnapshot],
-        anchors: [AXNodeSnapshot] = []
-    ) -> Set<Int> {
-        let scored = rankedMatches(label: label, role: role, near: near, in: elements, anchors: anchors)
-        guard let best = scored.first else { return [] }
-        return Set(scored.filter { $0.score == best.score }.map { $0.node.id })
+        in visible: [AXNodeSnapshot],
+        further: [AXNodeSnapshot] = [],
+        anchors: [AXNodeSnapshot] = [],
+        orLonger: Bool,
+        address: (Int) -> String? = { _ in nil }
+    ) -> Pick {
+        // The very name further down goes before a longer one that shows.
+        for longer in orLonger ? [false, true] : [false] {
+            for (list, needsScroll) in [(visible, false), (further, true)] {
+                guard let best = bestMatch(label: label, role: role, near: near, in: list, anchors: anchors, orLonger: longer) else { continue }
+                if best.ties > 0 {
+                    let first = address(best.node.id) ?? ""
+                    guard !first.isEmpty, best.rivals.allSatisfy({ address($0.id) == first }) else { return .several(best.rivals) }
+                }
+                return best.node.isEnabled == false ? .greyedOut(best.node) : .one(Match(node: best.node, fit: best.fit), needsScroll: needsScroll)
+            }
+        }
+        return .none
     }
 
-    /// Every element scoring at least `minimumScore` for `label`, best first (ties in reading order).
-    public static func rankedMatches(
-        label: String,
-        role: String? = nil,
-        near: String? = nil,
-        in elements: [AXNodeSnapshot],
-        anchors: [AXNodeSnapshot] = []
-    ) -> [(node: AXNodeSnapshot, score: Int)] {
-        let wantedRole = (role ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let nearText = (near ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    /// The one of `nodes` beside the text `near`. nil when that text is not there, or two are as near.
+    static func nearest(of nodes: [AXNodeSnapshot], to near: String, elements: [AXNodeSnapshot], anchors: [AXNodeSnapshot]) -> AXNodeSnapshot? {
+        let spots = places(of: near, in: elements, anchors: anchors)
+        guard !spots.isEmpty else { return nil }
+        let ranked = nodes.map { (node: $0, away: away($0, from: spots)) }.sorted { $0.away < $1.away }
+        guard let first = ranked.first, ranked.count == 1 || ranked[1].away > first.away else { return nil }
+        return first.node
+    }
 
-        // Anchor for `near`: check BOTH interactive elements and separately indexed static text / heading anchors.
-        var anchor: CGPoint? = nil
-        if !nearText.isEmpty {
-            var bestAnchorScore = 0
-            for el in elements {
-                let s = max(
-                    textScore(label: nearText, candidate: el.title),
-                    max(
-                        textScore(label: nearText, candidate: el.value ?? ""),
-                        textScore(label: nearText, candidate: el.context ?? "")
-                    )
-                )
-                if s > bestAnchorScore {
-                    bestAnchorScore = s
-                    anchor = el.center
-                }
+    /// The words for a press that would have been a guess between `controls`.
+    public static func severalDetail(label: String, controls: [AXNodeSnapshot], elements: [AXNodeSnapshot], anchors: [AXNodeSnapshot]) -> String {
+        PressTargetPolicy.severalDetail(
+            asked: label,
+            controls: controls.map { node in
+                (name: describe(role: node.role, title: node.title, maxTitleLength: 60), near: tellingText(for: node, among: controls, elements: elements, anchors: anchors))
             }
-            for el in anchors {
-                let s = max(textScore(label: nearText, candidate: el.title), textScore(label: nearText, candidate: el.value ?? ""))
-                if s > bestAnchorScore {
-                    bestAnchorScore = s
-                    anchor = el.center
-                }
-            }
-            if bestAnchorScore < minimumScore { anchor = nil }
-        }
+        )
+    }
 
-        var scored: [(node: AXNodeSnapshot, score: Int)] = []
-        for el in elements where el.w > 0 && el.h > 0 {
-            var score = textScore(label: label, candidate: el.title)
-            if let value = el.value {
-                // A field is often known by its placeholder or current value, but a title match is stronger.
-                score = max(score, textScore(label: label, candidate: value) - 20)
-            }
-            guard score >= minimumScore - 5 else { continue }
-            if !wantedRole.isEmpty {
-                score += roleMatches(wantedRole, node: el) ? 15 : -25
-            } else if isInteractive(role: el.role) {
-                score += 5
-            }
-            if el.isEnabled == false { score -= 30 }
-            if !nearText.isEmpty, let ctx = el.context, textScore(label: nearText, candidate: ctx) >= minimumScore {
-                score += 35
-            } else if let anchor {
-                let d = distance(from: anchor, to: el)
-                score += max(0, 30 - Int(d / 20))
-            }
-            if score >= minimumScore {
-                scored.append((el, score))
-            }
-        }
-        // Highest score first, then reading order (top to bottom, left to right) so the choice is stable.
-        scored.sort { a, b in
-            if a.score != b.score { return a.score > b.score }
-            if a.node.y != b.node.y { return a.node.y < b.node.y }
-            return a.node.x < b.node.x
-        }
-        return scored
+    /// Text that, given as `near`, would pick `node` out of `controls`: its row's title, else the closest that does.
+    private static func tellingText(for node: AXNodeSnapshot, among controls: [AXNodeSnapshot], elements: [AXNodeSnapshot], anchors: [AXNodeSnapshot]) -> String? {
+        func picksIt(_ text: String) -> Bool { nearest(of: controls, to: text, elements: elements, anchors: anchors)?.id == node.id }
+        if let context = node.context, !context.isEmpty, picksIt(context) { return context }
+        func isInRow(_ text: AXNodeSnapshot) -> Bool { abs(text.center.y - node.center.y) <= CGFloat(node.h) / 2 }
+        let ids = Set(controls.map(\.id))
+        return (anchors + elements.filter { !ids.contains($0.id) })
+            .filter { $0.title != "(unlabeled)" && (2...80).contains($0.title.count) && distance(from: node.center, to: $0) <= 800 }
+            .sorted { (isInRow($0) ? 0 : 1, distance(from: $0.center, to: node)) < (isInRow($1) ? 0 : 1, distance(from: $1.center, to: node)) }
+            .prefix(8).map(\.title).first(where: picksIt)
     }
 
     /// A click that lands just outside an interactive element (within `tolerance` points) is moved onto it.

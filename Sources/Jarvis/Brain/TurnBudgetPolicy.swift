@@ -1,20 +1,20 @@
 import Foundation
 
-/// How many turns a task may take. Thirty used to be a hard stop. Now the budget grows while the model keeps
-/// reporting new progress, and at the limit the user is asked whether to keep going.
+/// How many turns a task may take. Thirty used to be a hard stop. Now the budget grows while the model's
+/// plan moves on, and at the limit the user is asked whether to keep going.
 public enum TurnBudgetPolicy {
     public static let baseTurns = 30
     public static let extensionTurns = 10
     public static let hardCapTurns = 60
-    /// How many recent turns are examined for progress.
-    public static let progressWindow = 6
-    /// Distinct progress lines needed inside the window to earn more turns.
-    public static let minDistinctProgress = 3
+    /// How many recent plans are looked at.
+    public static let planWindow = 6
+    /// Different plans needed among them to earn more turns.
+    public static let minDifferentPlans = 3
 
     /// What the Continue button and a spoken "continue" send after the limit.
     public static let continueCommand = "Continue the previous task from where it stopped."
 
-    public static func cleanedProgress(_ raw: String?, maxLength: Int = 160) -> String {
+    public static func cleanedPlan(_ raw: String?, maxLength: Int = 240) -> String {
         let flat = (raw ?? "")
             .split(whereSeparator: { $0.isNewline })
             .joined(separator: " ")
@@ -24,26 +24,28 @@ public enum TurnBudgetPolicy {
 
     /// Assistant memo for session memory. It always starts with `Ran:` when there is anything to keep, because
     /// compaction only carries forward lines it recognizes by their first word.
-    public static func memo(actions: String, progress: String) -> String {
-        if progress.isEmpty {
+    public static func memo(actions: String, plan: String) -> String {
+        if plan.isEmpty {
             return actions.isEmpty ? "Observed screen." : actions
         }
         let head = actions.isEmpty ? "Ran: nothing" : actions
-        return "\(head) | Progress: \(progress)"
+        return head + planMark + plan
     }
+
+    /// What stands before the plan in a memo.
+    static let planMark = " | Plan: "
 
     private static func normalized(_ note: String) -> String {
         note.lowercased().split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
     }
 
     /// True at the current limit when the task is visibly still moving: the model wrote at least three different
-    /// progress lines in the last six turns, real observable state (screen/URL/AX) changed, and nothing looks
-    /// stuck. A model that writes no progress line or merely varies progress text without changing state never
-    /// earns an extension.
+    /// plans in the last six turns, real observable state (screen/URL/AX) changed, and nothing looks stuck. A model that
+    /// writes no plan or merely varies its words without changing state never earns an extension.
     public static func shouldExtend(
         turn: Int,
         limit: Int,
-        progressNotes: [String],
+        plans: [String],
         consecutiveFailedTurns: Int,
         unchangedStreak: Int,
         hasRecentStateDelta: Bool = true
@@ -51,16 +53,16 @@ public enum TurnBudgetPolicy {
         guard turn >= limit, limit < hardCapTurns else { return false }
         guard consecutiveFailedTurns < 2, unchangedStreak < 2 else { return false }
         guard hasRecentStateDelta else { return false }
-        let recent = progressNotes.suffix(progressWindow).map(normalized).filter { !$0.isEmpty }
-        return Set(recent).count >= minDistinctProgress
+        let recent = plans.suffix(planWindow).map(normalized).filter { !$0.isEmpty }
+        return Set(recent).count >= minDifferentPlans
     }
 
-    public static func limitReply(turns: Int, lastProgress: String?, pendingSay: String?) -> String {
-        let progress = (lastProgress ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    public static func limitReply(turns: Int, lastPlan: String?, pendingSay: String?) -> String {
+        let plan = (lastPlan ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let said = (pendingSay ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         var text = "I have taken \(turns) steps and this is not finished yet."
-        if !progress.isEmpty {
-            text += " So far: \(progress.prefix(140))"
+        if !plan.isEmpty {
+            text += " Still to do: \(plan.prefix(140))"
             if !text.hasSuffix(".") { text += "." }
         } else if !said.isEmpty {
             text += " \(said.prefix(140))"

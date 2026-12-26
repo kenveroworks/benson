@@ -32,15 +32,12 @@ public extension AppState {
     /// Always on: a step that stalls thinks harder for one turn.
     var autoEffortBump: Bool { true }
 
-    /// Part of Thorough: hard or stuck turns go to the deep model (Sonnet 5.5 or Sol). Fast and Balanced never do.
-    var useDeepEscalation: Bool { SimpleEffortLevel(effort: reasoningEffort) == .thorough }
-
     /// On exactly when a helper key that runs the open-mic check (Gemini Decision 2 or Jev Turbo) is saved: the
     /// model starts while that check runs.
     var useSpeculativeTriageOverlap: Bool { hasGeminiDecisionKey || hasJevKey }
 
     /// The last 3 screenshots stay in the conversation.
-    var screenshotHistoryTurns: Int { 3 }
+    var screenshotHistoryTurns: Int { 2 }
 
     /// Screenshots show the whole display, which gives the model context.
     var preferActiveWindowCrop: Bool { false }

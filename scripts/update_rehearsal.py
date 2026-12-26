@@ -229,7 +229,7 @@ def rehearse_dotnet():
             c.wait_for("status Refused")
             c.quit()
             time.sleep(1)
-            assert contents(c.app) == before and "1.0.1" not in c.log, c.log
+            assert contents(c.app) == before and "1.0.1 [" not in c.log and "status Ready" not in c.log, c.log
             passed(f"{name}: refused, and no file changed")
 
         print("An update while Benson runs:")
@@ -575,6 +575,20 @@ def rehearse_mac():
         time.sleep(3)
         assert "1.0.1 [" not in c.log and not c.running(), c.log
         passed("installed after the quit, and stayed closed")
+
+        print("Restart to update:")
+        c = copy("restart")
+        c.ask("busy")
+        lab.offer("1.0.1")
+        c.start()
+        c.wait_for('status ready(version: "1.0.1")')
+        assert 'status downloading(version: "1.0.1")' in c.log, c.log
+        passed("said that it was downloading, then that it was ready")
+        c.ask("restart")
+        c.wait_for("1.0.1 [")
+        assert 'status installing(version: "1.0.1")' in c.log and version_of(c) == "1.0.1", c.log
+        passed("the button installed it and brought Benson back at once, without waiting for an idle moment")
+        c.quit()
 
         print("The switch:")
         c = copy("no-answer")

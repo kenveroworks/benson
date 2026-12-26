@@ -160,7 +160,7 @@ final class OpenRouterRoutingTests: XCTestCase {
             let body = try chatBody(p)
             XCTAssertNil(body["service_tier"], model)
             XCTAssertNil(body["reasoning_effort"], model)
-            XCTAssertEqual(body["max_tokens"] as? Int, 2048, model)
+            XCTAssertEqual(body["max_tokens"] as? Int, 4096, model)
         }
     }
 
@@ -169,7 +169,7 @@ final class OpenRouterRoutingTests: XCTestCase {
             let p = payload(model: deepSeek, baseURL: base, routing: OpenRouterRouting.automatic(modelID: deepSeek, privacy: lists), effort: .lowest)
             let body = try chatBody(p)
             for field in ["service_tier", "provider", "reasoning_effort", "reasoning"] { XCTAssertNil(body[field], "\(field) \(base)") }
-            XCTAssertEqual(body["max_tokens"] as? Int, 2048)
+            XCTAssertEqual(body["max_tokens"] as? Int, 4096)
         }
     }
 

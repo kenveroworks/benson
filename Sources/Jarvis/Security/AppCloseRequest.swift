@@ -12,12 +12,25 @@ enum AppCloseRequest {
     /// Parts of app names that name no app by themselves.
     private static let commonParts: Set<String> = ["app", "browser", "desktop", "google", "microsoft", "apple", "adobe", "studio", "visual", "the", "for", "pro"]
 
-    /// `command`: the user's current words, never page content. `frontApp`: the app in front as the step runs.
-    static func asks(_ command: String, toClose app: String, frontApp: String) -> Bool {
+    /// `said`: the user's own words, never page content, a line for each time they spoke. The last one about closing counts.
+    /// `frontApp`: the app in front as the step runs.
+    static func asks(_ said: String, toClose app: String, frontApp: String) -> Bool {
+        lastAboutClosing(said).map { asksNow($0, toClose: app, frontApp: frontApp) } ?? false
+    }
+
+    /// The last line that speaks of closing something, with what was said after it: that may say what was meant.
+    static func lastAboutClosing(_ said: String) -> String? {
+        let lines = said.split(separator: "\n").map(String.init)
+        guard let at = lines.lastIndex(where: { !closing.isDisjoint(with: OutboundSendPolicy.words($0)) || $0.lowercased().contains(" rid of ") }) else { return nil }
+        return lines[at...].joined(separator: ". ")
+    }
+
+    private static func asksNow(_ command: String, toClose app: String, frontApp: String) -> Bool {
         let words = OutboundSendPolicy.words(command)
         // "Not that one, close it": the "not" belongs to the words before the comma.
         var isAsked = false
         var isApp = false
+        var things: [String] = []
         var pointsAtIt = false
         for clause in command.components(separatedBy: CharacterSet(charactersIn: ",.;!?:\n")) {
             let said = OutboundSendPolicy.words(clause)
@@ -32,13 +45,24 @@ enum AppCloseRequest {
                 } else if !["leave", "remove"].contains(said[i]) {
                     // "Leave a comment" closes nothing.
                     isApp = true
+                    things += what
                 }
             }
         }
         guard isAsked else { return false }
         if names(app, in: words) { return true }
-        if pointsAtIt, app.caseInsensitiveCompare(frontApp) == .orderedSame { return true }
-        return isApp && !SafetyGate.isBrowserApp(app)
+        let isInFront = app.caseInsensitiveCompare(frontApp) == .orderedSame
+        if pointsAtIt, isInFront { return true }
+        return isApp && (!SafetyGate.isBrowserApp(app) || isInFront && soundsLike(app, in: things))
+    }
+
+    /// "Quit bread", heard for "quit Brave", which is in front. Those two are 0.63 alike, other words less than half.
+    private static func soundsLike(_ app: String, in things: [String]) -> Bool {
+        let names = OutboundSendPolicy.words(app).filter { $0.count > 2 && !commonParts.contains($0) }
+        return things.contains { heard in
+            let sounds = SoundMatch.pronunciations(of: heard)
+            return names.contains { NameMatcher.likeness(NameMatcher.joined(heard), sounds, $0) >= 0.6 }
+        }
     }
 
     private static func names(_ app: String, in words: [String]) -> Bool {

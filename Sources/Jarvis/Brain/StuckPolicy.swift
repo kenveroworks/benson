@@ -10,7 +10,7 @@ enum StuckPolicy {
 
     static func note(failedInARow: Int) -> String? {
         guard failedInARow >= sayAfter else { return nil }
-        return "The last \(failedInARow) tries failed. Go on only if a clearly different direct step will do it. If not, stop: no actions, `done: true`, and one short sentence in `say` about what is in the way."
+        return "The last \(failedInARow) tries failed. Go on only if a clearly different direct step will do it. If not, stop: no actions, `more_steps: false`, and one short sentence in `say` about what is in the way."
     }
 
     static func shouldEnd(failedInARow: Int) -> Bool { failedInARow >= endAfter }

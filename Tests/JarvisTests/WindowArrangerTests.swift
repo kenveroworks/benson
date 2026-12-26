@@ -150,7 +150,70 @@ final class WindowArrangerTests: XCTestCase {
         for said in ["left", "Left half", "left_half", "tile left", " LEFT ", "left side", "half", "half screen"] { XCTAssertEqual(WindowArranger.Layout(said), .left, said) }
         for said in ["right", "right_half", "snap right"] { XCTAssertEqual(WindowArranger.Layout(said), .right, said) }
         for said in ["maximize", "maximise", "full", "fill"] { XCTAssertEqual(WindowArranger.Layout(said), .maximize, said) }
-        for said in ["", "Slack", "top", "desktop", "leftover"] { XCTAssertNil(WindowArranger.Layout(said), said) }
+        for said in ["top", "top half", "upper half"] { XCTAssertEqual(WindowArranger.Layout(said), .top, said) }
+        for said in ["bottom", "lower half", "bottom_half"] { XCTAssertEqual(WindowArranger.Layout(said), .bottom, said) }
+        for (said, corner) in [("top left", WindowArranger.Layout.topLeft), ("top_right", .topRight), ("Bottom-left corner", .bottomLeft), ("the lower right quarter", .bottomRight), ("right top", .topRight)] {
+            XCTAssertEqual(WindowArranger.Layout(said), corner, said)
+        }
+        for said in ["", "Slack", "desktop", "leftover", "stop"] { XCTAssertNil(WindowArranger.Layout(said), said) }
+        for layout in WindowArranger.Layout.allCases { XCTAssertEqual(WindowArranger.Layout(layout.rawValue), layout) }
+    }
+
+    /// The name of an app or a page may have such a word in it.
+    func testANameWithAPlaceInItIsAName() {
+        for place in ["left", "right_half", "top right corner", "the bottom of the screen", "maximize"] { XCTAssertTrue(WindowArranger.Layout.isOnlyAPlace(place), place) }
+        for name in ["Top stories", "Left 4 Dead", "1Password right", "Full Moon", "Slack", ""] { XCTAssertFalse(WindowArranger.Layout.isOnlyAPlace(name), name) }
+        XCTAssertEqual(SafetyGate.evaluateRisk(for: ActionStep(op: "arrange_window", target: "1Password right"), webTainted: false) == nil, false)
+    }
+
+    // MARK: - Top, bottom and corners
+
+    func testHalvesAndCornersFillTheScreenWithoutAGap() {
+        func frame(_ layout: WindowArranger.Layout) -> CGRect { layout.frame(in: area) }
+        XCTAssertEqual(frame(.top), CGRect(x: 0, y: 33, width: 1512, height: 434))
+        XCTAssertEqual(frame(.bottom), CGRect(x: 0, y: 467, width: 1512, height: 434))
+        XCTAssertEqual(frame(.topLeft), CGRect(x: 0, y: 33, width: 756, height: 434))
+        XCTAssertEqual(frame(.bottomRight), CGRect(x: 756, y: 467, width: 756, height: 434))
+        XCTAssertEqual(frame(.topRight).union(frame(.bottomRight)), frame(.right))
+        XCTAssertEqual(frame(.topLeft).union(frame(.topRight)), frame(.top))
+    }
+
+    func testAWindowGoesToAnyHalfOrCorner() async {
+        for layout in WindowArranger.Layout.allCases {
+            let window = FakeWindow(CGRect(x: 200, y: 150, width: 900, height: 600), area: area)
+            let outcome = await WindowArranger.run(layout, on: window)
+            XCTAssertEqual(outcome, .arranged(leftFullScreen: false), "\(layout)")
+            XCTAssertEqual(window.frame, layout.frame(in: area), "\(layout)")
+        }
+        XCTAssertEqual(WindowArranger.Outcome.arranged(leftFullScreen: false).detail(.topRight, app: "Notes"), "Notes is in the top right corner now (checked)")
+    }
+
+    /// A window that is too big for a corner stays on the screen, against both edges.
+    func testAWindowTooBigForItsCornerStaysOnTheScreen() async {
+        let window = FakeWindow(CGRect(x: 100, y: 100, width: 1200, height: 700), area: area)
+        window.smallest = CGSize(width: 940, height: 560)
+        let outcome = await WindowArranger.run(.bottomRight, on: window)
+        XCTAssertEqual(outcome, .ownSize(CGRect(x: 1512 - 940, y: 901 - 560, width: 940, height: 560)))
+    }
+
+    /// The Calculator keeps its size.
+    func testASmallWindowGoesToItsCorner() async {
+        for layout in [WindowArranger.Layout.topLeft, .topRight, .bottomLeft, .bottomRight, .top, .bottom] {
+            let window = FakeWindow(CGRect(x: 600, y: 300, width: 230, height: 408), area: area)
+            window.largest = CGSize(width: 230, height: 408)
+            let outcome = await WindowArranger.run(layout, on: window)
+            XCTAssertTrue(outcome.worked, "\(layout)")
+            XCTAssertTrue(layout.frame(in: area).contains(window.frame), "\(layout)")
+        }
+    }
+
+    /// macOS has no keys for the corners.
+    func testACornerIsNotAskedOfTheMac() async {
+        let window = FakeWindow(CGRect(x: 200, y: 150, width: 900, height: 600), area: area)
+        window.obeys = false
+        let outcome = await WindowArranger.run(.topLeft, on: window)
+        XCTAssertFalse(outcome.worked)
+        XCTAssertEqual(window.log, ["place", "place", "place"])
     }
 
     func testAWindowIsFoundByItsTitleOrItsApp() {
@@ -164,6 +227,15 @@ final class WindowArrangerTests: XCTestCase {
         XCTAssertEqual(NativeOSTools.bestWindow(matching: "slack", in: open)?.appName, "Slack")
         XCTAssertNil(NativeOSTools.bestWindow(matching: "Figma", in: open))
         XCTAssertNil(NativeOSTools.bestWindow(matching: " ", in: open))
+        // The sign in Terminal's title moved on, and the app was put behind the title.
+        let terminal = [window("Slack", "general"), window("Terminal", "benson — ◐ Tidy the garden shed — claude")]
+        XCTAssertEqual(NativeOSTools.bestWindow(matching: "benson — ◑ Tidy the garden shed", in: terminal)?.appName, "Terminal")
+        // "Switch to Claude" with no app of that name.
+        XCTAssertTrue(NativeOSTools.isInATitle("Claude", of: terminal))
+        XCTAssertTrue(NativeOSTools.isInATitle("garden shed", of: terminal))
+        for name in ["Claudette", "shed garden", "Terminal", "ch", ""] { XCTAssertFalse(NativeOSTools.isInATitle(name, of: terminal), name) }
+        XCTAssertEqual(NativeOSTools.bestWindow(matching: "Tidy the garden shed — , Terminal", in: terminal)?.appName, "Terminal")
+        XCTAssertNil(NativeOSTools.bestWindow(matching: "Tidy the garden house", in: terminal))
     }
 
     // MARK: - Safety

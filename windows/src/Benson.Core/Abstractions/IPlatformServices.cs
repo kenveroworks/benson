@@ -1,4 +1,5 @@
 using Benson.Core.Audio;
+using Benson.Core.Brain;
 using Benson.Core.Security;
 using Benson.Core.Models;
 using Benson.Core.Vision;
@@ -16,7 +17,9 @@ public interface IAccessibilityEngine
     HitTestResult? HitTestElement(PointD globalPoint);
     string? ReadSelectedTextIfSafe();
     bool IsFocusedElementTextInput();
-    string? CachedMenuSummary(int pid);
+    /// <summary>The commands in the menus of an app, in their order. Can take a moment the first time. Empty when it has none, or does not tell.</summary>
+    IReadOnlyList<MenuCommand> MenuCommands(int pid) => [];
+    /// <summary>Runs the menu command of that very name without opening the menus, see <see cref="MenuCommand.Find"/>.</summary>
     ToolExecResult InvokeMenuItem(string query, int pid);
     /// <summary>Presses the control at a point without the mouse. A click may follow only after <see cref="PressOutcome.NotPressed"/>.</summary>
     PressOutcome BackgroundPress(PointD globalPoint);
@@ -42,6 +45,70 @@ public interface IAccessibilityEngine
     /// goes, and never logged.
     /// </summary>
     FocusedField? ReadFocusedField() => null;
+
+    /// <summary>
+    /// Reads the front window again while waiting for it to change or settle. May leave out what is slow to read and
+    /// does not matter for that, and gives that back as it was.
+    /// </summary>
+    AccessibilitySnapshot Reread(AccessibilitySnapshot last, int maxElements = 90, IReadOnlySet<string>? excludedAppNames = null) =>
+        CaptureFrontmostSnapshot(maxElements, 9, excludedAppNames);
+
+    /// <summary>Where a control is now and what it says.</summary>
+    ControlNow Refresh(AXNodeSnapshot node) => ControlNow.Unknown;
+
+    /// <summary>How many characters a text field holds. Null when the app does not say, or when that takes long to find out.</summary>
+    int? TextLength(AXNodeSnapshot field) => null;
+
+    /// <summary>Scrolls whatever holds the control until it is on screen. False when the app cannot.</summary>
+    bool ScrollIntoView(AXNodeSnapshot node) => false;
+
+    /// <summary>
+    /// What one would have to scroll to: the other entries of the list or menu that is open, else the controls of the page
+    /// in front that are below its visible part, from top to bottom.
+    /// </summary>
+    IReadOnlyList<AXNodeSnapshot> FurtherDown(int atMost = 60) => [];
+
+    /// <summary>
+    /// What can be chosen from a drop-down without opening it. Empty when the app does not tell, or takes no choice that way.
+    /// </summary>
+    IReadOnlyList<AXNodeSnapshot> OptionsOf(AXNodeSnapshot dropDown) => [];
+
+    /// <summary>Whether the control that has the keyboard takes text. Null when the app does not say.</summary>
+    bool? KeyboardTakesText() => null;
+
+    /// <summary>
+    /// Takes away what an app has left behind the text that was typed into an empty field, unless it marks it as a suggestion.
+    /// </summary>
+    void KeepOnlyTyped(AXNodeSnapshot field, string text) { }
+
+    /// <summary>A spreadsheet cell by its address, such as "C7". Null when there is none on screen.</summary>
+    AXNodeSnapshot? FindCell(string address) => null;
+
+    /// <summary>
+    /// Whether a cell of a sheet is chosen, so that typed text goes into it and replaces what it says. Null when a sheet is
+    /// in front and that is not certain: the app does not tell, or something is being written there already.
+    /// </summary>
+    bool? IsCellChosen() => false;
+
+    /// <summary>The app whose window is on top at a point. Null when unknown.</summary>
+    RunningAppInfo? AppAt(PointD point) => WindowsFromTop().FirstOrDefault(w => w.Frame.Contains(point))?.App;
+
+    /// <summary>The visible windows, the top one first. Empty when the system does not say.</summary>
+    IReadOnlyList<WindowOnScreen> WindowsFromTop() => [];
+
+    /// <summary>Presses a control from any list, also one that has been read again since.</summary>
+    ToolExecResult Press(AXNodeSnapshot node, bool backgroundOnly = false) => Press(node.Id, backgroundOnly);
+    ToolExecResult SetValue(AXNodeSnapshot node, string value, bool backgroundOnly = false) => SetValue(node.Id, value, backgroundOnly);
+}
+
+public sealed record WindowOnScreen(RunningAppInfo App, RectD Frame);
+
+/// <summary>A control read again: the control as it is now, that it is gone, or that the app does not say.</summary>
+public readonly record struct ControlNow(bool Known, AXNodeSnapshot? Node)
+{
+    public static readonly ControlNow Unknown = default;
+    public static readonly ControlNow Gone = new(true, null);
+    public bool IsGone => Known && Node is null;
 }
 
 public interface IInputInjector : IDisposable
@@ -54,6 +121,8 @@ public interface IInputInjector : IDisposable
     event Action? PushToTalkUp;
     event Action<PointD>? UserClickObserved;
 
+    /// <summary>When a person last pressed a key or a mouse button, in the time of <see cref="Environment.TickCount64"/>. 0 when that cannot be seen here.</summary>
+    long LastHumanInputAt => 0;
     bool IsCurrentlyActing { get; }
     ulong BeginAgentActing();
     void EndAgentActing(ulong token);
@@ -73,6 +142,8 @@ public interface IInputInjector : IDisposable
     Task ScrollSmoothAsync(int dxPixels, int dyPixels, int steps, PointD? at, bool preserveCursor, CancellationToken ct = default) =>
         ScrollSmoothAsync(dxPixels, dyPixels, steps, at, ct);
     Task TypeTextAsync(string text, CancellationToken ct = default);
+    /// <summary>One line, with the keyboard and never by pasting it.</summary>
+    Task TypeByKeysAsync(string text, CancellationToken ct = default) => TypeTextAsync(text, ct);
     Task PasteReplacingSelectionAsync(string text, CancellationToken ct = default);
     void PressKey(string key);
     void PressHotkey(IReadOnlyList<string> keys);
@@ -131,7 +202,9 @@ public interface IScreenVisionEngine : IDisposable
     void InvalidateBuffer();
     void UpdateExcludedApps(IReadOnlySet<string> excludedAppNames);
     ulong CurrentRingHash();
-    ulong CurrentRoiHash(PointD center, int size = 160);
+
+    /// <summary>What the screen looks like at this moment, in a light copy for telling whether it moves. Null when it cannot be read.</summary>
+    Vision.ScreenPrint? TakePrint() => null;
     double? RegionLuminance(RectD logicalRect);
     Task<CapturedFrame> CaptureActiveContextAsync(
         bool preferActiveWindow = false,
@@ -153,9 +226,6 @@ public interface IScreenVisionEngine : IDisposable
         PointD? retryMarkerLogical = null,
         int jpegQuality = 65,
         CancellationToken ct = default);
-    Task WaitForScreenSettleAsync(ulong baselineHash, int maxWaitMs = 1500, bool isHover = false, CancellationToken ct = default);
-    Task WaitForScreenSettleAsync(ulong baselineHash, int maxWaitMs, bool isHover, int idleSettleMs, CancellationToken ct = default) =>
-        WaitForScreenSettleAsync(baselineHash, maxWaitMs, isHover, ct);
     Task WaitForScrollSettleAsync(int maxWaitMs = 380, CancellationToken ct = default) =>
         Task.Delay(Math.Clamp(maxWaitMs, 0, 140), ct);
     IReadOnlyList<OcrLine>? CachedOcrLinesForFrame(ulong dHash, RectD logicalBounds) => null;

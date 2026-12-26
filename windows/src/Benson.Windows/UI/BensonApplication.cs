@@ -310,6 +310,7 @@ public sealed class BensonApplication : IOverlayHost, IDisposable
             RequestQuit,
             AskAboutUpdates,
             _state.AppendLog);
+        _settings.OnRestartToUpdate = _updater.InstallNow;
         _updateCheckTimer = new WpfThreading.DispatcherTimer(WpfThreading.DispatcherPriority.Background, _dispatcher)
         {
             Interval = TimeSpan.FromSeconds(30)
@@ -520,6 +521,7 @@ public sealed class BensonApplication : IOverlayHost, IDisposable
         _input.ManualWakeHotkey += OnManualWakeHotkey;
         _input.HumanMouseOverride += OnHumanMouseOverride;
         _input.CursorGlideFrame += OnCursorGlideFrame;
+        _state.KeepsStill = !System.Windows.SystemParameters.ClientAreaAnimation;
         _input.PushToTalkDown += OnPushToTalkDown;
         _input.PushToTalkUp += OnPushToTalkUp;
         _input.UserClickObserved += OnUserClickObserved;
@@ -640,7 +642,7 @@ public sealed class BensonApplication : IOverlayHost, IDisposable
     }
 
     private void OnHumanMouseOverride() => _orchestrator.PauseForUserTakeover();
-    private void OnCursorGlideFrame(PointD pt) => _state.ShowAgentCursor(pt, autoHideAfter: 0.70);
+    private void OnCursorGlideFrame(PointD pt) => _state.FollowPointer(pt);
     private void OnPushToTalkDown() => _wakeStt.BeginPushToTalkCapture();
     private void OnPushToTalkUp() => _wakeStt.EndPushToTalkCapture();
     private void OnUserClickObserved(PointD pt) => _guide.HandleUserClick(pt);
@@ -869,7 +871,9 @@ public sealed class BensonApplication : IOverlayHost, IDisposable
         IsSessionAwake: _state.IsSessionAwake,
         IsWatching: _state.ActiveWatcherSummary is not null,
         IsDownloading: _state.IsParakeetDownloading || _state.IsSileroVadDownloading,
-        IsWindowOpen: _settings.IsVisible || _onboarding is not null || _updateQuestion is not null,
+        IsWindowInUse: _settings.IsInUse || _onboarding is not null || _updateQuestion is not null,
+        IsSettingsLeftOpen: _settings.IsVisible,
+        HasConversation: _state.SessionTurnCount > 0,
         IsLocked: _state.IsListeningPausedForLock);
 
     private KeyboardAbortActivity CurrentWork() => new(

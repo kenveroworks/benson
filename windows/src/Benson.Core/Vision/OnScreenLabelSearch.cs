@@ -112,7 +112,8 @@ public static class OnScreenLabelSearch
         return IsUnspacedScript(before) || IsUnspacedScript(after);
     }
 
-    private static bool IsUnspacedScript(char c) =>
+    /// <summary>Thai, Lao, Chinese and Japanese, which are written without spaces between words.</summary>
+    internal static bool IsUnspacedScript(char c) =>
         c is (>= '\u0E00' and <= '\u0EFF') or (>= '\u3040' and <= '\u30FF') or (>= '\u3400' and <= '\u9FFF');
 
     private static string TrimDecoration(string text)

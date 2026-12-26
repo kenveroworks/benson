@@ -545,15 +545,14 @@ final class LocalClickModelTests: XCTestCase {
         ])
     }
 
-    func testTiedCandidatesAreTheElementsSharingTheBestScore() {
+    func testTiedCandidatesAreTheElementsWithTheSameName() {
         let elements = [
             node(1, "AXButton", "Save", x: 10, y: 10),
             node(2, "AXButton", "Save", x: 10, y: 300),
             node(3, "AXButton", "Save as", x: 10, y: 600)
         ]
-        XCTAssertEqual(TargetResolver.tiedCandidateIDs(label: "Save", in: elements), [1, 2])
+        XCTAssertEqual(TargetResolver.bestMatch(label: "Save", in: elements)?.rivals.map(\.id), [1, 2])
         XCTAssertEqual(TargetResolver.bestMatch(label: "Save", in: elements)?.ties, 1)
-        XCTAssertEqual(TargetResolver.rankedMatches(label: "Save", in: elements).map { $0.node.id }, [1, 2, 3])
     }
 }
 

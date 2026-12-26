@@ -153,6 +153,17 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
     private readonly WpfControls.TextBlock _launchAtLoginSubtitle;
     private readonly WpfControls.CheckBox _updatesToggle;
     private readonly WpfControls.TextBlock _updatesSubtitle;
+    private readonly WpfControls.ProgressBar _updateProgress = new()
+    {
+        IsIndeterminate = true, Height = 3, BorderThickness = new Wpf.Thickness(0), Margin = new Wpf.Thickness(0, 0, 0, 8), Visibility = Wpf.Visibility.Collapsed
+    };
+    private WpfControls.Button? _restartToUpdate;
+
+    /// <summary>Installs the update that is ready. Set by the app once its updater exists.</summary>
+    public Action? OnRestartToUpdate { get; set; }
+
+    /// <summary>The window is in front, or a text box in it has the cursor. An update must not close it then.</summary>
+    public bool IsInUse => IsVisible && (IsActive || WpfInput.FocusManager.GetFocusedElement(this) is WpfControls.TextBox or WpfControls.PasswordBox);
     private readonly WpfControls.ComboBox _cmdBarHotkeyCombo;
     private readonly WpfControls.CheckBox _alwaysShowCommandBarToggle;
     private WpfControls.ComboBox? _dailyLimitCombo;
@@ -757,6 +768,10 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
             _updatesSubtitle.Text = _appState.UpdatesAutomatically && _appState.UpdateStatus.State == UpdateState.Idle && !hasUpdate
                 ? UpdateText.SwitchDetail(installsWhenIdle: true)
                 : UpdateText.Describe(_appState.UpdateStatus, _appState.UpdatesAutomatically, _appState.AvailableUpdateTag, installsWhenIdle: true);
+            _updateProgress.Visibility = _appState.UpdateStatus.State is UpdateState.Downloading or UpdateState.Installing
+                ? Wpf.Visibility.Visible : Wpf.Visibility.Collapsed;
+            if (_restartToUpdate is { } restart)
+                restart.Visibility = _appState.UpdateStatus.State == UpdateState.Ready ? Wpf.Visibility.Visible : Wpf.Visibility.Collapsed;
             SelectComboByTag(_cmdBarHotkeyCombo, _appState.CommandBarHotkey);
             _alwaysShowCommandBarToggle.IsChecked = _appState.AlwaysShowCommandBar;
             if (_dailyLimitCombo is { } dailyCombo)
@@ -1361,7 +1376,7 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
         }
         WpfControls.Grid.SetColumn(effWrap, 1);
         effortRow.Children.Add(effWrap);
-        effortRow.ToolTip = "How hard the model thinks before acting. Thorough also sends hard steps to the deep model. You can say \"effort thorough\" too.";
+        effortRow.ToolTip = "How hard the model thinks before acting. You can say \"effort thorough\" too.";
         stack.Children.Add(effortRow);
 
         effortNote = new WpfControls.TextBlock
@@ -1847,6 +1862,13 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
         updatesSubtitle = upSub!;
         upRow.Margin = new Wpf.Thickness(0, 0, 0, 6);
         sysBody.Children.Add(upRow);
+        sysBody.Children.Add(_updateProgress);
+        _restartToUpdate = WpfHelpers.MakeModernButton(UpdateText.Restart, () => OnRestartToUpdate?.Invoke(), cornerRadius: 6, padding: new Wpf.Thickness(12, 5, 12, 5), fontSize: 11.5);
+        ApplySegmentStyle(_restartToUpdate, selected: true);
+        _restartToUpdate.HorizontalAlignment = Wpf.HorizontalAlignment.Left;
+        _restartToUpdate.Margin = new Wpf.Thickness(0, 0, 0, 8);
+        _restartToUpdate.Visibility = Wpf.Visibility.Collapsed;
+        sysBody.Children.Add(_restartToUpdate);
 
         var (cbHkRow, cbHk) = MakeLabeledCombo("Talk to Benson", Enum.GetValues<CommandBarHotkey>().Select(h => ((object)h, h.DisplayName())), v => { if (!_isSyncing) _appState.CommandBarHotkey = (CommandBarHotkey)v; });
         cmdBarHkCombo = cbHk;

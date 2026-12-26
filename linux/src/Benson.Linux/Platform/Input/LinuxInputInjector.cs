@@ -1,5 +1,7 @@
 using Benson.Core.Abstractions;
 using Benson.Core.Models;
+using Benson.Core.Security;
+using Benson.Linux.Platform.Tools;
 
 namespace Benson.Linux.Platform.Input;
 
@@ -44,6 +46,9 @@ internal sealed class LinuxInputInjector : IInputInjector
     public event Action? PushToTalkUp;
     public event Action<PointD>? UserClickObserved;
 
+    private long _lastHumanInputAt;
+    public long LastHumanInputAt => Volatile.Read(ref _lastHumanInputAt);
+
     /// <summary>Shortcuts the desktop refused because another app owns them. They still work passively on X11.</summary>
     public IReadOnlyList<HotkeyId> RefusedHotkeys { get; private set; } = Array.Empty<HotkeyId>();
 
@@ -66,6 +71,12 @@ internal sealed class LinuxInputInjector : IInputInjector
     }
 
     public void SetSecureInputProvider(Func<bool> provider) => _secureInputProvider = provider ?? (static () => false);
+
+    /// <summary>For text of several lines, see <see cref="PasteLinesAsync"/>. Without it everything is typed.</summary>
+    public Func<IClipboardBridge>? Clipboard { get; set; }
+
+    /// <summary>True when the keyboard is in a terminal, where a new line means "run this".</summary>
+    public Func<bool>? IsInTerminal { get; set; }
 
     public void SetFrontmostProvider(Func<(string App, string Process, string Title)> provider) => _frontmostProvider = provider;
 
@@ -241,6 +252,7 @@ internal sealed class LinuxInputInjector : IInputInjector
             await GlideMouseInternalAsync(start, maxDurationMs: 80, ct).ConfigureAwait(false);
             await Task.Delay(18, ct).ConfigureAwait(false);
         }
+        LetGoOfHeldKeys();
 
         PointD lastPoint = start;
         bool leftDown = false;
@@ -386,8 +398,53 @@ internal sealed class LinuxInputInjector : IInputInjector
         if (string.IsNullOrEmpty(text) || text.Contains('\0')) return;
         if (IsSecureInputActive()) return;
         bool remapNewlines = text.IndexOfAny(['\n', '\r']) >= 0 && IsForegroundChatContext();
+        if (!remapNewlines && text.TrimEnd().Contains('\n') && await PasteLinesAsync(text, ct).ConfigureAwait(false)) return;
         await TypeCoreAsync(text, remapNewlines, ct).ConfigureAwait(false);
     }
+
+    public async Task TypeByKeysAsync(string text, CancellationToken ct = default)
+    {
+        if (string.IsNullOrEmpty(text) || text.Contains('\0') || IsSecureInputActive()) return;
+        await TypeCoreAsync(text, remapNewlinesToShiftEnter: false, ct).ConfigureAwait(false);
+    }
+
+    private const int PasteMs = 300;
+
+    /// <summary>
+    /// Pastes text of several lines and gives the clipboard back. An editor adds its own indent to each typed line, so
+    /// typed code moves further right with every line. False when it has to be typed: in a terminal, or when the clipboard
+    /// holds files, a picture or a secret and could not be put back. Copied text comes back without its formatting.
+    /// </summary>
+    private async Task<bool> PasteLinesAsync(string text, CancellationToken ct)
+    {
+        if (Clipboard?.Invoke() is not { } clipboard || PrivacyRedactor.ContainsSecret(text) || IsInTerminal?.Invoke() == true) return false;
+        var formats = clipboard.Formats();
+        string? before = formats.Count == 0 ? null : clipboard.GetText();
+        if (formats.Count > 0 && before is null || before?.Length > MaxKeptClipboard || formats.Any(CannotBePutBack)) return false;
+        clipboard.SetText(text);
+        try
+        {
+            for (int i = 0; clipboard.GetText() != text; i++)
+            {
+                if (i == 10) return false;
+                await Task.Delay(20, ct).ConfigureAwait(false);
+            }
+            if (IsSecureInputActive()) return false;
+            PressHotkey(["ctrl", "v"]);
+            // The app fetches the text itself, some time after the keys.
+            await Task.Delay(PasteMs, ct).ConfigureAwait(false);
+            return true;
+        }
+        finally
+        {
+            if (clipboard.GetText() == text) clipboard.SetText(before);
+        }
+    }
+
+    private const int MaxKeptClipboard = 30_000;
+
+    private static bool CannotBePutBack(string format) =>
+        format.StartsWith("image/", StringComparison.Ordinal) || format is "text/uri-list" or "x-special/gnome-copied-files" or "FileNames" or "x-kde-passwordManagerHint";
 
     /// <summary>Typing over a selection replaces it in every toolkit, so this types rather than pasting.</summary>
     public Task PasteReplacingSelectionAsync(string text, CancellationToken ct = default) => TypeTextAsync(text, ct);
@@ -401,6 +458,7 @@ internal sealed class LinuxInputInjector : IInputInjector
                 bool capsWasOn = false;
                 try
                 {
+                    LetGoOfHeldKeys();
                     capsWasOn = _backend.IsCapsLockOn();
                     if (capsWasOn) TapKeysym(KeySyms.CapsLock);
                     int n = 0;
@@ -463,6 +521,7 @@ internal sealed class LinuxInputInjector : IInputInjector
             PressHotkey([token]);
             return;
         }
+        LetGoOfHeldKeys();
         if (KeySyms.TryMapKey(key, out uint keysym))
         {
             _backend.Key(keysym, true);
@@ -482,6 +541,7 @@ internal sealed class LinuxInputInjector : IInputInjector
     {
         var (mods, regulars) = KeySyms.ParseChord(keys);
         if (mods.Count == 0 && regulars.Count == 0) return;
+        LetGoOfHeldKeys();
         try
         {
             foreach (uint m in mods) _backend.Key(m, true);
@@ -516,6 +576,16 @@ internal sealed class LinuxInputInjector : IInputInjector
         _backend.EndTyping();
     }
 
+    /// <summary>A Ctrl or Super that is still down would turn typed letters into shortcuts and clicks into other clicks.</summary>
+    private void LetGoOfHeldKeys()
+    {
+        try
+        {
+            if (_backend.HoldsModifier()) ReleaseAllModifiers();
+        }
+        catch { }
+    }
+
     public void ReleaseAllModifiers()
     {
         foreach (uint m in AllModifiers)
@@ -529,6 +599,7 @@ internal sealed class LinuxInputInjector : IInputInjector
 
     private void OnKeyChanged(MonitorKey key, bool down)
     {
+        if (down) Volatile.Write(ref _lastHumanInputAt, Environment.TickCount64);
         int pttTransition = 0;
         bool triggerAbort = false;
         lock (_stateLock)
@@ -620,6 +691,7 @@ internal sealed class LinuxInputInjector : IInputInjector
 
     private void OnHumanButton(PointD pt)
     {
+        Volatile.Write(ref _lastHumanInputAt, Environment.TickCount64);
         var handler = UserClickObserved;
         if (handler is null) return;
         ThreadPool.UnsafeQueueUserWorkItem(_ => { try { handler(pt); } catch { } }, null);
@@ -663,16 +735,27 @@ internal sealed class LinuxInputInjector : IInputInjector
         return Math.Clamp(scaled, floorMs, maxDurationMs);
     }
 
+    /// <summary>
+    /// How long the button stays down. Less than the screen takes to change: in GTK 4 the press on an entry of a list can move
+    /// the page, and the list with it, and a button that is let go after that chooses the entry next to it, or none.
+    /// </summary>
+    private const int HoldMs = 10;
+
     private async Task PerformClickBurstAsync(PointD point, bool rightClick, bool doubleClick, CancellationToken ct)
     {
         int button = rightClick ? 3 : 1;
         int clicks = doubleClick ? 2 : 1;
+        LetGoOfHeldKeys();
+        // The last bit of the way is made right before the press. Without it GTK 4 can hand the press to a list that has closed.
+        RecordSyntheticPoint(point);
+        _backend.MovePointer(point with { X = point.X >= 1 ? point.X - 1 : point.X + 1 });
+        _backend.MovePointer(point);
         for (int i = 0; i < clicks; i++)
         {
             ct.ThrowIfCancellationRequested();
             RecordSyntheticPoint(point);
             _backend.Button(button, true);
-            await Task.Delay(28, ct).ConfigureAwait(false);
+            await Task.Delay(HoldMs, ct).ConfigureAwait(false);
             _backend.Button(button, false);
             if (i < clicks - 1) await Task.Delay(24, ct).ConfigureAwait(false);
         }

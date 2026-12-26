@@ -30,45 +30,17 @@ final class Pillar3UpgradeTests: XCTestCase {
         )
     }
 
-    // MARK: - 3.2 Thinking Policy: OFF on 1-step, Light ONLY on Multi-Step / Retry / Stuck
+    // MARK: - 3.2 Thinking: the user's setting, and more of it only when truly stuck
 
-    func testThinkingPolicyOffForSingleStepAndLightOnlyForMultiStepOrRecovery() {
-        // Simple one-step command: thinking stays OFF (.lowest).
-        XCTAssertEqual(
-            JarvisOrchestrator.effectiveEffortForTurn(
-                configured: .lowest,
-                repetitionRecovery: false,
-                autoEffortBump: true,
-                unchangedStreak: 0,
-                recoveryCount: 0,
-                isMultiStepTask: false
-            ),
-            .lowest
-        )
-        // Multi-step task: light thinking (.low) only.
-        XCTAssertEqual(
-            JarvisOrchestrator.effectiveEffortForTurn(
-                configured: .lowest,
-                repetitionRecovery: false,
-                autoEffortBump: true,
-                unchangedStreak: 0,
-                recoveryCount: 0,
-                isMultiStepTask: true
-            ),
-            .low
-        )
-        // Stuck/recovery turn: bumps to .medium.
-        XCTAssertEqual(
-            JarvisOrchestrator.effectiveEffortForTurn(
-                configured: .lowest,
-                repetitionRecovery: true,
-                autoEffortBump: true,
-                unchangedStreak: 2,
-                recoveryCount: 1,
-                isMultiStepTask: false
-            ),
-            .medium
-        )
+    func testARequestWithSeveralPartsIsNoReasonToThinkHarder() {
+        XCTAssertEqual(TurnReasoningPolicy.turnEffort(configured: .lowest, hadTrouble: false), .lowest)
+        XCTAssertEqual(TurnReasoningPolicy.turnEffort(configured: .lowest, hadTrouble: true), .medium)
+        XCTAssertEqual(TurnReasoningPolicy.turnEffort(configured: .low, hadTrouble: true), .medium)
+        XCTAssertEqual(TurnReasoningPolicy.turnEffort(configured: .max, hadTrouble: true), .max, "never less than the user chose")
+        for hadTrouble in [false, true] {
+            XCTAssertEqual(TurnReasoningPolicy.turnEffort(configured: .medium, hadTrouble: hadTrouble), .medium)
+            XCTAssertEqual(TurnReasoningPolicy.turnEffort(configured: .high, hadTrouble: hadTrouble), .high)
+        }
     }
 
     // MARK: - 3.3 Saved Skills (Auto Skills OFF by Default, Per-Skill Switch Only)

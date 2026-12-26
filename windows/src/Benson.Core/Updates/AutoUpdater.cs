@@ -27,6 +27,7 @@ public sealed record AutoUpdaterOptions
     /// </summary>
     public bool InstallsWhenIdle { get; init; } = true;
     public TimeSpan QuietTime { get; init; } = UpdateInstallPolicy.QuietTime;
+    public TimeSpan FreshQuietTime { get; init; } = UpdateInstallPolicy.FreshQuietTime;
     /// <summary>How long a new version has to run before the next <see cref="AutoUpdater.Tick"/> counts it as healthy.</summary>
     public TimeSpan ConfirmAfter { get; init; } = TimeSpan.FromSeconds(10);
     public TimeSpan FirstCheckAfter { get; init; } = TimeSpan.FromSeconds(2);
@@ -153,12 +154,18 @@ public sealed class AutoUpdater : IDisposable
         {
             // A new version that is not confirmed yet still has the old one next to it. Nothing else happens first.
             if (_installer is { IsConfirmed: false } && now - _startedAt < _options.ConfirmAfter) return;
+            bool isUpdated = _installer is { IsConfirmed: false };
             Confirm();
+            // Never over something else.
+            if (isUpdated && _state.Phase == JarvisPhase.Sleeping && string.IsNullOrEmpty(_state.ReplyText) && _state.PendingConfirmation is null)
+                _state.ShowReply(UpdateText.Updated(_options.CurrentVersion), autoHideAfter: 8, speak: false);
         }
 
-        bool idle = UpdateInstallPolicy.IsIdle(_activity());
+        var activity = _activity();
+        bool idle = UpdateInstallPolicy.IsIdle(activity);
         AskOnce(idle);
-        if (_state.UpdateStatus.State == UpdateState.Ready && _options.InstallsWhenIdle && _clock.IsQuiet(idle, now, _options.QuietTime)
+        var quietTime = UpdateInstallPolicy.CostsSomething(activity) ? _options.QuietTime : _options.FreshQuietTime;
+        if (_state.UpdateStatus.State == UpdateState.Ready && _options.InstallsWhenIdle && _clock.IsQuiet(idle, now, quietTime)
             && !_options.IsUsedByAnother(_installer!))
         {
             _log($"Updates: installing {_state.UpdateStatus.Version}. Benson has been idle and restarts.");
@@ -166,6 +173,21 @@ public sealed class AutoUpdater : IDisposable
             return;
         }
         if (IsCheckDue(now)) _ = CheckAsync();
+    }
+
+    /// <summary>The user pressed <see cref="UpdateText.Restart"/>. Nothing has to be idle for that. Call it on the app's own thread.</summary>
+    public void InstallNow()
+    {
+        if (_handedOver || !_state.UpdatesAutomatically || _state.UpdateStatus is not { State: UpdateState.Ready } ready) return;
+        // The helper would leave those files alone, and Benson would come back as the old version without a word.
+        if (_options.IsUsedByAnother(_installer!))
+        {
+            _state.ShowReply(UpdateText.UsedByAnother, autoHideAfter: 10, speak: false);
+            return;
+        }
+        _log($"Updates: restarting now for {ready.Version}.");
+        _state.UpdateStatus = new UpdateStatus(UpdateState.Installing, ready.Version);
+        if (HandOver(relaunch: true)) _quit();
     }
 
     /// <summary>
@@ -318,7 +340,7 @@ public sealed class AutoUpdater : IDisposable
                 return true;
             }
 
-            _state.UpdateStatus = new UpdateStatus(UpdateState.Idle);
+            _state.UpdateStatus = new UpdateStatus(UpdateState.Downloading, manifest.Version);
             _installer.CreateWorkFolder();
             _installer.Discard();
             await DownloadAsync(file, _installer.DownloadPath, ct).ConfigureAwait(false);
@@ -326,6 +348,7 @@ public sealed class AutoUpdater : IDisposable
             if (!_state.UpdatesAutomatically)
             {
                 _installer.Discard();
+                _state.UpdateStatus = new UpdateStatus(UpdateState.Idle);
                 return true;
             }
             _clock.NoteActivity();
@@ -344,6 +367,7 @@ public sealed class AutoUpdater : IDisposable
         catch (Exception ex) when (ex is HttpRequestException or TimeoutException or HttpIOException)
         {
             _installer!.Discard();
+            if (_state.UpdateStatus.State == UpdateState.Downloading) _state.UpdateStatus = new UpdateStatus(UpdateState.Idle);
             return false;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

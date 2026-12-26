@@ -2,8 +2,8 @@ import AppKit
 import Foundation
 
 /// The three effort levels, the only thinking control (Settings, the menu bar panel and the voice command).
-/// They are stored as Lowest, Medium and High; Low and Max fold into Fast and Thorough. Thorough also hands
-/// hard or stuck turns to the deep model, and every level thinks harder for one step when a step stalls.
+/// They are stored as Lowest, Medium and High; Low and Max fold into Fast and Thorough. On Thorough
+/// the deep model does the work, and every level thinks harder for one step when a step stalls.
 public enum SimpleEffortLevel: String, CaseIterable, Identifiable, Sendable {
     case fast
     case balanced
@@ -24,9 +24,9 @@ public enum SimpleEffortLevel: String, CaseIterable, Identifiable, Sendable {
 
     public var detail: String {
         switch self {
-        case .fast: return "Acts right away. For quick, simple commands."
-        case .balanced: return "Thinks a little before acting. Best for most people."
-        case .thorough: return "Thinks carefully and hands hard steps to a stronger model. Slower and costs more."
+        case .fast: return "Acts right away. Thinks first only when you ask for a lot at once."
+        case .balanced: return "Thinks a little before every step."
+        case .thorough: return "Thinks carefully before every step. Best for hard tasks, but slower and costs more."
         }
     }
 
@@ -345,8 +345,7 @@ public enum DiagnosticsReport {
             ("echo cancellation", onOff(state.useSpeechEnhancement)),
             ("microphone", state.preferredInputDeviceUID.isEmpty ? "system default (built-in with Bluetooth headsets)" : "pinned"),
             ("push to talk", state.pushToTalkTrigger.rawValue),
-            ("abort hotkey", state.abortHotkey.rawValue),
-            ("command bar hotkey", state.notchBarHotkey.rawValue),
+            ("shortcuts", InputInjector.chosenUses.map { "\($0.rawValue) \(state.hotkey(for: $0)?.text ?? KeyCombo.none)" }.joined(separator: ", ")),
             ("top bar", state.topBarPositions.diagnosticsSummary),
             ("hidden apps and sites", "\(state.excludedAppNamesList().count), \(SensitiveSites.userSites(from: state.excludedAppNamesList()).count) sites"),
             ("browser hidden for its site", SensitiveSiteGuard.shared.hiddenBrowsers.isEmpty ? "no" : "yes"),

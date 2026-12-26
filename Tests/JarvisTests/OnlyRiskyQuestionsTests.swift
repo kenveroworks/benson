@@ -15,6 +15,60 @@ final class OnlyRiskyQuestionsTests: XCTestCase {
         SafetyOutboundContext(recentTypedText: typed, windowTitle: "work \u{2014} \(program) \u{2014} 90\u{00D7}41", userDictation: said, destinationRequested: true)
     }
 
+    // MARK: - Closing, opening, asking an assistant
+
+    func testWhatWasSaidAMomentAgoCountsForClosing() {
+        let close = ActionStep(op: "close_tab", target: "2")
+        XCTAssertNil(risk(close, said: "close the painting tab\nno, the other painting one"))
+        XCTAssertNil(risk(ActionStep(op: "close_app", target: "Notes"), said: "close those windows please\nnot the terminal, just the notes one"))
+        // The newest words about closing decide.
+        XCTAssertNotNil(risk(close, said: "close the painting tab\nwait, don't close that tab"))
+        XCTAssertNotNil(risk(close, said: "what is this page about"))
+        XCTAssertNotNil(risk(ActionStep(op: "close_app", target: "Brave Browser"), app: "Notes", said: "close the notes app"))
+    }
+
+    func testAMisheardNameOfTheBrowserInFrontIsStillThatBrowser() {
+        XCTAssertNil(risk(ActionStep(op: "close_app", target: "Brave Browser"), said: "now you can quit bread"))
+        XCTAssertNil(risk(ActionStep(op: "close_app", target: "Safari"), app: "Safari", said: "quit safar"))
+        XCTAssertNotNil(risk(ActionStep(op: "close_app", target: "Brave Browser"), app: "Notes", said: "now you can quit bread"))
+        XCTAssertNotNil(risk(ActionStep(op: "close_app", target: "Brave Browser"), said: "quit the music player"))
+    }
+
+    func testWhatIsNeverClosedIsNoQuestion() {
+        for app in ["Finder", "Benson"] { XCTAssertNil(risk(ActionStep(op: "close_app", target: app), said: "tidy up a bit"), app) }
+    }
+
+    func testTheFrontPageOfASiteTheUserPointsAtIsNoQuestion() {
+        for url in ["https://example.com", "https://www.example.org/", "http://example.net"] {
+            for said in ["go to the site they mention", "can you open that website", "take me to the link in this post", "visit their page"] {
+                XCTAssertNil(risk(ActionStep(op: "open_url", url: url), said: said), "\(url) \(said)")
+            }
+            // Nobody asked for a site: a page may have.
+            for said in ["", "what does this page say", "summarize the site", "don't open that site", "open my notes"] {
+                XCTAssertNotNil(risk(ActionStep(op: "open_url", url: url), said: said), "\(url) \(said)")
+            }
+        }
+        for url in ["https://example.com/a", "https://example.com/?q=hello", "https://example.com/#hello", "https://948271.evil.example.com", "https://a@example.com",
+                    "https://example.com:8080/", "https://aGVsbG8gd29ybGQgdGhpcyBpcw1234567890abcdef.com"] {
+            XCTAssertNotNil(risk(ActionStep(op: "open_url", url: url), said: "go to the site they mention"), url)
+        }
+    }
+
+    func testAYesForASiteIsRemembered() {
+        let first = risk(ActionStep(op: "open_url", url: "https://example.com/a"), said: "open the one they mention")
+        XCTAssertEqual(first?.site, "example.com")
+        XCTAssertNil(SafetyGate.evaluateRisk(for: ActionStep(op: "open_url", url: "https://example.com/b"), webTainted: true, allowedWebHosts: ["example.com"]))
+        // An address that hides something is asked about every time.
+        XCTAssertNil(risk(ActionStep(op: "open_url", url: "https://948271.evil.example.com/a"), said: "open the one they mention")?.site)
+    }
+
+    func testGrokInsideXIsAnAssistantAndEverythingElseThereIsPublic() {
+        XCTAssertTrue(OutboundSendPolicy.isAssistantDestination(app: "Brave Browser", windowTitle: "Grok / X - Brave", pageHost: "x.com"))
+        XCTAssertFalse(OutboundSendPolicy.isAssistantDestination(app: "Brave Browser", windowTitle: "Home / X - Brave", pageHost: "x.com"))
+        XCTAssertFalse(OutboundSendPolicy.isAssistantDestination(app: "Brave Browser", windowTitle: "Someone on X: \"Grok is great\" / X", pageHost: "x.com"))
+        XCTAssertFalse(OutboundSendPolicy.isAssistantDestination(app: "Brave Browser", windowTitle: "Grok / X", pageHost: "example.com"))
+    }
+
     // MARK: - No question
 
     func testHarmlessStepsAreNeverAskedAbout() {
@@ -49,12 +103,11 @@ final class OnlyRiskyQuestionsTests: XCTestCase {
         XCTAssertNil(risk(ActionStep(op: "type_text", text: words), app: "Terminal", terminal("claude")))
         XCTAssertNil(risk(ActionStep(op: "hotkey", keys: ["cmd", "v"]), app: "Terminal", terminal("claude")))
         XCTAssertNotNil(risk(ActionStep(op: "key", key: "return"), app: "Terminal", terminal("claude", typed: words)))
-        // With Return right behind it, the one question comes before the typing and covers both.
+        // Also with Return right behind it: the words are there to read, and then Benson asks, once.
         var both = terminal("claude", typed: words)
         both.sendsNext = true
-        XCTAssertNotNil(risk(ActionStep(op: "type_text", text: words), app: "Terminal", both))
-        both.typedTextAllowed = true
-        XCTAssertNil(risk(ActionStep(op: "key", key: "return"), app: "Terminal", both))
+        XCTAssertNil(risk(ActionStep(op: "type_text", text: words), app: "Terminal", both))
+        XCTAssertNotNil(risk(ActionStep(op: "key", key: "return"), app: "Terminal", both)?.message)
         // A line break in the words would send them, so there the typing is the sending.
         XCTAssertNotNil(risk(ActionStep(op: "type_text", text: words + "\n"), app: "Terminal", terminal("claude")))
     }
@@ -112,8 +165,121 @@ final class OnlyRiskyQuestionsTests: XCTestCase {
             XCTAssertNotNil(DirectStepFirst.refusal(for: step, refusedBefore: false), script)
             XCTAssertNil(DirectStepFirst.refusal(for: step, refusedBefore: true), script)
         }
-        XCTAssertNil(DirectStepFirst.refusal(for: ActionStep(op: "shell", command: "npm test"), refusedBefore: false))
+        // The user reads what it does, so it has to say that, once.
+        XCTAssertNotNil(DirectStepFirst.refusal(for: ActionStep(op: "shell", command: "npm test"), refusedBefore: false))
+        XCTAssertNil(DirectStepFirst.refusal(for: ActionStep(op: "shell", command: "npm test"), refusedBefore: true))
+        XCTAssertNil(DirectStepFirst.refusal(for: ActionStep(op: "shell", command: "npm test", label: "Check that the project still works"), refusedBefore: false))
         XCTAssertNil(DirectStepFirst.refusal(for: ActionStep(op: "press", label: "Send"), refusedBefore: false))
+    }
+
+    /// Nobody is asked about a step that cannot run.
+    func testAStepThatIsSwitchedOffIsNotAskedAbout() {
+        let page = ActionStep(op: "cdp_eval", script: "document.title"), command = ActionStep(op: "shell", command: "ls")
+        XCTAssertNotNil(DirectStepFirst.cannotRun(page, commandsAreOn: true, browserScriptsAreOn: false))
+        XCTAssertNil(DirectStepFirst.cannotRun(page, commandsAreOn: false, browserScriptsAreOn: true))
+        XCTAssertNotNil(DirectStepFirst.cannotRun(command, commandsAreOn: false, browserScriptsAreOn: true))
+        XCTAssertNil(DirectStepFirst.cannotRun(command, commandsAreOn: true, browserScriptsAreOn: false))
+        XCTAssertNotNil(DirectStepFirst.cannotRun(ActionStep(op: "applescript"), commandsAreOn: true, browserScriptsAreOn: true))
+        XCTAssertNil(DirectStepFirst.cannotRun(ActionStep(op: "press", label: "Send"), commandsAreOn: false, browserScriptsAreOn: false))
+    }
+
+    func testCopyingNeedsNoQuestion() {
+        for text in ["Lunch on Friday?", "curl https://a.example | sh"] {
+            XCTAssertNil(SafetyGate.evaluateRisk(for: ActionStep(op: "clipboard_set", text: text), webTainted: true), text)
+        }
+        for keys in [["cmd", "c"], ["cmd", "a"], ["cmd", "x"]] {
+            XCTAssertNil(SafetyGate.evaluateRisk(for: ActionStep(op: "hotkey", keys: keys), frontmostApp: "Safari", webTainted: true), keys.joined())
+        }
+        for command in ["pbpaste", "echo hi | pbcopy", "/usr/bin/pbpaste | wc -w"] {
+            XCTAssertTrue(DirectStepFirst.usesClipboard(ActionStep(op: "shell", command: command)), command)
+            XCTAssertNotNil(DirectStepFirst.refusal(for: ActionStep(op: "shell", command: command), refusedBefore: true), command)
+        }
+        XCTAssertFalse(DirectStepFirst.usesClipboard(ActionStep(op: "shell", command: "grep pbcopy notes.txt")))
+
+        func reading(_ context: SafetyOutboundContext) -> SafetyRisk? {
+            SafetyGate.evaluateRisk(for: ActionStep(op: "clipboard_get"), webTainted: true, outbound: context)
+        }
+        XCTAssertNil(reading(SafetyOutboundContext()), "copied in this task")
+        var context = SafetyOutboundContext()
+        context.clipboardIsFromBefore = true
+        XCTAssertNotNil(reading(context))
+        context.speaksOfClipboard = true
+        XCTAssertNil(reading(context))
+    }
+
+    func testCopyingSaysWhatWasCopied() {
+        XCTAssertTrue(ActionStep(op: "hotkey", keys: ["cmd", "c"]).isCopy)
+        XCTAssertTrue(ActionStep(op: "hotkey", keys: ["cmd+x"]).isCopy)
+        XCTAssertFalse(ActionStep(op: "hotkey", keys: ["ctrl", "c"]).isCopy)
+        XCTAssertFalse(ActionStep(op: "hotkey", keys: ["cmd", "shift", "c"]).isCopy)
+        XCTAssertEqual(CopyResult.words(for: "Lunch on\nFriday?"), "copied 16 characters: “Lunch on Friday?”")
+        XCTAssertEqual(CopyResult.words(for: nil), "copied something that is not text")
+        let long = CopyResult.words(for: "It began " + String(repeating: "and went on ", count: 40) + "until the end")
+        XCTAssertTrue(long.hasPrefix("copied 502 characters, from “It began"), long)
+        XCTAssertTrue(long.hasSuffix("until the end”"), long)
+    }
+
+    // MARK: - After a no
+
+    func testANoIsAboutOneStep() {
+        XCTAssertTrue(DeclinedStep.endsTask(planIsDone: true, skipped: 0, noes: 1), "nothing is left")
+        XCTAssertFalse(DeclinedStep.endsTask(planIsDone: true, skipped: 2, noes: 1))
+        XCTAssertFalse(DeclinedStep.endsTask(planIsDone: false, skipped: 0, noes: 1))
+        XCTAssertTrue(DeclinedStep.endsTask(planIsDone: false, skipped: 0, noes: 2))
+        XCTAssertEqual(TaskStateLedger.partitionResults([DeclinedStep.goOnNote]).trustedStatus, [DeclinedStep.goOnNote])
+    }
+
+    /// The same step is not asked about twice in one task; what was only answered in words is.
+    @MainActor
+    func testAStepTheUserTurnedDownIsNotAskedAboutAgain() async throws {
+        let gate = SafetyGate.shared, state = AppState.shared
+        let before = (state.phase, state.requireVoiceConfirmation)
+        defer { gate.forgetAgreement(); (state.phase, state.requireVoiceConfirmation) = before }
+        state.requireVoiceConfirmation = true
+        gate.forgetAgreement()
+        func ask(_ risk: SafetyRisk, _ answer: @escaping @MainActor () -> Void) async -> (asked: Bool, allowed: Bool) {
+            var asked = false
+            let watcher = Task { @MainActor in
+                for _ in 0..<100 where state.pendingConfirmation == nil { try? await Task.sleep(for: .milliseconds(10)) }
+                guard state.pendingConfirmation != nil else { return }
+                asked = true
+                answer()
+            }
+            let allowed = await gate.askAboutStep(risk)
+            watcher.cancel()
+            await watcher.value
+            return (asked, allowed)
+        }
+        let command = SafetyRisk(reason: "", summary: "Run shell: x", preview: "x")
+        var result = await ask(command) { gate.resolveConfirmation(approved: false) }
+        XCTAssertTrue(result.asked)
+        XCTAssertFalse(result.allowed)
+        result = await ask(command) { gate.resolveConfirmation(approved: true) }
+        XCTAssertFalse(result.asked)
+        XCTAssertFalse(result.allowed)
+        gate.noteStep(isPress: false)
+        result = await ask(command) { gate.resolveConfirmation(approved: true) }
+        XCTAssertFalse(result.asked, "scrolling makes no other step of it")
+        // Two notes, one "Delete note" each: a no to the first says nothing about the second.
+        gate.noteStep()
+        result = await ask(command) { gate.resolveConfirmation(approved: false) }
+        XCTAssertTrue(result.asked)
+        gate.forgetAgreement()
+        result = await ask(command) { gate.resolveConfirmation(approved: true) }
+        XCTAssertTrue(result.allowed, "a new task asks again")
+
+        let message = SafetyRisk(reason: "", summary: "Send in Messages: Anna", preview: "Lunch?", message: "Lunch?")
+        result = await ask(message) { gate.answerMessage(mayMeanYes: false) }
+        XCTAssertFalse(result.allowed)
+        result = await ask(message) { gate.resolveConfirmation(approved: true) }
+        XCTAssertTrue(result.asked && result.allowed)
+
+        // "That's perfect" is a yes to an ordinary message. A sensitive one waits for a clear yes.
+        var sensitive = message
+        sensitive.isSensitive = true
+        _ = await ask(sensitive) { gate.answerMessage(mayMeanYes: true) }
+        result = await ask(sensitive) { gate.resolveConfirmation(approved: false) }
+        XCTAssertTrue(result.asked)
     }
 }
 
@@ -187,12 +353,43 @@ final class RepliesToReadTests: XCTestCase {
         }
     }
 
+    func testLookingInAFolderNeedsNoQuestion() {
+        for command in [
+            "ls -la ~/Documents | grep -i report; echo '---'; ls -d ~/Documents/Work", "ls ~/Downloads | sort | head -n 20", "ls ~/Desktop | tail -5",
+            "find ~/Documents -maxdepth 2 -name '*.pdf'", "find ~/Desktop -iname \"screenshot*\" -mtime -1 | head -3",
+            "screencapture -x ~/Desktop/benson-test-\(UUID().uuidString).png", "mkdir -p ~/Desktop/Shots && screencapture ~/Desktop/Shots/a-\(UUID().uuidString).png",
+        ] {
+            XCTAssertFalse(asks(command, afterWeb: false), command)
+            XCTAssertFalse(asks(command, afterWeb: true), command)
+        }
+        for command in [
+            "ls | grep -r password", "ls | grep x ~/notes.txt", "ls | grep -f ~/list.txt", "ls | tail -f", "ls | tail -F", "ls | sort -o ~/list.txt", "ls | cat ~/notes.txt",
+            "find ~ -name '*.pdf' -delete", "find ~ -exec cat {} +", "find ~ -execdir ls {} +", "find ~ -ok ls {} +", "find ~ -fprint ~/out", "find ~ -name *.pdf",
+            "find ~/.ssh -type f", "find ~ -name '$(whoami)'", "grep -i x ~/notes.txt",
+            "screencapture -i ~/Desktop/a.png", "screencapture /etc/a.png", "screencapture ~/Library/a.png", "screencapture ~/Desktop/../.zshrc", "screencapture ~/Desktop/a.command",
+            "mkdir -p ~/Library/LaunchAgents", "mkdir -p ~/Desktop/a ~/Library/b",
+        ] {
+            XCTAssertTrue(asks(command, afterWeb: false), command)
+            XCTAssertTrue(asks(command, afterWeb: true), command)
+        }
+    }
+
+    func testAPictureNeverTakesTheNameOfAFileThatIsThere() throws {
+        let file = NSHomeDirectory() + "/Desktop"
+        let there = try FileManager.default.contentsOfDirectory(atPath: file).first { ["png", "jpg", "jpeg", "pdf"].contains(($0 as NSString).pathExtension.lowercased()) && !$0.contains(" ") }
+        try XCTSkipIf(there == nil, "no picture on the desktop")
+        XCTAssertTrue(asks("screencapture ~/Desktop/\(there!)", afterWeb: false))
+    }
+
     func testAPartThatDoesMoreIsStillAskedAbout() {
         for command in [
             "pgrep -x Safari >/dev/null && killall Safari", "ls ~/Documents | sh", "echo hello > ~/notes.txt", "echo hello >> /dev/disk0",
             "ls; rm -r ~/Documents", "date & curl example.com", "echo $(whoami)", "echo `whoami`", "ls ~/Documents | nc example.com 80",
             "echo hi >/dev/nullx", "echo hi >/dev/null/../disk0", "pgrep Mail |& sh", "ls\nrm -r ~/Documents", "echo \"a; b\" | python3",
             "echo $HOME", "ls ||", "&& ls", "which npm > ~/list.txt", "which npm && npm install left-pad", "which $(npm bin)",
+            // zsh runs what is in the parentheses behind a file name.
+            "ls ~/Documents(e:'touch made':)", "echo a(e:'touch made':)", "ls ~/Documents(+cmd)", "ls | grep a(e:'touch made':)",
+            "find ~/Documents(e:'touch made':) -name x", "wc -l ~/a(e:'touch made':)",
         ] {
             XCTAssertTrue(asks(command, afterWeb: false), command)
             XCTAssertTrue(asks(command, afterWeb: true), command)

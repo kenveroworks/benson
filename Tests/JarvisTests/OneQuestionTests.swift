@@ -40,6 +40,45 @@ final class OneQuestionTests: XCTestCase {
         }
     }
 
+    // MARK: - One deletion in several steps
+
+    private let menu = CGRect(x: 400, y: 300, width: 160, height: 24), bin = CGRect(x: 380, y: 780, width: 30, height: 30)
+    private let said = "can you delete that video for everyone and then send the text without it"
+
+    private func deletion(_ name: String = "Delete", steps: Int = 1, twin: Bool = false, covered: Int = 0) -> AllowedChoice {
+        AllowedChoice(name: name, app: "w", at: Date(), steps: steps, place: menu, hadTwin: twin, covered: covered)
+    }
+
+    func testOneYesCoversADeletionInSeveralSteps() {
+        XCTAssertTrue(deletion().goesOn(with: "\u{200E}Delete", app: "w", at: bin, said: said, dialogText: nil))
+        XCTAssertTrue(deletion(covered: 1).goesOn(with: "Delete for everyone", app: "w", at: bin, said: said, dialogText: nil))
+        XCTAssertTrue(deletion(covered: 1).goesOn(with: "Delete for everyone", app: "w", at: bin, said: said, dialogText: "Delete message?"))
+    }
+
+    func testAnotherDeletionIsAskedAbout() {
+        XCTAssertFalse(deletion().goesOn(with: "Delete", app: "w", at: menu, said: said, dialogText: nil), "the same button, for the next thing")
+        XCTAssertFalse(deletion(twin: true).goesOn(with: "Delete", app: "w", at: bin, said: said, dialogText: nil), "one for each row")
+        XCTAssertFalse(deletion(steps: 2).goesOn(with: "Delete", app: "w", at: bin, said: said, dialogText: nil), "something else was done in between")
+        XCTAssertFalse(deletion(covered: 2).goesOn(with: "Delete", app: "w", at: bin, said: said, dialogText: nil))
+        XCTAssertFalse(deletion().goesOn(with: "Delete", app: "other", at: bin, said: said, dialogText: nil))
+        XCTAssertFalse(deletion().goesOn(with: "Delete", app: "w", at: nil, said: said, dialogText: nil), "nobody knows where it is")
+    }
+
+    func testWhatADeletionAddsIsAskedAbout() {
+        XCTAssertFalse(deletion().goesOn(with: "Delete for everyone", app: "w", at: bin, said: "delete that video", dialogText: nil))
+        XCTAssertFalse(deletion().goesOn(with: "Delete all chats", app: "w", at: bin, said: said, dialogText: nil))
+        for dialog in ["Delete 3 messages?", "Delete “Holiday plan”?", "Delete and pay $5?", "All your files will be erased."] {
+            XCTAssertFalse(deletion().goesOn(with: "Delete", app: "w", at: bin, said: said, dialogText: dialog), dialog)
+        }
+        XCTAssertFalse(deletion().goesOn(with: "Delete for everyone", app: "w", at: bin, said: said, dialogText: "Delete 3 messages?"))
+        XCTAssertFalse(deletion("Approve").goesOn(with: "Approve", app: "w", at: bin, said: "approve it", dialogText: nil), "only for deleting")
+    }
+
+    func testAButtonForEachRowIsSeen() {
+        XCTAssertFalse(AllowedChoice.hasTwin("Delete", at: menu, in: [("Delete", menu), ("Reply", bin)]))
+        XCTAssertTrue(AllowedChoice.hasTwin("Delete", at: menu, in: [("Delete", menu), ("delete", bin)]))
+    }
+
     func testTheCardSaysWhatHappens() throws {
         let finder = try XCTUnwrap(SafetyGate.evaluateRisk(for: ActionStep(op: "hotkey", keys: ["cmd", "shift", "delete"]), frontmostApp: "Finder"))
         XCTAssertEqual(finder.summary, "Empty the Trash")
@@ -53,9 +92,12 @@ final class OneQuestionTests: XCTestCase {
     // MARK: - Menus
 
     private let menus = ["Finder > About Finder", "Finder > Empty Trash…", "File > New Folder", "File > Export > PDF…", "File > Close", "Window > Close",
-                         "Edit > Copy", "View > as List"].map { (title: MenuPath.lastItem(of: $0), path: $0) }
+                         "Edit > Copy", "View > as List"].map { MenuCommand(path: $0.components(separatedBy: " > "), shortcut: nil, action: nil) }
 
-    private func found(_ query: String) -> String? { MenuPath.find(query, in: menus).map { menus[$0].path } }
+    private func found(_ query: String) -> String? {
+        guard case .one(let index) = MenuCommand.find(query, in: menus) else { return nil }
+        return menus[index].fullPath
+    }
 
     func testMenuItemsAreFoundByTheirPath() {
         XCTAssertEqual(found("Finder > Empty Trash"), "Finder > Empty Trash…")

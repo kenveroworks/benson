@@ -216,10 +216,6 @@ final class OpenRouterTests: XCTestCase {
             catalog.chatModels.map(\.id),
             ["openrouter/auto", "anthropic/claude-haiku-5.5", "free/vision", "google/gemini-image"]
         )
-
-        XCTAssertEqual(OpenRouterCatalog.deepModelID(for: "anthropic/claude-haiku-5.5", useDeepEscalation: false), "anthropic/claude-haiku-5.5")
-        XCTAssertEqual(OpenRouterCatalog.deepModelID(for: "anthropic/claude-haiku-5.5", useDeepEscalation: true), "anthropic/claude-sonnet-5.5")
-        XCTAssertEqual(OpenRouterCatalog.deepModelID(for: "openai/gpt-5", useDeepEscalation: true), "openai/gpt-5")
     }
 
     func testSchemaHasNoImageGeneration() throws {
@@ -231,5 +227,16 @@ final class OpenRouterTests: XCTestCase {
         let opEnum = try XCTUnwrap((itemProps["op"] as? [String: Any])?["enum"] as? [String])
         XCTAssertFalse(opEnum.contains("generate_image"))
         XCTAssertNil(itemProps["aspect_ratio"])
+    }
+
+    /// The list has the price of the cheapest company, and this pick runs on the fastest one.
+    func testTheFastPickShowsWhatItReallyCosts() throws {
+        let list = #"""
+        {"data":[{"id":"deepseek/deepseek-v4.1-flash-1214","name":"DeepSeek V4.1 Flash","pricing":{"prompt":"0.00000002","completion":"0.0000001"},
+        "architecture":{"input_modalities":["text","image"],"output_modalities":["text"]},"supported_parameters":["tools"]}]}
+        """#
+        let model = try XCTUnwrap(OpenRouterCatalog.catalog(from: Data(list.utf8)).chatModels.first)
+        XCTAssertEqual(model.pricing, OpenRouterCatalog.Pricing(promptPerToken: 0.375e-6, completionPerToken: 1.50e-6))
+        XCTAssertTrue(OpenRouterCatalog.quickPicks.filter(\.prefersFastestProvider).allSatisfy { $0.fastestPrice != nil })
     }
 }

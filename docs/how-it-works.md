@@ -16,7 +16,7 @@ Models, voice, interface, privacy and the MCP server, in detail. This page is ab
   - A browser tab on a bank, payment or password manager site is treated like a hidden app.
   - A message Benson wrote is shown to you before it goes out. A daily spending limit asks before paid models go over it.
   - API keys are stored only in macOS Keychain.
-  - Hardened OS-level **SafetyGate** blocks credential/system tampering, confirms destructive actions, pauses with a **Resume** button when you move your mouse, and includes instant hard-stop kill-switches (`"STOP"`, `Option + Esc`, or `Esc × 2`).
+  - Hardened OS-level **SafetyGate** blocks credential/system tampering, confirms destructive actions, leaves macOS's own questions (like "Benson wants access to control Safari") for you to answer, pauses with a **Resume** button when you move your mouse, and includes instant hard-stop kill-switches (`"STOP"`, `Option + Esc`, or `Esc × 2`).
   - Listening pauses while the Mac is locked or the display is asleep.
 - **Shared voice data:** Control words, wake and endpoint timings, localized stop/confirm/cancel words (Spanish, French, German, Italian, Portuguese, Dutch) and golden test vectors live in `Resources/Shared/*.json`, so the macOS and Windows apps load the same data.
 - **Hardened MCP server (`Benson --mcp`):** Drive macOS safely from Claude Code, Cursor, or Codex with `benson_*` tools (legacy `jarvis_*` aliases still accepted), covered by macOS PR CI.

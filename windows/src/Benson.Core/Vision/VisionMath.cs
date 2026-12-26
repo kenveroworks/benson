@@ -60,51 +60,6 @@ public static class VisionMath
     }
 
     /// <summary>
-    /// Computes a local 9x8 difference hash inside a top-left pixel ROI of a 32-bit BGRA buffer.
-    /// </summary>
-    public static ulong ComputeRoiDHashBgra(ReadOnlySpan<byte> bgra, int width, int height, int stride, RectI roi)
-    {
-        if (width < 9 || height < 8 || stride < width * 4) return 0UL;
-        if (roi.Width <= 0 || roi.Height <= 0) return 0UL;
-        long required = (long)(height - 1) * stride + (long)width * 4;
-        if (bgra.Length < required) return 0UL;
-
-        int xStart = Math.Max(0, roi.X);
-        int yStart = Math.Max(0, roi.Y);
-        int xEnd = Math.Min(width, roi.Right);
-        int yEnd = Math.Min(height, roi.Bottom);
-        int rw = xEnd - xStart;
-        int rh = yEnd - yStart;
-        if (rw <= 0 || rh <= 0) return 0UL;
-
-        const int gw = 9;
-        const int gh = 8;
-        ulong hash = 0;
-        ulong bit = 1;
-
-        for (int gy = 0; gy < gh; gy++)
-        {
-            int py = Math.Min(height - 1, yStart + ((gy * 2 + 1) * rh) / (gh * 2));
-            int row = py * stride;
-            uint prevLuma = 0;
-            for (int gx = 0; gx < gw; gx++)
-            {
-                int px = Math.Min(width - 1, xStart + ((gx * 2 + 1) * rw) / (gw * 2));
-                int off = row + px * 4;
-                uint currLuma = (29u * bgra[off] + 150u * bgra[off + 1] + 77u * bgra[off + 2]) >> 8;
-                if (gx > 0)
-                {
-                    if (prevLuma > currLuma) hash |= bit;
-                    bit <<= 1;
-                }
-                prevLuma = currLuma;
-            }
-        }
-
-        return hash;
-    }
-
-    /// <summary>
     /// Computes average perceptual luminance in <c>[0.0, 1.0]</c> over an 8x8 grid inside <paramref name="region"/>.
     /// </summary>
     public static double ComputeRegionLuminanceBgra(ReadOnlySpan<byte> bgra, int width, int height, int stride, RectI region)
@@ -241,19 +196,22 @@ public static class VisionMath
         return 0;
     }
 
-    /// <summary>
-    /// Clamps a requested Retina crop size into <c>[200..1200] x [160..900]</c> and bounds it inside <paramref name="displayBounds"/>.
-    /// </summary>
+    /// <summary>The part of a screen that is looked at more closely, moved and cut so that all of it is on that screen.</summary>
     public static RectD ClampRetinaCrop(RectD displayBounds, PointD center, SizeD requestedSize)
     {
         if (displayBounds.IsEmpty) return RectD.Empty;
 
-        double reqW = Math.Clamp(requestedSize.Width, 200.0, 1200.0);
-        double reqH = Math.Clamp(requestedSize.Height, 160.0, 900.0);
-        double cropW = Math.Min(reqW, displayBounds.Width);
-        double cropH = Math.Min(reqH, displayBounds.Height);
+        double cropW = Math.Min(Math.Max(requestedSize.Width, 160.0), displayBounds.Width);
+        double cropH = Math.Min(Math.Max(requestedSize.Height, 90.0), displayBounds.Height);
         double originX = Math.Clamp(center.X - cropW / 2.0, displayBounds.Left, displayBounds.Right - cropW);
         double originY = Math.Clamp(center.Y - cropH / 2.0, displayBounds.Top, displayBounds.Bottom - cropH);
         return new RectD(originX, originY, cropW, cropH);
+    }
+
+    /// <summary>How much larger than on screen such a part is shown: enough for small print, and no more than a picture of a whole screen.</summary>
+    public static double CloseUpScale(double width, double height)
+    {
+        const double most = 3, widest = 1920, highest = 1080, pixels = 1_200_000;
+        return width <= 0 || height <= 0 ? 1 : Math.Min(Math.Min(most, Math.Sqrt(pixels / (width * height))), Math.Min(widest / width, highest / height));
     }
 }

@@ -7,15 +7,19 @@ import os
 /// Native CGEvent mouse/keyboard injector + global hardware monitor:
 /// - Smooth cubic ease-out real-cursor gliding (~85 ms) so clicks look natural & pixel-exact with zero double-cursor lag
 /// - Clean Draft.js / React web-editor keyboard handling (explicit modifier release, newline Return, key aliases)
-/// - Double-Esc (within 350ms) / Option+Esc -> instant emergency abort
-/// - Option+Space -> Notch Command Bar toggle
+/// - Double-Esc (within 350ms) -> instant emergency abort
+/// - The shortcuts the user chose (`KeyCombo`)
 /// - Sudden physical human mouse movement during automation -> instant user preemption
 public final class InputInjector: @unchecked Sendable {
     public static let shared = InputInjector()
 
     public var onDoubleEscapeAbort: (@Sendable () -> Void)?
     public var onManualWakeHotkey: (@Sendable () -> Void)?
-    public var onNotchHotkeyRegistration: (@Sendable (NotchBarHotkey, Bool) -> Void)?
+    /// Turn Benson on or off.
+    public var onOnOffHotkey: (@Sendable () -> Void)?
+    public var onMuteHotkey: (@Sendable () -> Void)?
+    /// Whether macOS gave Benson the key.
+    public var onHotkeyRegistration: (@Sendable (KeyCombo.Use, KeyCombo, Bool) -> Void)?
     public var onHumanMouseOverride: (@Sendable () -> Void)?
     /// Fired on every smooth glide step so our luminous custom Jarvis cursor rides in 0ms lockstep.
     public var onCursorGlideFrame: (@Sendable (CGPoint) -> Void)?
@@ -44,18 +48,27 @@ public final class InputInjector: @unchecked Sendable {
         var lastSyntheticPoint: CGPoint? = nil
         var lastSyntheticAt: CFAbsoluteTime = 0
         var lastEscapeTime: CFAbsoluteTime = 0
-        var notchHotkey: NotchBarHotkey = .optionSpace
-        var abortHotkey: AbortHotkey = .optionEsc
+        var hotkeys: [KeyCombo.Use: KeyCombo] = [:]
+        /// Those macOS delivers itself. The event tap is there for the others.
+        var registered: Set<KeyCombo.Use> = []
+        /// The mute key is only Benson's while it is on.
+        var isMuteKeyActive = false
+        /// While the user presses new keys in Settings, no shortcut does anything.
+        var isChoosingKeys = false
+        var lastHotkeyAt: [KeyCombo.Use: CFAbsoluteTime] = [:]
+        /// What Benson pressed itself lately.
+        var ownPresses: [(combo: KeyCombo, at: CFAbsoluteTime)] = []
         var pttTrigger: PushToTalkTrigger = .off
         var pttIsDown: Bool = false
         var rightCmdHeld: Bool = false
         var rightOptionHeld: Bool = false
-        var carbonNotchHotkeyActive: Bool = false
-        var carbonAbortHotkeyActive: Bool = false
-        var lastNotchTriggerAt: CFAbsoluteTime = 0
-        var lastAbortTriggerAt: CFAbsoluteTime = 0
         /// When Benson last posted a synthetic key event (the confirm hotkey ignores presses near it).
         var lastSyntheticKeyAt: CFAbsoluteTime = 0
+        var lastHumanInputAt: Double = 0
+        /// When it was last looked whether macOS asks something, and whether a key was held back for that. See `SystemQuestion`.
+        var lastQuestionLookAt: CFAbsoluteTime = 0
+        var heldBackAt: CFAbsoluteTime = 0
+        var hasHeldBackKeys = false
         var tapCreationFailed: Bool = false
     }
 
@@ -222,35 +235,20 @@ public final class InputInjector: @unchecked Sendable {
     private var eventTap: CFMachPort?
     private var tapThread: Thread?
     private var carbonHotKeyHandler: EventHandlerRef?
-    private var carbonNotchHotKeyRef: EventHotKeyRef?
-    private var carbonAbortHotKeyRef: EventHotKeyRef?
+    private var carbonHotKeyRefs: [KeyCombo.Use: (combo: KeyCombo, ref: EventHotKeyRef)] = [:]
     private var carbonConfirmHotKeyRef: EventHotKeyRef?
     private var carbonCancelHotKeyRef: EventHotKeyRef?
     private static let carbonHotKeySignature: OSType = 0x424E_534E // 'BNSN'
-    private static let carbonNotchHotKeyID: UInt32 = 1
-    private static let carbonAbortHotKeyID: UInt32 = 2
-    private static let carbonConfirmHotKeyID: UInt32 = 3
-    private static let carbonCancelHotKeyID: UInt32 = 4
+    private static let carbonHotKeyIDs: [KeyCombo.Use: UInt32] = [.talk: 1, .stop: 2, .confirm: 3, .cancel: 4, .onOff: 5, .mute: 6]
+    /// The ones the user can choose.
+    static let chosenUses: [KeyCombo.Use] = [.onOff, .mute, .talk, .stop]
     /// A real key press this soon after one of Benson's own synthetic key events is ignored by the
     /// confirm hotkey, so the agent can never approve its own action.
     static let syntheticKeyGuardSeconds: Double = 0.5
 
-    /// Carbon spec for the single-press abort hotkey, or nil when only Esc twice is configured
-    /// (a bare Escape cannot be registered globally without breaking Escape everywhere).
-    public static func carbonAbortHotKeySpec(for hotkey: AbortHotkey) -> (keyCode: UInt32, modifiers: UInt32)? {
-        switch hotkey {
-        case .optionEsc:
-            return (UInt32(kVK_Escape), UInt32(optionKey))
-        case .ctrlEsc:
-            return (UInt32(kVK_Escape), UInt32(controlKey))
-        case .doubleEscOnly:
-            return nil
-        }
-    }
-
     /// Control+Option+Return confirms and Control+Option+Escape cancels a pending confirmation card.
-    public static let confirmHotKeySpec: (keyCode: UInt32, modifiers: UInt32) = (UInt32(kVK_Return), UInt32(controlKey | optionKey))
-    public static let cancelConfirmHotKeySpec: (keyCode: UInt32, modifiers: UInt32) = (UInt32(kVK_Escape), UInt32(controlKey | optionKey))
+    static let confirmHotKey = KeyCombo([.control, .option], kVK_Return)
+    static let cancelConfirmHotKey = KeyCombo([.control, .option], kVK_Escape)
 
     /// Pure guard for the keyboard confirm: the card must have been up long enough to read, and
     /// the press must not follow one of Benson's own key events.
@@ -292,20 +290,6 @@ public final class InputInjector: @unchecked Sendable {
     /// Pure summary for the permissions card: do the tap-based shortcuts work right now?
     public static func tapShortcutsWork(health: EventTapHealth, hasListenAccess: Bool, hasAccessibility: Bool) -> Bool {
         health == .running && (hasListenAccess || hasAccessibility)
-    }
-
-    /// Maps a `NotchBarHotkey` to its Carbon `RegisterEventHotKey` `(keyCode, modifiers)` pair.
-    public static func carbonHotKeySpec(for hotkey: NotchBarHotkey) -> (keyCode: UInt32, modifiers: UInt32) {
-        switch hotkey {
-        case .optionSpace:
-            return (UInt32(kVK_Space), UInt32(optionKey))
-        case .cmdShiftSpace:
-            return (UInt32(kVK_Space), UInt32(cmdKey | shiftKey))
-        case .ctrlSpace:
-            return (UInt32(kVK_Space), UInt32(controlKey))
-        case .optionJ:
-            return (UInt32(kVK_ANSI_J), UInt32(optionKey))
-        }
     }
 
     private init() {}
@@ -350,15 +334,10 @@ public final class InputInjector: @unchecked Sendable {
         }
     }
 
-    /// C8 + C17b: Live-update configured Notch Bar, Abort, and Push-to-Talk hardware triggers.
-    public func updateHotkeys(
-        notch: NotchBarHotkey,
-        abort: AbortHotkey,
-        pushToTalk: PushToTalkTrigger
-    ) {
+    /// The shortcuts the user chose, and the push-to-talk key. Without a key, that shortcut is off.
+    public func updateHotkeys(_ hotkeys: [KeyCombo.Use: KeyCombo], pushToTalk: PushToTalkTrigger) {
         let shouldEmitUp: Bool = tapState.withLock { state in
-            state.notchHotkey = notch
-            state.abortHotkey = abort
+            state.hotkeys = hotkeys
             let wasDown = state.pttIsDown
             state.pttTrigger = pushToTalk
             if pushToTalk == .off {
@@ -372,22 +351,68 @@ public final class InputInjector: @unchecked Sendable {
         if shouldEmitUp {
             onPushToTalkUp?()
         }
-        registerCarbonNotchHotKey(notch)
-        registerCarbonAbortHotKey()
+        registerHotKeys()
     }
 
-    private func triggerAbortDebounced() {
+    /// Takes the mute key from other apps while Benson is on, and gives it back after.
+    public func setMuteKeyActive(_ active: Bool) {
+        let changed = tapState.withLock { state in
+            defer { state.isMuteKeyActive = active }
+            return state.isMuteKeyActive != active
+        }
+        if changed { registerHotKeys() }
+    }
+
+    /// While the user presses new keys in Settings: they are a choice then, not a shortcut.
+    func setChoosingKeys(_ choosing: Bool) {
+        tapState.withLock { $0.isChoosingKeys = choosing }
+        registerHotKeys()
+    }
+
+    /// Whether macOS would give Benson these keys now.
+    @MainActor
+    func isFree(_ combo: KeyCombo) -> Bool {
+        lifecycleLock.lock()
+        defer { lifecycleLock.unlock() }
+        installCarbonHandlerIfNeededLocked()
+        // An ID that no shortcut has: a press in between does nothing.
+        guard let ref = registerCarbonHotKeyLocked(id: 99, combo) else { return false }
+        UnregisterEventHotKey(ref)
+        return true
+    }
+
+    /// The shortcuts that work now.
+    private static func active(_ state: TapState) -> [KeyCombo.Use: KeyCombo] {
+        state.isChoosingKeys ? [:] : state.hotkeys.filter { chosenUses.contains($0.key) && ($0.key != .mute || state.isMuteKeyActive) }
+    }
+
+    /// Keys that Benson presses itself are for the app it works in, never for Benson.
+    static func isOwnPress(_ combo: KeyCombo, at now: CFAbsoluteTime, presses: inout [(combo: KeyCombo, at: CFAbsoluteTime)]) -> Bool {
+        presses.removeAll { now - $0.at > syntheticKeyGuardSeconds }
+        guard let index = presses.firstIndex(where: { $0.combo == combo }) else { return false }
+        presses.remove(at: index)
+        return true
+    }
+
+    /// One press can arrive twice within milliseconds, from macOS and from the event tap. A quick second press is meant.
+    private func hotkeyPressed(_ use: KeyCombo.Use) {
         let now = CFAbsoluteTimeGetCurrent()
-        let allowed: Bool = tapState.withLock { state in
-            if now - state.lastAbortTriggerAt < 0.18 {
-                return false
-            }
-            state.lastAbortTriggerAt = now
+        let isMeant: Bool = tapState.withLock { state in
+            guard let combo = Self.active(state)[use] else { return false }
+            if Self.isOwnPress(combo, at: now, presses: &state.ownPresses) { return false }
+            if now - (state.lastHotkeyAt[use] ?? 0) < (use == .stop ? 0.18 : 0.06) { return false }
+            state.lastHotkeyAt[use] = now
             return true
         }
-        if allowed {
+        guard isMeant else { return }
+        switch use {
+        case .onOff: onOnOffHotkey?()
+        case .mute: onMuteHotkey?()
+        case .talk: onManualWakeHotkey?()
+        case .stop:
             releaseAllModifiers()
             onDoubleEscapeAbort?()
+        case .confirm, .cancel: break
         }
     }
 
@@ -422,17 +447,13 @@ public final class InputInjector: @unchecked Sendable {
                     return OSStatus(eventNotHandledErr)
                 }
                 let injector = Unmanaged<InputInjector>.fromOpaque(userInfo).takeUnretainedValue()
-                switch hkID.id {
-                case InputInjector.carbonNotchHotKeyID:
-                    injector.triggerNotchBarDebounced()
-                case InputInjector.carbonAbortHotKeyID:
-                    injector.triggerAbortDebounced()
-                case InputInjector.carbonConfirmHotKeyID:
-                    injector.handleConfirmationHotKey(approved: true)
-                case InputInjector.carbonCancelHotKeyID:
-                    injector.handleConfirmationHotKey(approved: false)
-                default:
+                guard let use = InputInjector.carbonHotKeyIDs.first(where: { $0.value == hkID.id })?.key else {
                     return OSStatus(eventNotHandledErr)
+                }
+                switch use {
+                case .confirm: injector.handleConfirmationHotKey(approved: true)
+                case .cancel: injector.handleConfirmationHotKey(approved: false)
+                default: injector.hotkeyPressed(use)
                 }
                 return noErr
             },
@@ -447,11 +468,11 @@ public final class InputInjector: @unchecked Sendable {
     }
 
     /// Registers one Carbon hot key. Must run on the main thread with `lifecycleLock` held.
-    private func registerCarbonHotKeyLocked(id: UInt32, keyCode: UInt32, modifiers: UInt32) -> EventHotKeyRef? {
+    private func registerCarbonHotKeyLocked(id: UInt32, _ combo: KeyCombo) -> EventHotKeyRef? {
         guard carbonHotKeyHandler != nil else { return nil }
         let hkID = EventHotKeyID(signature: Self.carbonHotKeySignature, id: id)
         var ref: EventHotKeyRef?
-        let status = RegisterEventHotKey(keyCode, modifiers, hkID, GetApplicationEventTarget(), 0, &ref)
+        let status = RegisterEventHotKey(UInt32(combo.key), combo.carbonModifiers, hkID, GetApplicationEventTarget(), 0, &ref)
         return (status == noErr) ? ref : nil
     }
 
@@ -463,28 +484,26 @@ public final class InputInjector: @unchecked Sendable {
         }
     }
 
-    /// Registers the single-press abort hotkey (Option+Esc or Control+Esc) through Carbon, so the
-    /// kill switch works without Input Monitoring. Esc twice still relies on the event tap.
-    private func registerCarbonAbortHotKey() {
+    /// Registers the shortcuts through Carbon: they work everywhere without Input Monitoring, and the app in front does not
+    /// get the keys. Esc twice still relies on the event tap.
+    private func registerHotKeys() {
         runOnMain { [weak self] in
             guard let self else { return }
-            let latest = self.tapState.withLock { $0.abortHotkey }
+            let active = self.tapState.withLock { Self.active($0) }
             self.lifecycleLock.lock()
-            if let existing = self.carbonAbortHotKeyRef {
-                UnregisterEventHotKey(existing)
-                self.carbonAbortHotKeyRef = nil
+            for (use, key) in self.carbonHotKeyRefs where active[use] != key.combo {
+                UnregisterEventHotKey(key.ref)
+                self.carbonHotKeyRefs[use] = nil
             }
-            if let spec = Self.carbonAbortHotKeySpec(for: latest) {
-                self.installCarbonHandlerIfNeededLocked()
-                self.carbonAbortHotKeyRef = self.registerCarbonHotKeyLocked(
-                    id: Self.carbonAbortHotKeyID,
-                    keyCode: spec.keyCode,
-                    modifiers: spec.modifiers
-                )
+            self.installCarbonHandlerIfNeededLocked()
+            for (use, combo) in active where self.carbonHotKeyRefs[use] == nil {
+                guard let id = Self.carbonHotKeyIDs[use], let ref = self.registerCarbonHotKeyLocked(id: id, combo) else { continue }
+                self.carbonHotKeyRefs[use] = (combo, ref)
             }
-            let abortRegistered = (self.carbonAbortHotKeyRef != nil)
+            let registered = Set(self.carbonHotKeyRefs.keys)
             self.lifecycleLock.unlock()
-            self.tapState.withLock { $0.carbonAbortHotkeyActive = abortRegistered }
+            self.tapState.withLock { $0.registered = registered }
+            for (use, combo) in active { self.onHotkeyRegistration?(use, combo, registered.contains(use)) }
         }
     }
 
@@ -506,57 +525,13 @@ public final class InputInjector: @unchecked Sendable {
             if active {
                 self.installCarbonHandlerIfNeededLocked()
                 self.carbonConfirmHotKeyRef = self.registerCarbonHotKeyLocked(
-                    id: Self.carbonConfirmHotKeyID,
-                    keyCode: Self.confirmHotKeySpec.keyCode,
-                    modifiers: Self.confirmHotKeySpec.modifiers
+                    id: Self.carbonHotKeyIDs[.confirm] ?? 0, Self.confirmHotKey
                 )
                 self.carbonCancelHotKeyRef = self.registerCarbonHotKeyLocked(
-                    id: Self.carbonCancelHotKeyID,
-                    keyCode: Self.cancelConfirmHotKeySpec.keyCode,
-                    modifiers: Self.cancelConfirmHotKeySpec.modifiers
+                    id: Self.carbonHotKeyIDs[.cancel] ?? 0, Self.cancelConfirmHotKey
                 )
             }
             self.lifecycleLock.unlock()
-        }
-    }
-
-    private func triggerNotchBarDebounced() {
-        let now = CFAbsoluteTimeGetCurrent()
-        let allowed: Bool = tapState.withLock { state in
-            // One press can arrive twice, within milliseconds. A quick second press is meant.
-            if now - state.lastNotchTriggerAt < 0.06 {
-                return false
-            }
-            state.lastNotchTriggerAt = now
-            return true
-        }
-        if allowed {
-            onManualWakeHotkey?()
-        }
-    }
-
-    /// Registers the Notch Command Bar hotkey via Carbon `RegisterEventHotKey` so it works globally
-    /// without requiring macOS Input Monitoring permission and consumes the keystroke cleanly.
-    private func registerCarbonNotchHotKey(_: NotchBarHotkey) {
-        runOnMain { [weak self] in
-            guard let self else { return }
-            let latestHotkey = self.tapState.withLock { $0.notchHotkey }
-            self.lifecycleLock.lock()
-            if let existing = self.carbonNotchHotKeyRef {
-                UnregisterEventHotKey(existing)
-                self.carbonNotchHotKeyRef = nil
-            }
-            self.installCarbonHandlerIfNeededLocked()
-            let spec = Self.carbonHotKeySpec(for: latestHotkey)
-            self.carbonNotchHotKeyRef = self.registerCarbonHotKeyLocked(
-                id: Self.carbonNotchHotKeyID,
-                keyCode: spec.keyCode,
-                modifiers: spec.modifiers
-            )
-            let notchRegistered = (self.carbonNotchHotKeyRef != nil)
-            self.lifecycleLock.unlock()
-            self.tapState.withLock { $0.carbonNotchHotkeyActive = notchRegistered }
-            self.onNotchHotkeyRegistration?(latestHotkey, notchRegistered)
         }
     }
 
@@ -573,10 +548,17 @@ public final class InputInjector: @unchecked Sendable {
 
     // MARK: - Global Hardware Kill-Switch & Preemption Monitor
 
+    /// When a person last pressed a key or a mouse button, in seconds since the Mac started. Benson's own events do not count.
+    /// It is only known while the event tap runs (`eventTapHealth`).
+    var lastHumanInputAt: Double { tapState.withLock { $0.lastHumanInputAt } }
+
+    private func noteHumanInput() {
+        let now = ProcessInfo.processInfo.systemUptime
+        tapState.withLock { $0.lastHumanInputAt = now }
+    }
+
     public func startHardwareMonitor() {
-        let currentNotch = tapState.withLock { $0.notchHotkey }
-        registerCarbonNotchHotKey(currentNotch)
-        registerCarbonAbortHotKey()
+        registerHotKeys()
         // Without either permission macOS would ask about "keystrokes from any application" here, before setup has said
         // a word. Setup, Settings and every command call this again once one of them is given.
         guard Self.hasInputMonitoringAccess() || AXIsProcessTrusted() else { return }
@@ -605,6 +587,8 @@ public final class InputInjector: @unchecked Sendable {
             (1 << CGEventType.keyDown.rawValue) |
             (1 << CGEventType.flagsChanged.rawValue) |
             (1 << CGEventType.leftMouseDown.rawValue) |
+            (1 << CGEventType.rightMouseDown.rawValue) |
+            (1 << CGEventType.otherMouseDown.rawValue) |
             (1 << CGEventType.mouseMoved.rawValue)
 
         let selfPtr = Unmanaged.passUnretained(self).toOpaque()
@@ -676,6 +660,9 @@ public final class InputInjector: @unchecked Sendable {
             return
         }
 
+        if type == .keyDown || type == .leftMouseDown || type == .rightMouseDown || type == .otherMouseDown { noteHumanInput() }
+        if type == .rightMouseDown || type == .otherMouseDown { return }
+
         // C10: Observe physical user clicks non-blockingly for Interactive Guide Mode
         if type == .leftMouseDown {
             if let obs = onUserClickObserved {
@@ -733,29 +720,14 @@ public final class InputInjector: @unchecked Sendable {
         if type == .keyDown {
             let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
             let flags = event.flags
-            let (notchHot, abortHot, carbonAbortActive) = tapState.withLock {
-                ($0.notchHotkey, $0.abortHotkey, $0.carbonAbortHotkeyActive)
+            // macOS delivers the shortcuts (no Input Monitoring needed); the tap is there for those it would not give us.
+            let (hotkeys, registered) = tapState.withLock { (Self.active($0), $0.registered) }
+            if let use = hotkeys.first(where: { $0.value.matches(keyCode: keyCode, flags: flags) })?.key {
+                if !registered.contains(use), event.getIntegerValueField(.keyboardEventAutorepeat) == 0 { hotkeyPressed(use) }
+                return
             }
 
-            // Configurable single-press instant hard abort. Carbon delivers it when registered
-            // (no Input Monitoring needed); the tap is the fallback and shares its debounce.
             if keyCode == Int64(kVK_Escape) {
-                let singlePressMatch: Bool
-                switch abortHot {
-                case .optionEsc:
-                    singlePressMatch = flags.contains(.maskAlternate)
-                case .ctrlEsc:
-                    singlePressMatch = flags.contains(.maskControl)
-                case .doubleEscOnly:
-                    singlePressMatch = false
-                }
-                if singlePressMatch {
-                    if !carbonAbortActive {
-                        triggerAbortDebounced()
-                    }
-                    return
-                }
-
                 // Double-Escape within 350ms -> instant hard abort (always active across all abort modes)
                 let now = CFAbsoluteTimeGetCurrent()
                 let delta = tapState.withLock { state -> CFAbsoluteTime in
@@ -770,33 +742,44 @@ public final class InputInjector: @unchecked Sendable {
                 }
             }
 
-            // Configurable Notch Command Bar toggle (fallback when Carbon hotkey isn't registered)
-            let carbonActive = tapState.withLock { $0.carbonNotchHotkeyActive }
-            if !carbonActive, event.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
-                let notchTriggered: Bool
-                switch notchHot {
-                case .optionSpace:
-                    notchTriggered = (keyCode == Int64(kVK_Space)) && flags.contains(.maskAlternate) && !flags.contains(.maskCommand) && !flags.contains(.maskControl)
-                case .cmdShiftSpace:
-                    notchTriggered = (keyCode == Int64(kVK_Space)) && flags.contains(.maskCommand) && flags.contains(.maskShift) && !flags.contains(.maskAlternate)
-                case .ctrlSpace:
-                    notchTriggered = (keyCode == Int64(kVK_Space)) && flags.contains(.maskControl) && !flags.contains(.maskCommand) && !flags.contains(.maskAlternate)
-                case .optionJ:
-                    notchTriggered = (keyCode == Int64(kVK_ANSI_J)) && flags.contains(.maskAlternate) && !flags.contains(.maskCommand) && !flags.contains(.maskControl)
-                }
-                if notchTriggered {
-                    triggerNotchBarDebounced()
-                }
-            }
         }
+    }
+
+    /// Whether a key was held back since the last call, because macOS itself was asking the user something.
+    func takeHeldBackKeys() -> Bool {
+        tapState.withLock { state in
+            defer { (state.hasHeldBackKeys, state.heldBackAt) = (false, 0) }
+            return state.hasHeldBackKeys
+        }
+    }
+
+    private func isHeldBack(_ event: CGEvent) -> Bool {
+        let key = Int(event.getIntegerValueField(.keyboardEventKeycode)), now = CFAbsoluteTimeGetCurrent()
+        let last = tapState.withLock { (lookAt: $0.lastQuestionLookAt, heldAt: $0.heldBackAt) }
+        let hasModifiers = !event.flags.intersection([.maskCommand, .maskControl, .maskAlternate]).isEmpty
+        // What is left of a text does not go on in the middle either, once the question is answered.
+        let isRest = now - last.heldAt < SystemQuestion.restOfTextFor
+        guard isRest || SystemQuestion.needsNewLook(key: key, hasModifiers: hasModifiers, lastLookAge: now - last.lookAt) else { return false }
+        let isHeld = isRest || SystemQuestion.takesKeysNow()
+        tapState.withLock {
+            $0.lastQuestionLookAt = CFAbsoluteTimeGetCurrent()
+            if isHeld { ($0.hasHeldBackKeys, $0.heldBackAt) = (true, CFAbsoluteTimeGetCurrent()) }
+        }
+        return isHeld
     }
 
     private func tagAndPost(_ event: CGEvent?) {
         guard let event else { return }
+        if event.type == .keyDown, isHeldBack(event) { return }
         event.setIntegerValueField(.eventSourceUserData, value: Self.syntheticEventTag)
         if event.type == .keyDown || event.type == .keyUp || event.type == .flagsChanged {
             let now = CFAbsoluteTimeGetCurrent()
-            tapState.withLock { $0.lastSyntheticKeyAt = now }
+            let pressed = event.type == .keyDown
+                ? KeyCombo(KeyCombo.Modifiers(event.flags), Int(event.getIntegerValueField(.keyboardEventKeycode))) : nil
+            tapState.withLock {
+                $0.lastSyntheticKeyAt = now
+                if let pressed, $0.hotkeys.values.contains(pressed) { $0.ownPresses.append((pressed, now)) }
+            }
         }
         event.post(tap: .cghidEventTap)
         let movesOnly = event.type == .mouseMoved || event.type == .scrollWheel
@@ -853,11 +836,38 @@ public final class InputInjector: @unchecked Sendable {
         }
     }
 
+    private let borrowed = OSAllocatedUnfairLock(initialState: BorrowedPointer())
+
+    private func takePointer() { borrowed.withLock { $0.take(now: currentMouseLocation()) } }
+
+    /// Puts the pointer back where the user had it, without holding anything up: when the screen has come to rest
+    /// (`screenIsAtRest`), or a little later where nobody looks at the screen.
+    private func givePointerBack(from point: CGPoint) {
+        let number = borrowed.withLock { $0.leave(at: point) }
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + BorrowedPointer.latest) { [self] in
+            borrowed.withLock { if let home = $0.giveBack(number, now: currentMouseLocation()) { warpRestorePhysicalCursor(to: home) } }
+        }
+    }
+
+    /// The app has dealt with the last click, so the pointer can go home.
+    func screenIsAtRest() {
+        borrowed.withLock { if let home = $0.giveBack(now: currentMouseLocation()) { warpRestorePhysicalCursor(to: home) } }
+    }
+
+    /// Moves the pointer to `point` and leaves it there, for what only shows under it. The next click takes it home.
+    public func hover(at point: CGPoint) {
+        takePointer()
+        glideMouse(to: point, durationMs: 35)
+        _ = borrowed.withLock { $0.leave(at: point, stays: true) }
+    }
+
     public func click(at point: CGPoint, clickCount: Int = 1, rightButton: Bool = false) {
         let downType: CGEventType = rightButton ? .rightMouseDown : .leftMouseDown
         let upType: CGEventType = rightButton ? .rightMouseUp : .leftMouseUp
         let button: CGMouseButton = rightButton ? .right : .left
 
+        takePointer()
+        defer { givePointerBack(from: point) }
         glideMouse(to: point, durationMs: 10)
         usleep(2_000)
 
@@ -932,6 +942,8 @@ public final class InputInjector: @unchecked Sendable {
     /// sets clickState=1 & pressure=1.0, holds 45 ms on mouseDown before moving, stamps per-step
     /// deltaX/deltaY on `.leftMouseDragged`, and holds 35 ms at `end` before `.leftMouseUp`.
     public func drag(from start: CGPoint, to end: CGPoint) {
+        takePointer()
+        defer { givePointerBack(from: end) }
         glideMouse(to: start, durationMs: 80)
         usleep(18_000)
         recordSyntheticPoint(start)
@@ -1050,6 +1062,7 @@ public final class InputInjector: @unchecked Sendable {
                 usleep(8_000)
             } else {
                 savedCursor = nil
+                takePointer()
                 glideMouse(to: point, durationMs: 38)
                 usleep(8_000)
             }
@@ -1060,6 +1073,8 @@ public final class InputInjector: @unchecked Sendable {
             if let savedCursor {
                 usleep(12_000)
                 warpRestorePhysicalCursor(to: savedCursor)
+            } else if let point {
+                givePointerBack(from: point)
             }
         }
         let count = max(1, steps)
@@ -1166,7 +1181,7 @@ public final class InputInjector: @unchecked Sendable {
         return saved
     }
 
-    /// Pasteboard-preserving Cmd+V fast path for long safe text (>120 chars); waits ~30 ms synchronously
+    /// Pasteboard-preserving Cmd+V fast path for text that `isPasted`; waits ~30 ms synchronously
     /// for `Cmd+V` dispatch and restores the user's prior pasteboard asynchronously after 180 ms via a
     /// lock-protected, `changeCount`-guarded, cancellable token (preserving the original snapshot across rapid back-to-back pastes).
     private func pastePreservingClipboard(_ text: String) -> Bool {
@@ -1213,11 +1228,23 @@ public final class InputInjector: @unchecked Sendable {
         return true
     }
 
+    /// Text of several lines is pasted, because editors add indents, bullets and closing brackets of their own to typed
+    /// lines. In a terminal every line would run either way, so it is typed there as before.
+    static func isPasted(_ text: String, into app: String) -> Bool {
+        text.count > inlineTypingMaxLength || !SafetyGate.isTerminalOrScriptingApp(app) && text.trimmingCharacters(in: .whitespacesAndNewlines).contains(where: \.isNewline)
+    }
+
+    /// What goes into one key event each. A text field takes many characters at once. An app that reads the keys by itself
+    /// takes only the first one of each event, so there every character is a key of its own.
+    static func pieces(of line: String, upTo most: Int, readsKeys: Bool) -> [[UInt16]] {
+        readsKeys ? line.map { Array(String($0).utf16) } : utf16SafeChunks(line, maxUnits: line.unicodeScalars.contains { !$0.isASCII } ? min(most, 6) : most)
+    }
+
     public func typeText(_ text: String, isMessagingContext: Bool = false) {
         guard !text.isEmpty else { return }
 
-        // Fast pasteboard-preserving Cmd+V path for long safe text (>120 chars) when Secure Input is inactive
-        if text.count > Self.inlineTypingMaxLength,
+        // Fast pasteboard-preserving Cmd+V path for long or several lines of safe text when Secure Input is inactive
+        if Self.isPasted(text, into: NSWorkspace.shared.frontmostApplication?.localizedName ?? ""),
            !isSecureInputActive(),
            !text.contains("\0"),
            !PrivacyRedactor.containsSecret(text),
@@ -1261,13 +1288,11 @@ public final class InputInjector: @unchecked Sendable {
         let chunkCap = isConservativeApp ? 8 : 16
         let postDownUs: useconds_t = isConservativeApp ? 3_500 : 2_000
         let interChunkUs: useconds_t = isConservativeApp ? 5_000 : 3_000
+        let readsKeys = AccessibilityEngine.shared.keyboardReadsSingleKeys()
 
         for (lineIdx, lineSub) in lines.enumerated() {
             if !lineSub.isEmpty {
-                let lineStr = String(lineSub)
-                let hasNonASCII = lineStr.unicodeScalars.contains { !$0.isASCII }
-                let effectiveCap = hasNonASCII ? min(chunkCap, 6) : chunkCap
-                for chunk in Self.utf16SafeChunks(lineStr, maxUnits: effectiveCap) {
+                for chunk in Self.pieces(of: String(lineSub), upTo: chunkCap, readsKeys: readsKeys) {
                     var slice = chunk
                     if let down = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: true),
                        let up = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: false) {
@@ -1411,13 +1436,17 @@ public final class InputInjector: @unchecked Sendable {
         return false
     }
 
-    /// macOS's own window tiling (macOS 15 and later): Globe-Control with an arrow, or with F to fill the screen.
+    /// macOS's own window tiling (macOS 15 and later): Globe-Control with an arrow, or with F to fill the screen. It has no keys
+    /// for the corners.
     public func pressTilingShortcut(_ layout: WindowArranger.Layout) {
         let key: (code: Int, flags: CGEventFlags)
         switch layout {
         case .left: key = (kVK_LeftArrow, [.maskControl, .maskSecondaryFn, .maskNumericPad])
         case .right: key = (kVK_RightArrow, [.maskControl, .maskSecondaryFn, .maskNumericPad])
+        case .top: key = (kVK_UpArrow, [.maskControl, .maskSecondaryFn, .maskNumericPad])
+        case .bottom: key = (kVK_DownArrow, [.maskControl, .maskSecondaryFn, .maskNumericPad])
         case .maximize: key = (kVK_ANSI_F, [.maskControl, .maskSecondaryFn])
+        case .topLeft, .topRight, .bottomLeft, .bottomRight: return
         }
         let source = cachedEventSource ?? CGEventSource(stateID: .hidSystemState)
         guard let down = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(key.code), keyDown: true),
@@ -1615,6 +1644,13 @@ public final class InputInjector: @unchecked Sendable {
             return layoutCode
         }
         return ansiKeyCode(for: trimmed)
+    }
+
+    /// The keys when the text is nothing but keys, such as "Cmd+Left".
+    static func keys(_ text: String) -> [String]? {
+        let keys = text.split(separator: "+").map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+        guard let last = keys.last, ansiKeyCode(for: last) != nil, keys.dropLast().allSatisfy(modifierTokenSet.contains) else { return nil }
+        return keys
     }
 
     public static func ansiKeyCode(for name: String) -> CGKeyCode? {

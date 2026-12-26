@@ -62,9 +62,7 @@ public sealed class AppSettings
     // version can never replace them. A headless run may still set them for itself.
     [JsonIgnore] public string OpenAIFastModel { get; set; } = TunedOpenAIModel;
     [JsonIgnore] public string OpenAIVisionModel { get; set; } = TunedOpenAIModel;
-    [JsonIgnore] public string OpenAIDeepModel { get; set; } = TunedOpenAIModel;
     [JsonIgnore] public string AnthropicFastModel { get; set; } = TunedAnthropicModel;
-    [JsonIgnore] public string AnthropicDeepModel { get; set; } = TunedAnthropicModel;
     public string OpenRouterModelId { get; set; } = "anthropic/claude-haiku-5.5";
     public string CustomBaseUrl { get; set; } = "https://openrouter.ai/api/v1";
     public string CustomModelId { get; set; } = "anthropic/claude-haiku-5-5";

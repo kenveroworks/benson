@@ -55,6 +55,39 @@ public sealed class SecurityAndPrivacyTests
         Assert.That(PrivacyRedactor.RedactText("Card: 4532-0151-1283-0366"), Is.EqualTo("Card: [REDACTED_CARD]"));
     }
 
+    [TestCase("4532015112830366")]
+    [TestCase("4532 0151 1283 0366")]
+    [TestCase("4532-0151-1283-0366")]
+    [TestCase("4532\u00A00151\u00A01283\u00A00366")]
+    [TestCase("45320151 12830366")]
+    [TestCase("4 5 3 2 0 1 5 1 1 2 8 3 0 3 6 6")]
+    [TestCase("3782 822463 10005")]
+    [TestCase("378282246310005")]
+    [TestCase("2223 0031 2200 3222")]
+    [TestCase("4532 0151 1283 0")]
+    [TestCase("6200000000000005")]
+    public void ACardNumberIsHidden_WhateverStandsAroundIt(string card)
+    {
+        foreach (string around in new[] { "{0}", "Card: {0}", "3 {0}", "17 {0}", "1. {0}", "John,{0},123", "12,{0}", "{0} 12/27 123", "Visa {0} (12 27)", "A2={0} | B2=Ann" })
+        {
+            string text = string.Format(System.Globalization.CultureInfo.InvariantCulture, around, card), clean = PrivacyRedactor.RedactText(text);
+            Assert.That(clean, Does.Contain("[REDACTED_CARD]").And.Not.Contain(card[^4..]), text);
+            Assert.That(PrivacyRedactor.ContainsSecret(text), Is.True, text);
+        }
+    }
+
+    /// <summary>Numbers as they stand in sheets. Each of these passes the check of a card by chance.</summary>
+    [TestCase("0.4532015112830366")]
+    [TestCase("D=63.4532015112830366 | E=74.0414802363728")]
+    [TestCase("-0.4532015112830366")]
+    [TestCase("2 811 9 5,453 2 015 1 1283 0,366")]
+    [TestCase("231 9 361 6 317 18")]
+    [TestCase("4 53 2 01 51 12 83 03 66")]
+    [TestCase("2019 2020 2021 2020")]
+    [TestCase("0123 4000 5000 1")]
+    [TestCase("order_4532015112830366")]
+    public void TheNumbersOfATableAreLeftAlone(string text) => Assert.That(PrivacyRedactor.RedactText(text), Is.EqualTo(text));
+
     [Test]
     public void PrivacyRedactor_SearchLinesSkipsSecretsAndPrefersExactNearest()
     {

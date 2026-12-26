@@ -176,6 +176,22 @@ internal sealed unsafe class X11Connection : IDisposable
         }
     }
 
+    /// <summary>
+    /// Moves the pointer inside this area and back at once, by one pixel when it is there already. An app that only takes
+    /// note of where its window is when the mouse moves over it has done so then.
+    /// </summary>
+    public void NudgePointer(RectD area)
+    {
+        lock (Sync)
+        {
+            Xlib.XQueryPointer(Display, Root, out _, out _, out int x, out int y, out _, out _, out _);
+            var (nearX, nearY) = area.InsetBy(2, 2).Contains(new PointD(x, y)) ? (x + 1, y) : ((int)area.Center.X, (int)area.Center.Y);
+            Xlib.XWarpPointer(Display, 0, Root, 0, 0, 0, 0, nearX, nearY);
+            Xlib.XWarpPointer(Display, 0, Root, 0, 0, 0, 0, x, y);
+            Xlib.XSync(Display, 0);
+        }
+    }
+
     public nuint[] GetWindowArrayProperty(nuint window, string property, nuint type)
     {
         lock (Sync)
@@ -248,19 +264,25 @@ internal sealed unsafe class X11Connection : IDisposable
         }
     }
 
-    /// <summary>The window's frame including decorations, using _NET_FRAME_EXTENTS when the window manager sets it.</summary>
-    public RectD? GetWindowFrameRect(nuint window)
+    /// <summary>The window's frame as the user sees it: with the decorations of the window manager, and without a shadow.</summary>
+    public RectD? GetWindowFrameRect(nuint window) =>
+        GetWindowWithoutShadow(window) is not { } r ? null
+        : Margins(window, "_NET_FRAME_EXTENTS") is { } m ? new RectD(r.X - m.Left, r.Y - m.Top, r.Width + m.Left + m.Right, r.Height + m.Top + m.Bottom)
+        : r;
+
+    /// <summary>
+    /// The window without the shadow that a program draws round it when it draws its own title bar. To X the shadow is a
+    /// part of the window.
+    /// </summary>
+    public RectD? GetWindowWithoutShadow(nuint window) =>
+        GetWindowRootRect(window) is { } r && Margins(window, "_GTK_FRAME_EXTENTS") is { } m && m.Left + m.Right < r.Width && m.Top + m.Bottom < r.Height
+            ? new RectD(r.X + m.Left, r.Y + m.Top, r.Width - m.Left - m.Right, r.Height - m.Top - m.Bottom)
+            : GetWindowRootRect(window);
+
+    private (double Left, double Right, double Top, double Bottom)? Margins(nuint window, string property)
     {
-        var inner = GetWindowRootRect(window);
-        if (inner is not { } r) return null;
-        var ext = GetWindowArrayProperty(window, "_NET_FRAME_EXTENTS", Xlib.XA_CARDINAL);
-        if (ext.Length == 4)
-        {
-            double l = (long)ext[0], rr = (long)ext[1], t = (long)ext[2], b = (long)ext[3];
-            if (l >= 0 && rr >= 0 && t >= 0 && b >= 0 && l < 200 && rr < 200 && t < 200 && b < 200)
-                return new RectD(r.X - l, r.Y - t, r.Width + l + rr, r.Height + t + b);
-        }
-        return r;
+        var m = Array.ConvertAll(GetWindowArrayProperty(window, property, Xlib.XA_CARDINAL), static v => (double)(long)v);
+        return m.Length == 4 && Array.TrueForAll(m, static v => v is >= 0 and < 200) ? (m[0], m[1], m[2], m[3]) : null;
     }
 
     public void SendClientMessage(nuint window, string messageType, nint l0 = 0, nint l1 = 0, nint l2 = 0, nint l3 = 0, nint l4 = 0)

@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// One open tab.
 struct BrowserTab: Equatable, Sendable {
@@ -10,6 +11,8 @@ struct BrowserTab: Equatable, Sendable {
     var isActive: Bool
     /// Its name on the debugging port, when the list came from there.
     var portID: String?
+    /// Read from the browser's window, which shows no addresses (`BrowserWindowTabs`).
+    var isFromWindow: Bool { url.isEmpty && portID == nil }
 
     init(window: Int, index: Int, url: String, title: String = "", isActive: Bool = false, portID: String? = nil) {
         self.window = window
@@ -23,6 +26,16 @@ struct BrowserTab: Equatable, Sendable {
 
 /// Which tab is meant: by its number in the list the model saw, by its place, or by its site or title.
 enum BrowserTabs {
+    /// The list the model last saw, for the question before a tab closes: "Close tab "2"" says nothing to the user.
+    static let listed = OSAllocatedUnfairLock<[BrowserTab]>(initialState: [])
+
+    /// The tab that `target` numbers in that list.
+    static func numbered(_ target: String) -> BrowserTab? {
+        guard let number = number(target.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) else { return nil }
+        let list = listed.withLock { $0 }
+        return list.indices.contains(number - 1) ? list[number - 1] : nil
+    }
+
     /// The tab in front.
     static let activeTarget = "active tab"
 
@@ -88,10 +101,9 @@ enum BrowserTabs {
     /// words of the title, and only then any part of either.
     private static func named(_ wanted: String, in tabs: [BrowserTab]) -> [BrowserTab] {
         let joined = wanted.filter { !$0.isWhitespace }
-        func words(_ text: String) -> String { " " + text.lowercased().split { !$0.isLetter && !$0.isNumber }.joined(separator: " ") + " " }
         let phrase = words(wanted)
         let ways: [(BrowserTab) -> Bool] = [
-            { SystemToolsEngine.tabURLMatchesHost($0.url, targetHost: wanted) },
+            { isOn($0, site: wanted) },
             { (URL(string: $0.url)?.host?.lowercased().split(separator: ".").dropLast() ?? []).contains { $0 == joined } },
             { phrase.count > 2 && words($0.title).contains(phrase) },
             { $0.title.lowercased().contains(wanted) || $0.url.lowercased().contains(wanted) }
@@ -101,6 +113,19 @@ enum BrowserTabs {
             if !found.isEmpty { return found }
         }
         return []
+    }
+
+    /// The words of a text with one space around each.
+    private static func words(_ text: String) -> String { " " + text.lowercased().split { !$0.isLetter && !$0.isNumber }.joined(separator: " ") + " " }
+
+    /// Whether the tab shows a page of `site` ("x.com"). A tab whose address is not known is told by its title, which nearly
+    /// always names the site ("Home / X").
+    static func isOn(_ tab: BrowserTab, site: String) -> Bool {
+        guard tab.isFromWindow else { return SystemToolsEngine.tabURLMatchesHost(tab.url, targetHost: site) }
+        let host = site.lowercased().hasPrefix("www.") ? String(site.dropFirst(4)) : site
+        let labels = host.split(separator: ".")
+        guard labels.count > 1, !host.contains(" ") else { return false }
+        return words(tab.title).contains(words(host)) || words(tab.title).contains(words(String(labels[labels.count - 2])))
     }
 
     /// "3" of `3. [W1] "Home" (example.com)`.
@@ -155,7 +180,7 @@ enum BrowserTabs {
         let whole = tab.isActive && tab.url.count <= 300 && !SafetyGate.containsSecretRawOrDecoded(tab.url)
         let address = whole ? tab.url : SystemToolsEngine.sanitizedTabURL(tab.url)
         let title = tab.title.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "\n", with: " ")
-        let name = title.isEmpty ? address : "\"\(title.prefix(70))\" (\(address))"
+        let name = title.isEmpty ? address : address.isEmpty ? "\"\(title.prefix(70))\"" : "\"\(title.prefix(70))\" (\(address))"
         return "\(number). \(showsWindow ? "[W\(tab.window)] " : "")\(name)\(tab.isActive ? " *active" : "")"
     }
 }
@@ -164,8 +189,10 @@ enum BrowserTabs {
 enum TabRequest {
     private static let closing: Set<String> = ["close", "closing", "shut", "kill", "exit", "quit", "remove", "ditch"]
 
-    /// `command`: the user's current words, never page content. `url`: the tab that would close, when known.
-    static func asksToClose(_ command: String, url: String = "") -> Bool {
+    /// `said`: the user's own words, never page content, a line for each time they spoke. `url`: the tab that would close,
+    /// when known.
+    static func asksToClose(_ said: String, url: String = "") -> Bool {
+        guard let command = AppCloseRequest.lastAboutClosing(said) else { return false }
         let words = OutboundSendPolicy.words(command)
         let verbs = words.indices.filter { i in
             closing.contains(words[i]) || (words[i] == "rid" && i > 0 && ["get", "getting"].contains(words[i - 1]))

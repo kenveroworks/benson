@@ -43,6 +43,12 @@ internal sealed unsafe class X11InputBackend : IInputBackend
         return (mask & Xlib.LockMask) != 0;
     }
 
+    public bool HoldsModifier()
+    {
+        _conn.PointerPosition(out uint mask);
+        return (mask & (Xlib.ShiftMask | Xlib.ControlMask | Xlib.Mod1Mask | Xlib.Mod4Mask)) != 0;
+    }
+
     public void MovePointer(PointD point)
     {
         if (!IsAvailable) return;

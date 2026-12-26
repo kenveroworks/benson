@@ -300,6 +300,69 @@ final class BrowserPageActionTests: XCTestCase {
         XCTAssertEqual(desk.clicks, 0)
     }
 
+    // MARK: - Drop-down lists
+
+    func testOnlyTheOptionThatIsMeantIsChosenInAList() async throws {
+        let fake = try await FakeExtension.start()
+        defer { fake.stop() }
+        let agent = BrowserPageAgent(desk: FakeDesk().desk)
+        agent.replace(with: try Self.page(on: fake.connection))
+        // Settled before the page is asked: these are the names of none of them.
+        for asked in ["Save", "Save as", "PDF"] {
+            let result = agent.setValue(id: 12, value: asked, backgroundOnly: false)
+            XCTAssertEqual(result?.ok, false, asked)
+            XCTAssertTrue(result?.detail.contains("nothing was chosen") == true, result?.detail ?? "")
+        }
+        XCTAssertTrue(agent.setValue(id: 12, value: "PDF", backgroundOnly: false)?.detail.contains("called \"Save as PDF\"") == true, "it saves, and the step did not say so")
+        XCTAssertEqual(agent.setValue(id: 12, value: "A4", backgroundOnly: false, mayChoose: { _ in false })?.ok, false, "that name needs a question")
+        let longer = Task.detached { agent.setValue(id: 12, value: "A4", backgroundOnly: false) }
+        let wanted = try fake.answerNext(result: ["selected": "Paper size A4"])
+        XCTAssertEqual((wanted["params"] as? [String: Any])?["text"] as? String, "Paper size A4", "the only one with these words")
+        let taken = await longer.value
+        XCTAssertEqual(taken?.ok, true, taken?.detail ?? "")
+
+        let choosing = Task.detached { agent.setValue(id: 12, value: "save as pdf", backgroundOnly: false) }
+        let asked = try fake.answerNext(result: ["selected": "Save as PDF"])
+        XCTAssertEqual((asked["params"] as? [String: Any])?["text"] as? String, "Save as PDF")
+        let chosen = await choosing.value
+        XCTAssertEqual(chosen?.ok, true, chosen?.detail ?? "")
+    }
+
+    func testAListThePageBuiltItselfIsOpenedLikeAUserWould() async throws {
+        let fake = try await FakeExtension.start()
+        defer { fake.stop() }
+        let desk = FakeDesk()
+        let agent = BrowserPageAgent(desk: desk.desk)
+        agent.replace(with: try Self.page(on: fake.connection))
+        let choosing = Task.detached {
+            agent.setValue(id: 13, value: "Large", backgroundOnly: false, dropdown: { node, _ in (true, node.center, "chose in \(node.title)") })
+        }
+        _ = try fake.answerNext(errorCode: "not_editable")
+        let chosen = await choosing.value
+        XCTAssertEqual(chosen?.detail, "chose in Size")
+        // Nothing to choose from there: as before, and nothing is typed or clicked.
+        let typing = Task.detached { agent.setValue(id: 13, value: "Large", backgroundOnly: false) }
+        _ = try fake.answerNext(errorCode: "not_editable")
+        let typed = await typing.value
+        XCTAssertEqual(typed?.ok, false)
+        XCTAssertEqual(desk.clicks, 0)
+    }
+
+    func testARealClickIsNotMadeOnAnotherAppsWindow() async throws {
+        let fake = try await FakeExtension.start()
+        defer { fake.stop() }
+        let desk = FakeDesk()
+        desk.isCovered = true
+        let agent = BrowserPageAgent(desk: desk.desk)
+        agent.replace(with: try Self.page(on: fake.connection))
+        let press = Task.detached { agent.press(id: 7, backgroundOnly: false) }
+        _ = try fake.answerNext(errorCode: "unsupported")
+        let pressed = await press.value
+        XCTAssertEqual(pressed?.outcome, .notPressed)
+        XCTAssertTrue(PressTargetPolicy.isFinal(pressed?.detail ?? ""), pressed?.detail ?? "")
+        XCTAssertEqual(desk.clicks, 0)
+    }
+
     // MARK: - Helpers
 
     /// The Mac around the page: real clicks are counted, not made.
@@ -308,13 +371,16 @@ final class BrowserPageActionTests: XCTestCase {
         private var made = 0
         private var windows = 1
         var clicks: Int { lock.withLock { made } }
+        /// Another app's window lies over the page.
+        var isCovered = false
         func openDialog() { lock.withLock { windows += 1 } }
         var desk: BrowserPageAgent.Desk {
             BrowserPageAgent.Desk(
                 isInFront: { _ in true },
                 click: { _, _ in self.lock.withLock { self.made += 1 } },
                 facts: { _ in PressFacts(["windows": "\(self.lock.withLock { self.windows })"]) },
-                sleep: { usleep(UInt32($0) * 100) }
+                sleep: { usleep(UInt32($0) * 100) },
+                refusal: { _, _, _ in self.isCovered ? PressTargetPolicy.otherAppDetail(wanted: "Safari", there: "Notes") : nil }
             )
         }
     }
@@ -334,7 +400,9 @@ final class BrowserPageActionTests: XCTestCase {
                      {"id":"e2","role":"link","name":"Docs","rect":[200,10,80,20]},
                      {"id":"e3","role":"textbox","name":"Name","rect":[10,80,300,30]},
                      {"id":"e4","role":"button","name":"Card","rect":[400,10,300,100],"generic":true},
-                     {"id":"e5","role":"button","name":"Inner","rect":[420,20,60,30]}],
+                     {"id":"e5","role":"button","name":"Inner","rect":[420,20,60,30]},
+                     {"id":"e6","role":"combobox","name":"Changes","rect":[10,200,200,30],"options":["Don't save","Save as PDF","Save as image","Print","Paper size A4"]},
+                     {"id":"e7","role":"combobox","name":"Size","rect":[10,240,200,30]}],
          "secureRects":[]}
         """
         let snapshot = try JSONDecoder().decode(PageSnapshot.self, from: Data(json.utf8))

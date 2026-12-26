@@ -17,8 +17,6 @@ public sealed class AgentCoreBatchTests
         Assert.That(err, Is.EqualTo("ERR click: target not found"));
         Assert.That(BatchExecutionPolicy.NotExecutedReason, Does.Not.Contain("\u2014"));
         Assert.That(BatchExecutionPolicy.NotExecutedReason, Does.Not.Contain("\u2013"));
-        Assert.That(BatchExecutionPolicy.UnchangedClickBeforeKeysNote, Does.Not.Contain("\u2014"));
-        Assert.That(BatchExecutionPolicy.UnchangedClickBeforeKeysNote, Does.Not.Contain("\u2013"));
     }
 
     [Test]
@@ -38,89 +36,14 @@ public sealed class AgentCoreBatchTests
     }
 
     [Test]
-    public void BatchShouldStopBeforeKeys_GuardsUnchangedClickUnlessTextInputFocused()
-    {
-        Assert.That(BatchExecutionPolicy.ShouldStopBeforeKeys(true, "key", focusIsTextInput: false), Is.True);
-        Assert.That(BatchExecutionPolicy.ShouldStopBeforeKeys(true, "hotkey", focusIsTextInput: false), Is.True);
-        Assert.That(BatchExecutionPolicy.ShouldStopBeforeKeys(true, "key", focusIsTextInput: true), Is.False);
-        Assert.That(BatchExecutionPolicy.ShouldStopBeforeKeys(true, "hotkey", focusIsTextInput: true), Is.False);
-        Assert.That(BatchExecutionPolicy.ShouldStopBeforeKeys(false, "key", focusIsTextInput: false), Is.False);
-        Assert.That(BatchExecutionPolicy.ShouldStopBeforeKeys(true, "click", focusIsTextInput: false), Is.False);
-        Assert.That(BatchExecutionPolicy.ShouldStopBeforeKeys(true, "type_text", focusIsTextInput: false), Is.False);
-    }
-
-    [Test]
-    public void ResolveIdTargetedPointerAction_ClickBecomesAxPress()
-    {
-        var action = new ActionStep { Op = "click", Id = 7 };
-        var resolved = TargetResolver.ResolveIdTargetedPointerAction(action, node: null, frame: null);
-
-        Assert.That(resolved.Op, Is.EqualTo("ax_press"));
-        Assert.That(resolved.Id, Is.EqualTo(7));
-        Assert.That(resolved.X, Is.Null);
-        Assert.That(resolved.Y, Is.Null);
-    }
-
-    [Test]
-    public void ResolveIdTargetedPointerAction_DoubleClickHoverRightClickProjectCenterToModelSpace()
-    {
-        var node = new AXNodeSnapshot(12, "AXButton", "Play", null, 400, 200, 200, 100);
-        // Logical center is (500, 250). Frame spans (0,0,1000,500) -> encoded 2000x1000.
-        var frame = new CapturedFrame(
-            JpegData: [],
-            LogicalBounds: new RectD(0, 0, 1000, 500),
-            EncodedSize: new SizeD(2000, 1000),
-            DHash: 1,
-            CaptureMs: 10,
-            IsWindowCrop: false,
-            RedactedCount: 0);
-
-        var dbl = TargetResolver.ResolveIdTargetedPointerAction(
-            new ActionStep { Op = "double_click", Id = 12 }, node, frame, ModelCoordinateSpace.Pixels);
-        Assert.That(dbl.Op, Is.EqualTo("double_click"));
-        Assert.That(dbl.X, Is.EqualTo(1000.0).Within(0.1));
-        Assert.That(dbl.Y, Is.EqualTo(500.0).Within(0.1));
-
-        var hover = TargetResolver.ResolveIdTargetedPointerAction(
-            new ActionStep { Op = "hover", Id = 12 }, node, frame, ModelCoordinateSpace.Normalized1000);
-        Assert.That(hover.Op, Is.EqualTo("hover"));
-        Assert.That(hover.X, Is.EqualTo(500.0).Within(0.1));
-        Assert.That(hover.Y, Is.EqualTo(500.0).Within(0.1));
-
-        var right = TargetResolver.ResolveIdTargetedPointerAction(
-            new ActionStep { Op = "right_click", Id = 12 }, node, frame: null);
-        Assert.That(right.X, Is.EqualTo(500.0).Within(0.1));
-        Assert.That(right.Y, Is.EqualTo(250.0).Within(0.1));
-
-        // Explicit x/y is untouched.
-        var explicitClick = new ActionStep { Op = "click", Id = 12, X = 10, Y = 20 };
-        var unchanged = TargetResolver.ResolveIdTargetedPointerAction(explicitClick, node, frame);
-        Assert.That(unchanged.Op, Is.EqualTo("click"));
-        Assert.That(unchanged.X, Is.EqualTo(10.0));
-        Assert.That(unchanged.Y, Is.EqualTo(20.0));
-    }
-
-    [Test]
     public void MissingPointerTargetDetail_ExplainsStaleId()
     {
         var withId = TargetResolver.MissingPointerTargetDetail(new ActionStep { Op = "double_click", Id = 99 });
         var withoutId = TargetResolver.MissingPointerTargetDetail(new ActionStep { Op = "click" });
 
         Assert.That(withId, Does.Contain("#99"));
-        Assert.That(withId, Does.Contain("accessibility"));
+        Assert.That(withId, Does.Contain("current list"));
         Assert.That(withoutId, Does.Contain("x/y"));
-    }
-
-    [Test]
-    public void ClickLeftPixelsUnchanged_TightRoiCatchesSmallToggleChange()
-    {
-        Assert.That(ClickAccuracy.ClickLeftPixelsUnchanged(wideDiffBits: 0, tightDiffBits: 0), Is.True);
-        Assert.That(ClickAccuracy.ClickLeftPixelsUnchanged(wideDiffBits: 1, tightDiffBits: 1), Is.True);
-        Assert.That(ClickAccuracy.ClickLeftPixelsUnchanged(wideDiffBits: 0, tightDiffBits: 2), Is.False);
-        Assert.That(ClickAccuracy.ClickLeftPixelsUnchanged(wideDiffBits: 1, tightDiffBits: 4), Is.False);
-        Assert.That(ClickAccuracy.ClickLeftPixelsUnchanged(wideDiffBits: 2, tightDiffBits: 0), Is.False);
-        Assert.That(ClickAccuracy.ClickLeftPixelsUnchanged(wideDiffBits: 0, tightDiffBits: null), Is.True);
-        Assert.That(ClickAccuracy.ClickLeftPixelsUnchanged(wideDiffBits: 3, tightDiffBits: null), Is.False);
     }
 
     [Test]

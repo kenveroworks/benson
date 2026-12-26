@@ -131,6 +131,9 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
     private readonly WpfControls.TextBlock _confirmTitle;
     private readonly WpfControls.TextBlock _confirmMessage;
     private readonly WpfControls.Border _confirmDetailBox;
+    /// <summary>"Show the command": most people cannot read it, so it is one click away.</summary>
+    private readonly WpfControls.TextBlock _confirmShowDetail;
+    private bool _showsDetail;
     private readonly WpfControls.TextBlock _confirmDetail;
     private readonly WpfControls.Button _confirmDeny;
     private readonly WpfControls.Button _confirmAllow;
@@ -225,7 +228,7 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
         (_pipCardButton, _pipTitleText, _pipImage) = BuildPipCard();
 
         // 7. Confirm popover card
-        (_confirmCard, _confirmTitle, _confirmMessage, _confirmDetailBox, _confirmDetail, _confirmDeny, _confirmAllow, _confirmVoiceHint) = BuildConfirmCard();
+        (_confirmCard, _confirmTitle, _confirmMessage, _confirmDetailBox, _confirmDetail, _confirmShowDetail, _confirmDeny, _confirmAllow, _confirmVoiceHint) = BuildConfirmCard();
 
         _rootStack = new WpfControls.StackPanel
         {
@@ -887,13 +890,16 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
     private void FillConfirmCard(PendingConfirmation pending)
     {
         var copy = ConfirmCopy.For(pending);
+        if (!ReferenceEquals(pending, _lastConfirmation)) _showsDetail = false;
         _confirmTitle.Text = copy.Title;
         _confirmMessage.Text = copy.Message;
         _confirmMessage.Visibility = copy.Message.Length > 0 ? Wpf.Visibility.Visible : Wpf.Visibility.Collapsed;
         _confirmDetail.Text = copy.Detail;
         _confirmDetail.FontFamily = copy.DetailIsCode ? WpfHelpers.MonoFont : WpfHelpers.UiFont;
         _confirmDetail.FontSize = copy.DetailIsCode ? 12 : 13;
-        _confirmDetailBox.Visibility = copy.Detail.Length > 0 ? Wpf.Visibility.Visible : Wpf.Visibility.Collapsed;
+        _confirmShowDetail.Text = _showsDetail ? copy.HideDetail : copy.ShowDetail;
+        _confirmShowDetail.Visibility = copy.ShowDetail is not null ? Wpf.Visibility.Visible : Wpf.Visibility.Collapsed;
+        _confirmDetailBox.Visibility = copy.Detail.Length > 0 && (_showsDetail || copy.ShowDetail is null) ? Wpf.Visibility.Visible : Wpf.Visibility.Collapsed;
         _confirmAllow.Content = copy.Allow;
         _confirmDeny.Content = copy.Deny;
         _confirmVoiceHint.Text = copy.SpokenAnswers();
@@ -1785,7 +1791,7 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
 
     /// <summary>One plain question and two big buttons, the same card as on the Mac.</summary>
     private (WpfControls.Border Card, WpfControls.TextBlock Title, WpfControls.TextBlock Message, WpfControls.Border DetailBox,
-        WpfControls.TextBlock Detail, WpfControls.Button Deny, WpfControls.Button Allow, WpfControls.TextBlock VoiceHint) BuildConfirmCard()
+        WpfControls.TextBlock Detail, WpfControls.TextBlock ShowDetail, WpfControls.Button Deny, WpfControls.Button Allow, WpfControls.TextBlock VoiceHint) BuildConfirmCard()
     {
         var title = new WpfControls.TextBlock
         {
@@ -1825,6 +1831,23 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
             }
         };
 
+        var showDetail = new WpfControls.TextBlock
+        {
+            FontFamily = WpfHelpers.UiFont,
+            FontSize = 12,
+            Foreground = WpfHelpers.HexBrush("#8CFFFFFF"),
+            Background = System.Windows.Media.Brushes.Transparent,
+            Padding = new Wpf.Thickness(0, 4, 12, 4),
+            Margin = new Wpf.Thickness(0, 8, 0, 0),
+            HorizontalAlignment = Wpf.HorizontalAlignment.Left,
+            Cursor = WpfInput.Cursors.Hand
+        };
+        showDetail.MouseLeftButtonUp += (_, _) =>
+        {
+            _showsDetail = !_showsDetail;
+            if (_lastConfirmation is { } asked) FillConfirmCard(asked);
+        };
+
         var deny = MakeConfirmButton("Deny", "#24FFFFFF", "#38FFFFFF", () => _onResolveConfirmation(false));
         var allow = MakeConfirmButton("Allow", "#FF0A6EED", "#FF2A84F5", () =>
         {
@@ -1844,6 +1867,7 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
         var stack = new WpfControls.StackPanel();
         stack.Children.Add(title);
         stack.Children.Add(message);
+        stack.Children.Add(showDetail);
         stack.Children.Add(detailBox);
         stack.Children.Add(buttons);
         stack.Children.Add(voiceHint);
@@ -1862,7 +1886,7 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
             Effect = WpfHelpers.MakeShadow(blurRadius: 20, shadowDepth: 8, opacity: 0.44),
             Child = stack
         };
-        return (card, title, message, detailBox, detail, deny, allow, voiceHint);
+        return (card, title, message, detailBox, detail, showDetail, deny, allow, voiceHint);
     }
 
     /// <summary>Buttons side by side, all equally wide.</summary>

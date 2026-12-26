@@ -3,40 +3,66 @@ import ApplicationServices
 import CoreGraphics
 import Foundation
 
-/// Puts one window on the left half, on the right half or across the screen, and reports what the window did.
+/// Puts one window on a half, in a corner or across the screen, and reports what the window did.
 ///
 /// macOS answers "done" to a request to move a full-screen window and then ignores it, and an app may refuse a size or
 /// put its window back. So a full-screen window leaves full screen first, and the window's own frame decides whether it
 /// worked.
 public enum WindowArranger {
 
-    public enum Layout: String, Sendable, Equatable {
-        case left, right, maximize
+    public enum Layout: String, Sendable, Equatable, CaseIterable {
+        case left, right, top, bottom, maximize
+        case topLeft = "top_left", topRight = "top_right", bottomLeft = "bottom_left", bottomRight = "bottom_right"
 
-        /// "left", "right half", "tile left", "full": what a model or a saved skill may write. Half without a side is the
-        /// left half.
+        /// "left", "right half", "tile left", "top-left corner", "full": what a model or a saved skill may write. Half without
+        /// a side is the left half.
         public init?(_ raw: String) {
-            let words = Set(raw.lowercased().split { !$0.isLetter }.map(String.init))
-            if words.contains("left") { self = .left } else if words.contains("right") { self = .right }
-            else if words.contains("half") { self = .left }
-            else if !words.isDisjoint(with: ["max", "maximize", "maximise", "full", "fill", "zoom"]) { self = .maximize }
-            else { return nil }
+            let words = Self.words(raw)
+            let isLeft = words.contains("left"), isRight = !isLeft && words.contains("right")
+            let isTop = !words.isDisjoint(with: ["top", "upper"]), isBottom = !isTop && !words.isDisjoint(with: ["bottom", "lower"])
+            switch (isTop, isBottom) {
+            case (true, _): self = isLeft ? .topLeft : isRight ? .topRight : .top
+            case (_, true): self = isLeft ? .bottomLeft : isRight ? .bottomRight : .bottom
+            default:
+                if isLeft { self = .left } else if isRight { self = .right } else if words.contains("half") { self = .left }
+                else if !words.isDisjoint(with: ["max", "maximize", "maximise", "full", "fill", "zoom"]) { self = .maximize }
+                else { return nil }
+            }
         }
+
+        private static func words(_ raw: String) -> Set<String> { Set(raw.lowercased().split { !$0.isLetter }.map(String.init)) }
+
+        /// Nothing but a place, so it names no app or window: "right half" does, "Top stories" doesn't.
+        public static func isOnlyAPlace(_ raw: String) -> Bool {
+            Layout(raw) != nil && words(raw).isSubset(of: [
+                "left", "right", "top", "upper", "bottom", "lower", "half", "side", "corner", "quarter", "tile", "snap", "move", "the", "of", "on", "in", "to", "screen",
+                "window", "max", "maximize", "maximise", "full", "fill", "zoom"
+            ])
+        }
+
+        var isRight: Bool { [.right, .topRight, .bottomRight].contains(self) }
+        var isBottom: Bool { [.bottom, .bottomLeft, .bottomRight].contains(self) }
+        var isCorner: Bool { [.topLeft, .topRight, .bottomLeft, .bottomRight].contains(self) }
 
         /// Where the window belongs in `area`, the screen without the menu bar and the Dock.
         public func frame(in area: CGRect) -> CGRect {
-            let half = (area.width / 2).rounded(.down)
-            switch self {
-            case .left: return CGRect(x: area.minX, y: area.minY, width: half, height: area.height)
-            case .right: return CGRect(x: area.minX + half, y: area.minY, width: area.width - half, height: area.height)
-            case .maximize: return area
+            let halfWidth = (area.width / 2).rounded(.down), halfHeight = (area.height / 2).rounded(.down)
+            var frame = area
+            if self == .left || self == .right || isCorner {
+                frame.size.width = isRight ? area.width - halfWidth : halfWidth
+                if isRight { frame.origin.x += halfWidth }
             }
+            if self == .top || self == .bottom || isCorner {
+                frame.size.height = isBottom ? area.height - halfHeight : halfHeight
+                if isBottom { frame.origin.y += halfHeight }
+            }
+            return frame
         }
 
         var place: String {
             switch self {
-            case .left: return "on the left half"
-            case .right: return "on the right half"
+            case .left, .right, .top, .bottom: return "on the \(rawValue) half"
+            case .topLeft, .topRight, .bottomLeft, .bottomRight: return "in the \(rawValue.replacingOccurrences(of: "_", with: " ")) corner"
             case .maximize: return "across the screen"
             }
         }
@@ -117,13 +143,14 @@ public enum WindowArranger {
 
     /// On the side it was asked to be on, whatever its size.
     static func isInPlace(_ frame: CGRect, _ layout: Layout, area: CGRect) -> Bool {
-        guard abs(frame.minY - area.minY) <= tolerance else { return false }
-        switch layout {
-        case .left, .maximize: return abs(frame.minX - area.minX) <= tolerance
-        case .right:
-            return abs(frame.maxX - area.maxX) <= tolerance
-                || (abs(frame.minX - layout.frame(in: area).minX) <= tolerance && frame.maxX <= area.maxX + tolerance)
-        }
+        let wanted = layout.frame(in: area)
+        let isAcross = layout.isRight
+            ? abs(frame.maxX - area.maxX) <= tolerance || (abs(frame.minX - wanted.minX) <= tolerance && frame.maxX <= area.maxX + tolerance)
+            : abs(frame.minX - area.minX) <= tolerance
+        let isDown = layout.isBottom
+            ? abs(frame.maxY - area.maxY) <= tolerance || (abs(frame.minY - wanted.minY) <= tolerance && frame.maxY <= area.maxY + tolerance)
+            : abs(frame.minY - area.minY) <= tolerance
+        return isAcross && isDown
     }
 
     @MainActor
@@ -159,14 +186,18 @@ public enum WindowArranger {
         let wanted = layout.frame(in: area)
         for attempt in 1...tries {
             if window.isInterrupted() { return .interrupted }
-            if attempt == tries { await window.tileWithSystem(layout) } else { await window.place(wanted) }
+            if attempt == tries, !layout.isCorner { await window.tileWithSystem(layout) } else { await window.place(wanted) }
             guard let settled = await settle(on: wanted, window: window) else { return .noWindow }
             now = settled
             if fits(now.frame, wanted) { return .arranged(leftFullScreen: wasFullScreen) }
-            // A window with a smallest width: against the edge of its side instead of over the end of the screen.
-            if layout == .right, now.frame.width > wanted.width + tolerance {
-                await window.place(CGRect(x: max(area.minX, area.maxX - now.frame.width), y: area.minY,
-                                          width: now.frame.width, height: area.height))
+            // A window with a smallest size: against the edge of its side instead of over the end of the screen.
+            let isTooWide = layout.isRight && now.frame.width > wanted.width + tolerance
+            let isTooHigh = layout.isBottom && now.frame.height > wanted.height + tolerance
+            if isTooWide || isTooHigh {
+                var fitting = wanted
+                if isTooWide { (fitting.origin.x, fitting.size.width) = (max(area.minX, area.maxX - now.frame.width), now.frame.width) }
+                if isTooHigh { (fitting.origin.y, fitting.size.height) = (max(area.minY, area.maxY - now.frame.height), now.frame.height) }
+                await window.place(fitting)
                 await window.pause(seconds: 0.05)
                 now = await window.state() ?? now
             }

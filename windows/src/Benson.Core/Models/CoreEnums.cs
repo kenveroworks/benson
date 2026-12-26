@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using Benson.Core.Audio;
 
 namespace Benson.Core.Models;
 
@@ -125,8 +126,7 @@ public enum ReplyVoiceSpeed
 public enum ModelTier
 {
     Fast,
-    Vision,
-    Deep
+    Vision
 }
 
 /// <summary>
@@ -297,12 +297,8 @@ public static class CoreEnumExtensions
         _ => "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8"
     };
 
-    public static string ApproxDownloadLabel(this ParakeetModelChoice choice) => choice switch
-    {
-        ParakeetModelChoice.EnglishV2 => "~460 MB",
-        ParakeetModelChoice.MultilingualV3 => "~640 MB",
-        _ => "~460 MB"
-    };
+    public static string ApproxDownloadLabel(this ParakeetModelChoice choice) =>
+        $"~{Math.Round(VoicePackFiles.For(choice).Sum(f => f.Bytes) / 1048576.0 / 10) * 10:F0} MB";
 
     public static string DisplayName(this DarianVoiceChoice voice) => voice switch
     {
@@ -384,17 +380,15 @@ public static class CoreEnumExtensions
         return SettingLevels[Math.Clamp(idx + delta, 0, SettingLevels.Length - 1)];
     }
 
-    public static string AnthropicValue(this ReasoningEffortLevel level, string modelId, ModelTier tier) => level switch
+    public static string AnthropicValue(this ReasoningEffortLevel level) => level switch
     {
-        ReasoningEffortLevel.Lowest => tier == ModelTier.Deep ? "medium" : "low",
-        ReasoningEffortLevel.Low => tier == ModelTier.Deep ? "medium" : "low",
         ReasoningEffortLevel.Medium => "medium",
         ReasoningEffortLevel.High => "high",
         ReasoningEffortLevel.Max => "max",
         _ => "low"
     };
 
-    public static string OpenAIValue(this ReasoningEffortLevel level, string modelId, ModelTier tier)
+    public static string OpenAIValue(this ReasoningEffortLevel level, string modelId)
     {
         var m = (modelId ?? string.Empty).ToLowerInvariant();
         if (m.Contains("terra"))
@@ -422,8 +416,6 @@ public static class CoreEnumExtensions
         }
         return level switch
         {
-            ReasoningEffortLevel.Lowest => tier == ModelTier.Deep ? "medium" : "low",
-            ReasoningEffortLevel.Low => "low",
             ReasoningEffortLevel.Medium => "medium",
             ReasoningEffortLevel.High => "high",
             ReasoningEffortLevel.Max => "xhigh",

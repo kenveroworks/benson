@@ -3,7 +3,7 @@ import Foundation
 import XCTest
 @testable import JarvisCore
 
-/// Batch execution rules: stop at the first failed step, label results, and never press keys after a dead click.
+/// Batch execution rules: stop at the first failed step, and label results.
 final class AgentCoreBatchTests: XCTestCase {
 
     func testResultLinesArePrefixedOKOrERR() {
@@ -29,30 +29,6 @@ final class AgentCoreBatchTests: XCTestCase {
         XCTAssertTrue(BatchExecutionPolicy.notExecutedLines(for: []).isEmpty)
     }
 
-    func testKeysAreHeldBackAfterAClickThatChangedNothing() {
-        // The click missed (pixels unchanged) and nothing editable has focus: Return would land elsewhere.
-        XCTAssertTrue(BatchExecutionPolicy.shouldStopBeforeKeys(
-            previousClickUnchanged: true, nextOp: "key", focusIsTextInput: false
-        ))
-        XCTAssertTrue(BatchExecutionPolicy.shouldStopBeforeKeys(
-            previousClickUnchanged: true, nextOp: "hotkey", focusIsTextInput: false
-        ))
-        // Clicking an already-focused field changes no pixels, and the keys are still wanted.
-        XCTAssertFalse(BatchExecutionPolicy.shouldStopBeforeKeys(
-            previousClickUnchanged: true, nextOp: "hotkey", focusIsTextInput: true
-        ))
-        // A click that changed the screen never blocks the keys that follow.
-        XCTAssertFalse(BatchExecutionPolicy.shouldStopBeforeKeys(
-            previousClickUnchanged: false, nextOp: "key", focusIsTextInput: false
-        ))
-        // Non-key steps are covered by their own guards (type_text has the focus check).
-        XCTAssertFalse(BatchExecutionPolicy.shouldStopBeforeKeys(
-            previousClickUnchanged: true, nextOp: "type_text", focusIsTextInput: false
-        ))
-        XCTAssertFalse(BatchExecutionPolicy.shouldStopBeforeKeys(
-            previousClickUnchanged: true, nextOp: "scroll", focusIsTextInput: false
-        ))
-    }
 }
 
 /// Targets given as an element id, and clicks that fall back to a remembered position.
@@ -121,19 +97,6 @@ final class AgentCoreTargetTests: XCTestCase {
         // Typing steps carry an id for ax_set_value and must never be rewritten.
         let typing = ActionStep(op: "ax_set_value", id: 7, text: "hi")
         XCTAssertEqual(JarvisOrchestrator.resolveIDTargetedPointerAction(typing, node: node(), frame: frame()).op, "ax_set_value")
-    }
-
-    func testASmallToggleIsNotReadAsAMissedClick() {
-        // Wide 160 pt area barely moved (a checkbox tick is under 1% of it), but the tight area did: it changed.
-        XCTAssertFalse(JarvisOrchestrator.clickLeftPixelsUnchanged(wideDiffBits: 0, tightDiffBits: 9))
-        XCTAssertFalse(JarvisOrchestrator.clickLeftPixelsUnchanged(wideDiffBits: 1, tightDiffBits: 2))
-        // Both areas look the same: the click really did nothing.
-        XCTAssertTrue(JarvisOrchestrator.clickLeftPixelsUnchanged(wideDiffBits: 0, tightDiffBits: 0))
-        XCTAssertTrue(JarvisOrchestrator.clickLeftPixelsUnchanged(wideDiffBits: 1, tightDiffBits: 1))
-        // A wide change always counts, and with no tight reading the wide one decides as before.
-        XCTAssertFalse(JarvisOrchestrator.clickLeftPixelsUnchanged(wideDiffBits: 5, tightDiffBits: 0))
-        XCTAssertTrue(JarvisOrchestrator.clickLeftPixelsUnchanged(wideDiffBits: 1, tightDiffBits: nil))
-        XCTAssertFalse(JarvisOrchestrator.clickLeftPixelsUnchanged(wideDiffBits: 2, tightDiffBits: nil))
     }
 
     func testARememberedCentreIsOnlyClickedWhenTheSameElementIsStillThere() {

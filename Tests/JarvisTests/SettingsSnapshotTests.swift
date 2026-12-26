@@ -122,6 +122,43 @@ final class SettingsSnapshotTests: XCTestCase {
         }
     }
 
+    /// What Settings and the menu bar panel say while an update downloads, waits, installs, and right after it.
+    func testRenderUpdateStates() throws {
+        guard let outDir = ProcessInfo.processInfo.environment["BENSON_SETTINGS_SNAPSHOT_DIR"], !outDir.isEmpty else {
+            throw XCTSkip("Set BENSON_SETTINGS_SNAPSHOT_DIR to render Settings snapshots.")
+        }
+        let folder = URL(fileURLWithPath: outDir, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.accessory)
+        let state = AppState.shared
+        let (automatic, status, updated, tag, asked) = (
+            state.updatesAutomatically, state.updateStatus, state.updatedToVersion, state.availableUpdateTag,
+            UserDefaults.standard.object(forKey: UpdateQuestion.askedKey)
+        )
+        SettingsActions.isRenderingSnapshot = true
+        defer {
+            SettingsActions.isRenderingSnapshot = false
+            (state.updatesAutomatically, state.updateStatus, state.updatedToVersion, state.availableUpdateTag) = (automatic, status, updated, tag)
+            UserDefaults.standard.set(asked, forKey: UpdateQuestion.askedKey)
+        }
+        applySetupDone()
+        state.updatesAutomatically = true
+        let states: [(String, UpdateStatus, String?)] = [
+            ("downloading", .downloading(version: "9.9.9"), nil), ("ready", .ready(version: "9.9.9"), nil),
+            ("installing", .installing(version: "9.9.9"), nil), ("updated", .idle, "9.9.9")
+        ]
+        for (name, update, updatedTo) in states {
+            state.updateStatus = update
+            state.updatedToVersion = updatedTo
+            try renderSettings(page: .general, advanced: false, appearance: .aqua,
+                               to: folder.appendingPathComponent("update-\(name).png"))
+        }
+        state.updateStatus = .ready(version: "9.9.9")
+        state.updatedToVersion = nil
+        try renderPanel(to: folder.appendingPathComponent("update-ready-panel.png"), appearance: .darkAqua)
+    }
+
     /// The question about automatic updates, as a step in setup and as the panel for people who did setup before.
     func testRenderUpdateQuestionSnapshots() throws {
         guard let outDir = ProcessInfo.processInfo.environment["BENSON_SETTINGS_SNAPSHOT_DIR"], !outDir.isEmpty else {

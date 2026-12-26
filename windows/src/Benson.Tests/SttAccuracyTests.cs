@@ -151,15 +151,6 @@ public sealed class SttAccuracyTests
         Assert.That(ids, Does.Not.Contain(8));
         Assert.That(ids, Does.Not.Contain(9));
         Assert.That(EarlybirdStream.DormantWakeLogitBias, Is.EqualTo(1.65f).Within(1e-5f));
-
-        Assert.That(OrchestratorHelpers.LooksLikeCursorThisCommand("Can you annotate the page to explain what's going on here?"), Is.False);
-        Assert.That(OrchestratorHelpers.LooksLikeCursorThisCommand("annotate this page"), Is.False);
-        Assert.That(OrchestratorHelpers.LooksLikeCursorThisCommand("explain this page"), Is.False);
-        Assert.That(OrchestratorHelpers.LooksLikeCursorThisCommand("what's going on here?"), Is.False);
-        Assert.That(OrchestratorHelpers.LooksLikeCursorThisCommand("what is this?"), Is.True);
-        Assert.That(OrchestratorHelpers.LooksLikeCursorThisCommand("what\u2019s this"), Is.True);
-        Assert.That(OrchestratorHelpers.LooksLikeCursorThisCommand("click here"), Is.True);
-        Assert.That(OrchestratorHelpers.LooksLikeCursorThisCommand("what is under my cursor on this page"), Is.True);
     }
 
     [Test]
@@ -284,17 +275,6 @@ public sealed class SttAccuracyTests
             try { File.Delete(tmpSettings); } catch { }
             try { File.Delete(tmpLog); } catch { }
         }
-    }
-
-    [Test]
-    public void V051_EffectiveEffortAutoBoost()
-    {
-        Assert.That(OrchestratorHelpers.EffectiveEffortForTurn(ReasoningEffortLevel.Lowest, false), Is.EqualTo(ReasoningEffortLevel.Lowest));
-        Assert.That(OrchestratorHelpers.EffectiveEffortForTurn(ReasoningEffortLevel.Lowest, false, unchangedStreak: 2), Is.EqualTo(ReasoningEffortLevel.Medium));
-        Assert.That(OrchestratorHelpers.EffectiveEffortForTurn(ReasoningEffortLevel.Lowest, true, recoveryCount: 2), Is.EqualTo(ReasoningEffortLevel.High));
-        Assert.That(OrchestratorHelpers.EffectiveEffortForTurn(ReasoningEffortLevel.Medium, false, unchangedStreak: 3), Is.EqualTo(ReasoningEffortLevel.High));
-        Assert.That(OrchestratorHelpers.EffectiveEffortForTurn(ReasoningEffortLevel.Max, true, unchangedStreak: 4, recoveryCount: 3), Is.EqualTo(ReasoningEffortLevel.Max));
-        Assert.That(OrchestratorHelpers.EffectiveEffortForTurn(ReasoningEffortLevel.Lowest, true, autoEffortBump: false, unchangedStreak: 4, recoveryCount: 3), Is.EqualTo(ReasoningEffortLevel.Lowest));
     }
 
     [Test]
@@ -489,15 +469,6 @@ public sealed class SttAccuracyTests
         var qwenPayload = new LLMRequestPayload("sys", [new(ConversationRole.User, "hi")], "Qwen/Qwen3.8-27B", "", ModelTier.Vision, ReasoningEffortLevel.Lowest, "http://localhost:8000/v1", true);
         var json = CustomOpenAIClient.BuildRequestJson(qwenPayload, isLocal: true);
         Assert.That(json, Does.Contain("\"enable_thinking\":false"));
-
-        var click = new[] { new ActionStep { Op = "click", X = 100, Y = 200 } };
-        Assert.That(OrchestratorHelpers.ShouldForceObserveNext(click, false, false, false, false, true, false, 1, 10, roiUnchanged: true, canRetryUnchangedClick: true), Is.True);
-        Assert.That(OrchestratorHelpers.ShouldForceObserveNext(click, false, false, false, false, true, false, 1, 10, roiUnchanged: true, canRetryUnchangedClick: false), Is.False);
-        var clickType = new[] { new ActionStep { Op = "click", X = 100, Y = 200 }, new ActionStep { Op = "type_text", Text = "hi" } };
-        Assert.That(OrchestratorHelpers.ShouldForceObserveNext(clickType, false, false, false, false, true, false, 1, 10, roiUnchanged: true, canRetryUnchangedClick: true), Is.False);
-
-        Assert.That(OrchestratorHelpers.RecommendedScreenshotMaxWidth("pick a date on the calendar", "Brave", false, false, false), Is.EqualTo(1280));
-        Assert.That(OrchestratorHelpers.RecommendedScreenshotMaxWidth("scroll down", "Calendar", false, false, false), Is.EqualTo(1280));
     }
 
     /// <summary>Benson's own name in the middle of a command used to throw away everything before it.</summary>

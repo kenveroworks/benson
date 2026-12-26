@@ -170,6 +170,7 @@ public actor MCPClientManager {
     /// Compact 1-line summary of configured local MCP servers for the prompt (nil when none configured — zero tokens!).
     public func promptSummary() -> String? {
         let servers = configuredServers()
+        OfferedActions.hasServers = !servers.isEmpty
         guard !servers.isEmpty else { return nil }
         let names = servers.map(\.name).joined(separator: ", ")
         return "Local MCP Servers available (via mcp_call): \(names)"

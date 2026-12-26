@@ -22,6 +22,28 @@ public readonly record struct AtspiRoleInfo(string Role, AtspiRoleKind Kind, boo
 /// </summary>
 public static class AtspiRoles
 {
+    /// <summary>What Benson calls a button that opens choices. AT-SPI has only "toggle button" for it.</summary>
+    public const string MenuButton = "menu button";
+
+    // The roles by their number (GetRole), which never changes.
+    private static readonly string[] Names = (
+        "invalid|accelerator label|alert|animation|arrow|calendar|canvas|check box|check menu item|color chooser|column header|combo box|date editor|" +
+        "desktop icon|desktop frame|dial|dialog|directory pane|drawing area|file chooser|filler|focus traversable|font chooser|frame|glass pane|html container|" +
+        "icon|image|internal frame|label|layered pane|list|list item|menu|menu bar|menu item|option pane|page tab|page tab list|panel|password text|popup menu|" +
+        "progress bar|push button|radio button|radio menu item|root pane|row header|scroll bar|scroll pane|separator|slider|spin button|split pane|status bar|" +
+        "table|table cell|table column header|table row header|tearoff menu item|terminal|text|toggle button|tool bar|tool tip|tree|tree table|unknown|" +
+        "viewport|window|extended|header|footer|paragraph|ruler|application|autocomplete|editbar|embedded|entry|chart|caption|document frame|heading|page|" +
+        "section|redundant object|form|link|input method window|table row|tree item|document spreadsheet|document presentation|document text|document web|" +
+        "document email|comment|list box|grouping|image map|notification|info bar|level bar|title bar|block quote|audio|video|definition|article|landmark|log|" +
+        "marquee|math|rating|timer|static|math fraction|math root|subscript|superscript|description list|description term|description value|footnote|" +
+        "content deletion|content insertion|mark|suggestion|push button menu|switch").Split('|');
+
+    /// <summary>
+    /// The name of the role with this number. GTK 4 has names of its own ("checkbox", "text box"), and only the number says
+    /// which field is for a password.
+    /// </summary>
+    public static string NameOf(uint number) => number < Names.Length ? Names[number] : "unknown";
+
     public static AtspiRoleInfo Classify(string roleName, bool editable)
     {
         string r = (roleName ?? string.Empty).Trim().ToLowerInvariant();
@@ -29,6 +51,8 @@ public static class AtspiRoles
         {
             case "push button" or "push button menu" or "toggle button" or "button":
                 return new("Button", AtspiRoleKind.Interactive, IsLeaf: true, IsTextInput: false);
+            case MenuButton:
+                return new("MenuButton", AtspiRoleKind.Interactive, IsLeaf: true, IsTextInput: false);
             case "check box":
                 return new("CheckBox", AtspiRoleKind.Interactive, true, false);
             case "switch" or "toggle switch":
@@ -105,21 +129,49 @@ public static class AtspiRoles
     public static bool IsPasswordRole(string roleName) =>
         string.Equals((roleName ?? string.Empty).Trim(), "password text", StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>
+    /// Something the program draws itself, such as a slide in the side bar of a presentation or a file among its icons. The
+    /// program has no word for what it is, but it has a name and nothing in it, and it can be chosen: an entry of a list.
+    /// </summary>
+    public static bool IsDrawnEntry(string roleName, string name, int parts, bool canBeChosen) =>
+        canBeChosen && parts == 0 && name.Trim().Length > 0 && IsDrawn(roleName);
+
+    /// <summary>Of such a thing the program does not say either whether it can be used: a file in the bin is not greyed out.</summary>
+    public static bool IsDrawn(string roleName) => roleName is "panel" or "canvas" or "drawing area" or "filler" or "grouping" or "section" or "unknown" or "extended";
+
     /// <summary>Action names that mean "activate this", in order of preference.</summary>
     public static readonly string[] PressActionNames = ["click", "press", "activate", "jump", "toggle", "open", "select", "expand or contract", "switch"];
 
-    /// <summary>Index of the best press action, or 0 when none of the names match but actions exist.</summary>
-    public static int PickPressAction(IReadOnlyList<string> actionNames)
+    /// <summary>
+    /// A row, a cell or an entry of a list. To press it is to choose it, as with one click. Its "activate" or "open" is the
+    /// double click: it opens the file, or closes a list without choosing anything.
+    /// </summary>
+    public static bool IsEntryOfAList(string role) => role is "Cell" or "Row" or "ListItem" or "TreeItem";
+
+    /// <summary>
+    /// Whether this is something to choose in a menu or list, and not a part around several of them. A menu inside a menu is a
+    /// submenu, while one inside anything else is the list itself.
+    /// </summary>
+    public static bool IsEntry(string roleName, string around) =>
+        roleName is "menu item" or "check menu item" or "radio menu item" or "list item" or "tree item" or "table cell" || (roleName == "menu" && around is "menu" or "popup menu");
+
+    /// <summary>
+    /// Index of the best press action, or 0 when none of the names match but actions exist. For an entry of a list only what
+    /// is one click, else -1. That is also the answer without a match when <paramref name="isExact"/> is set, for apps that
+    /// give all kinds of commands beside the press: "clipboard.cut", "listitem.scroll-to".
+    /// </summary>
+    public static int PickPressAction(IReadOnlyList<string> actionNames, bool isEntry = false, bool isExact = false)
     {
         if (actionNames.Count == 0) return -1;
         foreach (var preferred in PressActionNames)
         {
+            if (isEntry && preferred is "activate" or "open" or "expand or contract") continue;
             for (int i = 0; i < actionNames.Count; i++)
             {
                 if (string.Equals(actionNames[i]?.Trim(), preferred, StringComparison.OrdinalIgnoreCase))
                     return i;
             }
         }
-        return 0;
+        return isEntry || isExact ? -1 : 0;
     }
 }

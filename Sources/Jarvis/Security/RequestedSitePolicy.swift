@@ -35,6 +35,16 @@ public enum RequestedSitePolicy {
         ["wikipedia.org", "wikimedia.org"]
     ]
 
+    /// Whether the user's own words ask to open a site, without saying which: "go to the site they mention".
+    static func asksForASite(_ command: String) -> Bool {
+        let words = OutboundSendPolicy.words(command)
+        let opening = words.indices.filter { ["open", "go", "visit", "take", "bring", "show", "launch"].contains(words[$0]) }
+        return opening.contains { i in
+            !OutboundSendPolicy.isHeldBack(words, at: i)
+                && words[(i + 1)...].prefix(6).contains { ["site", "website", "link", "page", "homepage", "url"].contains($0) }
+        }
+    }
+
     /// Two-label public suffixes, so the main label of "bbc.co.uk" is "bbc".
     private static let twoLabelSuffixes: Set<String> = [
         "co.uk", "org.uk", "ac.uk", "gov.uk", "com.au", "net.au", "org.au", "co.nz", "co.jp", "ne.jp", "or.jp",

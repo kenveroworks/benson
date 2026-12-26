@@ -168,6 +168,8 @@ internal sealed class LinuxPlatform : IDisposable
             });
 
         var tools = new LinuxSystemToolsEngine(session, catalog, ax, input, clipboard);
+        input.Clipboard = () => tools.Clipboard;
+        input.IsInTerminal = () => ax.KeyboardRole() == "terminal";
         if (desktop is not null) tools.SetWindowCloser(h => desktop.Close((nuint)(long)h));
         var reader = new LinuxWindowTextReader(ax, tools, cdpEnabled, cdpPort);
         tools.WindowTextReader = reader.ReadFocusedWindowTextAsync;

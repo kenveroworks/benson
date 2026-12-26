@@ -26,12 +26,42 @@ final class AppUpdaterTests: XCTestCase {
             .init(work: asleep, isWatching: true),
             .init(work: asleep, hasScheduledItems: true),
             .init(work: asleep, isDownloading: true),
-            .init(work: asleep, isWindowOpen: true),
+            .init(work: asleep, isWindowInUse: true),
             .init(work: asleep, isLocked: true)
         ]
         for activity in busy {
             XCTAssertFalse(UpdateInstallPolicy.isIdle(activity), "\(activity)")
+            XCTAssertNil(UpdateInstallPolicy.quietSecondsNeeded(activity), "\(activity)")
         }
+    }
+
+    /// Opening Benson is enough to get a waiting update. Once something was said, or Settings is still open somewhere,
+    /// a restart costs something and waits longer. An open Settings window alone never holds an update back for good.
+    func testWaitsLongerWhenARestartWouldCostSomething() {
+        XCTAssertEqual(UpdateInstallPolicy.quietSecondsNeeded(.init(work: asleep)), 60)
+        XCTAssertEqual(UpdateInstallPolicy.quietSecondsNeeded(.init(work: asleep, hasConversation: true)), 600)
+        XCTAssertEqual(UpdateInstallPolicy.quietSecondsNeeded(.init(work: asleep, isSettingsLeftOpen: true)), 600)
+    }
+
+    // MARK: - After the restart
+
+    func testSaysSoOnceAfterAnUpdate() {
+        func says(_ current: String, after last: String?, setupDone: Bool = true) -> Bool {
+            UpdateHistory.isFirstRunAfterUpdate(current: current, lastRun: last, setupDone: setupDone)
+        }
+        XCTAssertTrue(says("0.9.3", after: "0.9.2"))
+        XCTAssertTrue(says("0.9.3", after: "0.9.2.4"), "from a test version")
+        XCTAssertTrue(says("0.9.3", after: nil), "the versions before did not write down what they were")
+        XCTAssertFalse(says("0.9.3", after: "0.9.3"), "an ordinary start")
+        XCTAssertFalse(says("0.9.2", after: "0.9.3"), "going back is not an update")
+        XCTAssertFalse(says("0.9.3", after: nil, setupDone: false), "a new user")
+        XCTAssertEqual(UpdateHistory.message(version: "0.9.3"), "Benson is now on 0.9.3.")
+    }
+
+    func testDoesNotRestartAgainAndAgainForAnUpdateThatDoesNotInstall() {
+        XCTAssertTrue(UpdateHistory.alreadyFailed("0.9.3", tried: "0.9.3"))
+        XCTAssertFalse(UpdateHistory.alreadyFailed("0.9.4", tried: "0.9.3"))
+        XCTAssertFalse(UpdateHistory.alreadyFailed("0.9.3", tried: nil))
     }
 
     func testIdleTimeStartsAgainAfterAnyActivity() {
@@ -75,10 +105,10 @@ final class AppUpdaterTests: XCTestCase {
     }
 
     func testTheWordsAreTheAgreedOnes() {
-        XCTAssertEqual(UpdateQuestion.text, "Keep Benson up to date automatically?")
+        XCTAssertEqual(UpdateQuestion.text, "Keep Benson up to date")
         XCTAssertEqual(UpdateQuestion.detail, "Updates are signed and install when you're not using it.")
-        XCTAssertEqual(UpdateQuestion.yes, "Yes, keep it updated")
-        XCTAssertEqual(UpdateQuestion.no, "No, just tell me")
+        XCTAssertEqual(UpdateText.switchTitle, "Update automatically")
+        XCTAssertEqual(UpdateQuestion.goOn, "Continue")
     }
 
     // MARK: - What it trusts
@@ -150,11 +180,17 @@ final class AppUpdaterTests: XCTestCase {
     // MARK: - Wording
 
     func testTheUpdateLineSaysWhatHappens() {
-        XCTAssertEqual(UpdateText.statusTitle(.ready(version: "0.6.0"), automatic: true), "Benson 0.6.0 is ready")
+        XCTAssertEqual(UpdateText.statusTitle(.downloading(version: "0.6.0"), automatic: true), "Downloading Benson 0.6.0\u{2026}")
+        XCTAssertEqual(UpdateText.statusTitle(.ready(version: "0.6.0"), automatic: true), "Benson 0.6.0 is ready to install")
+        XCTAssertEqual(UpdateText.statusTitle(.installing(version: "0.6.0"), automatic: true), "Restarting for Benson 0.6.0\u{2026}")
+        XCTAssertEqual(UpdateText.statusTitle(.idle, automatic: true, updatedTo: "0.6.0"), "Updated to Benson 0.6.0")
+        XCTAssertEqual(UpdateText.statusTitle(.idle, automatic: true), "Update check")
+        XCTAssertTrue(UpdateText.statusDetail(.ready(version: "1"), automatic: true, current: "0.5.9").hasPrefix("You have 0.5.9. "))
+        XCTAssertTrue(UpdateText.statusDetail(.ready(version: "1"), automatic: true, hasReminders: true).contains("reminders"))
         XCTAssertTrue(UpdateText.statusDetail(.refused, automatic: true).contains("signature"))
         XCTAssertTrue(UpdateText.statusDetail(.manual, automatic: true).contains("cannot update itself"))
         XCTAssertTrue(UpdateText.statusDetail(.idle, automatic: false).contains("installs nothing"))
-        for status in [UpdateStatus.idle, .ready(version: "1"), .refused, .manual] {
+        for status in [UpdateStatus.idle, .downloading(version: "1"), .ready(version: "1"), .installing(version: "1"), .refused, .manual] {
             for automatic in [true, false] {
                 XCTAssertFalse(UpdateText.statusDetail(status, automatic: automatic).contains("\u{2014}"))
             }

@@ -21,6 +21,29 @@ public sealed record ConfirmCopy(string Title, string Message, string Detail, bo
     public string Deny { get; private init; } = "Deny";
     /// <summary>A message that is typed and waits: Benson asks in a sentence, and any answer will do.</summary>
     public bool IsMessage { get; private init; }
+    /// <summary>
+    /// What opens the box with the command: "Show the command". The question says already what it does, and the command
+    /// itself frightens people who cannot read it. Null when the box is open from the start.
+    /// </summary>
+    public string? ShowDetail { get; private init; }
+    public string? HideDetail => ShowDetail is null ? null : "Hide" + ShowDetail["Show".Length..];
+
+    private const int LongestPurpose = 120;
+
+    /// <summary>What the model says with a message it is about to send, when that is one short question about it.</summary>
+    public static string? OwnQuestion(string? say)
+    {
+        string text = string.Join(' ', (say ?? string.Empty).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        return text.EndsWith('?') && text.Length <= LongestPurpose ? text : null;
+    }
+
+    /// <summary>The model's words for what a command does, on one line, without secrets. Null when they are of no use.</summary>
+    public static string? PurposeOf(string? label)
+    {
+        string text = PrivacyRedactor.RedactText(string.Join(' ', (label ?? string.Empty).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))).TrimEnd('.', '?', '!', ' ');
+        // One word is a name and not an explanation, and a long text would be cut.
+        return text.Contains(' ') && text.Length <= LongestPurpose ? char.ToUpper(text[0], CultureInfo.CurrentCulture) + text[1..] : null;
+    }
 
     /// <summary>What can be said instead of a click. <paramref name="name"/>: a yes only counts after Benson's name.</summary>
     public string SpokenAnswers(string? name = null) =>
@@ -31,13 +54,23 @@ public sealed record ConfirmCopy(string Title, string Message, string Detail, bo
     public static ConfirmCopy For(PendingConfirmation pending)
     {
         string preview = (pending.CommandPreview ?? string.Empty).Trim();
-        if (pending.IsMessage) return ForMessage((pending.Summary ?? string.Empty).Trim(), pending.Reason ?? string.Empty, preview);
+        if (pending.IsMessage) return ForMessage((pending.Summary ?? string.Empty).Trim(), pending.Reason ?? string.Empty, preview, pending.Question);
         var (title, isCode, names) = Question((pending.Summary ?? string.Empty).Trim(), preview);
+        string message = Explanation(pending.Reason ?? string.Empty);
+        if (isCode && preview.Length > 0 && pending.Purpose is { Length: > 0 } purpose)
+        {
+            string kind = title.Contains("script", StringComparison.Ordinal) ? "script" : "command";
+            // After reading a page, the model may be repeating what the page told it. Then its words are only quoted, and
+            // the command is there to see.
+            return IsAfterAPage(pending.Reason)
+                ? new ConfirmCopy(title, $"{message}\nIt should do this: \u201C{purpose}\u201D.", preview, isCode)
+                : new ConfirmCopy(purpose + "?", message, preview, isCode) { ShowDetail = $"Show the {kind}" };
+        }
         // The title already says it: no box repeating the same word.
-        return new ConfirmCopy(title, Explanation(pending.Reason ?? string.Empty), names ? string.Empty : preview, isCode);
+        return new ConfirmCopy(title, message, names ? string.Empty : preview, isCode);
     }
 
-    private static ConfirmCopy ForMessage(string summary, string reason, string text)
+    private static ConfirmCopy ForMessage(string summary, string reason, string text, string? question)
     {
         bool isPost = summary.StartsWith("post", StringComparison.OrdinalIgnoreCase);
         // Where it goes. The usual reason says nothing the question does not; the warning after reading a page stays.
@@ -45,7 +78,8 @@ public sealed record ConfirmCopy(string Title, string Message, string Detail, bo
         string place = at < 0 ? string.Empty : summary[(at + 4)..].Trim();
         string warning = reason.Contains("web or message content", StringComparison.OrdinalIgnoreCase) ? Explanation(reason) : string.Empty;
         return new ConfirmCopy(
-            isPost ? "Shall I post this?" : "Shall I send this?",
+            // What everyone can read is always asked about in the same words.
+            isPost ? "Shall I post this?" : question ?? "Shall I send this?",
             string.Join('\n', new[] { place, warning }.Where(line => line.Length > 0)),
             text,
             DetailIsCode: false)
@@ -99,6 +133,10 @@ public sealed record ConfirmCopy(string Title, string Message, string Detail, bo
     }
 
     /// <summary>The more serious a warning, the earlier it is matched.</summary>
+    private static readonly string[] AfterAPage = ["after web", "web-tainted", "after viewing", "after reading web", "web or message content"];
+
+    private static bool IsAfterAPage(string? reason) => AfterAPage.Any(m => reason?.Contains(m, StringComparison.OrdinalIgnoreCase) == true);
+
     private static readonly (string[] Match, string Text)[] Explanations =
     [
         (["submits a form"], "This sends the form. You may not be able to take it back."),
@@ -109,7 +147,7 @@ public sealed record ConfirmCopy(string Title, string Message, string Detail, bo
         (["unrequested", "did not ask for"], "You didn\u2019t ask for this site. It came up while Benson was reading a page."),
         (["cookies/storage"], "It can read or send information from this page."),
         (["private-network"], "This address may be on your own network. It came up while Benson was reading a page."),
-        (["after web", "web-tainted", "after viewing", "after reading web", "web or message content"],
+        (AfterAPage,
             "Benson was just reading a page or message, so it\u2019s checking that this is really what you want."),
         (["irreversible delete"], "This can\u2019t be undone."),
         (["deleting file in explorer"], "You can usually get it back from the Recycle Bin."),
@@ -117,9 +155,9 @@ public sealed record ConfirmCopy(string Title, string Message, string Detail, bo
         (["follow-up command"], "When it sees what you described, Benson will act on it."),
         (["watcher condition"], "What it would look for may be private."),
         (["ui action", "menu item"], "This might send, delete or pay for something."),
-        (["data-exfiltrating"], "This could delete something, change your computer or send your information elsewhere."),
-        (["outbound script"], "This could delete or change something on your computer."),
-        (["metacharacters", "non-read-only"], "This could change something on your computer.")
+        (["data-exfiltrating"], "This can delete or change things on your computer, and it may not be possible to undo it."),
+        (["outbound script"], "This can delete or change things on your computer, and it may not be possible to undo it."),
+        (["metacharacters", "non-read-only"], "This may change something on your computer.")
     ];
 
     private static string Explanation(string reason)

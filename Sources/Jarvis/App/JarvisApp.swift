@@ -35,10 +35,12 @@ public final class JarvisAppDelegate: NSObject, NSApplicationDelegate, NSPopover
         BrowserBridge.shared.stop()
         // A relaunch for an update comes straight here, without `quitApp`.
         AppState.shared.flushLogsNow()
+        ConversationMemory.shared.saveNow()
     }
 
     public func applicationDidFinishLaunching(_ notification: Notification) {
         let state = AppState.shared
+        JarvisOrchestrator.shared.recallEarlierConversation()
         DispatchQueue.global(qos: .utility).async {
             LocalClickServer.cleanUpStaleServer()
             // The browser extension's local socket, and its host registered with each Chromium browser.
@@ -70,6 +72,7 @@ public final class JarvisAppDelegate: NSObject, NSApplicationDelegate, NSPopover
         WakeAndSTTManager.shared.onSpeculativeTarget = { target in
             JarvisOrchestrator.shared.handleSpeculativeTarget(target)
         }
+        EarlyOpener.shared.named = { words, apps in EarlyArranger.shared.heard(words, apps: apps) }
         WakeAndSTTManager.shared.onSpeculativeDraftReady = { draft, fromOpenSession in
             JarvisOrchestrator.shared.startSpeculativeDraft(draft, fromOpenSession: fromOpenSession)
         }
@@ -109,6 +112,9 @@ public final class JarvisAppDelegate: NSObject, NSApplicationDelegate, NSPopover
         WakeAndSTTManager.shared.onMessageAnswer = { answer, mayMeanYes in
             JarvisOrchestrator.shared.takeMessageAnswer(answer, mayMeanYes: mayMeanYes)
         }
+        WakeAndSTTManager.shared.onCardWords = { said, soundsLikeNo in
+            JarvisOrchestrator.shared.takeCardWords(said, soundsLikeNo: soundsLikeNo)
+        }
         WakeAndSTTManager.shared.onSmartDictationReady = { cleaned in
             JarvisOrchestrator.shared.handleSmartDictation(cleaned)
         }
@@ -117,11 +123,7 @@ public final class JarvisAppDelegate: NSObject, NSApplicationDelegate, NSPopover
         }
 
         Self.wireHardwareCallbacks()
-        InputInjector.shared.updateHotkeys(
-            notch: state.notchBarHotkey,
-            abort: state.abortHotkey,
-            pushToTalk: state.pushToTalkTrigger
-        )
+        InputInjector.shared.updateHotkeys(state.hotkeys, pushToTalk: state.pushToTalkTrigger)
         InputInjector.shared.startHardwareMonitor()
         // Smart speech detection is always on (basic detection covers the gap until it is downloaded).
         SileroVADController.shared.setEnabled(true)
@@ -226,7 +228,7 @@ public final class JarvisAppDelegate: NSObject, NSApplicationDelegate, NSPopover
         // The menu bar also reflects things that used to be invisible: a mic that will not start,
         // the last error, an available update, and listening paused while the Mac is locked.
         state.$micFailureNote
-            .combineLatest(state.$lastErrorSummary, state.$availableUpdateTag, state.$isListeningPausedForLock)
+            .combineLatest(state.$lastErrorSummary, state.$availableUpdateTag, state.$isListeningPausedForLock.combineLatest(state.$isMuted))
             .receive(on: RunLoop.main)
             .sink { [weak self] _, _, _, _ in
                 self?.refreshMenuBarAppearance()
@@ -303,13 +305,22 @@ public final class JarvisAppDelegate: NSObject, NSApplicationDelegate, NSPopover
             .store(in: &cancellables)
 
         // C8 + C17b: Live configurable hotkeys & Push-to-Talk trigger
-        state.$notchBarHotkey
-            .combineLatest(state.$abortHotkey, state.$pushToTalkTrigger)
-            .dropFirst()
+        state.$notchBarHotkey.map { _ in }
+            .merge(with: state.$abortHotkey.map { _ in }, state.$onOffHotkey.map { _ in }, state.$muteHotkey.map { _ in },
+                   state.$pushToTalkTrigger.map { _ in })
             .receive(on: RunLoop.main)
-            .sink { notch, abort, ptt in
-                InputInjector.shared.updateHotkeys(notch: notch, abort: abort, pushToTalk: ptt)
+            .sink {
+                let state = AppState.shared
+                InputInjector.shared.updateHotkeys(state.hotkeys, pushToTalk: state.pushToTalkTrigger)
             }
+            .store(in: &cancellables)
+
+        // The mute key is only taken from other apps while Benson is on.
+        state.$phase.map { _ in }
+            .merge(with: state.$isSessionAwake.map { _ in }, state.$isMuted.map { _ in }, state.$isWakeListeningEnabled.map { _ in },
+                   state.$pendingConfirmation.map { _ in }, state.$isListeningPausedForLock.map { _ in })
+            .receive(on: RunLoop.main)
+            .sink { InputInjector.shared.setMuteKeyActive(OnOff.isOn(OnOff.situation)) }
             .store(in: &cancellables)
 
         state.$phase
@@ -388,11 +399,15 @@ public final class JarvisAppDelegate: NSObject, NSApplicationDelegate, NSPopover
         updateCheckTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 2_000_000_000)
             guard !Task.isCancelled else { return }
+            self?.saySomethingAfterAnUpdate()
             AppUpdater.shared.start(automatic: AppState.shared.updatesAutomatically, host: AppUpdater.Host(
-                isIdle: { [weak self] in self.map { UpdateInstallPolicy.isIdle($0.updateActivity()) } ?? false },
+                quietSecondsNeeded: { [weak self] in self.flatMap { UpdateInstallPolicy.quietSecondsNeeded($0.updateActivity()) } },
                 statusChanged: { status in
                     AppState.shared.updateStatus = status
-                    if case .ready = status { AppState.shared.availableUpdateTag = nil }
+                    switch status {
+                    case .downloading, .ready, .installing: AppState.shared.availableUpdateTag = nil
+                    default: break
+                    }
                 },
                 showDownloadLink: { [weak self] in self?.showUpdateLinkIfNewer(evenWhileUpdating: true) },
                 log: { AppState.shared.appendLog($0) }
@@ -427,6 +442,27 @@ public final class JarvisAppDelegate: NSObject, NSApplicationDelegate, NSPopover
             // From now on ⌘, (the SwiftUI Settings scene) opens Benson's Settings window.
             SettingsWindowController.shared.allowsSceneRedirect = true
         }
+    }
+
+    /// "Benson is now on 0.9.3." once, after an update. Benson restarts by itself for one, so it says why.
+    private func saySomethingAfterAnUpdate() {
+        guard let current = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String else { return }
+        let defaults = UserDefaults.standard, state = AppState.shared
+        let isUpdate = UpdateHistory.isFirstRunAfterUpdate(
+            current: current, lastRun: defaults.string(forKey: UpdateHistory.lastRunKey), setupDone: state.hasCompletedOnboarding
+        )
+        defaults.set(current, forKey: UpdateHistory.lastRunKey)
+        guard isUpdate else { return }
+        state.updatedToVersion = current
+        state.appendLog("Updated: now running \(current)")
+        // Never over something else.
+        guard state.phase == .sleeping, state.replyText == nil, state.pendingConfirmation == nil else { return }
+        state.showReply(
+            UpdateHistory.message(version: current), autoHideAfter: 8, speak: false, actionLabel: "What\u{2019}s new",
+            action: { NSWorkspace.shared.open(UpdateChecker.releasesPageURL) }
+        )
+        // It is not an answer, so "say that again" must not bring it back.
+        state.clearLastReply()
     }
 
     /// - Parameter evenWhileUpdating: for an updater that keeps failing. Otherwise the link stays away when the switch
@@ -470,7 +506,10 @@ public final class JarvisAppDelegate: NSObject, NSApplicationDelegate, NSPopover
             isWatching: state.activeWatcherSummary != nil,
             hasScheduledItems: !LocalScheduler.shared.items.isEmpty,
             isDownloading: Self.isDownloadingModels(state),
-            isWindowOpen: popover?.isShown == true || NSApp.windows.contains { $0.isVisible && $0.styleMask.contains(.titled) },
+            isWindowInUse: popover?.isShown == true || SettingsWindowController.shared.isInUse
+                || NSApp.windows.contains { $0.isVisible && $0.styleMask.contains(.titled) && !SettingsWindowController.shared.owns($0) },
+            isSettingsLeftOpen: SettingsWindowController.shared.isVisible,
+            hasConversation: state.sessionTurnCount > 0,
             isLocked: state.isListeningPausedForLock
         )
     }
@@ -570,13 +609,18 @@ public final class JarvisAppDelegate: NSObject, NSApplicationDelegate, NSPopover
     }
 
     private nonisolated static func wireHardwareCallbacks() {
-        InputInjector.shared.onNotchHotkeyRegistration = { hotkey, registered in
+        InputInjector.shared.onHotkeyRegistration = { use, hotkey, registered in
             DispatchQueue.main.async {
                 let state = AppState.shared
-                guard state.notchBarHotkey == hotkey else { return }
-                let failed: NotchBarHotkey? = registered ? nil : hotkey
-                if state.failedNotchBarHotkey != failed { state.failedNotchBarHotkey = failed }
+                guard state.hotkey(for: use) == hotkey, state.failedHotkeys.contains(use) == registered else { return }
+                if registered { state.failedHotkeys.remove(use) } else { state.failedHotkeys.insert(use) }
             }
+        }
+        InputInjector.shared.onOnOffHotkey = {
+            Task { @MainActor in OnOff.onOffPressed() }
+        }
+        InputInjector.shared.onMuteHotkey = {
+            Task { @MainActor in OnOff.mutePressed() }
         }
         InputInjector.shared.onDoubleEscapeAbort = {
             Task { @MainActor in
@@ -707,7 +751,7 @@ public final class JarvisAppDelegate: NSObject, NSApplicationDelegate, NSPopover
                 symbolName = "eye.circle.fill"
             } else if state.micFailureNote != nil {
                 symbolName = "mic.slash.circle.fill"
-            } else if !state.isWakeListeningEnabled || state.isListeningPausedForLock {
+            } else if !state.isWakeListeningEnabled || state.isListeningPausedForLock || state.isMuted {
                 symbolName = "waveform.slash"
             } else {
                 symbolName = state.isSessionAwake ? "waveform.circle.fill" : nil
@@ -1068,6 +1112,13 @@ public final class JarvisAppDelegate: NSObject, NSApplicationDelegate, NSPopover
             menu.addItem(.separator())
         }
 
+        if case .ready(let version) = AppState.shared.updateStatus {
+            let restartItem = NSMenuItem(title: "Restart to Update to \(version)", action: #selector(menuRestartToUpdate), keyEquivalent: "")
+            restartItem.target = self
+            menu.addItem(restartItem)
+            menu.addItem(.separator())
+        }
+
         // Shortcuts live in the standard key-equivalent column (HIG "Menus"), not in titles.
         let barItem = NSMenuItem(title: "Notch Command Bar", action: #selector(menuNotchBar), keyEquivalent: " ")
         barItem.keyEquivalentModifierMask = [.option]
@@ -1121,6 +1172,10 @@ public final class JarvisAppDelegate: NSObject, NSApplicationDelegate, NSPopover
 
     @objc private func menuOpenUpdate() {
         NSWorkspace.shared.open(UpdateChecker.releasesPageURL)
+    }
+
+    @objc private func menuRestartToUpdate() {
+        AppUpdater.shared.installNow()
     }
 
     @objc private func menuNotchBar() {

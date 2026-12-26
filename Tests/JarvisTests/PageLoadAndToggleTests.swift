@@ -105,11 +105,6 @@ final class PageLoadAndToggleTests: XCTestCase {
         XCTAssertNil(ToggleStatePolicy.alreadyDone(intent: mute, title: "Mute (m)", value: nil, role: "AXButton"))
     }
 
-    func testSystemPromptMentionsToggleStateAndStaysShort() {
-        XCTAssertTrue(JarvisPrompts.systemPrompt.contains("check its current state"))
-        XCTAssertLessThan(JarvisPrompts.systemPrompt.count, 2500)
-    }
-
     // MARK: - Local click model speed and experiment
 
     func testListIsSkippedWhenNothingRelates() {

@@ -36,12 +36,23 @@ public enum SpaceProbe {
         return looksFullScreen(windows: onScreenWindows(), screen: activeScreenBounds())
     }
 
-    /// The answer in the window server's list of displays, or nil when it is not there.
-    static func isFullScreen(displays: [[String: Any]], activeDisplay: String?) -> Bool? {
+    /// A number for the Space in front, the same each time the user is back on it. Nil when macOS doesn't say.
+    static func spaceInFront() -> Int? {
+        guard let calls else { return nil }
+        let connection = calls.main()
+        guard let displays = calls.spaces(connection)?.takeRetainedValue() as? [[String: Any]] else { return nil }
+        return (current(displays: displays, activeDisplay: calls.active(connection)?.takeRetainedValue() as String?)?["ManagedSpaceID"] as? NSNumber)?.intValue
+    }
+
+    private static func current(displays: [[String: Any]], activeDisplay: String?) -> [String: Any]? {
         // With one set of Spaces for all displays there is a single entry, named "Main".
         let display = displays.first { ($0["Display Identifier"] as? String) == activeDisplay } ?? (displays.count == 1 ? displays[0] : nil)
-        guard let current = display?["Current Space"] as? [String: Any],
-              let type = (current["type"] as? NSNumber)?.intValue else { return nil }
+        return display?["Current Space"] as? [String: Any]
+    }
+
+    /// The answer in the window server's list of displays, or nil when it is not there.
+    static func isFullScreen(displays: [[String: Any]], activeDisplay: String?) -> Bool? {
+        guard let type = (current(displays: displays, activeDisplay: activeDisplay)?["type"] as? NSNumber)?.intValue else { return nil }
         return type == fullScreenSpaceType
     }
 

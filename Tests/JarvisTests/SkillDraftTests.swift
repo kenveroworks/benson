@@ -209,15 +209,15 @@ final class SkillTerminalQuestionTests: XCTestCase {
         SafetyGate.evaluateRisk(for: ActionStep(op: "type_text", text: text), frontmostApp: "Terminal", webTainted: true, outbound: context)
     }
 
-    func testTheQuestionShowsTheLine() throws {
+    func testTheQuestionSaysWhatTheLineDoes() throws {
         XCTAssertEqual(SkillRunner.terminalLine(after: 0, in: steps("claude")), "claude")
         var context = SafetyOutboundContext()
         context.runsNext = "npm run deploy"
         let risk = try XCTUnwrap(opening(context))
-        let card = ConfirmCopy(summary: risk.summary, reason: risk.reason, preview: risk.preview)
-        XCTAssertEqual(card.title, "Open Terminal and run this?")
-        XCTAssertEqual(card.detail, "npm run deploy")
-        XCTAssertTrue(card.detailIsCode)
+        let card = ConfirmCopy(summary: risk.summary, reason: risk.reason, preview: risk.preview, plain: risk.plain)
+        XCTAssertEqual(card.title, "Open Terminal and start something there?")
+        XCTAssertEqual(card.message, "Benson can’t tell everything this does.")
+        XCTAssertEqual(card.detail, "")
         // Opening it, or starting an assistant there, harms nothing.
         XCTAssertNil(opening(SafetyOutboundContext()))
         context.runsNext = "claude"
@@ -236,5 +236,12 @@ final class SkillTerminalQuestionTests: XCTestCase {
         XCTAssertNil(SkillRunner.terminalLine(after: 0, in: steps("claude", between: [SemanticStep(op: "open_url", url: "https://x.com")])))
         XCTAssertNil(SkillRunner.terminalLine(after: 0, in: steps("one\ntwo")))
         XCTAssertNil(SkillRunner.terminalLine(after: 1, in: steps("claude")))
+    }
+
+    /// Waiting because the user said so is part of that one time, not of the skill.
+    func testAPauseIsNoStepOfASkill() {
+        XCTAssertEqual(SkillStepBuilder.build(ActionStep(op: "pause")), .nothing)
+        XCTAssertEqual(SkillStepBuilder.build(ActionStep(op: "save_skill")), .nothing)
+        XCTAssertNotEqual(SkillStepBuilder.build(ActionStep(op: "press", target: "Save")), .nothing)
     }
 }

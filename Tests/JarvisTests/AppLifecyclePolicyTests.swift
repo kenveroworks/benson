@@ -8,27 +8,28 @@ import FluidAudio
 final class AppLifecyclePolicyTests: XCTestCase {
 
     func testCommandHintFollowsEverySelectedShortcut() {
-        for hotkey in NotchBarHotkey.allCases {
-            let shortcut = CommandBarShortcut(selected: hotkey, failed: nil)
-            XCTAssertEqual(shortcut.name, hotkey.displayName)
-            XCTAssertTrue(shortcut.placeholder.contains(hotkey.displayName))
+        for hotkey in [KeyCombo.optionSpace, KeyCombo([.command, .shift], kVK_Space), KeyCombo([], kVK_F5)] {
+            let shortcut = CommandBarShortcut(selected: hotkey, isFailed: false)
+            XCTAssertEqual(shortcut.name, hotkey.name)
+            XCTAssertTrue(shortcut.placeholder.contains(hotkey.name))
             XCTAssertNil(shortcut.warning)
         }
     }
 
     func testFailedCommandShortcutShowsFallbackUntilReselectedOrRecovered() {
-        let failed = CommandBarShortcut(selected: .ctrlSpace, failed: .ctrlSpace)
+        let ctrlSpace = KeyCombo(.control, kVK_Space)
+        let failed = CommandBarShortcut(selected: ctrlSpace, isFailed: true)
         XCTAssertNil(failed.name)
         XCTAssertFalse(failed.placeholder.contains("Space"))
-        XCTAssertTrue(failed.warning?.contains(NotchBarHotkey.ctrlSpace.displayName) == true)
+        XCTAssertTrue(failed.warning?.contains(ctrlSpace.name) == true)
         XCTAssertTrue(failed.warning?.contains("menu") == true)
 
-        let changed = CommandBarShortcut(selected: .optionJ, failed: .ctrlSpace)
-        XCTAssertEqual(changed.name, NotchBarHotkey.optionJ.displayName)
-        XCTAssertNil(changed.warning)
+        let none = CommandBarShortcut(selected: nil, isFailed: false)
+        XCTAssertNil(none.name)
+        XCTAssertNil(none.warning, "no key is what the user wanted")
 
-        let recovered = CommandBarShortcut(selected: .ctrlSpace, failed: nil)
-        XCTAssertEqual(recovered.name, NotchBarHotkey.ctrlSpace.displayName)
+        let recovered = CommandBarShortcut(selected: ctrlSpace, isFailed: false)
+        XCTAssertEqual(recovered.name, "Control + Space")
         XCTAssertNil(recovered.warning)
     }
 
@@ -53,25 +54,11 @@ final class AppLifecyclePolicyTests: XCTestCase {
 
     // MARK: - Carbon kill switch and keyboard confirm
 
-    func testAbortHotkeyRegistersThroughCarbonExceptDoubleEscOnly() {
-        let optionEsc = InputInjector.carbonAbortHotKeySpec(for: .optionEsc)
-        XCTAssertEqual(optionEsc?.keyCode, UInt32(kVK_Escape))
-        XCTAssertEqual(optionEsc?.modifiers, UInt32(optionKey))
-        let ctrlEsc = InputInjector.carbonAbortHotKeySpec(for: .ctrlEsc)
-        XCTAssertEqual(ctrlEsc?.keyCode, UInt32(kVK_Escape))
-        XCTAssertEqual(ctrlEsc?.modifiers, UInt32(controlKey))
-        // A bare Escape can never be registered globally.
-        XCTAssertNil(InputInjector.carbonAbortHotKeySpec(for: .doubleEscOnly))
-
-        // Confirm and cancel use a chord no abort setting uses.
-        XCTAssertEqual(InputInjector.confirmHotKeySpec.keyCode, UInt32(kVK_Return))
-        XCTAssertEqual(InputInjector.confirmHotKeySpec.modifiers, UInt32(controlKey | optionKey))
-        XCTAssertEqual(InputInjector.cancelConfirmHotKeySpec.keyCode, UInt32(kVK_Escape))
-        for hotkey in AbortHotkey.allCases {
-            if let spec = InputInjector.carbonAbortHotKeySpec(for: hotkey) {
-                XCTAssertNotEqual(spec.modifiers, InputInjector.cancelConfirmHotKeySpec.modifiers)
-            }
-        }
+    func testTheKeysForAQuestionAreFixed() {
+        XCTAssertEqual(InputInjector.confirmHotKey, KeyCombo([.control, .option], kVK_Return))
+        XCTAssertEqual(InputInjector.cancelConfirmHotKey, KeyCombo([.control, .option], kVK_Escape))
+        XCTAssertEqual(KeyCombo.optionEsc.carbonModifiers, UInt32(optionKey))
+        XCTAssertEqual(InputInjector.confirmHotKey.carbonModifiers, UInt32(controlKey | optionKey))
     }
 
     func testKeyboardConfirmNeedsReadingTimeAndIgnoresSyntheticKeys() {

@@ -1,7 +1,9 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.ExceptionServices;
 using System.Threading.Channels;
 using Benson.Core.Abstractions;
+using Benson.Core.Accessibility;
 using Benson.Core.Audio;
 using Benson.Core.Browser;
 using Benson.Core.Models;
@@ -15,11 +17,12 @@ namespace Benson.Core.Brain;
 /// <summary>
 /// Full Benson autonomous desktop orchestrator (adaptive 30-60 turn loop):
 /// - Tier-0 zero-LLM local fast-path (effort, recording, watchers, memory, rewind, editing, tabs, tiling, media, YouTube seek, page find, scroll, dictation, open/close, direct click)
-/// - Speculative pre-open, parallel perception warmup, and Skydive-style Draft-and-Cancel with buffered streaming bridge
-/// - Streaming SSE batch execution with SafetyGate &amp; web-taint gating + 15s verbal/UI confirmation + Pre-Flight Spotlight
-/// - Mid-task live user steering, mouse-takeover pause/resume, OpenRouter/Terra/WebSearch routing, click-accuracy telemetry, wait_for/expect, read_text, file tools, scheduler, and post-done completion check
+/// - Speculative pre-open, parallel perception warmup, and a draft request that starts while the user is still speaking
+/// - One loop for every step of every reply (Steps.cs), fed while the reply is still being written (Answer.cs)
+/// - SafetyGate &amp; web-taint gating + 15s verbal/UI confirmation + Pre-Flight Spotlight
+/// - Mid-task live user steering, mouse-takeover pause/resume, OpenRouter/Terra/WebSearch routing, read_text, file tools, scheduler
 /// </summary>
-public sealed class JarvisOrchestrator : IDisposable
+public sealed partial class JarvisOrchestrator : IDisposable
 {
     public const int MaxTurns = TurnBudgetPolicy.BaseTurns;
 
@@ -29,7 +32,6 @@ public sealed class JarvisOrchestrator : IDisposable
         string ApiKey,
         string ModelId,
         string VisionModelId,
-        string DeepModelId,
         string Label,
         string? CustomBaseUrl,
         bool IsLocal,
@@ -37,12 +39,7 @@ public sealed class JarvisOrchestrator : IDisposable
         LLMProviderChoice Choice,
         bool IsDirectAnthropic)
     {
-        public string ModelIdFor(ModelTier tier) => tier switch
-        {
-            ModelTier.Deep => DeepModelId,
-            ModelTier.Vision => VisionModelId,
-            _ => ModelId
-        };
+        public string ModelIdFor(ModelTier tier) => tier == ModelTier.Vision ? VisionModelId : ModelId;
     }
 
     private readonly AppState _state;
@@ -98,6 +95,9 @@ public sealed class JarvisOrchestrator : IDisposable
     /// <summary>Raised once when a command's task ends, with how it ended.</summary>
     public event Action<TaskRunSummary>? TaskFinished;
 
+    /// <summary>What Benson sees, asks and does, as it happens. For runs from the command line that ask for it, and for nothing else.</summary>
+    internal Action<string, string>? Trace { get; set; }
+
     private sealed class RunTracker
     {
         public int Turns;
@@ -106,8 +106,14 @@ public sealed class JarvisOrchestrator : IDisposable
         public bool Local;
         public TaskRunOutcome? Outcome;
         public string? Detail;
+        /// <summary>A click whose words named another control than the one at its place. Meant like that when it comes again.</summary>
+        public (string Words, string AtPoint)? Doubted;
         /// <summary>The words were for someone else, so the run was no use of Benson.</summary>
         public bool WasSideTalk;
+        /// <summary>What is switched off for the rest of the task, because it was used for something that is never allowed.</summary>
+        public readonly HashSet<string> SwitchedOff = [];
+        /// <summary>The last press chose something in the app's own bars or menus. That can have been its tool for new boxes.</summary>
+        public bool ChoseTool;
     }
 
     private RunTracker? _activeRun;
@@ -118,6 +124,7 @@ public sealed class JarvisOrchestrator : IDisposable
     private readonly HashSet<string> _searchResultUrls = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<string> _steeringQueue = [];
     private readonly UnsentText _unsent = new();
+    private readonly LeftCommands _commands = new();
     /// <summary>
     /// The text for a terminal the user has just said yes to. That yes covers the Enter that sends it and nothing else:
     /// any other step or any other text ends it.
@@ -149,6 +156,10 @@ public sealed class JarvisOrchestrator : IDisposable
     /// <summary>Goes up when the work under way is stopped or replaced, not when it ends by itself.</summary>
     private int _workCancelCount;
     private bool _hasRunningTask;
+    /// <summary>This task is over for the user, and Benson only looks once more whether everything is done. See <see cref="EndCheck"/>.</summary>
+    private Guid? _endCheckOf;
+    /// <summary>What the model is shown for that. The next command starts from what was done, not from this.</summary>
+    private ConversationMessage? _endCheckMessage;
     private bool _taskExecutedAnyAction;
     private bool _isPausedByUser;
     private bool _justResumedFromPause;
@@ -222,10 +233,13 @@ public sealed class JarvisOrchestrator : IDisposable
         }
     }
 
-    private sealed record ActiveDraft(string NormCmd, bool FromOpenSession, CancellationTokenSource Cts, SpeculativeStreamBridge Bridge, Task<LLMResponseResult?> Task, AccessibilitySnapshot Desktop, CapturedFrame? Frame, string? ImageBase64, string TurnText, string RouteLabel, ModelCoordinateSpace CoordSpace);
+    private sealed record ActiveDraft(string NormCmd, bool FromOpenSession, CancellationTokenSource Cts, SpeculativeStreamBridge Bridge, Task<LLMResponseResult?> Task, AccessibilitySnapshot Desktop, CapturedFrame? Frame, string? ImageBase64, string TurnText, string RouteLabel, ModelCoordinateSpace CoordSpace, IReadOnlyList<AXNodeSnapshot> FurtherDown, IReadOnlyList<WindowOnScreen> Windows, long SeenAt, bool ToldMenus, ModelTier Tier);
     private ActiveDraft? _speculativeDraft;
     /// <summary>The name check that began with the draft, before the command was finished.</summary>
     private NameCheck? _earlyNameCheck;
+
+    /// <summary>See <see cref="EndCheck"/>.</summary>
+    public bool LooksAtTheEnd { get; set; } = true;
 
     public bool HasRunningTask
     {
@@ -288,8 +302,24 @@ public sealed class JarvisOrchestrator : IDisposable
         LocalScheduler.Shared.ItemFired += HandleScheduledItemFired;
     }
 
+    /// <summary>The user goes on with something else, so nothing more is done for a task that they were told is done.</summary>
+    private bool DropEndCheck()
+    {
+        CancellationTokenSource? cts;
+        lock (_lock)
+        {
+            if (_endCheckOf is not { } task || task != _activeTaskId) return false;
+            cts = _activeCts;
+        }
+        try { cts?.Cancel(); } catch { }
+        return true;
+    }
+
+    private bool IsEndCheck(Guid taskId) { lock (_lock) return _endCheckOf == taskId; }
+
     public void PauseForUserTakeover()
     {
+        if (DropEndCheck()) return;
         CancellationTokenSource? waitCts;
         CancellationTokenSource? oldExpiry;
         CancellationTokenSource newExpiry;
@@ -519,12 +549,13 @@ public sealed class JarvisOrchestrator : IDisposable
 
     public void WarmTurn1Perception(string partial)
     {
+        if (!string.IsNullOrWhiteSpace(partial)) DropEndCheck();
         if (HasRunningTask || string.IsNullOrWhiteSpace(partial) || IsCurrentlyOrRecentlyScrolling()) return;
         _ = Task.Run(() =>
         {
             // A sensitive site in the front browser tab is hidden before anything looks at the screen.
             try { SensitiveSiteGuard.Shared.Refresh(); } catch { }
-            try { _ax.CaptureFrontmostSnapshot(28, 9, _state.ExcludedAppNameSet()); } catch { }
+            try { _ax.CaptureFrontmostSnapshot(ControlList.Most, ControlDepth, _state.ExcludedAppNameSet()); } catch { }
         });
     }
 
@@ -606,59 +637,45 @@ public sealed class JarvisOrchestrator : IDisposable
                 }
                 var front = _ax.GetFrontmostApp();
                 var excluded = _state.ExcludedAppNameSet();
-                var desktop = _ax.CaptureFrontmostSnapshot(28, 9, excluded);
+                var menus = new MenuTeller(_ax);
+                menus.Read(front);
+                var look = ReadForModel(null, front, excluded);
+                var desktop = look.Desktop;
                 var cursor = _input.CurrentMouseLocation();
-                bool isVisualApp = OrchestratorHelpers.VisualFirstApps.Contains(front.AppName) ||
-                                   OrchestratorHelpers.VisualFirstApps.Contains(front.ProcessName);
-                bool useVision = ScreenshotPolicy.TurnWantsScreenshot(
-                    pureNonVisual: false,
-                    everyTurn: true,
-                    appIsVisual: isVisualApp,
-                    forced: OrchestratorHelpers.ShouldStartWithVision(trimmed) ||
-                            OrchestratorHelpers.LooksLikeCursorThisCommand(trimmed));
-                CapturedFrame? frame = null;
-                string? b64 = null;
-                if (useVision)
-                {
-                    var visionModel = route.ModelIdFor(ModelTier.Vision);
-                    int draftJpegQ = ScreenshotPolicy.StandardJpegQuality;
-                    int draftMaxW = OrchestratorHelpers.RecommendedScreenshotMaxWidth(
-                        trimmed, front.AppName, isRetryOrRecovery: false, hasRetinaCrop: false,
-                        isWindowCrop: false,
-                        highResEnabled: false, modelId: visionModel, displayLogicalSize: new SizeD(1920, 1080));
-                    // Screenshots always show the whole display, which gives the model context.
-                    frame = await _vision.CaptureActiveContextAsync(
-                        false, front.Pid, cursor, _state.EnablePrivacyShield, excluded,
-                        desktop.SecureFieldRects, draftMaxW, draftJpegQ, ct: token).ConfigureAwait(false);
-                    b64 = Convert.ToBase64String(frame.JpegData);
-                }
+                // Screenshots always show the whole display, which gives the model context.
+                var frame = await _vision.CaptureActiveContextAsync(
+                    false, front.Pid, cursor, _state.EnablePrivacyShield, excluded, desktop.SecureFieldRects,
+                    ScreenshotPolicy.WidthFor(ScreenWatch.IsThin(desktop), route.ModelIdFor(ModelTier.Vision)),
+                    ScreenshotPolicy.StandardJpegQuality, ct: token).ConfigureAwait(false);
+                string b64 = Convert.ToBase64String(frame.JpegData);
                 if (token.IsCancellationRequested)
                 {
                     ReleasePendingDraft(cts, bridge);
                     return;
                 }
+                string? menuText = menus.Tell(front, [desktop.WindowTitle]);
+                var draftModelId = route.ModelIdFor(ModelTier.Vision);
                 var turnText = OrchestratorHelpers.ComposeTurnText(
                     trimmed, null, 1, _tools.DefaultBrowserName(), desktop, new SizeD(1920, 1080),
                     null, frame, cursor, [], [], 0, null, _state.AllowShellCommands,
-                    _state.BackgroundModeEnabled, _state.EnablePrivacyShield, null, _memory.LoadPromptSnippet(),
+                    _state.BackgroundModeEnabled, _state.EnablePrivacyShield, [menuText, ScreenReceipt.Below(look.FurtherDown), desktop.Grid], _memory.LoadPromptSnippet(),
                     coordinateSpace: route.CoordSpace, personaPrompt: PersonaPrompt(), openMic: mayBeSideTalk, heardAside: RecentAside(),
-                    modelId: route.ModelIdFor(frame is not null ? ModelTier.Vision : ModelTier.Fast));
+                    modelId: draftModelId);
                 List<ConversationMessage> msgs;
-                lock (_lock) msgs = [.. _sessionMessages.Select(m => m.Clone()), new ConversationMessage(ConversationRole.User, turnText, imageBase64: b64, imageWidth: (int?)frame?.EncodedSize.Width, imageHeight: (int?)frame?.EncodedSize.Height)];
-                var draftTier = frame is not null ? ModelTier.Vision : ModelTier.Fast;
-                var draftModelId = route.ModelIdFor(draftTier);
+                lock (_lock) msgs = [.. _sessionMessages.Select(m => m.Clone()), new ConversationMessage(ConversationRole.User, turnText, imageBase64: b64, imageWidth: (int)frame.EncodedSize.Width, imageHeight: (int)frame.EncodedSize.Height)];
                 bool draftWebSearch = route.IsDirectAnthropic && _state.EnableAnthropicWebSearch;
                 var payload = new LLMRequestPayload(
                     JarvisPrompts.SystemPrompt,
                     msgs,
                     draftModelId,
                     route.ApiKey,
-                    draftTier,
-                    _state.ReasoningEffort,
+                    ModelTier.Vision,
+                    TurnReasoningPolicy.ResolveTurnEffort(_state.ReasoningEffort, hadTrouble: false),
                     route.CustomBaseUrl,
                     route.IsLocal,
                     EnableWebSearch: draftWebSearch,
-                    OnServerSearchStarted: draftWebSearch ? () => { lock (_lock) _sessionWebTainted = true; } : null);
+                    OnServerSearchStarted: draftWebSearch ? () => { lock (_lock) _sessionWebTainted = true; } : null,
+                    ActsAtOnce: TurnReasoningPolicy.ActsAtOnce(trimmed, look: 1));
                 var llmTask = Task.Run<LLMResponseResult?>(async () =>
                 {
                     try
@@ -670,7 +687,7 @@ public sealed class JarvisOrchestrator : IDisposable
                     finally { try { cts.Dispose(); } catch { } }
                 }, CancellationToken.None);
                 handedToLlmTask = true;
-                var draft = new ActiveDraft(norm, fromOpenSession, cts, bridge, llmTask, desktop, frame, b64, turnText, route.Label, route.CoordSpace);
+                var draft = new ActiveDraft(norm, fromOpenSession, cts, bridge, llmTask, desktop, frame, b64, turnText, route.Label, route.CoordSpace, look.FurtherDown, look.Windows, look.At, ToldMenus: menuText is not null, ModelTier.Vision);
                 bool stored = false;
                 bool ownsCts = false;
                 lock (_lock)
@@ -857,6 +874,11 @@ public sealed class JarvisOrchestrator : IDisposable
                 run.Outcome ??= TaskRunOutcome.Cancelled;
                 if (_state.IsReplyStreaming) _state.HideReply();
             }
+            // The task was done before this, so there is nothing to tell the user.
+            catch (Exception ex) when (IsEndCheck(taskId))
+            {
+                _state.AppendLog($"The last look did not work: {ScrubExceptionMessage(ex.Message)}");
+            }
             catch (Exception ex)
             {
                 if (_state.IsReplyStreaming) _state.HideReply();
@@ -883,10 +905,13 @@ public sealed class JarvisOrchestrator : IDisposable
                     try { matchingDraft.Cts.Cancel(); } catch { }
                 }
                 startedNameCheck?.Cancel();
-                bool isCurrentTask;
+                bool isCurrentTask, hasRested;
                 lock (_lock)
                 {
                     isCurrentTask = _activeTaskId == taskId;
+                    hasRested = _endCheckOf == taskId;
+                    if (hasRested) _endCheckOf = null;
+                    if (run.WasSideTalk) ForgetUserWordsLocked(command);
                     if (ReferenceEquals(_activeCts, cts))
                     {
                         _activeCts = null;
@@ -902,21 +927,24 @@ public sealed class JarvisOrchestrator : IDisposable
                     if (ReferenceEquals(_activeRun, run)) _activeRun = null;
                 }
                 RaiseTaskFinished(taskId, command, run, taskToken.IsCancellationRequested);
-                if (isCurrentTask)
-                {
-                    ClearPauseState();
-                    _vision.SetActingHighFps(false);
-                    _state.ClearBackgroundPip();
-                    _state.PendingConfirmation = null;
-                    bool keepErrorPill = _state.Phase == JarvisPhase.Error && !string.IsNullOrEmpty(_state.ErrorPillLabel);
-                    if (!keepErrorPill)
-                        _state.Phase = JarvisPhase.Sleeping;
-                    _state.LiveStatusText = string.Empty;
-                    _overlay.SyncStatusPillNow();
-                }
-                if (!run.WasSideTalk) _openMicStillInUse();
+                // After a last look the user may be speaking again, and all of this has been done.
+                if (isCurrentTask && !hasRested) RestAfterWork();
+                if (!run.WasSideTalk && !hasRested) _openMicStillInUse();
             }
         }, CancellationToken.None);
+    }
+
+    private void RestAfterWork()
+    {
+        ClearPauseState();
+        _vision.SetActingHighFps(false);
+        _state.ClearBackgroundPip();
+        _state.PendingConfirmation = null;
+        bool keepErrorPill = _state.Phase == JarvisPhase.Error && !string.IsNullOrEmpty(_state.ErrorPillLabel);
+        if (!keepErrorPill)
+            _state.Phase = JarvisPhase.Sleeping;
+        _state.LiveStatusText = string.Empty;
+        _overlay.SyncStatusPillNow();
     }
 
     private void RaiseTaskFinished(Guid taskId, string command, RunTracker run, bool cancelled)
@@ -1151,6 +1179,8 @@ public sealed class JarvisOrchestrator : IDisposable
             wasPaused = _isPausedByUser;
         }
         try { waitCts?.Cancel(); } catch { }
+        // An answer that nothing was used of yet is an answer to the old words.
+        Volatile.Read(ref _incoming)?.Drop();
         if (wasPaused) ResumeFromUserPause();
         _state.LiveStatusText = "Noted";
         _cues.Play(SoundCue.Wake);
@@ -1159,9 +1189,18 @@ public sealed class JarvisOrchestrator : IDisposable
 
     private void RememberUserWordsLocked(string text)
     {
-        _userWords.Add((text.Length <= MaxUserWordsLength ? text : text[..MaxUserWordsLength], DateTimeOffset.UtcNow));
+        _userWords.Add((AsRemembered(text), DateTimeOffset.UtcNow));
         if (_userWords.Count > MaxUserWords) _userWords.RemoveAt(0);
     }
+
+    /// <summary>They were said to someone else, or by someone else, so they are not what the user told Benson.</summary>
+    private void ForgetUserWordsLocked(string text)
+    {
+        int at = _userWords.FindLastIndex(w => w.Text == AsRemembered(text));
+        if (at >= 0) _userWords.RemoveAt(at);
+    }
+
+    private static string AsRemembered(string text) => text.Length <= MaxUserWordsLength ? text : text[..MaxUserWordsLength];
 
     /// <summary>
     /// "Make it friendlier", said about a message that is typed and waits: the message is not sent, and the running task
@@ -1183,7 +1222,7 @@ public sealed class JarvisOrchestrator : IDisposable
     {
         _markEmergencyStop();
         _ = CancelLiveScrollAndCheckRecent();
-        CancelActiveWork();
+        CancelActiveWork(andItsCommands: true);
         _tts.Stop();
         if (_state.IsReplyStreaming) _state.HideReply();
         _state.DismissErrorPill();
@@ -1215,6 +1254,7 @@ public sealed class JarvisOrchestrator : IDisposable
         lock (_lock)
         {
             _sessionMessages.Clear();
+            _numbers.Clear();
             _allowedWebHosts.Clear();
             _searchResultUrls.Clear();
             _steeringQueue.Clear();
@@ -1246,6 +1286,7 @@ public sealed class JarvisOrchestrator : IDisposable
             if (_hasRunningTask) return;
             hadHistory = _sessionMessages.Count > 0 || _steeringQueue.Count > 0 || _allowedWebHosts.Count > 0 || _sessionWebTainted || _searchResultUrls.Count > 0 || !_unsent.IsEmpty || _userWords.Count > 0;
             _sessionMessages.Clear();
+            _numbers.Clear();
             _allowedWebHosts.Clear();
             _searchResultUrls.Clear();
             _steeringQueue.Clear();
@@ -1352,10 +1393,9 @@ public sealed class JarvisOrchestrator : IDisposable
         }
     }
 
-    /// <summary>The page moved after the picture this step was planned on. Waits for a scroll that is still running.</summary>
-    private async Task<bool> PageMovedUnderAsync(ActionStep step)
+    /// <summary>The user had the page moved after the picture of this turn. Waits for a scroll that is still running.</summary>
+    private async Task<bool> PageMovedUnderAsync()
     {
-        if (!MovedPage.AimsAtPicture(step)) return false;
         Task running;
         lock (_lock) running = _liveScrollChain;
         await running.ConfigureAwait(false);
@@ -1506,7 +1546,7 @@ public sealed class JarvisOrchestrator : IDisposable
             allowedWebHosts: allowed,
             frontmostPid: front.Pid,
             privacyShieldEnabled: _state.EnablePrivacyShield);
-        if (risk is not null) { _state.ShowReply($"Blocked: {risk.Reason}", 3.5); return; }
+        if (risk is not null) { _state.ShowReply(risk.Refusal, 3.5); return; }
         _journal.BeginTask($"dictate: {cleaned}", front.ProcessName, front.AppName, front.MainWindowHandle);
         _ = Task.Run(async () =>
         {
@@ -1525,7 +1565,7 @@ public sealed class JarvisOrchestrator : IDisposable
                     allowedWebHosts: allowedNow,
                     frontmostPid: frontNow.Pid,
                     privacyShieldEnabled: _state.EnablePrivacyShield);
-                if (riskNow is not null) { _state.ShowReply($"Blocked: {riskNow.Reason}", 3.5); return; }
+                if (riskNow is not null) { _state.ShowReply(riskNow.Refusal, 3.5); return; }
                 _vision.InvalidateBuffer();
                 await _input.TypeTextAsync(cleaned).ConfigureAwait(false);
                 NoteTypedText(cleaned);
@@ -1537,51 +1577,28 @@ public sealed class JarvisOrchestrator : IDisposable
         });
     }
 
-    private void CancelActiveWork()
+    /// <param name="andItsCommands">The user said stop, so what the task has started and what still goes on is stopped as well.</param>
+    private void CancelActiveWork(bool andItsCommands = false)
     {
         CancelSpeculativeDraft();
         ClearPauseState();
         _safety.ForgetAgreement();
         CancellationTokenSource? cts, waitCts;
+        Guid? stopped = null;
         lock (_lock)
         {
             _workCancelCount++;
+            if (andItsCommands && _hasRunningTask) stopped = _activeTaskId;
+            if (_endCheckMessage is not null && _sessionMessages.Count > 0 && ReferenceEquals(_sessionMessages[^1], _endCheckMessage))
+                _sessionMessages.RemoveAt(_sessionMessages.Count - 1);
+            _endCheckMessage = null;
             cts = _activeCts; _activeCts = null;
             waitCts = _activeWaitCts; _activeWaitCts = null;
             _hasRunningTask = false;
         }
         try { waitCts?.Cancel(); } catch { }
         try { cts?.Cancel(); } catch { }
-    }
-
-    private (ActionStep? Resolved, string? ErrorDetail) TryResolveStepTarget(
-        ActionStep step,
-        AccessibilitySnapshot desktop,
-        bool requeriedAx,
-        CapturedFrame? frame,
-        ModelCoordinateSpace coordSpace)
-    {
-        if (step.Op is "ax_press" or "ax_set_value" && step.Id is { } axId && requeriedAx)
-            return (null, TargetResolver.RenumberedIdDetail(axId));
-
-        if (TargetResolver.IdTargetablePointerOps.Contains(step.Op) && !(step.X.HasValue && step.Y.HasValue))
-        {
-            if (step.Id is not { } targetId)
-                return (null, TargetResolver.MissingPointerTargetDetail(step));
-            if (requeriedAx)
-                return (null, TargetResolver.RenumberedIdDetail(targetId));
-
-            var node = _ax.CachedNode(targetId) ?? desktop.Nodes.FirstOrDefault(n => n.Id == targetId);
-            if (node is null)
-                return (null, TargetResolver.MissingPointerTargetDetail(step));
-
-            var resolved = TargetResolver.ResolveIdTargetedPointerAction(step, node, frame, coordSpace);
-            if (resolved.Op != "ax_press" && !(resolved.X.HasValue && resolved.Y.HasValue))
-                return (null, TargetResolver.MissingPointerTargetDetail(step));
-            return (resolved, null);
-        }
-
-        return (step, null);
+        if (stopped is { } task) _commands.StopOf(task);
     }
 
     private async Task RunCommandPipelineAsync(Guid taskId, string command, bool fromOpenSession, byte[]? openWav, ActiveDraft? matchingDraft, bool skipTier0, bool shouldSettleScroll, SpokenAddress? address, NameCheck? startedNameCheck, RunTracker run, CancellationToken ct)
@@ -1636,29 +1653,61 @@ public sealed class JarvisOrchestrator : IDisposable
         string? preOpenedNote = skipTier0 ? null : await ConsumeMatchingPreOpenAsync(command).ConfigureAwait(false);
         bool webTaintedBefore;
         lock (_lock) webTaintedBefore = _sessionWebTainted;
-        bool forceScreenshot = false;
-        bool escalateDeep = false;
+        var watch = new ScreenWatch(_ax, TakePrint, _state.ExcludedAppNameSet, () => ct.IsCancellationRequested || IsInterrupted, ownDrawing: _state.CursorOverlay.RecentAreas);
+        var doneGate = new DoneGate();
+        var menus = new MenuTeller(_ax);
+        // What worked so far is told in every turn, so that the model does not do it twice.
+        List<(ActionStep Step, SizeD Picture)> completedSteps = [];
+        var givenPoints = new GivenPoints();
+        // What the user added goes along until an answer to it is used.
+        List<string> unansweredSteering = [];
+        int asksForThisLook = 0;
+        bool hadUnreadableReply = false;
+        // How many replies in a row were cut off for their length, and whether any was in this task.
+        int cutOffs = 0;
+        bool needsRoom = false;
+        bool toldNotSaved = false, toldStillWorking = false, toldStaysOpen = false;
+        // The user was told that it is done, and this turn looks whether it is.
+        bool isLastLook = false, undoIsOffered = false;
+        int lastLooks = 0;
+        // What fresh eyes get to see then, and what the user heard at the end.
+        List<string> saidBefore;
+        lock (_lock) saidBefore = [.. _userWords.Where(w => DateTimeOffset.UtcNow - w.At < UserWordsLifetime).Select(w => w.Text)];
+        if (saidBefore is [.., var newest] && newest == AsRemembered(command)) saidBefore.RemoveAt(saidBefore.Count - 1);
+        string? screenBefore = null, heardAtTheEnd = null;
+        List<(StepRun Steps, List<string> Back)> work = [];
+        long began = Environment.TickCount64;
+        var chosenFrom = new List<AXNodeSnapshot>();
+        (long At, int Pid) rested = default;
+        // Steps that were left because a control had not come. When it comes before the model has answered, they go on.
+        (StepRun Steps, LLMResponseResult Reply, string Plan)? leftOver = null;
+        bool leftOverHasCome = false;
+        bool triaged = false;
+        bool retriedDeadClick = false;
+        bool lookedOnArrival = false;
+        bool severalParts = !VoiceCommandParsers.IsSingleStepCommand(command);
         bool repetitionRecovery = false;
         bool observeStall = false;
         int unchangedStreak = 0;
+        bool leftScreenAlone = false;
         int observeOnlyStreak = 0;
         int toolNudgeCount = 0;
-        int recoveryBumpCount = 0;
-        int boostTurnsRemaining = 0;
+        bool hasAskedForSteps = false;
         int consecutiveFailedTurns = 0;
-        bool wasStuckTurn = false;
+        bool hadTrouble = false, thinksHarder = false;
+        // The reply that only told how it is done, while it is thought about.
+        LLMResponseResult? toldHow = null;
+        bool thoughtAboutTelling = false;
         ulong prevFrameHash = 0;
         ulong prevFullHash = 0;
         RectD prevFrameBounds = RectD.Empty;
         PointD? lastClickLogical = null;
         PointD? lastActionLogical = null;
-        bool lastClickRoiUnchanged = false;
-        int roiUnchangedDoneRetries = 0;
+        bool lastClickMissed = false;
         RectD? requestedZoomRect = null;
         int? requestedScreenHistorySeconds = null;
         List<string> previousResults = [];
         List<string> recentSignatures = [];
-        bool isMultiPart = !VoiceCommandParsers.IsSingleStepCommand(command);
         string activeUserCommand = command;
         var goal = new TaskGoal(command);
         bool pendingScrollSettle = shouldSettleScroll;
@@ -1671,31 +1720,34 @@ public sealed class JarvisOrchestrator : IDisposable
         string? extraTrustedNoteForNextTurn = !skipTier0 && SpokenPlaces.PartOfPage(command) is { } place &&
             (SafetyGate.IsBrowserApp(front.AppName) || SafetyGate.IsBrowserApp(front.ProcessName))
             ? SpokenPlaces.PartOfPageNote(place) : null;
-        var pendingCompletionCheck = CompletionCheckMode.None;
         int? turnLimitOverride = TurnLimitOverride;
         int turnLimit = TurnBudgetPolicy.InitialLimit(turnLimitOverride);
         int turnsCompleted = 0;
         // Spending limits: this command's paid-model cost is measured from here (local models report $0).
         double spendAtCommandStart = _state.UsageStats.TotalEstimatedUsd;
         double nextSpendCheckpointUsd = SpendingGuard.FirstCommandCheckpointUsd;
+        // What the conversation keeps of the current turn.
+        ConversationMessage? memo = null;
+        string actionsMemo = string.Empty;
 
-        void MarkMemoReplyShown(ConversationMessage target, string shownSay, string actionsPart)
+        void Remember(string text)
         {
-            var redacted = PrivacyRedactor.RedactText(shownSay);
-            var updatedText = string.IsNullOrEmpty(actionsPart)
-                ? $"Replied: {redacted}"
-                : $"Replied: {redacted} | {actionsPart}";
+            var message = new ConversationMessage(ConversationRole.Assistant, text);
             lock (_lock)
             {
-                for (int i = _sessionMessages.Count - 1; i >= 0; i--)
-                {
-                    if (ReferenceEquals(_sessionMessages[i], target))
-                    {
-                        _sessionMessages[i] = new ConversationMessage(ConversationRole.Assistant, updatedText);
-                        break;
-                    }
-                }
+                int at = memo is null ? -1 : _sessionMessages.FindLastIndex(m => ReferenceEquals(m, memo));
+                if (at >= 0) _sessionMessages[at] = message;
+                else _sessionMessages.Add(message);
+                _state.SessionTurnCount = _sessionMessages.Count;
             }
+            memo = message;
+        }
+
+        void NoteReplyShown(string text)
+        {
+            string redacted = PrivacyRedactor.RedactText(text);
+            Remember(actionsMemo.Length == 0 ? $"Replied: {redacted}" : $"Replied: {redacted} | {actionsMemo}");
+            NoteReplyDisplayed(text);
         }
 
         void NoteReplyDisplayed(string text)
@@ -1703,6 +1755,15 @@ public sealed class JarvisOrchestrator : IDisposable
             if (IgnorePolicy.AssistantInvitedAReply(text))
             {
                 lock (_lock) _lastAssistantInvitedReplyAt = DateTimeOffset.UtcNow;
+            }
+        }
+
+        void ForgetLastMessage()
+        {
+            lock (_lock)
+            {
+                if (_sessionMessages.Count > 0) _sessionMessages.RemoveAt(_sessionMessages.Count - 1);
+                _state.SessionTurnCount = _sessionMessages.Count;
             }
         }
 
@@ -1718,6 +1779,90 @@ public sealed class JarvisOrchestrator : IDisposable
             lock (_lock) _sessionWebTainted = webTaintedBefore;
             run.WasSideTalk = true;
             SettleAfterTalkAboutBenson(address?.WokeBenson ?? false);
+        }
+
+        // Nothing moves on any more. False while it is worth another try.
+        bool IsStalled(bool planHasNoActions, string hint)
+        {
+            observeOnlyStreak++;
+            var verdict = IdleTurnPolicy.ObserveOnlyVerdict(observeOnlyStreak, planHasNoActions);
+            if (verdict == IdleTurnVerdict.Hint)
+            {
+                observeStall = true;
+                extraTrustedNoteForNextTurn = hint;
+            }
+            if (verdict != IdleTurnVerdict.Finish) return false;
+            string stallMsg = IdleTurnPolicy.StalledFallbackReply;
+            run.Outcome = TaskRunOutcome.Stalled;
+            NoteReplyShown(stallMsg);
+            _state.AppendLog($"Jarvis: {stallMsg}");
+            _state.ShowReply(stallMsg, 10.0, speak: true, avoidRect: ResolveCurrentReplyAvoidRect(lastActionLogical, new SizeD(1920, 1080)));
+            finishedWithOutcome = true;
+            return true;
+        }
+
+        // No question about money after the user was told that it is done.
+        bool MaySpendMore() =>
+            SpendingGuard.Evaluate(_state.UsageStats.TotalEstimatedUsd - spendAtCommandStart, nextSpendCheckpointUsd, _state.TodaySpendUsd, _state.SpendLimitTodayUsd).Kind == SpendingGuard.DecisionKind.Proceed;
+
+        // For the user the task ends here. False when there is nothing to look at after it. See EndCheck.
+        bool EndsWithALook(string? heard, bool isLastTurn)
+        {
+            // After a no, the fresh eyes would find missing just what the user did not want.
+            if (!LooksAtTheEnd || isLastTurn || lastLooks >= EndCheck.Most || run.Declined > 0 || !MaySpendMore() ||
+                !EndCheck.IsNeeded(work.Any(w => w.Steps.TouchedScreen), work.All(w => w.Steps.OnlyWentSomewhere), severalParts, heard)) return false;
+            lastLooks++;
+            isLastLook = true;
+            heardAtTheEnd = heard;
+            run.Outcome = TaskRunOutcome.Completed;
+            EndForUser();
+            lock (_lock)
+            {
+                if (_activeTaskId != taskId) return true;
+                _hasRunningTask = false;
+                _endCheckOf = taskId;
+                _activeCts?.CancelAfter(EndCheck.LimitMs);
+            }
+            rested = (Environment.TickCount64, _ax.GetFrontmostApp().Pid);
+            RestAfterWork();
+            _openMicStillInUse();
+            return true;
+        }
+
+        // After "done" the screen is the user's, and what they do there is not to be corrected.
+        bool IsUserBack() => _input.LastHumanInputAt > rested.At || _ax.GetFrontmostApp().Pid != rested.Pid;
+
+        void EndForUser()
+        {
+            var undo = _journal.FinishTask();
+            undoIsOffered = undo is not null;
+            if (undo is not null) _state.ShowUndoChip(undo);
+            _cues.Play(SoundCue.Done);
+        }
+
+        // The last look has found something to do. False when the user is at something else by now.
+        bool GoOnAfterAll()
+        {
+            if (isLastLook && IsUserBack()) return false;
+            lock (_lock)
+            {
+                if (!isLastLook) return true;
+                if (_activeTaskId != taskId || _endCheckOf != taskId || ct.IsCancellationRequested) return false;
+                _activeCts?.CancelAfter(Timeout.InfiniteTimeSpan);
+                _endCheckOf = null;
+                _endCheckMessage = null;
+                _hasRunningTask = true;
+                isLastLook = false;
+            }
+            thinksHarder = true;
+            run.Outcome = null;
+            _state.HideUndoChip();
+            if (undoIsOffered) _journal.GoOn();
+            else _journal.BeginTask(command, front.ProcessName, front.AppName, front.MainWindowHandle);
+            _state.Phase = JarvisPhase.Acting;
+            _overlay.SyncStatusPillNow();
+            Trace?.Invoke("goes on", "the last look found something to do");
+            return true;
         }
 
         for (int turn = 1; turn <= turnLimit; turn++)
@@ -1781,24 +1926,24 @@ public sealed class JarvisOrchestrator : IDisposable
 
             turnsCompleted = turn;
             lock (_lock) run.Turns = turn;
-            List<string> liveSteering;
+            List<string> newSteering;
             bool resumedFromPause;
             bool engagedRecently;
             lock (_lock)
             {
-                liveSteering = [.. _steeringQueue];
+                newSteering = [.. _steeringQueue];
                 _steeringQueue.Clear();
                 resumedFromPause = _justResumedFromPause;
                 _justResumedFromPause = false;
                 engagedRecently = IsInConversation;
             }
-            if (liveSteering.Count > 0)
+            if (newSteering.Count > 0)
             {
-                forceScreenshot = true;
-                activeUserCommand = activeUserCommand + " " + string.Join(" ", liveSteering);
-                foreach (string said in liveSteering) goal.Add(said);
+                activeUserCommand = activeUserCommand + " " + string.Join(" ", newSteering);
+                foreach (string said in newSteering) goal.Add(said);
                 // The newest words decide: "actually, don't submit it" takes back an earlier "submit it".
-                lock (_lock) _spokenCommand = string.Join(" ", liveSteering);
+                lock (_lock) _spokenCommand = string.Join(" ", newSteering);
+                unansweredSteering.AddRange(newSteering);
             }
 
             string? extraTrustedNoteForTurn = extraTrustedNoteForNextTurn;
@@ -1816,38 +1961,24 @@ public sealed class JarvisOrchestrator : IDisposable
             }
             if (userScrolled)
             {
-                forceScreenshot = true;
-                extraTrustedNoteForTurn = string.IsNullOrEmpty(extraTrustedNoteForTurn) ? MovedPage.Note : $"{MovedPage.Note}\n{extraTrustedNoteForTurn}";
+                leftOver = null;
+                extraTrustedNoteForTurn = Notes(MovedPage.Note, extraTrustedNoteForTurn);
             }
-            if (resumedFromPause)
+            if (resumedFromPause && extraTrustedNoteForTurn?.StartsWith(PausePolicy.ResumeNote, StringComparison.Ordinal) != true)
             {
-                forceScreenshot = true;
-                extraTrustedNoteForTurn = string.IsNullOrEmpty(extraTrustedNoteForTurn)
-                    ? PausePolicy.ResumeNote
-                    : $"{PausePolicy.ResumeNote}\n{extraTrustedNoteForTurn}";
+                extraTrustedNoteForTurn = Notes(PausePolicy.ResumeNote, extraTrustedNoteForTurn);
             }
 
-            LLMResponseResult? llmResult = null;
-            CapturedFrame? activeFrame = null;
-            AccessibilitySnapshot desktop;
-            IReadOnlyList<OcrTextTarget> turnOcrTargets = [];
-            string turnBrowserUrl = string.Empty;
-            int streamExecutedCount = 0;
-            bool streamHaltedForRisk = false;
-            bool streamFailedEarly = false;
-            bool streamHaltedForPause = false;
-            bool notSentYet = false;
-            bool streamPrevClickUnchanged = false;
-            bool streamRequeriedAx = false;
-            var streamResults = new List<string>();
-            bool streamAnyFailed = false;
-            bool streamRanHover = false;
-            bool streamRanNav = false;
-            bool streamRanOpenUrl = false;
-            bool streamReusedTab = false;
-            bool streamRoiUnchanged = false;
+            // New words from the user come before old steps.
+            if (unansweredSteering.Count > 0) leftOver = null;
+            var goingOn = leftOver is { } left && (leftOverHasCome || left.Steps.Watch.HasCome(left.Steps.Watch.Now)) ? leftOver : null;
+            goingOn?.Steps.Watch.GoesOn();
+            leftOverHasCome = false;
+
+            LLMResponseResult? llmResult;
+            StepRun steps;
+            CapturedFrame? activeFrame;
             bool didStreamSay = false;
-            ulong preActionHash = 0;
 
             bool ignoreCouldBeHonored = IgnorePolicy.IgnoreCouldBeHonored(
                 fromOpenSession,
@@ -1858,122 +1989,131 @@ public sealed class JarvisOrchestrator : IDisposable
                 engagedRecently,
                 actionsAlreadyRan: anyActionsExecutedInTask);
 
-            var turnTier = ModelTier.Fast;
+            ModelTier turnTier;
             var turnEffort = _state.ReasoningEffort;
-            string turnModelId = route.ModelId;
-            string currentEffortToken = turnEffort.ToString();
-            bool wasDeepEscalatedThisTurn = escalateDeep;
+            string turnModelId;
 
-            if (turn == 1 && matchingDraft is not null && liveSteering.Count == 0 && matchingDraft.CoordSpace == route.CoordSpace &&
-                !ScreenHistoryPolicy.ShouldAutoAttachFilmstripOnTurn1(command))
+            var draft = matchingDraft;
+            matchingDraft = null;
+            if (draft is not null && (turn > 1 || unansweredSteering.Count > 0 || draft.CoordSpace != route.CoordSpace))
             {
+                GiveUp(draft);
+                draft = null;
+            }
+            if (draft is not null)
+            {
+                // It was asked while the user was still speaking. Is this still the screen it is about?
+                watch.Show(draft.Desktop, draft.FurtherDown, ControlList.Most, Environment.TickCount64 - draft.SeenAt);
+                var screenMoved = Task.Run(watch.IsOutdated, CancellationToken.None);
                 if (await SaidAboutBensonAsync(nameCheck, ct).ConfigureAwait(false))
                 {
                     EndTalkAboutBenson();
                     return;
                 }
                 nameCheck = null;
-                desktop = matchingDraft.Desktop;
-                activeFrame = matchingDraft.Frame;
-                turnTier = activeFrame is not null ? ModelTier.Vision : ModelTier.Fast;
+                bool isOutdated = await screenMoved.ConfigureAwait(false);
+                activeFrame = draft.Frame;
+                turnTier = draft.Tier;
                 turnModelId = route.ModelIdFor(turnTier);
-                if (route.PrimaryClient is AnthropicClient)
-                    currentEffortToken = turnEffort.AnthropicValue(turnModelId, turnTier);
-                var draftToUse = matchingDraft;
-                matchingDraft = null;
-                lock (_lock)
+                steps = new StepRun(watch, run, activeFrame, route.CoordSpace, activeUserCommand, string.Empty) { Windows = draft.Windows, Points = givenPoints };
+                llmResult = null;
+                if (isOutdated)
                 {
-                    _sessionMessages.Add(new ConversationMessage(ConversationRole.User, draftToUse.TurnText, imageBase64: draftToUse.ImageBase64, imageWidth: (int?)activeFrame?.EncodedSize.Width, imageHeight: (int?)activeFrame?.EncodedSize.Height));
-                    _state.SessionTurnCount = _sessionMessages.Count;
-                }
-                if (!fromOpenSession)
-                {
-                    draftToUse.Bridge.Promote(step => { /* executed after stream completes for safety simplicity */ });
-                }
-                try
-                {
-                    llmResult = await draftToUse.Task.WaitAsync(ct).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-                {
-                    llmResult = null;
-                }
-                if (llmResult is null)
-                {
-                    lock (_lock) { if (_sessionMessages.Count > 0) _sessionMessages.RemoveAt(_sessionMessages.Count - 1); }
+                    GiveUp(draft);
                 }
                 else
                 {
-                    UpdateWebTaintFromDesktop(desktop);
+                    screenBefore = EndCheck.ScreenIn(draft.TurnText);
+                    lock (_lock)
+                    {
+                        _sessionMessages.Add(new ConversationMessage(ConversationRole.User, draft.TurnText, imageBase64: draft.ImageBase64, imageWidth: (int?)activeFrame?.EncodedSize.Width, imageHeight: (int?)activeFrame?.EncodedSize.Height));
+                        _state.SessionTurnCount = _sessionMessages.Count;
+                    }
+                    UpdateWebTaintFromDesktop(draft.Desktop);
+                    doneGate.Saw(draft.Desktop);
+                    using var answer = OpenAnswer(ct);
+                    using var onDrop = answer.RequestToken.Register(() => GiveUp(draft));
+                    try
+                    {
+                        answer.Watch(watch);
+                        answer.Take((reader, begin, token) => TakeStreamedAsync(steps, taskId, reader, begin, token));
+                        // With an open microphone the reply may turn out to say that the words were not for Benson, so its steps wait for the end of it.
+                        if (!fromOpenSession) draft.Bridge.Promote(answer.Add);
+                        llmResult = await draft.Task.WaitAsync(ct).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (!ct.IsCancellationRequested) { }
+                    catch
+                    {
+                        answer.Abandon();
+                        throw;
+                    }
+                    finally
+                    {
+                        await answer.FinishAsync().ConfigureAwait(false);
+                    }
+                    if (answer.IsDropped) llmResult = null;
+                    else if (llmResult is null && steps.Taken > 0) llmResult = AsFarAsItCame(steps, turnModelId);
+                    if (llmResult is null) ForgetLastMessage();
+                    else if (draft.ToldMenus) menus.WereTold(draft.Desktop.Pid);
                 }
+                if (llmResult is null)
+                {
+                    watch.TakeBack();
+                    turn--;
+                    continue;
+                }
+            }
+            else if (goingOn is { } resumed)
+            {
+                steps = resumed.Steps;
+                llmResult = resumed.Reply;
+                activeFrame = steps.Frame;
+                turnTier = activeFrame is not null ? ModelTier.Vision : ModelTier.Fast;
+                turnModelId = llmResult.ModelUsed;
+                extraTrustedNoteForNextTurn = extraTrustedNoteForTurn;
+                steps.GoOn();
+                Trace?.Invoke("goes on", "the control that was missing has come");
             }
             else
             {
-                if (matchingDraft is not null)
-                {
-                    matchingDraft.Bridge.Cancel();
-                    try { matchingDraft.Cts.Cancel(); } catch { }
-                    matchingDraft = null;
-                }
-                desktop = new AccessibilitySnapshot(0, "", "", "", null, [], []);
-            }
-
-            if (llmResult is null)
-            {
                 // The front browser tab may have moved to a hidden site since the last turn (the model can open one).
-                if (turn >= 2 && StopForSensitiveSite(run))
+                if (turn >= 2 && (isLastLook ? IsUserBack() || SensitiveSiteGuard.Shared.RefusalForFrontmostApp() is not null : StopForSensitiveSite(run)))
                     return;
+                long lookedAt = Environment.TickCount64;
                 front = _ax.GetFrontmostApp();
                 var excluded = _state.ExcludedAppNameSet();
                 var cursor = _input.CurrentMouseLocation();
+                menus.Read(front);
                 int? explicitHistorySecs = requestedScreenHistorySeconds;
                 requestedScreenHistorySeconds = null;
-                bool autoHistoryTurn1 = turn == 1 &&
-                                        requestedZoomRect is null &&
-                                        string.IsNullOrEmpty(preOpenedNote) &&
-                                        ScreenHistoryPolicy.ShouldAutoAttachFilmstripOnTurn1(command);
-                double? requestedFilmstripSecs = explicitHistorySecs is { } hs
-                    ? ScreenHistoryPolicy.ClampedWindowSeconds(hs)
-                    : (autoHistoryTurn1 ? ScreenHistoryPolicy.MaxAgeSeconds : null);
-                int axCap = (forceScreenshot || turn >= 2) ? 28 : 90;
-                bool isVisualApp = OrchestratorHelpers.VisualFirstApps.Contains(front.AppName) ||
-                                   OrchestratorHelpers.VisualFirstApps.Contains(front.ProcessName);
-                bool commandWantsVision = turn == 1 && (OrchestratorHelpers.ShouldStartWithVision(command) || OrchestratorHelpers.LooksLikeCursorThisCommand(command));
-                bool useVision = ScreenshotPolicy.TurnWantsScreenshot(
-                    pureNonVisual: false,
-                    everyTurn: true,
-                    appIsVisual: isVisualApp,
-                    forced: forceScreenshot || turn >= 2 || requestedZoomRect is not null || requestedFilmstripSecs is not null || commandWantsVision);
+                RectD? zoomRectForTurn = requestedZoomRect;
+                requestedZoomRect = null;
+                int streakBefore = unchangedStreak;
+                double? requestedFilmstripSecs = explicitHistorySecs is { } hs ? ScreenHistoryPolicy.ClampedWindowSeconds(hs) : null;
 
-                if (turn == 1 && useVision && pendingScrollSettle)
+                if (turn == 1 && pendingScrollSettle)
                 {
                     pendingScrollSettle = false;
                     await _vision.WaitForScrollSettleAsync(380, ct).ConfigureAwait(false);
                 }
 
-                bool hasRetinaCrop = requestedZoomRect is not null;
-                string visionModelForSizing = route.ModelIdFor(ModelTier.Vision);
-                int jpegQuality = ScreenshotPolicy.StandardJpegQuality;
-                int shotMaxWidth = OrchestratorHelpers.RecommendedScreenshotMaxWidth(
-                    activeUserCommand,
-                    front.AppName,
-                    isRetryOrRecovery: unchangedStreak > 0 || lastClickRoiUnchanged || repetitionRecovery,
-                    hasRetinaCrop: hasRetinaCrop,
-                    isWindowCrop: false,
-                    highResEnabled: false,
-                    modelId: visionModelForSizing,
-                    displayLogicalSize: new SizeD(1920, 1080));
+                // An app that does not list its controls is known from the last look at it. There the picture has to carry the task.
+                bool thinBefore = watch.Now.Pid == front.Pid && ScreenWatch.IsThin(watch.Now);
+                bool goesByPicture = thinBefore || lastClickMissed || unchangedStreak > 0;
+                string visionModel = route.ModelIdFor(ModelTier.Vision);
+                const int jpegQuality = ScreenshotPolicy.StandardJpegQuality;
+                int shotMaxWidth = ScreenshotPolicy.WidthFor(goesByPicture, visionModel);
 
                 // The name check asks the same question with the whole sentence.
-                Task<JevVoiceTriage?> triageTask = (turn == 1 && fromOpenSession && nameCheck is null)
+                Task<JevVoiceTriage?> triageTask = turn == 1 && fromOpenSession && nameCheck is null && !triaged
                     ? RunDecisionTriageIfEnabledAsync(command, openWav, front.AppName, ct)
                     : Task.FromResult<JevVoiceTriage?>(null);
-                Task<AccessibilitySnapshot> axTask = Task.Run(() => _ax.CaptureFrontmostSnapshot(axCap, 9, excluded), ct);
+                triaged = true;
+                var controlsTask = Task.Run(() => ReadForModel(watch, front, excluded), ct);
                 Task<string?> cdpTask = FetchCdpIfEnabledAsync(front.AppName, front.ProcessName, ct);
-                PointD? retryMarker = (unchangedStreak >= 2 || lastClickRoiUnchanged) ? lastClickLogical : null;
-                RectD? zoomRectForTurn = requestedZoomRect;
-                requestedZoomRect = null;
-                Task<(CapturedFrame? Frame, ScreenFilmstrip? Filmstrip)> visualTask = Task.Run(async () =>
+                var wordsTask = thinBefore ? _vision.ExtractOcrTargetsAsync(_state.EnablePrivacyShield, accurate: false, ct) : null;
+                PointD? retryMarker = unchangedStreak >= 2 || lastClickMissed ? lastClickLogical : null;
+                Task<(CapturedFrame? Frame, ScreenFilmstrip? Filmstrip, CapturedFrame? CloseUp)> visualTask = Task.Run(async () =>
                 {
                     if (requestedFilmstripSecs is { } fSecs)
                     {
@@ -1983,21 +2123,43 @@ public sealed class JarvisOrchestrator : IDisposable
                             excluded,
                             ct).ConfigureAwait(false);
                         if (built is not null)
-                            return ((CapturedFrame?)null, (ScreenFilmstrip?)built);
+                            return ((CapturedFrame?)null, (ScreenFilmstrip?)built, (CapturedFrame?)null);
                     }
-                    var shot = useVision
-                        ? await CaptureFrameSafeAsync(front.Pid, cursor, excluded, null, zoomRectForTurn, retryMarker, shotMaxWidth, ct, jpegQuality).ConfigureAwait(false)
-                        : null;
-                    return (shot, (ScreenFilmstrip?)null);
+                    // The whole screen comes last: what is kept of the newest picture is that of all of it.
+                    var part = zoomRectForTurn is { } wanted ? await CaptureFrameSafeAsync(front.Pid, cursor, excluded, null, wanted, null, shotMaxWidth, ct, ScreenshotPolicy.HighResJpegQuality).ConfigureAwait(false) : null;
+                    var shot = await CaptureFrameSafeAsync(front.Pid, cursor, excluded, null, null, retryMarker, shotMaxWidth, ct, jpegQuality).ConfigureAwait(false);
+                    return (shot, (ScreenFilmstrip?)null, part is { JpegData.Length: > 0, LogicalBounds.IsEmpty: false } ? part : null);
                 }, ct);
 
-                await Task.WhenAll(triageTask, axTask, cdpTask, visualTask).ConfigureAwait(false);
+                await Task.WhenAll(triageTask, controlsTask, cdpTask, visualTask).ConfigureAwait(false);
                 var triage = triageTask.Result;
-                desktop = axTask.Result;
+                var look = controlsTask.Result;
+                var desktop = look.Desktop;
                 var cdpInfo = cdpTask.Result;
-                var (capturedFrameRes, activeFilmstrip) = visualTask.Result;
+                var (capturedFrameRes, activeFilmstrip, closeUp) = visualTask.Result;
+                string? historyNote = requestedFilmstripSecs is not null && activeFilmstrip is null ? ScreenHistoryPolicy.NothingKept : null;
+
+                // The next request gets everything that this one was given, when nothing of its answer is used.
+                void AskLater()
+                {
+                    extraTrustedNoteForNextTurn = extraTrustedNoteForTurn;
+                    requestedZoomRect = zoomRectForTurn;
+                    requestedScreenHistorySeconds = explicitHistorySecs;
+                    unchangedStreak = streakBefore;
+                    turn--;
+                }
+                if (leftOver is not null && watch.HasCome(desktop))
+                {
+                    leftOverHasCome = true;
+                    AskLater();
+                    continue;
+                }
                 activeFrame = activeFilmstrip is null ? capturedFrameRes : null;
-                turnBrowserUrl = ExtractBrowserUrlFromCdp(cdpInfo);
+                if (activeFrame is null) closeUp = null;
+                bool thin = ScreenWatch.IsThin(desktop) && !desktop.IsPrivacyBlocked;
+                if (thin && activeFrame is not null && ScreenshotPolicy.WidthFor(goesByPicture: true, visionModel) is var sharp && sharp > shotMaxWidth)
+                    activeFrame = await CaptureFrameSafeAsync(front.Pid, cursor, excluded, null, null, retryMarker, sharp, ct).ConfigureAwait(false) ?? activeFrame;
+                string turnBrowserUrl = ExtractBrowserUrlFromCdp(cdpInfo);
                 if (cdpInfo is not null)
                 {
                     lock (_lock) _sessionWebTainted = true;
@@ -2025,20 +2187,6 @@ public sealed class JarvisOrchestrator : IDisposable
                     nameCheck = null;
                 }
 
-                if (activeFilmstrip is null && activeFrame is null && desktop.Nodes.Count < 4 && !desktop.IsPrivacyBlocked)
-                {
-                    if (turn == 1 && pendingScrollSettle)
-                    {
-                        pendingScrollSettle = false;
-                        await _vision.WaitForScrollSettleAsync(380, ct).ConfigureAwait(false);
-                    }
-                    int fallbackMaxW = OrchestratorHelpers.RecommendedScreenshotMaxWidth(
-                        activeUserCommand, front.AppName, unchangedStreak > 0 || lastClickRoiUnchanged || repetitionRecovery,
-                        false, false,
-                        highResEnabled: false, modelId: visionModelForSizing, displayLogicalSize: new SizeD(1920, 1080));
-                    activeFrame = await CaptureFrameSafeAsync(front.Pid, cursor, excluded, desktop.SecureFieldRects, null, retryMarker, fallbackMaxW, ct, jpegQuality).ConfigureAwait(false);
-                }
-
                 // Numbered marks are never drawn on screenshots.
                 var somBadges = TargetResolver.BuildSoMBadges(desktop, enabled: false);
                 if (activeFrame is not null && ((desktop.SecureFieldRects.Count > 0 && _state.EnablePrivacyShield) || somBadges.Count > 0))
@@ -2047,13 +2195,19 @@ public sealed class JarvisOrchestrator : IDisposable
                     activeFrame = await _vision.ApplyMasksAndReencodeAsync(
                         activeFrame, masks, somBadges.Count > 0 ? somBadges : null, retryMarker, jpegQuality, ct).ConfigureAwait(false);
                 }
+                if (closeUp is not null && desktop.SecureFieldRects.Count > 0 && _state.EnablePrivacyShield)
+                    closeUp = await _vision.ApplyMasksAndReencodeAsync(closeUp, desktop.SecureFieldRects, null, null, ScreenshotPolicy.HighResJpegQuality, ct).ConfigureAwait(false);
 
+                IReadOnlyList<OcrTextTarget> pictureTexts = [];
                 string? ocrTargetsBlock = null;
-                if (activeFrame is not null && desktop.Nodes.Count < 8 && !desktop.IsPrivacyBlocked)
+                if (thin && activeFrame is not null)
                 {
-                    turnOcrTargets = await _vision.ExtractOcrTargetsAsync(_state.EnablePrivacyShield, accurate: false, ct).ConfigureAwait(false);
-                    if (turnOcrTargets.Count > 0)
-                        ocrTargetsBlock = TargetResolver.FormatOcrTargets(turnOcrTargets, activeFrame, route.CoordSpace);
+                    // Reading words off a picture is slow on some computers. Without them the model still has the picture.
+                    wordsTask ??= _vision.ExtractOcrTargetsAsync(_state.EnablePrivacyShield, accurate: false, ct);
+                    if (await Task.WhenAny(wordsTask, Task.Delay(PictureWordsMs, ct)).ConfigureAwait(false) == wordsTask)
+                        pictureTexts = await wordsTask.ConfigureAwait(false);
+                    if (pictureTexts.Count > 0)
+                        ocrTargetsBlock = TargetResolver.FormatOcrTargets(pictureTexts, activeFrame, route.CoordSpace);
                 }
 
                 if (activeFilmstrip is not null)
@@ -2068,6 +2222,10 @@ public sealed class JarvisOrchestrator : IDisposable
                     var ring = _vision.CurrentRingHash();
                     var (nextStreak, clearClick) = OrchestratorHelpers.NextUnchangedScreenStreak(
                         unchangedStreak, prevFrameHash, prevFrameBounds, prevFullHash, activeFrame.DHash, activeFrame.LogicalBounds, ring);
+                    // So small a sum of the picture misses a switch that is on now, or a number. The list does not.
+                    if (watch.Answered == true || watch.Differs(desktop)) (nextStreak, clearClick) = (0, true);
+                    // Looking more closely, reading or a command was not to change anything here.
+                    else if (closeUp is not null || leftScreenAlone) nextStreak = Math.Min(nextStreak, streakBefore);
                     unchangedStreak = nextStreak;
                     if (clearClick) lastClickLogical = null;
                     prevFrameHash = activeFrame.DHash;
@@ -2099,6 +2257,8 @@ public sealed class JarvisOrchestrator : IDisposable
                         if (!string.IsNullOrWhiteSpace(audioText)) extraCtx.Add($"RECENT SYSTEM AUDIO ({secs}s):\n{audioText}");
                     }
                 }
+                // Reading those again would take longer than the change is worth.
+                bool mayGoStale = extraCtx.Count == 0 && activeFilmstrip is null && !desktop.IsPrivacyBlocked && asksForThisLook < MaxAsksPerLook;
 
                 string? repHint = OrchestratorHelpers.DetectRepetition(recentSignatures);
                 repetitionRecovery = repHint is not null;
@@ -2107,10 +2267,15 @@ public sealed class JarvisOrchestrator : IDisposable
                     ? new SizeD(activeFrame.LogicalBounds.Width, activeFrame.LogicalBounds.Height)
                     : new SizeD(1920, 1080);
 
-                turnTier = (escalateDeep && _state.UseDeepEscalation)
-                    ? ModelTier.Deep
-                    : ((activeFrame is not null || activeFilmstrip is not null) ? ModelTier.Vision : ModelTier.Fast);
-                var turnText = OrchestratorHelpers.ComposeTurnText(
+                previousResults.AddRange(_commands.TakeEnded().Select(RedactIfEnabled));
+                List<string> told = [.. previousResults, .. _commands.GoingOn().Select(RedactIfEnabled)];
+                if (turn > 1) told.Add(watch.Receipt(desktop));
+                if (work is [.., var lastWork]) lastWork.Back.AddRange(told.Except(lastWork.Back));
+                List<string?> alsoOnScreen = [.. extraCtx, menus.Tell(front, [desktop.WindowTitle]), ScreenReceipt.Below(look.FurtherDown), desktop.Grid];
+                turnTier = activeFrame is not null || activeFilmstrip is not null ? ModelTier.Vision : ModelTier.Fast;
+                turnModelId = route.ModelIdFor(turnTier);
+
+                string Compose(string? note) => OrchestratorHelpers.ComposeTurnText(
                     turn == 1 ? command : null,
                     turn == 1 ? preOpenedNote : null,
                     turn,
@@ -2120,69 +2285,94 @@ public sealed class JarvisOrchestrator : IDisposable
                     cdpInfo,
                     activeFrame,
                     cursor,
-                    previousResults,
-                    liveSteering,
+                    told,
+                    unansweredSteering,
                     unchangedStreak,
                     repHint,
                     _state.AllowShellCommands,
                     _state.BackgroundModeEnabled,
                     _state.EnablePrivacyShield,
-                    extraCtx,
+                    alsoOnScreen,
                     turn == 1 ? _memory.LoadPromptSnippet() : null,
                     coordinateSpace: route.CoordSpace,
                     pinnedGoal: turn >= 2 ? goal.ToString() : null,
-                    extraTrustedNote: extraTrustedNoteForTurn,
+                    extraTrustedNote: Notes(historyNote, note),
                     ocrTargetsBlock: ocrTargetsBlock,
                     filmstrip: activeFilmstrip,
+                    completedSteps: StepStory.Completed([.. completedSteps.Select(c => StepStory.InWords(GivenPoints.Scaled(c.Step, c.Picture, PixelsOf(activeFrame, route.CoordSpace))))]),
                     personaPrompt: turn == 1 ? PersonaPrompt() : null,
                     openMic: ignoreCouldBeHonored && triage is null,
                     heardAside: turn == 1 && !skipTier0 ? RecentAside() : null,
-                    modelId: route.ModelIdFor(turnTier));
+                    closeUp: closeUp,
+                    modelId: turnModelId);
+                string turnText = Compose(extraTrustedNoteForTurn);
+                if (turn == 1) screenBefore = EndCheck.ScreenIn(turnText);
 
-                bool stuckNow = IdleTurnPolicy.CountsAsStuck(repetitionRecovery, observeStall, unchangedStreak, consecutiveFailedTurns);
-                if ((repetitionRecovery && !observeStall) || (stuckNow && !wasStuckTurn))
-                    recoveryBumpCount++;
-                if (stuckNow)
-                    boostTurnsRemaining = Math.Max(boostTurnsRemaining, 2);
-                bool activeRecovery = stuckNow || boostTurnsRemaining > 0;
-                // A step that stalls thinks harder for a turn (always on).
-                turnEffort = TurnReasoningPolicy.ResolveTurnEffort(
-                    _state.ReasoningEffort, activeRecovery, escalateDeep, autoEffortBump: true, recoveryBumpCount, unchangedStreak);
-                if (turnEffort != _state.ReasoningEffort &&
-                    ((repetitionRecovery && !observeStall) || unchangedStreak == 3 || (stuckNow && !wasStuckTurn)))
+                // When something went wrong, the next reply is thought about whatever the setting is. A quick answer repeats
+                // the step that has just failed. When nothing works any more, it stays that way.
+                if (!thinksHarder && IdleTurnPolicy.CountsAsStuck(repetitionRecovery && !observeStall, unchangedStreak, consecutiveFailedTurns))
                 {
-                    _state.AppendLog($"Auto-boost effort: {turnEffort} (stuck recovery)");
+                    thinksHarder = true;
+                    _state.AppendLog("Stuck: thinking harder from here on.");
                 }
-                if (boostTurnsRemaining > 0) boostTurnsRemaining--;
-                wasStuckTurn = stuckNow;
+                turnEffort = TurnReasoningPolicy.ResolveTurnEffort(_state.ReasoningEffort, hadTrouble || thinksHarder);
+                if (isLastLook && turnEffort < ReasoningEffortLevel.Medium) turnEffort = ReasoningEffortLevel.Medium;
 
-                turnModelId = route.ModelIdFor(turnTier);
                 bool enableWebSearch = route.IsDirectAnthropic && _state.EnableAnthropicWebSearch;
+                bool actsAtOnce = TurnReasoningPolicy.ActsAtOnce(activeUserCommand, turn);
                 bool? toolChoiceAuto = null;
                 string? topLevelEffortToken = null;
+                string currentEffortToken = turnEffort.ToString();
                 if (route.PrimaryClient is AnthropicClient)
                 {
-                    currentEffortToken = turnEffort.AnthropicValue(turnModelId, turnTier);
+                    currentEffortToken = turnEffort.AnthropicValue();
                     toolChoiceAuto = TurnReasoningPolicy.ShouldUseAutoToolChoice(
-                        turnModelId, currentEffortToken, forcedAuto: false, serverWebSearch: enableWebSearch);
-                }
-                else
-                {
-                    currentEffortToken = turnEffort.ToString();
+                        turnModelId, currentEffortToken, forcedAuto: false, serverWebSearch: enableWebSearch, actsAtOnce);
                 }
 
                 byte[]? attachedJpeg = activeFilmstrip?.JpegData ?? activeFrame?.JpegData;
                 SizeD? attachedSize = activeFilmstrip?.EncodedSize ?? activeFrame?.EncodedSize;
                 string? imageBase64 = attachedJpeg is not null ? Convert.ToBase64String(attachedJpeg) : null;
+                if (isLastLook)
+                {
+                    string AsData(string text) => OrchestratorHelpers.SanitizeUntrustedPayload(_state.EnablePrivacyShield ? PrivacyRedactor.RedactText(text) : text);
+                    string request = EndCheck.Request(goal.ToString(), saidBefore, _memory.LoadPromptSnippet(), DateTime.Now, screenBefore,
+                        [.. work.Select(w => new EndCheck.Work([.. w.Steps.Story.Select(s => s.Step)], w.Back))], turnText, AsData);
+                    Trace?.Invoke("fresh eyes", request);
+                    var freshEyes = await route.Client.ExecutePlanStreamingAsync(new LLMRequestPayload(
+                        EndCheck.Prompt,
+                        [new ConversationMessage(ConversationRole.User, request, imageBase64: imageBase64, imageWidth: (int?)attachedSize?.Width, imageHeight: (int?)attachedSize?.Height)],
+                        turnModelId,
+                        route.ApiKey,
+                        turnTier,
+                        ReasoningEffortLevel.Medium,
+                        route.CustomBaseUrl,
+                        route.IsLocal,
+                        ToolChoiceAuto: route.PrimaryClient is AnthropicClient ? true : null), static _ => { }, ct).ConfigureAwait(false);
+                    _state.RecordUsage(freshEyes.Usage.InputTokens, freshEyes.Usage.CachedReadTokens, freshEyes.Usage.OutputTokens, freshEyes.Usage.EstimatedUsd);
+                    // Only the plan counts. In `say` they mostly confirm that all is well: 89 of 192 times when it was.
+                    string gap = (freshEyes.Plan.Outline ?? string.Empty).Trim();
+                    Trace?.Invoke("second look", gap.Length == 0 ? "nothing is missing" : gap);
+                    if (gap.Length == 0 || IsUserBack())
+                    {
+                        Trace?.Invoke("checked", string.Empty);
+                        finishedWithOutcome = true;
+                        break;
+                    }
+                    told.Insert(0, EndCheck.Finding(heardAtTheEnd, gap));
+                    turnText = Compose(EndCheck.Note);
+                }
                 List<ConversationMessage> messagesSnapshot;
                 lock (_lock)
                 {
-                    _sessionMessages.Add(new ConversationMessage(ConversationRole.User, turnText, imageBase64: imageBase64, imageWidth: (int?)attachedSize?.Width, imageHeight: (int?)attachedSize?.Height));
+                    var asked = new ConversationMessage(ConversationRole.User, turnText, imageBase64: imageBase64, imageWidth: (int?)attachedSize?.Width, imageHeight: (int?)attachedSize?.Height) { CloseUpBase64 = closeUp is null ? null : Convert.ToBase64String(closeUp.JpegData) };
+                    _sessionMessages.Add(asked);
+                    if (isLastLook) _endCheckMessage = asked;
                     if (route.PrimaryClient is AnthropicClient &&
                         TurnReasoningPolicy.SupportsPerMessageEffort(turnModelId) &&
                         !AnthropicClient.PerMessageEffortDisabled)
                     {
-                        _sessionBaseAnthropicEffort ??= _state.ReasoningEffort.AnthropicValue(turnModelId, ModelTier.Fast);
+                        _sessionBaseAnthropicEffort ??= TurnReasoningPolicy.ResolveTurnEffort(_state.ReasoningEffort, hadTrouble: false).AnthropicValue();
                         topLevelEffortToken = _sessionBaseAnthropicEffort;
                         TurnReasoningPolicy.ApplyEffortMarker(_sessionMessages, _sessionBaseAnthropicEffort, currentEffortToken);
                     }
@@ -2190,6 +2380,8 @@ public sealed class JarvisOrchestrator : IDisposable
                     messagesSnapshot = _sessionMessages.Select(m => m.Clone()).ToList();
                 }
 
+                Trace?.Invoke("look", $"{Environment.TickCount64 - lookedAt} ms, {desktop.Nodes.Count} controls, {look.FurtherDown.Count} further down, picture {attachedSize?.Width:0}x{attachedSize?.Height:0}{(closeUp is null ? string.Empty : $", close-up {closeUp.EncodedSize.Width:0}x{closeUp.EncodedSize.Height:0} of {closeUp.LogicalBounds.X:0},{closeUp.LogicalBounds.Y:0} {closeUp.LogicalBounds.Width:0}x{closeUp.LogicalBounds.Height:0}")}");
+                Trace?.Invoke("ask", $"turn {turn}, {turnEffort}\n{turnText}");
                 var payload = new LLMRequestPayload(
                     JarvisPrompts.SystemPrompt,
                     messagesSnapshot,
@@ -2202,18 +2394,15 @@ public sealed class JarvisOrchestrator : IDisposable
                     EnableWebSearch: enableWebSearch,
                     ToolChoiceAuto: toolChoiceAuto,
                     TopLevelEffortToken: topLevelEffortToken,
-                    OnServerSearchStarted: enableWebSearch ? () => { lock (_lock) _sessionWebTainted = true; } : null);
+                    OnServerSearchStarted: enableWebSearch ? () => { lock (_lock) _sessionWebTainted = true; } : null,
+                    HoldsHowTo: !thoughtAboutTelling && turnEffort < ReasoningEffortLevel.Medium,
+                    MoreRoom: needsRoom,
+                    ActsAtOnce: actsAtOnce);
 
-                preActionHash = _vision.CurrentRingHash();
-                if (preActionHash == 0 && activeFrame is not null && !activeFrame.IsWindowCrop)
-                    preActionHash = activeFrame.DHash;
+                watch.Show(desktop, look.FurtherDown, ControlList.Most, Environment.TickCount64 - look.At);
+                doneGate.Saw(desktop);
+                steps = new StepRun(watch, run, activeFrame, route.CoordSpace, activeUserCommand, turnBrowserUrl) { PictureTexts = pictureTexts, Windows = look.Windows, Points = givenPoints };
 
-                var channel = Channel.CreateUnbounded<ActionStep>();
-                var capturedFrame = activeFrame;
-                var capturedCmd = activeUserCommand;
-                var capturedModelId = turnModelId;
-                var capturedBrowserUrl = turnBrowserUrl;
-                var streamDesktop = desktop;
                 // While the name check has not answered, the steps and words of the plan are held back.
                 bool heldForName = nameCheck is not null;
                 bool ignoreAnswered = false;
@@ -2222,183 +2411,21 @@ public sealed class JarvisOrchestrator : IDisposable
                 bool suppressActionTurnSay = taskChangedSomething && !taskRanInfoTool && !OrchestratorHelpers.CommandAsksForAnswer(activeUserCommand);
                 bool sayStartsOpen = !ignoreCouldBeHonored && !OrchestratorHelpers.LooksLikeAnnotateCommand(activeUserCommand) && !suppressActionTurnSay;
                 var sayGate = new OpenMicSayGate(open: sayStartsOpen && !heldForName);
-                using var requestCts = CreateLinkedCtsOrThrowCanceled(ct);
-                using var consumerCts = CreateLinkedCtsOrThrowCanceled(ct);
-                var consumerToken = consumerCts.Token;
-                bool streamAborted = false;
-                var consumer = Task.Run(async () =>
-                {
-                    try
-                    {
-                        var lastStepAt = DateTimeOffset.MinValue;
-                        await foreach (var step in channel.Reader.ReadAllAsync(consumerToken).ConfigureAwait(false))
-                        {
-                            if (IsPausedByUser)
-                            {
-                                streamHaltedForPause = true;
-                                streamHaltedForRisk = true;
-                                continue;
-                            }
-                            if (streamHaltedForRisk || !IsActiveTask(taskId) || HasPendingSteering() || _ax.IsSecureInputEnabled())
-                            {
-                                streamHaltedForRisk = true;
-                                continue;
-                            }
-                            if (streamExecutedCount > 0 && lastStepAt != DateTimeOffset.MinValue)
-                            {
-                                int settle = step.Op is "hotkey" or "click" or "double_click" ? 65 : 20;
-                                int elapsed = (int)(DateTimeOffset.UtcNow - lastStepAt).TotalMilliseconds;
-                                if (settle - elapsed > 0) await Task.Delay(settle - elapsed, consumerToken).ConfigureAwait(false);
-                            }
-                            if (IsPausedByUser)
-                            {
-                                streamHaltedForPause = true;
-                                streamHaltedForRisk = true;
-                                continue;
-                            }
-                            if (streamHaltedForRisk || consumerToken.IsCancellationRequested || !IsActiveTask(taskId) || HasPendingSteering() || _ax.IsSecureInputEnabled())
-                            {
-                                streamHaltedForRisk = true;
-                                continue;
-                            }
-                            if (BatchExecutionPolicy.ShouldStopBeforeKeys(streamPrevClickUnchanged, step.Op, _ax.IsFocusedElementTextInput()))
-                            {
-                                streamResults.Add(BatchExecutionPolicy.UnchangedClickBeforeKeysNote);
-                                streamAnyFailed = true;
-                                streamFailedEarly = true;
-                                streamHaltedForRisk = true;
-                                streamExecutedCount++;
-                                continue;
-                            }
-                            if (await PageMovedUnderAsync(step).ConfigureAwait(false))
-                            {
-                                streamResults.Add(MovedPage.Skipped(step));
-                                streamAnyFailed = true;
-                                streamFailedEarly = true;
-                                streamHaltedForRisk = true;
-                                streamExecutedCount++;
-                                continue;
-                            }
-                            var (resolvedStep, resolveErr) = TryResolveStepTarget(step, streamDesktop, streamRequeriedAx, capturedFrame, route.CoordSpace);
-                            if (resolvedStep is null)
-                            {
-                                streamResults.Add(BatchExecutionPolicy.ResultLine(step.Op, resolveErr ?? "Invalid target", failed: true));
-                                streamAnyFailed = true;
-                                streamFailedEarly = true;
-                                streamHaltedForRisk = true;
-                                streamExecutedCount++;
-                                continue;
-                            }
-                            var (risk, _) = EvaluateStepRisk(resolvedStep, capturedFrame, route.CoordSpace, streamDesktop.WindowTitle, capturedBrowserUrl);
-                            if (risk is not null && (risk.HardBlocked || SafetyGate.ShouldAsk(risk, _state.RequireVoiceConfirmation)))
-                            {
-                                streamHaltedForRisk = true;
-                                continue;
-                            }
-                            _state.Phase = JarvisPhase.Acting;
-                            _vision.SetActingHighFps(true);
-                            _state.LiveStatusText = OrchestratorHelpers.NarratingStatusLabel(resolvedStep);
-                            ulong streamPreWide = 0;
-                            ulong streamPreTight = 0;
-                            if (string.IsNullOrWhiteSpace(resolvedStep.Expect) &&
-                                resolvedStep.Op is "click" or "double_click" &&
-                                resolvedStep.X is { } sx && resolvedStep.Y is { } sy &&
-                                double.IsFinite(sx) && double.IsFinite(sy))
-                            {
-                                var pt = OrchestratorHelpers.ToLogicalPoint(capturedFrame, sx, sy, route.CoordSpace);
-                                streamPreWide = _vision.CurrentRoiHash(pt, 160);
-                                streamPreTight = _vision.CurrentRoiHash(pt, 44);
-                            }
-                            if (IsScreenMutatingOp(resolvedStep.Op) || (resolvedStep.Op is "ocr_click" or "press" && streamExecutedCount > 0))
-                                _vision.InvalidateBuffer();
-                            var res = await ExecuteSingleAsync(
-                                resolvedStep,
-                                capturedFrame,
-                                capturedCmd,
-                                consumerToken,
-                                coordSpace: route.CoordSpace,
-                                preRoiWideHash: streamPreWide,
-                                preRoiTightHash: streamPreTight,
-                                desktop: streamDesktop,
-                                ocrTargets: turnOcrTargets,
-                                modelId: capturedModelId,
-                                windowTitle: streamDesktop.WindowTitle,
-                                browserUrl: capturedBrowserUrl).ConfigureAwait(false);
-                            lastStepAt = DateTimeOffset.UtcNow;
-                            streamExecutedCount++;
-                            anyActionsExecutedInTask = true;
-                            lock (_lock) { _taskExecutedAnyAction = true; run.Actions++; }
-                            if (res.Ok && IsScreenMutatingOp(resolvedStep.Op)) taskChangedSomething = true;
-                            if (OrchestratorHelpers.InfoGatheringOps.Contains(resolvedStep.Op)) taskRanInfoTool = true;
-                            if (res.RequeriedAx)
-                            {
-                                streamRequeriedAx = true;
-                                if (res.RefreshedDesktop is not null) streamDesktop = res.RefreshedDesktop;
-                            }
-                            streamResults.Add(BatchExecutionPolicy.ResultLine(resolvedStep.Op, res.Output, failed: !res.Ok));
-                            if (res.RoiUnchanged) streamRoiUnchanged = true;
-                            streamPrevClickUnchanged = res.Ok && res.RoiUnchanged && resolvedStep.Op is "click" or "double_click" or "press";
-                            if (resolvedStep.Op == "hover") streamRanHover = true;
-                            if (resolvedStep.Op is "open_url" or "open_app") streamRanNav = true;
-                            if (resolvedStep.Op == "open_url") streamRanOpenUrl = true;
-                            if (res.ReusedTab) streamReusedTab = true;
-                            if (res.LastClickLogical is { } lc) { lastClickLogical = lc; lastActionLogical = lc; }
-                            if (res.ZoomRect is { } zr) requestedZoomRect = zr;
-                            if (res.ScreenHistorySeconds is { } hs) requestedScreenHistorySeconds = hs;
-                            if (res.AnsweredInWords) notSentYet = true;
-                            if (res.AbortedPipeline)
-                            {
-                                streamHaltedForRisk = true;
-                                streamAborted = true;
-                                continue;
-                            }
-                            if (!res.Ok)
-                            {
-                                streamAnyFailed = !res.AnsweredInWords;
-                                streamFailedEarly = true;
-                                streamHaltedForRisk = true;
-                                continue;
-                            }
-                            if (!string.IsNullOrWhiteSpace(resolvedStep.Expect) && resolvedStep.Op != "wait_for")
-                            {
-                                _vision.SetActingHighFps(false);
-                                var (expectOk, expectPaused) = await WaitForVisibleTextAsync(
-                                    resolvedStep.Expect!,
-                                    resolvedStep.TimeoutMs,
-                                    WaitPolicy.DefaultExpectTimeoutMs,
-                                    consumerToken).ConfigureAwait(false);
-                                if (expectPaused)
-                                {
-                                    streamHaltedForPause = true;
-                                    streamHaltedForRisk = true;
-                                    continue;
-                                }
-                                if (expectOk)
-                                {
-                                    streamPrevClickUnchanged = false;
-                                    streamResults[^1] = BatchExecutionPolicy.ResultLine(resolvedStep.Op, $"{res.Output} (confirmed \"{resolvedStep.Expect}\")", failed: false);
-                                }
-                                else
-                                {
-                                    streamResults[^1] = BatchExecutionPolicy.ResultLine(resolvedStep.Op, $"{res.Output} (expected \"{resolvedStep.Expect}\" did not appear)", failed: true);
-                                    streamAnyFailed = true;
-                                    streamFailedEarly = true;
-                                    streamHaltedForRisk = true;
-                                }
-                            }
-                        }
-                    }
-                    catch (OperationCanceledException) when (consumerToken.IsCancellationRequested) { }
-                }, consumerToken);
+                using var answer = OpenAnswer(ct);
+                Exception? brokeOff = null;
+                answer.Take((reader, begin, token) => TakeStreamedAsync(steps, taskId, reader, begin, token));
+                if (mayGoStale) answer.Watch(watch);
 
                 RectD? streamAvoid = OrchestratorHelpers.ResolveReplyAvoidRect(null, lastActionLogical, screenSize.Width, screenSize.Height);
+                void ShowStreamed(string? words)
+                {
+                    if (words is null || isLastLook || !IsActiveTask(taskId) || ct.IsCancellationRequested || !answer.Use()) return;
+                    _state.UpdateStreamingReply(words, avoidRect: streamAvoid);
+                }
                 void ReleaseHeldStream(bool withSay)
                 {
-                    foreach (var buffered in actionGate.Release())
-                        channel.Writer.TryWrite(buffered);
-                    var released = withSay ? sayGate.Release() : null;
-                    if (released is not null && IsActiveTask(taskId) && !ct.IsCancellationRequested)
-                        _state.UpdateStreamingReply(released, avoidRect: streamAvoid);
+                    foreach (var buffered in actionGate.Release()) answer.Add(buffered);
+                    if (withSay) ShowStreamed(sayGate.Release());
                 }
                 try
                 {
@@ -2406,6 +2433,8 @@ public sealed class JarvisOrchestrator : IDisposable
                         payload,
                         step =>
                         {
+                            Trace?.Invoke("arrives", StepStory.InWords(step));
+                            if (!GoOnAfterAll()) return;
                             lock (gateLock)
                             {
                                 if (step.Op is not ("annotate" or "draw"))
@@ -2415,19 +2444,13 @@ public sealed class JarvisOrchestrator : IDisposable
                                     if (hadPublished && _state.IsReplyStreaming)
                                         _state.HideReply();
                                 }
-                                foreach (var ready in actionGate.Offer(step))
-                                    channel.Writer.TryWrite(ready);
+                                foreach (var ready in actionGate.Offer(step)) answer.Add(ready);
                             }
                         },
                         delta =>
                         {
                             if (!IsActiveTask(taskId) || ct.IsCancellationRequested) return;
-                            lock (gateLock)
-                            {
-                                var snap = sayGate.Offer(delta);
-                                if (snap is not null)
-                                    _state.UpdateStreamingReply(snap, avoidRect: streamAvoid);
-                            }
+                            lock (gateLock) ShowStreamed(sayGate.Offer(delta));
                         },
                         ignored =>
                         {
@@ -2447,7 +2470,7 @@ public sealed class JarvisOrchestrator : IDisposable
                                 }
                             }
                         },
-                        requestCts.Token);
+                        answer.RequestToken);
 
                     if (nameCheck is not null)
                     {
@@ -2459,13 +2482,9 @@ public sealed class JarvisOrchestrator : IDisposable
                                 sayGate.Seal();
                             }
                             _ = request.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
-                            try { requestCts.Cancel(); } catch { }
+                            answer.Abandon();
                             ct.ThrowIfCancellationRequested();
-                            lock (_lock)
-                            {
-                                if (_sessionMessages.Count > 0) _sessionMessages.RemoveAt(_sessionMessages.Count - 1);
-                                _state.SessionTurnCount = _sessionMessages.Count;
-                            }
+                            ForgetLastMessage();
                             EndTalkAboutBenson();
                             return;
                         }
@@ -2479,38 +2498,104 @@ public sealed class JarvisOrchestrator : IDisposable
                     }
                     llmResult = await request.ConfigureAwait(false);
                 }
-                catch
+                catch (Exception) when (answer.IsDropped && !ct.IsCancellationRequested)
+                {
+                    llmResult = null;
+                }
+                catch (Exception ex)
                 {
                     actionGate.Seal();
                     sayGate.Seal();
                     if (sayGate.DidPublish && _state.IsReplyStreaming)
                         _state.HideReply();
-                    try { consumerCts.Cancel(); } catch { }
-                    throw;
+                    if (ct.IsCancellationRequested)
+                    {
+                        answer.Abandon();
+                        throw;
+                    }
+                    llmResult = null;
+                    brokeOff = ex;
                 }
                 finally
                 {
                     didStreamSay = sayGate.DidPublish;
-                    channel.Writer.TryComplete();
-                    try { await consumer.ConfigureAwait(false); }
-                    catch (OperationCanceledException) when (consumerToken.IsCancellationRequested) { }
-                    desktop = streamDesktop;
+                    await answer.FinishAsync().ConfigureAwait(false);
+                }
+                bool wasCutOff = brokeOff is not null && LlmErrorClassifier.KindOf(brokeOff) == LlmErrorKind.Truncated;
+                if (wasCutOff) needsRoom = true;
+                if (brokeOff is not null)
+                {
+                    if (steps.Taken > 0)
+                    {
+                        _state.AppendLog("The answer broke off. Going on from the steps that were done.");
+                        llmResult = AsFarAsItCame(steps, turnModelId);
+                        if (wasCutOff) extraTrustedNoteForNextTurn = TurnReasoningPolicy.CutOffNote;
+                    }
+                    else if (wasCutOff && cutOffs++ == 0)
+                    {
+                        _state.AppendLog("The answer was too long. Asking for a shorter one.");
+                    }
+                    // Nothing of it was used, so asking once more is safe, and the next reply is nearly always fine.
+                    else if (!hadUnreadableReply && LlmErrorClassifier.IsWorthAskingAgain(brokeOff))
+                    {
+                        hadUnreadableReply = true;
+                        _state.AppendLog("The answer could not be used. Asking again.");
+                    }
+                    else if (toldHow is not null)
+                    {
+                        llmResult = toldHow;
+                    }
+                    else
+                    {
+                        ExceptionDispatchInfo.Throw(brokeOff);
+                    }
                 }
 
-                if (streamAborted)
+                if (llmResult is null || answer.IsDropped)
                 {
-                    if (didStreamSay && _state.IsReplyStreaming)
-                        _state.HideReply();
-                    _state.PendingConfirmation = null;
-                    _state.Phase = JarvisPhase.Sleeping;
-                    _overlay.SyncStatusPillNow();
-                    CancelActiveCtsIfMatches(taskId);
-                    return;
+                    // The screen changed before anything of the answer was used, or the user said more. Everything this
+                    // turn was given goes with the next request.
+                    Trace?.Invoke("dropped", ScreenReceipt.Write(watch.ChangeSinceLook(), []));
+                    ForgetLastMessage();
+                    menus.TakeBack(front);
+                    leftOverHasCome = leftOver is not null && watch.HasCome(watch.Now);
+                    watch.TakeBack();
+                    asksForThisLook++;
+                    AskLater();
+                    if (wasCutOff) extraTrustedNoteForNextTurn = Notes(extraTrustedNoteForTurn, TurnReasoningPolicy.CutOffNote);
+                    continue;
                 }
+
+                if (!thoughtAboutTelling && turnEffort < ReasoningEffortLevel.Medium && steps.Taken == 0 && HowTo.IsAll(llmResult.Plan))
+                {
+                    Trace?.Invoke("tells how", llmResult.Plan.Say!);
+                    thoughtAboutTelling = true;
+                    toldHow = llmResult;
+                    ForgetLastMessage();
+                    menus.TakeBack(front);
+                    watch.TakeBack();
+                    asksForThisLook++;
+                    AskLater();
+                    extraTrustedNoteForNextTurn = Notes(extraTrustedNoteForTurn, HowTo.Note);
+                    hadTrouble = true;
+                    continue;
+                }
+                // It was thought about, and telling is what the user wanted.
+                if (toldHow is not null && steps.Taken == 0 && llmResult.Plan is { Actions.Count: 0, Ignore: false, SleepListening: false } thought && string.IsNullOrWhiteSpace(thought.Say))
+                    llmResult = llmResult with { Plan = toldHow.Plan };
+                toldHow = null;
             }
 
-            // Clear recovery escalation once the escalated turn has run.
-            escalateDeep = false;
+            leftOver = null;
+            bool isAnswer = goingOn is null;
+            // Requests that were dropped are paid for too. Each was about as large as this one.
+            int paidFor = asksForThisLook + 1;
+            if (isAnswer)
+            {
+                asksForThisLook = 0;
+                cutOffs = 0;
+                unansweredSteering.Clear();
+            }
 
             if (llmResult.ServerWebSearches > 0)
             {
@@ -2518,9 +2603,10 @@ public sealed class JarvisOrchestrator : IDisposable
                 lock (_lock) _sessionWebTainted = true;
             }
 
-            _state.LastLatencyMs = llmResult.LatencyMs;
-            _state.RecordUsage(llmResult.Usage.InputTokens, llmResult.Usage.CachedReadTokens, llmResult.Usage.OutputTokens, llmResult.Usage.EstimatedUsd);
+            if (isAnswer) _state.LastLatencyMs = llmResult.LatencyMs;
+            if (isAnswer) _state.RecordUsage(llmResult.Usage.InputTokens * paidFor, llmResult.Usage.CachedReadTokens * paidFor, llmResult.Usage.OutputTokens, llmResult.Usage.EstimatedUsd * paidFor);
             var plan = llmResult.Plan;
+            Trace?.Invoke("reply", $"{string.Join("; ", plan.Actions.Select(StepStory.InWords))} | done: {plan.Done}, say: {plan.Say}, plan: {plan.Outline}");
 
             bool shouldHonorIgnore = IgnorePolicy.ShouldHonorIgnore(
                 plan.Ignore,
@@ -2530,16 +2616,13 @@ public sealed class JarvisOrchestrator : IDisposable
                 command,
                 _state.WakeWord,
                 engagedRecently,
-                actionsAlreadyRan: streamExecutedCount > 0 || anyActionsExecutedInTask);
+                actionsAlreadyRan: steps.Executed > 0 || anyActionsExecutedInTask);
             if (shouldHonorIgnore)
             {
                 EndSideTalk();
                 if (didStreamSay || _state.IsReplyStreaming) _state.HideReply();
-                lock (_lock)
-                {
-                    if (_sessionMessages.Count > 0) _sessionMessages.RemoveAt(_sessionMessages.Count - 1);
-                    _heardAside.Heard(command, DateTimeOffset.UtcNow);
-                }
+                ForgetLastMessage();
+                lock (_lock) _heardAside.Heard(command, DateTimeOffset.UtcNow);
                 return;
             }
             // This turn's text carried them, so they are in the session memory now.
@@ -2547,31 +2630,28 @@ public sealed class JarvisOrchestrator : IDisposable
             if (plan.SleepListening)
             {
                 if (didStreamSay || _state.IsReplyStreaming) _state.HideReply();
-                lock (_lock) { if (_sessionMessages.Count > 0) _sessionMessages.RemoveAt(_sessionMessages.Count - 1); }
+                ForgetLastMessage();
                 SleepListening();
                 return;
             }
 
-            string cleanedProgress = _journal.RecordProgress(plan.Progress, _state.EnablePrivacyShield);
-            var actionsMemo = plan.Actions.Count > 0 ? $"Ran: {string.Join(", ", plan.Actions.Select(a => a.Op))}" : string.Empty;
-            var memoText = TurnBudgetPolicy.Memo(actionsMemo, cleanedProgress);
-            var memoMsg = new ConversationMessage(ConversationRole.Assistant, memoText);
+            string outline = goingOn?.Plan ?? _journal.RecordPlan(plan.Outline, _state.EnablePrivacyShield);
             lock (_lock)
             {
-                _sessionMessages.Add(memoMsg);
                 var compacted = OrchestratorHelpers.PruneAndCompact(_sessionMessages, _state.ScreenshotHistoryTurns);
                 _sessionMessages.Clear();
                 _sessionMessages.AddRange(compacted);
-                _state.SessionTurnCount = _sessionMessages.Count;
             }
+            if (isAnswer) memo = null;
+            actionsMemo = StepStory.Ran(steps.Story);
+            Remember(TurnBudgetPolicy.Memo(actionsMemo, outline));
 
-            if (plan.Actions.Count == 0 && streamExecutedCount == 0 &&
+            if (plan.Actions.Count == 0 && steps.Taken == 0 &&
                 TurnReasoningPolicy.ShouldNudgeForToolCall(llmResult.RepliedWithoutTool, turn, toolNudgeCount))
             {
                 toolNudgeCount++;
                 if (didStreamSay || _state.IsReplyStreaming) _state.HideReply();
                 extraTrustedNoteForNextTurn = TurnReasoningPolicy.ToolCallNudge;
-                forceScreenshot = true;
                 continue;
             }
 
@@ -2582,354 +2662,120 @@ public sealed class JarvisOrchestrator : IDisposable
                 _state.SetDrawings(drawings, AppState.DefaultDrawingFadeSeconds);
             }
 
-            if (plan.Actions.Count == 0 && streamExecutedCount == 0)
+            // Says it to the user when it is something they need to hear.
+            bool ShowPlanReply(bool actionsRan)
+            {
+                string say = (plan.Say ?? string.Empty).Trim();
+                if (say.Length > 0 && OrchestratorHelpers.ShouldDisplayReply(say, actionsRan, drawings.Count > 0, taskChangedSomething, taskRanInfoTool, activeUserCommand))
+                {
+                    PointD? anchor = drawings.Count > 0 ? new PointD(drawings[0].X, drawings[0].Y) : null;
+                    double hideAfter = OrchestratorHelpers.LooksLikeClarificationOrWait(say) ? 20.0 : 6.0;
+                    NoteReplyShown(say);
+                    lastUnsentSay = null;
+                    _state.AppendLog($"Jarvis: {say}");
+                    var avoid = anchor is null
+                        ? ResolveCurrentReplyAvoidRect(lastActionLogical, activeFrame?.LogicalBounds is { IsEmpty: false } b ? new SizeD(b.Width, b.Height) : new SizeD(1920, 1080))
+                        : null;
+                    _state.ShowReply(say, hideAfter, speak: true, anchor: anchor, avoidRect: avoid);
+                    return true;
+                }
+                if (say.Length > 0) _state.AppendLog($"Jarvis (hidden): {OrchestratorHelpers.TrimDrawingLabel(say, 120)}");
+                if (didStreamSay || _state.IsReplyStreaming) _state.HideReply();
+                return false;
+            }
+
+            if (isLastLook && (plan.Actions.Count == 0 || !GoOnAfterAll()))
+            {
+                Trace?.Invoke("checked", plan.Say ?? string.Empty);
+                ct.ThrowIfCancellationRequested();
+                if (!ShowPlanReply(actionsRan: false))
+                {
+                    ForgetLastMessage();
+                    ForgetLastMessage();
+                }
+                finishedWithOutcome = true;
+                break;
+            }
+
+            if (plan.Actions.Count == 0 && steps.Taken == 0)
             {
                 if (plan.NeedScreenshot)
                 {
                     if (didStreamSay || _state.IsReplyStreaming) _state.HideReply();
-                    observeOnlyStreak++;
-                    var lookVerdict = IdleTurnPolicy.ObserveOnlyVerdict(observeOnlyStreak, planHasNoActions: true);
-                    if (lookVerdict == IdleTurnVerdict.Finish)
-                    {
-                        var stallMsg = IdleTurnPolicy.StalledFallbackReply;
-                        run.Outcome = TaskRunOutcome.Stalled;
-                        MarkMemoReplyShown(memoMsg, stallMsg, actionsMemo);
-                        NoteReplyDisplayed(stallMsg);
-                        _state.AppendLog($"Jarvis: {stallMsg}");
-                        _state.ShowReply(stallMsg, 10.0, speak: true, avoidRect: ResolveCurrentReplyAvoidRect(lastActionLogical, new SizeD(1920, 1080)));
-                        finishedWithOutcome = true;
-                        break;
-                    }
-                    if (lookVerdict == IdleTurnVerdict.Hint)
-                    {
-                        observeStall = true;
-                        extraTrustedNoteForNextTurn = "HINT: You have re-checked the screen without acting. Take the next step now, or finish and tell the user what you see.";
-                    }
-                    forceScreenshot = true;
+                    if (IsStalled(planHasNoActions: true, "HINT: You have re-checked the screen without acting. Take the next step now, or finish and tell the user what you see.")) break;
                     continue;
                 }
-                if (plan.EscalateDeep && !wasDeepEscalatedThisTurn)
+                // Whoever said no knows why the button was left.
+                if (plan.Done && turn < turnLimit && run.Declined == 0 && string.IsNullOrWhiteSpace(plan.Say) && doneGate.LeftUnpressed(watch.Now) is { } unpressed)
                 {
-                    var nextTier = _state.UseDeepEscalation ? ModelTier.Deep : (activeFrame is not null ? ModelTier.Vision : ModelTier.Fast);
-                    var nextModel = route.ModelIdFor(nextTier);
-                    var nextEffort = TurnReasoningPolicy.ResolveTurnEffort(_state.ReasoningEffort, false, escalateDeep: true, autoEffortBump: true);
-                    var nextEffortToken = route.PrimaryClient is AnthropicClient
-                        ? nextEffort.AnthropicValue(nextModel, nextTier)
-                        : nextEffort.ToString();
-                    bool modelChanges = !string.Equals(nextModel, turnModelId, StringComparison.Ordinal);
-                    bool effortChanges = !string.Equals(nextEffortToken, currentEffortToken, StringComparison.Ordinal);
-                    bool thinkingChanges = route.PrimaryClient is AnthropicClient &&
-                                           !TurnReasoningPolicy.EffortAllowsThinking(currentEffortToken) &&
-                                           TurnReasoningPolicy.EffortAllowsThinking(nextEffortToken);
-                    if (TurnReasoningPolicy.ShouldRerunForEscalation(modelChanges, effortChanges, thinkingChanges))
-                    {
-                        if (didStreamSay || _state.IsReplyStreaming) _state.HideReply();
-                        escalateDeep = true;
-                        continue;
-                    }
+                    Trace?.Invoke("not done", unpressed);
+                    extraTrustedNoteForNextTurn = Notes(extraTrustedNoteForNextTurn, unpressed);
+                    hadTrouble = true;
+                    continue;
                 }
-                if (!string.IsNullOrWhiteSpace(plan.Say))
+                // The steps were forgotten, or came under a name that nobody knows. The task would end without a word.
+                if (plan.Done && turn < turnLimit && !hasAskedForSteps && !anyActionsExecutedInTask && drawings.Count == 0 && string.IsNullOrWhiteSpace(plan.Say) && !string.IsNullOrWhiteSpace(plan.Outline))
                 {
-                    var trimmedSay = plan.Say.Trim();
-                    if (OrchestratorHelpers.ShouldDisplayReply(
-                            trimmedSay,
-                            actionsRan: false,
-                            hasDrawings: drawings.Count > 0,
-                            taskChangedSomething: taskChangedSomething,
-                            taskRanInfoTool: taskRanInfoTool,
-                            userCommand: activeUserCommand))
-                    {
-                        PointD? anchor = drawings.Count > 0 ? new PointD(drawings[0].X, drawings[0].Y) : null;
-                        double hideAfter = OrchestratorHelpers.LooksLikeClarificationOrWait(trimmedSay) ? 20.0 : 6.0;
-                        MarkMemoReplyShown(memoMsg, trimmedSay, actionsMemo);
-                        NoteReplyDisplayed(trimmedSay);
-                        lastUnsentSay = null;
-                        _state.AppendLog($"Jarvis: {trimmedSay}");
-                        var avoid = anchor is null
-                            ? ResolveCurrentReplyAvoidRect(lastActionLogical, activeFrame?.LogicalBounds is { IsEmpty: false } b ? new SizeD(b.Width, b.Height) : new SizeD(1920, 1080))
-                            : null;
-                        _state.ShowReply(trimmedSay, hideAfter, speak: true, anchor: anchor, avoidRect: avoid);
-                    }
-                    else
-                    {
-                        _state.AppendLog($"Jarvis (hidden): {OrchestratorHelpers.TrimDrawingLabel(trimmedSay, 120)}");
-                        if (didStreamSay || _state.IsReplyStreaming)
-                            _state.HideReply();
-                    }
+                    hasAskedForSteps = true;
+                    Trace?.Invoke("not done", "a plan without steps");
+                    extraTrustedNoteForNextTurn = Notes(extraTrustedNoteForNextTurn, TurnReasoningPolicy.NoStepsNote);
+                    hadTrouble = true;
+                    continue;
                 }
-                else if (didStreamSay || _state.IsReplyStreaming)
-                {
-                    _state.HideReply();
-                }
+                string? heard = ShowPlanReply(actionsRan: false) ? plan.Say : null;
                 // Something the user added in the meantime is still to do.
-                if (HasPendingSteering())
-                {
-                    forceScreenshot = true;
-                    continue;
-                }
+                if (HasPendingSteering()) continue;
                 if (plan.Done || IdleTurnPolicy.IdlePlanEndsTaskNow(plan, anyActionsExecutedInTask))
                 {
-                    pendingCompletionCheck = CompletionCheck.SelectMode(
-                        plan.Done, plan.Expect, taskChangedSomething, CompletionCheckSetting.Local);
+                    if (EndsWithALook(heard, isLastTurn: turn >= turnLimit)) continue;
                     finishedWithOutcome = true;
                     break;
                 }
-                observeOnlyStreak++;
-                var idleVerdict = IdleTurnPolicy.ObserveOnlyVerdict(observeOnlyStreak, planHasNoActions: true);
-                if (idleVerdict == IdleTurnVerdict.Finish)
-                {
-                    var stallMsg = IdleTurnPolicy.StalledFallbackReply;
-                    run.Outcome = TaskRunOutcome.Stalled;
-                    MarkMemoReplyShown(memoMsg, stallMsg, actionsMemo);
-                    NoteReplyDisplayed(stallMsg);
-                    _state.AppendLog($"Jarvis: {stallMsg}");
-                    _state.ShowReply(stallMsg, 10.0, speak: true, avoidRect: ResolveCurrentReplyAvoidRect(lastActionLogical, new SizeD(1920, 1080)));
-                    finishedWithOutcome = true;
-                    break;
-                }
-                if (idleVerdict == IdleTurnVerdict.Hint)
-                {
-                    observeStall = true;
-                    extraTrustedNoteForNextTurn = "HINT: You returned an empty plan after acting. Take the next step now, or set done:true with a short summary in say.";
-                }
-                forceScreenshot = true;
+                if (IsStalled(planHasNoActions: true, "HINT: You returned an empty plan after acting. Take the next step now, or set more_steps:false with a short summary in say.")) break;
                 continue;
             }
 
-            var remaining = plan.Actions.Skip(streamExecutedCount).ToList();
-            if (remaining.Count > 0 && preActionHash == 0)
-                preActionHash = _vision.CurrentRingHash();
-            var allResults = new List<string>(streamResults);
-            bool anyFailed = streamAnyFailed;
-            bool ranHover = streamRanHover;
-            bool ranNav = streamRanNav;
-            bool ranOpenUrl = streamRanOpenUrl;
-            bool reusedTab = streamReusedTab;
-            bool roiUnchangedAny = streamRoiUnchanged;
-            bool prevClickUnchanged = streamPrevClickUnchanged;
-            bool batchRequeriedAx = streamRequeriedAx;
-            var batchDesktop = desktop;
+            int toldBefore = isAnswer ? 0 : steps.Story.Count;
+            string? question = ConfirmCopy.OwnQuestion(plan.Say);
+            _safety.OwnQuestion = question;
+            await TakeRestAsync(steps, plan.Actions, ct).ConfigureAwait(false);
+            // The question about a message was asked on its card, or the message is gone by now: it is not said again.
+            if (question is not null && (_safety.OwnQuestion is null || steps.SentMessage)) plan = plan with { Say = null };
+            _safety.OwnQuestion = null;
 
-            if (streamFailedEarly)
+            actionsMemo = StepStory.Ran(steps.Story);
+            Remember(TurnBudgetPolicy.Memo(actionsMemo, outline));
+            var ranOn = steps.IsUnfinished ? steps.Story[^1] : null;
+            completedSteps.AddRange(steps.Story.Skip(toldBefore).Where(s => s.Ok && s != ranOn && !WaitPolicy.OnlyWaits(s.Step.Op)).Select(s => (s.Step, PixelsOf(steps.Frame, steps.CoordSpace))));
+            if (steps.End == StepEnd.Aborted)
             {
-                if (remaining.Count > 0)
-                    allResults.AddRange(BatchExecutionPolicy.NotExecutedLines(remaining));
+                CancelActiveCtsIfMatches(taskId);
+                return;
             }
-            else if (streamHaltedForPause && IsPausedByUser)
+            if (steps.SaidNoTo is { } no && DeclinedStep.EndsTask(plan.Done, plan.Actions.Count - steps.Taken, run.Declined))
             {
-                if (remaining.Count > 0)
-                    allResults.AddRange(PausePolicy.NotExecutedLines(remaining));
+                run.Outcome = TaskRunOutcome.Declined;
+                run.Detail = no.Summary;
+                string reply = DeclinedStep.Reply(isMessage: no.Message is not null);
+                NoteReplyShown(reply);
+                _state.AppendLog($"Jarvis: {reply}");
+                _state.ShowReply(reply, 2.0, speak: false);
+                CancelActiveCtsIfMatches(taskId);
+                return;
             }
-            else
-            {
-                for (int stepIdx = 0; stepIdx < remaining.Count; stepIdx++)
-                {
-                    var step = remaining[stepIdx];
-                    bool nextIsTypeText = stepIdx < remaining.Count - 1 && remaining[stepIdx + 1].Op == "type_text";
-                    ct.ThrowIfCancellationRequested();
-                    if (IsPausedByUser)
-                    {
-                        allResults.AddRange(PausePolicy.NotExecutedLines(remaining.Skip(stepIdx).ToList()));
-                        break;
-                    }
-                    if (HasPendingSteering()) { allResults.Add("Halted for live user steering."); break; }
-                    if (BatchExecutionPolicy.ShouldStopBeforeKeys(prevClickUnchanged, step.Op, _ax.IsFocusedElementTextInput()))
-                    {
-                        allResults.Add(BatchExecutionPolicy.UnchangedClickBeforeKeysNote);
-                        anyFailed = true;
-                        if (stepIdx + 1 < remaining.Count)
-                            allResults.AddRange(BatchExecutionPolicy.NotExecutedLines(remaining.Skip(stepIdx + 1).ToList()));
-                        break;
-                    }
-                    if (_ax.IsSecureInputEnabled() && step.Op is "type_text" or "replace_selection" or "ax_set_value")
-                    {
-                        allResults.Add(BatchExecutionPolicy.ResultLine(step.Op, "Blocked: password field focused.", failed: true));
-                        anyFailed = true;
-                        if (stepIdx + 1 < remaining.Count)
-                            allResults.AddRange(BatchExecutionPolicy.NotExecutedLines(remaining.Skip(stepIdx + 1).ToList()));
-                        break;
-                    }
-                    if (await PageMovedUnderAsync(step).ConfigureAwait(false))
-                    {
-                        allResults.Add(MovedPage.Skipped(step));
-                        anyFailed = true;
-                        if (stepIdx + 1 < remaining.Count)
-                            allResults.AddRange(BatchExecutionPolicy.NotExecutedLines(remaining.Skip(stepIdx + 1).ToList()));
-                        break;
-                    }
-                    var (resolvedStep, resolveErr) = TryResolveStepTarget(step, batchDesktop, batchRequeriedAx, activeFrame, route.CoordSpace);
-                    if (resolvedStep is null)
-                    {
-                        allResults.Add(BatchExecutionPolicy.ResultLine(step.Op, resolveErr ?? "Invalid target", failed: true));
-                        anyFailed = true;
-                        if (stepIdx + 1 < remaining.Count)
-                            allResults.AddRange(BatchExecutionPolicy.NotExecutedLines(remaining.Skip(stepIdx + 1).ToList()));
-                        break;
-                    }
 
-                    string? confirmedRiskKey = null;
-                    var (risk, targetRect) = EvaluateStepRisk(resolvedStep, activeFrame, route.CoordSpace, batchDesktop.WindowTitle, turnBrowserUrl);
-                    if (risk is not null)
-                    {
-                        if (risk.HardBlocked)
-                        {
-                            if (_state.IsReplyStreaming) _state.HideReply();
-                            allResults.Add($"{resolvedStep.Op}: HARD-BLOCKED {risk.Reason}");
-                            run.Outcome = TaskRunOutcome.Blocked;
-                            run.Detail = risk.Reason;
-                            _state.AppendLog($"Hard-blocked {resolvedStep.Op}: {risk.Reason}");
-                            _state.PendingConfirmation = null;
-                            _state.Phase = JarvisPhase.Sleeping;
-                            _overlay.SyncStatusPillNow();
-                            _state.ShowReply($"Blocked: {risk.Reason}", 5.0);
-                            CancelActiveCtsIfMatches(taskId);
-                            return;
-                        }
-                        if (SafetyGate.ShouldAsk(risk, _state.RequireVoiceConfirmation))
-                        {
-                            if (_state.IsReplyStreaming) _state.HideReply();
-                            bool approved = await RequestConfirmationAsync(risk.WithTargetRect(targetRect)).ConfigureAwait(false);
-                            if (!approved && TakeAnsweredInWords())
-                            {
-                                notSentYet = true;
-                                allResults.Add(BatchExecutionPolicy.ResultLine(resolvedStep.Op, NotSentYetResult, failed: true));
-                                if (stepIdx + 1 < remaining.Count)
-                                    allResults.AddRange(BatchExecutionPolicy.NotExecutedLines(remaining.Skip(stepIdx + 1).ToList()));
-                                break;
-                            }
-                            if (!approved)
-                            {
-                                allResults.Add($"{resolvedStep.Op}: CANCELLED by user ({risk.Summary})");
-                                run.Outcome = TaskRunOutcome.Declined;
-                                run.Detail = risk.Summary;
-                                _state.AppendLog($"Cancelled: {risk.Summary}");
-                                _state.PendingConfirmation = null;
-                                _state.Phase = JarvisPhase.Sleeping;
-                                _overlay.SyncStatusPillNow();
-                                SayMessageWasNotSent(risk);
-                                CancelActiveCtsIfMatches(taskId);
-                                return;
-                            }
-                            if (risk.Message is not null && SafetyGate.IsSendKeyAction(resolvedStep) && !await IsStillInFrontAsync(ct).ConfigureAwait(false))
-                            {
-                                _safety.Agree(risk);
-                                allResults.Add(BatchExecutionPolicy.ResultLine(resolvedStep.Op, OtherAppInFrontResult, failed: true));
-                                anyFailed = true;
-                                if (stepIdx + 1 < remaining.Count)
-                                    allResults.AddRange(BatchExecutionPolicy.NotExecutedLines(remaining.Skip(stepIdx + 1).ToList()));
-                                break;
-                            }
-                            confirmedRiskKey = SafetyGate.RiskKey(risk);
-                            NoteAllowedTerminalText(resolvedStep);
-                            _state.Phase = JarvisPhase.Acting;
-                            _vision.SetActingHighFps(true);
-                            _overlay.SyncStatusPillNow();
-                        }
-                    }
-
-                    _state.Phase = JarvisPhase.Acting;
-                    _vision.SetActingHighFps(true);
-                    _state.LiveStatusText = OrchestratorHelpers.NarratingStatusLabel(resolvedStep);
-                    ulong stepPreWide = 0;
-                    ulong stepPreTight = 0;
-                    if (!nextIsTypeText &&
-                        string.IsNullOrWhiteSpace(resolvedStep.Expect) &&
-                        resolvedStep.Op is "click" or "double_click" &&
-                        resolvedStep.X is { } rx && resolvedStep.Y is { } ry &&
-                        double.IsFinite(rx) && double.IsFinite(ry))
-                    {
-                        var pt = OrchestratorHelpers.ToLogicalPoint(activeFrame, rx, ry, route.CoordSpace);
-                        stepPreWide = _vision.CurrentRoiHash(pt, 160);
-                        stepPreTight = _vision.CurrentRoiHash(pt, 44);
-                    }
-                    if (IsScreenMutatingOp(resolvedStep.Op) || (resolvedStep.Op is "ocr_click" or "press" && (streamExecutedCount > 0 || allResults.Count > 0)))
-                        _vision.InvalidateBuffer();
-                    var res = await ExecuteSingleAsync(
-                        resolvedStep,
-                        activeFrame,
-                        activeUserCommand,
-                        ct,
-                        confirmedRiskKey,
-                        route.CoordSpace,
-                        preRoiWideHash: stepPreWide,
-                        preRoiTightHash: stepPreTight,
-                        desktop: batchDesktop,
-                        ocrTargets: turnOcrTargets,
-                        modelId: turnModelId,
-                        windowTitle: batchDesktop.WindowTitle,
-                        browserUrl: turnBrowserUrl).ConfigureAwait(false);
-                    if (res.AbortedPipeline)
-                    {
-                        if (_state.IsReplyStreaming) _state.HideReply();
-                        _state.PendingConfirmation = null;
-                        _state.Phase = JarvisPhase.Sleeping;
-                        _overlay.SyncStatusPillNow();
-                        CancelActiveCtsIfMatches(taskId);
-                        return;
-                    }
-                    anyActionsExecutedInTask = true;
-                    lock (_lock) { _taskExecutedAnyAction = true; run.Actions++; }
-                    if (res.Ok && IsScreenMutatingOp(resolvedStep.Op)) taskChangedSomething = true;
-                    if (OrchestratorHelpers.InfoGatheringOps.Contains(resolvedStep.Op)) taskRanInfoTool = true;
-                    if (res.RequeriedAx)
-                    {
-                        batchRequeriedAx = true;
-                        if (res.RefreshedDesktop is not null) batchDesktop = res.RefreshedDesktop;
-                    }
-                    allResults.Add(BatchExecutionPolicy.ResultLine(resolvedStep.Op, res.Output, failed: !res.Ok));
-                    if (res.RoiUnchanged) roiUnchangedAny = true;
-                    prevClickUnchanged = res.Ok && res.RoiUnchanged && resolvedStep.Op is "click" or "double_click" or "press";
-                    if (resolvedStep.Op == "hover") ranHover = true;
-                    if (resolvedStep.Op is "open_url" or "open_app") ranNav = true;
-                    if (resolvedStep.Op == "open_url") ranOpenUrl = true;
-                    if (res.ReusedTab) reusedTab = true;
-                    if (res.LastClickLogical is { } lc) { lastClickLogical = lc; lastActionLogical = lc; }
-                    if (res.ZoomRect is { } zr) requestedZoomRect = zr;
-                    if (res.ScreenHistorySeconds is { } hs) requestedScreenHistorySeconds = hs;
-
-                    if (res.AnsweredInWords) notSentYet = true;
-                    if (!res.Ok)
-                    {
-                        anyFailed = !res.AnsweredInWords;
-                        if (stepIdx + 1 < remaining.Count)
-                            allResults.AddRange(BatchExecutionPolicy.NotExecutedLines(remaining.Skip(stepIdx + 1).ToList()));
-                        break;
-                    }
-
-                    if (!string.IsNullOrWhiteSpace(resolvedStep.Expect) && resolvedStep.Op != "wait_for")
-                    {
-                        _vision.SetActingHighFps(false);
-                        var (expectOk, expectPaused) = await WaitForVisibleTextAsync(
-                            resolvedStep.Expect!,
-                            resolvedStep.TimeoutMs,
-                            WaitPolicy.DefaultExpectTimeoutMs,
-                            ct).ConfigureAwait(false);
-                        if (expectPaused)
-                        {
-                            if (stepIdx + 1 < remaining.Count)
-                                allResults.AddRange(PausePolicy.NotExecutedLines(remaining.Skip(stepIdx + 1).ToList()));
-                            break;
-                        }
-                        if (expectOk)
-                        {
-                            prevClickUnchanged = false;
-                            allResults[^1] = BatchExecutionPolicy.ResultLine(resolvedStep.Op, $"{res.Output} (confirmed \"{resolvedStep.Expect}\")", failed: false);
-                        }
-                        else
-                        {
-                            allResults[^1] = BatchExecutionPolicy.ResultLine(resolvedStep.Op, $"{res.Output} (expected \"{resolvedStep.Expect}\" did not appear)", failed: true);
-                            anyFailed = true;
-                            if (stepIdx + 1 < remaining.Count)
-                                allResults.AddRange(BatchExecutionPolicy.NotExecutedLines(remaining.Skip(stepIdx + 1).ToList()));
-                            break;
-                        }
-                    }
-                }
-            }
+            var results = steps.Results;
+            if (work.Count == 0 || work[^1].Steps != steps) work.Add((steps, []));
+            anyActionsExecutedInTask |= steps.Executed > 0;
+            taskChangedSomething |= steps.ChangedSomething;
+            taskRanInfoTool |= steps.RanInfo;
+            if (steps.Zoom is { } zoomed) requestedZoomRect = zoomed;
+            if (steps.HistorySeconds is { } wanted) requestedScreenHistorySeconds = wanted;
+            if (steps.LastClick is { } clicked) lastActionLogical = clicked;
 
             if (_state.BackgroundModeEnabled)
             {
-                int fgSteps = BackgroundModePolicy.ForegroundSteps(allResults);
+                int fgSteps = BackgroundModePolicy.ForegroundSteps(results);
                 if (fgSteps > 0)
                 {
                     _state.AppendLog(BackgroundModePolicy.LogLine(fgSteps));
@@ -2944,43 +2790,13 @@ public sealed class JarvisOrchestrator : IDisposable
                 }
             }
 
-            if (roiUnchangedAny)
+            if (steps.AwaitedCommand)
             {
-                allResults.Add("NOTE: Pixels immediately around the click did not change; the click may have missed or hit a disabled control; verify with the red crosshair or try zoom(x,y).");
-                lastClickRoiUnchanged = true;
+                observeOnlyStreak = 0;
             }
-            else if (plan.Actions.Count > 0)
+            else if (IdleTurnPolicy.IsObserveOnly(plan))
             {
-                lastClickRoiUnchanged = false;
-            }
-            bool hasNonClickMutating = plan.Actions.Any(a => a.Op is "type_text" or "ax_set_value" or "replace_selection" or "key" or "hotkey" or "open_app" or "open_url" or "scroll");
-            if (hasNonClickMutating)
-            {
-                lastClickLogical = null;
-                lastClickRoiUnchanged = false;
-                roiUnchangedDoneRetries = 0;
-            }
-
-            if (IdleTurnPolicy.IsObserveOnly(plan))
-            {
-                observeOnlyStreak++;
-                var waitVerdict = IdleTurnPolicy.ObserveOnlyVerdict(observeOnlyStreak, planHasNoActions: false);
-                if (waitVerdict == IdleTurnVerdict.Finish)
-                {
-                    var stallMsg = IdleTurnPolicy.StalledFallbackReply;
-                    run.Outcome = TaskRunOutcome.Stalled;
-                    MarkMemoReplyShown(memoMsg, stallMsg, actionsMemo);
-                    NoteReplyDisplayed(stallMsg);
-                    _state.AppendLog($"Jarvis: {stallMsg}");
-                    _state.ShowReply(stallMsg, 10.0, speak: true, avoidRect: ResolveCurrentReplyAvoidRect(lastActionLogical, new SizeD(1920, 1080)));
-                    finishedWithOutcome = true;
-                    break;
-                }
-                if (waitVerdict == IdleTurnVerdict.Hint)
-                {
-                    observeStall = true;
-                    extraTrustedNoteForNextTurn = "HINT: You have only waited across several turns. Act on what is visible or report to the user.";
-                }
+                if (IsStalled(planHasNoActions: false, "HINT: You have only waited across several turns. Act on what is visible or report to the user.")) break;
             }
             else
             {
@@ -2988,69 +2804,119 @@ public sealed class JarvisOrchestrator : IDisposable
                 observeStall = false;
             }
 
+            doneGate.Pressed(watch.Used);
             // The results are data to the model. This is Benson speaking, so it goes next to what the user said.
-            if (notSentYet) extraTrustedNoteForNextTurn = OutboundSendPolicy.NotSentYetNote;
+            if (steps.AnsweredInWords) extraTrustedNoteForNextTurn = Notes(extraTrustedNoteForNextTurn, OutboundSendPolicy.NotSentYetNote);
+            if (steps.SaidNoTo is not null) extraTrustedNoteForNextTurn = Notes(extraTrustedNoteForNextTurn, DeclinedStep.GoOnNote);
 
-            recentSignatures.Add(OrchestratorHelpers.ActionSignature(plan.Actions));
+            leftScreenAlone = plan.Actions.Count > 0 && plan.Actions.All(a => OrchestratorHelpers.LeavesScreenAlone(a.Op));
+            if (isAnswer) recentSignatures.Add(OrchestratorHelpers.ActionSignature(plan.Actions));
             if (recentSignatures.Count > 10) recentSignatures.RemoveAt(0);
-            // A step that waited for a new picture is not a failure of the plan.
-            consecutiveFailedTurns = anyFailed && !MovedPage.WasSkipped(allResults) ? consecutiveFailedTurns + 1 : 0;
-            previousResults = allResults;
+            // A step that waited for a new picture, or that the user did not want, is not a failure of the plan.
+            consecutiveFailedTurns = steps.GotNowhere && steps.SaidNoTo is null && !MovedPage.WasSkipped(steps.Results) ? consecutiveFailedTurns + 1 : 0;
 
-            bool hasSteeringNow = HasPendingSteering();
-            bool mustObserve = IsPausedByUser || hasSteeringNow || OrchestratorHelpers.ShouldForceObserveNext(
-                plan.Actions, ranHover, ranNav, anyFailed, isMultiPart, plan.Done, reusedTab, turn, turnLimit,
-                roiUnchanged: roiUnchangedAny, canRetryUnchangedClick: roiUnchangedDoneRetries < 1);
-            bool forcedByUnchangedClickOnly = plan.Done && roiUnchangedAny && !IsPausedByUser && !hasSteeringNow && !ranHover && !anyFailed
-                && !plan.Actions.Any(a => OrchestratorHelpers.ObserveRequiredOps.Contains(a.Op))
-                && !(ranNav && (isMultiPart || !plan.Done) && !(reusedTab && !isMultiPart));
-            if (mustObserve && forcedByUnchangedClickOnly)
-                roiUnchangedDoneRetries++;
-            else if (!roiUnchangedAny)
-                roiUnchangedDoneRetries = 0;
-
-            if (!mustObserve && plan.Done)
+            var save = menus.CommandOf(front.Pid, "ctrl+s");
+            string? saveCommand = save?.Path[^1];
+            bool saves = steps.Story.Any(s => s.Ok && Saves(s.Step, saveCommand));
+            // Only a screen at rest shows what the steps did, both for "done" and for the next look.
+            if (steps.TouchedScreen && !IsInterrupted)
             {
-                if (!string.IsNullOrWhiteSpace(plan.Say) &&
-                    OrchestratorHelpers.ShouldDisplayReply(
-                        plan.Say,
-                        plan.Actions.Count > 0,
-                        drawings.Count > 0,
-                        taskChangedSomething,
-                        taskRanInfoTool,
-                        activeUserCommand))
+                if (steps.FillNewWindow) await AwaitEffectAsync(steps, null, ct).ConfigureAwait(false);
+                long from = Environment.TickCount64;
+                // The user sees the result already. A question that comes late is still waited for, but behind the word "Done".
+                using var isOver = new CancellationTokenSource();
+                if (plan.Done && !steps.Failed) _ = SayDoneSoonAsync(taskId, isOver.Token);
+                await watch.SettleAsync(ct, plan.Done ? DoneSettleMs : ScreenWatch.SettleMs, isEnd: plan.Done, saves: saves).ConfigureAwait(false);
+                if (saves && save is not null) await SaveFromMenuAsync(steps, save, ct).ConfigureAwait(false);
+                isOver.Cancel();
+                Trace?.Invoke("rest", $"{Environment.TickCount64 - from} ms, answered: {watch.Answered}, {watch.Brought}");
+            }
+            lastClickLogical = steps.EndedWithPress ? steps.LastClick : null;
+            lastClickMissed = steps.EndedWithPress && watch.Answered == false;
+            if (lastClickMissed)
+                results.Add("NOTE: nothing on screen changed after the last click. It may have missed, or the control may be switched off. The red crosshair in the picture shows where it went.");
+
+            bool isSaved = watch.IsSaved;
+            if (isSaved) results.Add($"OK the file '{watch.Document}' was saved");
+            // The steps after it were for a question that the app did not ask, and the file says that nothing was missing.
+            bool onlyQuestionMissed = isSaved && steps.Failed && steps.End == StepEnd.Stop && (watch.WaitedForNothing || steps.Story is [.., { Ok: true } prior, _] && Saves(prior.Step, saveCommand)) && plan.Actions.Skip(steps.Taken - 1).All(a => PressesSomething(a.Op) || IsEnter(a));
+
+            bool isLastTurn = turn >= turnLimit;
+            bool finished = plan.Done && !IsInterrupted && (!steps.Failed || onlyQuestionMissed) && !steps.AnsweredInWords && !steps.AwaitedCommand &&
+                            (isLastTurn || !steps.Story.Any(HasToBeRead));
+            if (finished && steps.TouchedScreen && !isLastTurn)
+            {
+                string? stillOpen = doneGate.StillOpen(watch.Seen, watch.Now, arrivedOnly: steps.OnlyWentSomewhere || (saves && isSaved));
+                if (stillOpen is null && steps.LeftOut is { } leftOut)
                 {
-                    var trimmedSay = plan.Say.Trim();
-                    PointD? anchor = drawings.Count > 0 ? new PointD(drawings[0].X, drawings[0].Y) : null;
-                    double hideAfter = OrchestratorHelpers.LooksLikeClarificationOrWait(trimmedSay) ? 20.0 : 6.0;
-                    MarkMemoReplyShown(memoMsg, trimmedSay, actionsMemo);
-                    NoteReplyDisplayed(trimmedSay);
-                    lastUnsentSay = null;
-                    _state.AppendLog($"Jarvis: {trimmedSay}");
-                    var avoid = anchor is null
-                        ? ResolveCurrentReplyAvoidRect(lastActionLogical, activeFrame?.LogicalBounds is { IsEmpty: false } b ? new SizeD(b.Width, b.Height) : new SizeD(1920, 1080))
-                        : null;
-                    _state.ShowReply(trimmedSay, hideAfter, speak: true, anchor: anchor, avoidRect: avoid);
+                    stillOpen = $"NOT DONE YET: {leftOut}. If the request is complete, reply more_steps:false with no actions.";
                 }
-                else
+                else if (stillOpen is null && !toldStillWorking && watch.IsWorkingOnIt)
                 {
-                    if (!string.IsNullOrWhiteSpace(plan.Say))
-                        _state.AppendLog($"Jarvis (hidden): {OrchestratorHelpers.TrimDrawingLabel(plan.Say, 120)}");
-                    if (didStreamSay || _state.IsReplyStreaming)
-                        _state.HideReply();
+                    toldStillWorking = true;
+                    stillOpen = "NOT DONE YET: the button that was pressed last is greyed out and nothing has come yet, so the app is still working on it. Look again whether it asks for something. If the request is complete, reply more_steps:false with no actions.";
                 }
-                pendingCompletionCheck = CompletionCheck.SelectMode(
-                    plan.Done, plan.Expect, taskChangedSomething, CompletionCheckSetting.Local);
+                else if (stillOpen is null && saves && !isSaved && !toldNotSaved && watch.Document is { } unsaved)
+                {
+                    toldNotSaved = true;
+                    stillOpen = $"NOT DONE YET: '{unsaved}' was not saved, its file is still the old one. Something else may have had the keyboard. Save it another way, such as with the menu; if nothing was changed since it was last saved, reply more_steps:false with no actions.";
+                }
+                else if (stillOpen is null && saves && !isSaved && !toldNotSaved && watch.DialogInTheWay is { } inTheWay)
+                {
+                    toldNotSaved = true;
+                    stillOpen = $"NOT DONE YET: '{inTheWay}' is still open. The keys for saving went there, so nothing was saved. Answer or close it first.";
+                }
+                else if (stillOpen is null && !toldStaysOpen && watch.DialogInTheWay is { } stays &&
+                         (steps.EndedWithPress ? steps.Last is { IsDefault: true } : steps.Before is { } last && IsEnter(last.Step) && watch.EnterFinishes))
+                {
+                    toldStaysOpen = true;
+                    stillOpen = $"NOT DONE YET: '{stays}' is still open, so the last step did not finish it. Look at what it needs. If it is meant to stay open and the request is complete, reply more_steps:false with no actions.";
+                }
+                else if (stillOpen is null && lastClickMissed)
+                {
+                    finished = retriedDeadClick;
+                    retriedDeadClick = true;
+                }
+                // "Open YouTube and play the newest video": opening it is only the first part.
+                else if (stillOpen is null && severalParts && !lookedOnArrival && steps is { OnlyWentSomewhere: true, Executed: 1 })
+                {
+                    lookedOnArrival = true;
+                    stillOpen = "NOT DONE YET: so far it was only opened, and the user asked for more than that. If the request is complete anyway, reply more_steps:false with no actions.";
+                }
+                if (stillOpen is not null)
+                {
+                    results.Add(stillOpen);
+                    finished = false;
+                }
+            }
+            // The rest was for a question or window that never came. Without this the model goes on looking for it.
+            if (plan.Done && !finished && steps.Failed && watch.WaitedForNothing)
+                results.Add("NOT DONE YET: the steps before that one worked. If the request is complete without it, reply more_steps:false with no actions.");
+            previousResults = results;
+            hadTrouble = lastClickMissed || (plan.Done && !finished && !steps.AwaitedCommand) || (steps.Failed && !MovedPage.WasSkipped(steps.Results));
+            if (steps.MayGoOn && !finished) leftOver = (steps, llmResult, outline);
+            if (plan.Done) Trace?.Invoke(finished ? "done" : "not done", finished ? string.Empty : results.LastOrDefault() ?? string.Empty);
+            if (steps.ChosenFrom is { } list) chosenFrom.Add(list);
+            if (finished && _input.LastHumanInputAt < began && watch.KeepsTheKeyboard(chosenFrom))
+            {
+                // The user's next Ctrl+S or words are for the document, and would go into the drop-down.
+                _input.PressKey("escape");
+                Trace?.Invoke("keyboard", "back to the document");
+            }
+            if (finished)
+            {
+                string? heard = ShowPlanReply(actionsRan: plan.Actions.Count > 0) ? plan.Say : null;
+                if (EndsWithALook(heard, isLastTurn)) continue;
                 finishedWithOutcome = true;
                 break;
             }
 
             if (turn == turnLimit &&
                 TurnBudgetPolicy.AllowsAdaptiveExtension(turnLimitOverride) &&
-                TurnBudgetPolicy.ShouldExtend(turn, turnLimit, _journal.CurrentProgressNotes, consecutiveFailedTurns, unchangedStreak))
+                TurnBudgetPolicy.ShouldExtend(turn, turnLimit, _journal.CurrentPlans, consecutiveFailedTurns, unchangedStreak))
             {
                 turnLimit = TurnBudgetPolicy.NextLimit(turnLimit);
-                _state.AppendLog($"Extended turn budget to {turnLimit} turns (making progress).");
+                _state.AppendLog($"Extended turn budget to {turnLimit} turns (the plan moves on).");
             }
 
             lastUnsentSay = !string.IsNullOrWhiteSpace(plan.Say) ? plan.Say.Trim() : null;
@@ -3058,20 +2924,6 @@ public sealed class JarvisOrchestrator : IDisposable
             if (didStreamSay || _state.IsReplyStreaming)
                 _state.HideReply();
 
-            if (!IsPausedByUser && !hasSteeringNow && !plan.Actions.All(a => a.Op is "annotate" or "draw"))
-            {
-                if (reusedTab && !ranHover && allResults.Count == 1)
-                {
-                    await Task.Delay(120, ct).ConfigureAwait(false);
-                }
-                else
-                {
-                    int settleMs = reusedTab ? 120 : (ranHover ? 140 : (ranNav ? 1500 : 280));
-                    int idleSettleMs = ranOpenUrl ? 240 : 160;
-                    await _vision.WaitForScreenSettleAsync(preActionHash, settleMs, ranHover, idleSettleMs, ct).ConfigureAwait(false);
-                }
-            }
-            forceScreenshot = true;
             if (!IsPausedByUser)
             {
                 _state.Phase = JarvisPhase.Thinking;
@@ -3084,22 +2936,14 @@ public sealed class JarvisOrchestrator : IDisposable
         else if (!ct.IsCancellationRequested && turnsCompleted >= turnLimit)
             run.Outcome ??= TaskRunOutcome.TurnLimit;
 
-        if (finishedWithOutcome && pendingCompletionCheck.Kind != CompletionCheckModeKind.None && !ct.IsCancellationRequested)
-        {
-            await RunPostDoneCompletionCheckAsync(pendingCompletionCheck, goal.ToString(), route, lastActionLogical, ct).ConfigureAwait(false);
-        }
-        else if (!finishedWithOutcome && !ct.IsCancellationRequested)
+        if (!finishedWithOutcome && !ct.IsCancellationRequested)
         {
             bool hitTurnLimit = turnsCompleted >= turnLimit;
             var fallback = hitTurnLimit
-                ? TurnBudgetPolicy.LimitReply(turnsCompleted, _journal.LastProgressNote, lastUnsentSay)
+                ? TurnBudgetPolicy.LimitReply(turnsCompleted, _journal.LastPlan, lastUnsentSay)
                 : (lastUnsentSay ?? "Stopped before finishing this step. Let me know if you want me to keep going.");
-            var safeFallback = PrivacyRedactor.RedactText(fallback);
-            lock (_lock)
-            {
-                _sessionMessages.Add(new ConversationMessage(ConversationRole.Assistant, $"Replied: {safeFallback}"));
-                _state.SessionTurnCount = _sessionMessages.Count;
-            }
+            memo = null;
+            Remember($"Replied: {PrivacyRedactor.RedactText(fallback)}");
             NoteReplyDisplayed(fallback);
             _state.AppendLog($"Jarvis: {fallback}");
             _state.ShowReply(
@@ -3111,9 +2955,20 @@ public sealed class JarvisOrchestrator : IDisposable
                 action: hitTurnLimit ? () => HandleUserCommand(TurnBudgetPolicy.ContinueCommand) : null);
         }
 
-        var undoSummary = _journal.FinishTask();
-        if (undoSummary is not null) _state.ShowUndoChip(undoSummary);
-        _cues.Play(SoundCue.Done);
+        if (!isLastLook) EndForUser();
+    }
+
+    private const int LooksDoneMs = 350;
+
+    /// <summary>The bar says "Done" once the last step has been still for a moment. When more is to do after all, the bar says that next.</summary>
+    private async Task SayDoneSoonAsync(Guid taskId, CancellationToken isOver)
+    {
+        try
+        {
+            await Task.Delay(LooksDoneMs, isOver).ConfigureAwait(false);
+            if (IsActiveTask(taskId) && _state.PendingConfirmation is null && _state.Phase == JarvisPhase.Acting && !IsPausedByUser) _state.LiveStatusText = "Done";
+        }
+        catch (OperationCanceledException) { }
     }
 
     private RectD? ResolveCurrentReplyAvoidRect(PointD? lastAction, SizeD screenSize)
@@ -3124,19 +2979,18 @@ public sealed class JarvisOrchestrator : IDisposable
         return OrchestratorHelpers.ResolveReplyAvoidRect(focused, lastAction, screenSize.Width, screenSize.Height);
     }
 
+    /// <param name="Instead">What to wait for on screen, when that turned out to be something else than the step promises.</param>
+    /// <param name="IsUnfinished">What it began goes on, and the steps behind it may need the end of that.</param>
     private sealed record SingleExecResult(
         bool Ok,
         string Output,
-        bool ReusedTab = false,
         PointD? LastClickLogical = null,
         RectD? ZoomRect = null,
         int? ScreenHistorySeconds = null,
         bool AbortedPipeline = false,
-        bool RoiUnchanged = false,
-        bool WaitedForRoi = false,
-        bool RequeriedAx = false,
-        AccessibilitySnapshot? RefreshedDesktop = null,
-        bool AnsweredInWords = false);
+        Expected? Instead = null,
+        bool IsInCells = false,
+        bool IsUnfinished = false);
 
     private const string NotSentYetResult = "not sent: the user said what to change";
 
@@ -3169,164 +3023,10 @@ public sealed class JarvisOrchestrator : IDisposable
         return true;
     }
 
-    private void SayMessageWasNotSent(SafetyRisk risk)
+    private async Task<SingleExecResult> ExecuteSingleAsync(StepRun run, ActionStep step, StepTarget target, string?[] names, CancellationToken ct)
     {
-        if (risk.Message is not null) _state.ShowReply("Okay, I didn\u2019t send it.", 2.0, speak: false);
-    }
-
-    private (SafetyRisk? Risk, RectD? TargetRect) EvaluateStepRisk(
-        ActionStep step,
-        CapturedFrame? frame,
-        ModelCoordinateSpace coordSpace = ModelCoordinateSpace.Pixels,
-        string? windowTitle = null,
-        string? browserUrl = null)
-    {
-        if (step.Op is "click" or "double_click" or "right_click" or "hover")
-        {
-            if ((step.X is { } cx && !double.IsFinite(cx)) || (step.Y is { } cy && !double.IsFinite(cy)))
-                return (new SafetyRisk("Blocked non-finite pointer coordinates", "Blocked invalid coordinates", step.Op, HardBlocked: true), null);
-        }
-        else if (step.Op == "drag")
-        {
-            if ((step.X is { } dx && !double.IsFinite(dx)) ||
-                (step.Y is { } dy && !double.IsFinite(dy)) ||
-                (step.EndX is { } dex && !double.IsFinite(dex)) ||
-                (step.EndY is { } dey && !double.IsFinite(dey)))
-                return (new SafetyRisk("Blocked non-finite drag coordinates", "Blocked invalid coordinates", step.Op, HardBlocked: true), null);
-        }
-        else if ((step.X is { } gx && !double.IsFinite(gx)) || (step.Y is { } gy && !double.IsFinite(gy)))
-        {
-            return (new SafetyRisk("Blocked non-finite coordinates", "Blocked invalid coordinates", step.Op, HardBlocked: true), null);
-        }
-
-        var front = _ax.GetFrontmostApp();
-        var excluded = _state.ExcludedAppNameSet();
-        bool privacyEnabled = _state.EnablePrivacyShield;
-        var (tainted, allowed) = SnapshotWebTaint();
-        var effectiveTitle = !string.IsNullOrWhiteSpace(windowTitle) ? windowTitle : _ax.FocusedWindowHint(front.Pid);
-        bool isEnter = step.Op is "key" or "hotkey" && string.Join('+', SafetyGate.KeyTokens(step)) is "return" or "enter";
-        if (!isEnter && step.Op is not ("type_text" or "wait_ms" or "wait_for"))
-        {
-            lock (_lock) _allowedTerminalText = null;
-        }
-        var outbound = SnapshotOutboundContext(front, effectiveTitle, browserUrl);
-
-        string targetTitle = string.Empty, targetApp = string.Empty, targetProc = string.Empty;
-        string? extraHitTitle = null;
-        int targetPid = 0;
-        RectD? targetRect = null;
-        if (step.Op is "ax_press" or "ax_set_value" && step.Id is { } id && _ax.CachedNode(id) is { } node)
-        {
-            targetTitle = node.Title;
-            targetRect = node.Frame;
-            if (_ax.HitTestElement(node.Center) is { } nodeHit)
-            {
-                targetApp = nodeHit.AppName;
-                targetProc = nodeHit.ProcessName;
-                targetPid = nodeHit.Pid;
-                if (!string.IsNullOrWhiteSpace(nodeHit.Title)) extraHitTitle = nodeHit.Title;
-            }
-        }
-        else if (step.X is { } x && step.Y is { } y)
-        {
-            var pt = OrchestratorHelpers.ToLogicalPoint(frame, x, y, coordSpace);
-            if (!double.IsFinite(pt.X) || !double.IsFinite(pt.Y))
-                return (new SafetyRisk("Blocked non-finite pointer coordinates", "Blocked invalid coordinates", step.Op, HardBlocked: true), null);
-            targetRect = new RectD(pt.X - 24, pt.Y - 16, 48, 32);
-            var hit = _ax.HitTestElement(pt);
-            if (hit is not null)
-            {
-                targetTitle = hit.Title;
-                targetApp = hit.AppName;
-                targetProc = hit.ProcessName;
-                targetPid = hit.Pid;
-                if (hit.Frame is { Width: > 0, Height: > 0 } hf) targetRect = hf;
-            }
-        }
-
-        if (step.Op == "drag" && step.EndX is { } endX && step.EndY is { } endY)
-        {
-            var endPt = OrchestratorHelpers.ToLogicalPoint(frame, endX, endY, coordSpace);
-            if (!double.IsFinite(endPt.X) || !double.IsFinite(endPt.Y))
-                return (new SafetyRisk("Blocked non-finite drag coordinates", "Blocked invalid coordinates", step.Op, HardBlocked: true), null);
-            var endHit = _ax.HitTestElement(endPt);
-            if (endHit is not null)
-            {
-                if (PrivacyAppPolicy.IsSystemSecurityOrSelf(endHit.ProcessName, endHit.Pid) ||
-                    PrivacyAppPolicy.IsSystemSecurityOrSelf(endHit.AppName, endHit.Pid))
-                {
-                    return (new SafetyRisk(
-                        "Blocked dragging into Benson or Windows security dialog",
-                        "Blocked protected drag target",
-                        string.IsNullOrEmpty(endHit.ProcessName) ? endHit.AppName : endHit.ProcessName,
-                        HardBlocked: true), endHit.Frame ?? targetRect);
-                }
-                if (privacyEnabled && PrivacyAppPolicy.IsPrivacyBlocked(endHit.AppName, endHit.ProcessName, excluded))
-                {
-                    return (new SafetyRisk(
-                        $"Blocked dragging into Privacy Shield hidden app ({endHit.AppName})",
-                        "Blocked hidden app drag target",
-                        endHit.AppName,
-                        HardBlocked: true), endHit.Frame ?? targetRect);
-                }
-            }
-        }
-
-        var stepToEval = step.Op is "open_app" or "close_app"
-            ? step with { Target = BrowserUrlHelpers.CanonicalAppName(step.Target ?? string.Empty) }
-            : step;
-        outbound = WithDialog(outbound, step, targetRect?.Center, targetTitle, extraHitTitle);
-        outbound = WithMessage(outbound, step, targetTitle, extraHitTitle);
-
-        var risk = SafetyGate.EvaluateRisk(
-            stepToEval,
-            front.AppName,
-            front.ProcessName,
-            targetTitle,
-            targetApp,
-            targetProc,
-            excluded,
-            tainted,
-            allowed,
-            frontmostPid: front.Pid,
-            targetPid: targetPid,
-            privacyShieldEnabled: privacyEnabled,
-            outbound: outbound);
-        if (risk is null && !string.IsNullOrWhiteSpace(extraHitTitle) && !string.Equals(extraHitTitle, targetTitle, StringComparison.OrdinalIgnoreCase))
-        {
-            risk = SafetyGate.EvaluateRisk(
-                stepToEval,
-                front.AppName,
-                front.ProcessName,
-                extraHitTitle,
-                targetApp,
-                targetProc,
-                excluded,
-                tainted,
-                allowed,
-                frontmostPid: front.Pid,
-                targetPid: targetPid,
-                privacyShieldEnabled: privacyEnabled,
-                outbound: outbound);
-        }
-        return (risk, targetRect);
-    }
-
-    private async Task<SingleExecResult> ExecuteSingleAsync(
-        ActionStep step,
-        CapturedFrame? frame,
-        string userCommand,
-        CancellationToken ct,
-        string? confirmedRiskKey = null,
-        ModelCoordinateSpace coordSpace = ModelCoordinateSpace.Pixels,
-        ulong preRoiWideHash = 0,
-        ulong preRoiTightHash = 0,
-        AccessibilitySnapshot? desktop = null,
-        IReadOnlyList<OcrTextTarget>? ocrTargets = null,
-        string? modelId = null,
-        string? windowTitle = null,
-        string? browserUrl = null)
-    {
+        var frame = run.Frame;
+        var coordSpace = run.CoordSpace;
         PointD ToLogical(double x, double y) => OrchestratorHelpers.ToLogicalPoint(frame, x, y, coordSpace);
         var excluded = _state.ExcludedAppNameSet();
         bool bg = _state.BackgroundModeEnabled;
@@ -3365,531 +3065,67 @@ public sealed class JarvisOrchestrator : IDisposable
                 res = await ApplyInjectionGuardAsync(res, ct).ConfigureAwait(false);
                 return new(true, res);
             }
-            case "ax_press":
-            {
-                if (step.Id is not { } pid) return new(false, "Missing id");
-                var cached = _ax.CachedNode(pid);
-                var pr = _ax.Press(pid, bg);
-                if (pr.Ok || PressCheck.IsUncertain(pr.Output)) NoteSendIfSendLabel(cached?.Title, step.Label, step.Target);
-                return new(pr.Ok, pr.Output, LastClickLogical: cached?.Center);
-            }
-            case "ax_set_value":
-            {
-                if (step.Id is not { } sid) return new(false, "Missing id");
-                var sr = _ax.SetValue(sid, step.Text ?? string.Empty, bg);
-                if (sr.Ok) NoteTypedText(step.Text);
-                return new(sr.Ok, sr.Output);
-            }
-            case "ax_menu":
-            {
-                var mr = _ax.InvokeMenuItem(step.Target ?? step.Label ?? string.Empty, _ax.GetFrontmostApp().Pid);
-                if (mr.Ok) NoteSendIfSendLabel(step.Target, step.Label);
-                return new(mr.Ok, mr.Output);
-            }
             case "press":
-            {
-                var label = (step.Target ?? step.Label ?? string.Empty).Trim();
-                if (label.Length == 0) return new(false, "Missing target label for press");
-                var currentDesktop = desktop ?? _ax.CaptureFrontmostSnapshot(60, 9, excluded);
-                bool requeriedAx = desktop is null;
-                var match = TargetResolver.BestMatch(label, currentDesktop.Nodes, step.Role, step.Near);
-
-                if (match is not null)
-                {
-                    var probeHit = _ax.HitTestElement(match.Node.Center);
-                    if (probeHit is not null)
-                    {
-                        if (IsAppProtectedOrPrivacyBlocked(probeHit.AppName, probeHit.ProcessName, probeHit.Pid, excluded))
-                        {
-                            const string reason = "Blocked interacting with protected or hidden app";
-                            _state.AppendLog($"Hard-blocked press '{label}': {reason}");
-                            _state.ShowReply($"Blocked: {reason}", 5.0);
-                            return new(false, reason, AbortedPipeline: true);
-                        }
-                        if (!TargetResolver.CachedCenterStillMatches(match.Node.Role, match.Node.Title, probeHit.Role, probeHit.Title))
-                        {
-                            currentDesktop = _ax.CaptureFrontmostSnapshot(60, 9, excluded);
-                            requeriedAx = true;
-                            match = TargetResolver.BestMatch(label, currentDesktop.Nodes, step.Role, step.Near);
-                        }
-                    }
-                }
-                else if (!requeriedAx)
-                {
-                    currentDesktop = _ax.CaptureFrontmostSnapshot(60, 9, excluded);
-                    requeriedAx = true;
-                    match = TargetResolver.BestMatch(label, currentDesktop.Nodes, step.Role, step.Near);
-                }
-
-                var front = _ax.GetFrontmostApp();
-                var effectiveTitle = !string.IsNullOrWhiteSpace(windowTitle) ? windowTitle : _ax.FocusedWindowHint(front.Pid);
-                var outbound = SnapshotOutboundContext(front, effectiveTitle, browserUrl);
-                var (tainted, allowed) = SnapshotWebTaint();
-                bool privacyEnabled = _state.EnablePrivacyShield;
-
-                if (match is not null)
-                {
-                    var pt = match.Node.Center;
-                    HitTestResult? ht;
-                    try
-                    {
-                        ht = await _overlay.WithStatusPillDodgeAsync(pt, () => Task.FromResult(_ax.HitTestElement(pt))).ConfigureAwait(false);
-                    }
-                    catch (InvalidOperationException ex)
-                    {
-                        return new(false, ex.Message, AbortedPipeline: true);
-                    }
-                    if (ht is not null)
-                    {
-                        if (PrivacyAppPolicy.IsSystemSecurityOrSelf(ht.ProcessName, ht.Pid) ||
-                            PrivacyAppPolicy.IsSystemSecurityOrSelf(ht.AppName, ht.Pid))
-                        {
-                            const string reason = "Blocked interacting with Benson or Windows security dialog";
-                            _state.AppendLog($"Hard-blocked press '{label}': {reason}");
-                            _state.ShowReply($"Blocked: {reason}", 5.0);
-                            return new(false, reason, AbortedPipeline: true);
-                        }
-                        if (privacyEnabled && PrivacyAppPolicy.IsPrivacyBlocked(ht.AppName, ht.ProcessName, excluded))
-                        {
-                            var reason = $"Blocked interacting with Privacy Shield hidden app ({ht.AppName})";
-                            _state.AppendLog($"Hard-blocked press '{label}': {reason}");
-                            _state.ShowReply($"Blocked: {reason}", 5.0);
-                            return new(false, reason, AbortedPipeline: true);
-                        }
-                    }
-
-                    SafetyRisk? postRisk = null;
-                    string?[] candidates = [label, match.Node.Title, ht?.Title];
-                    outbound = WithDialog(outbound, step, match.Node.Center, candidates);
-                    outbound = WithMessage(outbound, step, candidates);
-                    foreach (var cand in candidates)
-                    {
-                        if (string.IsNullOrWhiteSpace(cand)) continue;
-                        var r = SafetyGate.EvaluateRisk(
-                            step with { Label = cand },
-                            front.AppName,
-                            front.ProcessName,
-                            targetElementTitle: cand,
-                            targetAppName: ht?.AppName ?? string.Empty,
-                            targetProcessOrBundle: ht?.ProcessName ?? string.Empty,
-                            excludedAppNames: excluded,
-                            webTainted: tainted,
-                            allowedWebHosts: allowed,
-                            frontmostPid: front.Pid,
-                            targetPid: ht?.Pid ?? 0,
-                            privacyShieldEnabled: privacyEnabled,
-                            outbound: outbound);
-                        if (r is not null)
-                        {
-                            postRisk = r;
-                            if (r.HardBlocked) break;
-                        }
-                    }
-
-                    if (postRisk is not null)
-                    {
-                        if (postRisk.HardBlocked)
-                        {
-                            _state.AppendLog($"Hard-blocked press '{label}': {postRisk.Reason}");
-                            _state.ShowReply($"Blocked: {postRisk.Reason}", 5.0);
-                            return new(false, $"Blocked: {postRisk.Reason}", AbortedPipeline: true);
-                        }
-                        if (SafetyGate.ShouldAsk(postRisk, _state.RequireVoiceConfirmation) &&
-                            confirmedRiskKey != SafetyGate.RiskKey(postRisk))
-                        {
-                            var rect = match.Node.Frame.IsEmpty ? new RectD(pt.X - 24, pt.Y - 16, 48, 32) : match.Node.Frame;
-                            bool approved = await RequestConfirmationAsync(postRisk.WithTargetRect(rect)).ConfigureAwait(false);
-                            if (!approved && TakeAnsweredInWords())
-                                return new(false, NotSentYetResult, AnsweredInWords: true);
-                            if (!approved)
-                            {
-                                _state.AppendLog($"Cancelled press: {postRisk.Summary}");
-                                _state.PendingConfirmation = null;
-                                _state.Phase = JarvisPhase.Sleeping;
-                                _overlay.SyncStatusPillNow();
-                                SayMessageWasNotSent(postRisk);
-                                return new(false, $"Cancelled by user ({postRisk.Summary})", AbortedPipeline: true);
-                            }
-                            _state.Phase = JarvisPhase.Acting;
-                            _vision.SetActingHighFps(true);
-                            _overlay.SyncStatusPillNow();
-                        }
-                    }
-
-                    _vision.InvalidateBuffer();
-                    var pressRes = _ax.Press(match.Node.Id, bg);
-                    if (pressRes.Ok)
-                    {
-                        NoteSendIfSendLabel(label, match.Node.Title, ht?.Title);
-                        var desc = TargetResolver.Describe(match.Node.Role, match.Node.Title, _state.EnablePrivacyShield);
-                        return new(true, string.IsNullOrEmpty(desc) ? pressRes.Output : $"Pressed {desc}", LastClickLogical: pt, RequeriedAx: requeriedAx, RefreshedDesktop: requeriedAx ? currentDesktop : null);
-                    }
-                    if (PressCheck.IsUncertain(pressRes.Output))
-                    {
-                        // It may have been pressed: a click now could send twice, or undo it.
-                        NoteSendIfSendLabel(label, match.Node.Title, ht?.Title);
-                        var what = TargetResolver.Describe(match.Node.Role, match.Node.Title, _state.EnablePrivacyShield);
-                        return new(false, string.IsNullOrEmpty(what) ? pressRes.Output : PressCheck.Uncertain($"Pressed {what}").Output, LastClickLogical: pt, RequeriedAx: requeriedAx, RefreshedDesktop: requeriedAx ? currentDesktop : null);
-                    }
-                    var fallbackClick = await ClickLogicalAsync(pt, false, false, bg, ct).ConfigureAwait(false);
-                    if (fallbackClick.Ok)
-                        NoteSendIfSendLabel(label, match.Node.Title, ht?.Title);
-                    return fallbackClick with { RequeriedAx = requeriedAx, RefreshedDesktop = requeriedAx ? currentDesktop : null };
-                }
-
-                var currentOcr = ocrTargets is { Count: > 0 }
-                    ? ocrTargets
-                    : await _vision.ExtractOcrTargetsAsync(_state.EnablePrivacyShield, accurate: false, ct).ConfigureAwait(false);
-                var ocrMatch = TargetResolver.BestOcrMatch(label, currentOcr, step.Near, currentDesktop.Nodes);
-                PointD? ocrPt = ocrMatch?.Target.Center;
-                string? ocrText = ocrMatch?.Target.Text;
-                bool insideLongerText = false;
-                // The middle of a line is the control only when the line is the label. In a longer line, or a row of
-                // buttons read as one line, the words themselves have to be found.
-                if (ocrMatch is null || TargetResolver.TextScore(label, ocrMatch.Target.Text) < 100)
-                {
-                    var nearPoint = TargetResolver.NearAnchor(step.Near, currentOcr, currentDesktop.Nodes) ?? _input.CurrentMouseLocation();
-                    var directHit = await _vision.FindTextOnScreenAsync(label, _state.EnablePrivacyShield, nearPoint, ct: ct).ConfigureAwait(false);
-                    if (directHit is not null)
-                    {
-                        ocrPt = directHit.Center;
-                        ocrText = directHit.LabelText;
-                        insideLongerText = directHit.IsInsideLongerText;
-                    }
-                    else
-                    {
-                        insideLongerText = OnScreenLabelSearch.ReadsAsRunningText(ocrText);
-                    }
-                }
-                if (ocrPt is not { } resolvedPt || !double.IsFinite(resolvedPt.X) || !double.IsFinite(resolvedPt.Y))
-                {
-                    return new(false, $"Could not find control matching \"{label}\"", RequeriedAx: requeriedAx, RefreshedDesktop: requeriedAx ? currentDesktop : null);
-                }
-
-                HitTestResult? ocrHt;
-                try
-                {
-                    ocrHt = await _overlay.WithStatusPillDodgeAsync(resolvedPt, () => Task.FromResult(_ax.HitTestElement(resolvedPt))).ConfigureAwait(false);
-                }
-                catch (InvalidOperationException ex)
-                {
-                    return new(false, ex.Message, AbortedPipeline: true);
-                }
-                if (ocrHt is not null)
-                {
-                    if (PrivacyAppPolicy.IsSystemSecurityOrSelf(ocrHt.ProcessName, ocrHt.Pid) ||
-                        PrivacyAppPolicy.IsSystemSecurityOrSelf(ocrHt.AppName, ocrHt.Pid))
-                    {
-                        const string reason = "Blocked interacting with Benson or Windows security dialog";
-                        _state.AppendLog($"Hard-blocked press '{label}': {reason}");
-                        _state.ShowReply($"Blocked: {reason}", 5.0);
-                        return new(false, reason, AbortedPipeline: true);
-                    }
-                    if (privacyEnabled && PrivacyAppPolicy.IsPrivacyBlocked(ocrHt.AppName, ocrHt.ProcessName, excluded))
-                    {
-                        var reason = $"Blocked interacting with Privacy Shield hidden app ({ocrHt.AppName})";
-                        _state.AppendLog($"Hard-blocked press '{label}': {reason}");
-                        _state.ShowReply($"Blocked: {reason}", 5.0);
-                        return new(false, reason, AbortedPipeline: true);
-                    }
-                }
-
-                SafetyRisk? ocrRisk = null;
-                string?[] ocrCandidates = [label, ocrText, ocrHt?.Title];
-                outbound = WithDialog(outbound, step, resolvedPt, ocrCandidates);
-                outbound = WithMessage(outbound, step, ocrCandidates);
-                foreach (var cand in ocrCandidates)
-                {
-                    if (string.IsNullOrWhiteSpace(cand)) continue;
-                    var r = SafetyGate.EvaluateRisk(
-                        step with { Label = cand },
-                        front.AppName,
-                        front.ProcessName,
-                        targetElementTitle: cand,
-                        targetAppName: ocrHt?.AppName ?? string.Empty,
-                        targetProcessOrBundle: ocrHt?.ProcessName ?? string.Empty,
-                        excludedAppNames: excluded,
-                        webTainted: tainted,
-                        allowedWebHosts: allowed,
-                        frontmostPid: front.Pid,
-                        targetPid: ocrHt?.Pid ?? 0,
-                        privacyShieldEnabled: privacyEnabled,
-                        outbound: outbound);
-                    if (r is not null)
-                    {
-                        ocrRisk = r;
-                        if (r.HardBlocked) break;
-                    }
-                }
-                if (ocrRisk is not null)
-                {
-                    if (ocrRisk.HardBlocked)
-                    {
-                        _state.AppendLog($"Hard-blocked press '{label}': {ocrRisk.Reason}");
-                        _state.ShowReply($"Blocked: {ocrRisk.Reason}", 5.0);
-                        return new(false, $"Blocked: {ocrRisk.Reason}", AbortedPipeline: true);
-                    }
-                    if (SafetyGate.ShouldAsk(ocrRisk, _state.RequireVoiceConfirmation) &&
-                        confirmedRiskKey != SafetyGate.RiskKey(ocrRisk))
-                    {
-                        var rect = ocrHt?.Frame is { Width: > 0, Height: > 0 } hf
-                            ? hf
-                            : new RectD(resolvedPt.X - 24, resolvedPt.Y - 16, 48, 32);
-                        bool approved = await RequestConfirmationAsync(ocrRisk.WithTargetRect(rect)).ConfigureAwait(false);
-                        if (!approved && TakeAnsweredInWords())
-                            return new(false, NotSentYetResult, AnsweredInWords: true);
-                        if (!approved)
-                        {
-                            _state.AppendLog($"Cancelled press: {ocrRisk.Summary}");
-                            _state.PendingConfirmation = null;
-                            _state.Phase = JarvisPhase.Sleeping;
-                            _overlay.SyncStatusPillNow();
-                            SayMessageWasNotSent(ocrRisk);
-                            return new(false, $"Cancelled by user ({ocrRisk.Summary})", AbortedPipeline: true);
-                        }
-                        _state.Phase = JarvisPhase.Acting;
-                        _vision.SetActingHighFps(true);
-                        _overlay.SyncStatusPillNow();
-                    }
-                }
-
-                _vision.InvalidateBuffer();
-                var ocrClickRes = await ClickLogicalAsync(resolvedPt, false, false, bg, ct).ConfigureAwait(false);
-                if (ocrClickRes.Ok)
-                    NoteSendIfSendLabel(label, ocrText, ocrHt?.Title);
-                if (insideLongerText && ocrClickRes.Ok)
-                    ocrClickRes = ocrClickRes with { Output = ocrClickRes.Output + WordInsideTextNote };
-                return ocrClickRes with { RequeriedAx = requeriedAx, RefreshedDesktop = requeriedAx ? currentDesktop : null };
-            }
+            case "ax_press":
             case "ocr_click":
-            {
-                var target = step.Target ?? step.Label ?? string.Empty;
-                if (target.Length == 0) return new(false, "Missing target");
-                var hit = await _vision.FindTextOnScreenAsync(target, _state.EnablePrivacyShield, _input.CurrentMouseLocation(), ct: ct).ConfigureAwait(false);
-                PointD? pt = hit?.Center;
-                if (pt is null && _state.HelperKey(HelperModelChoice.Jev) is { } jevKey && frame is not null)
-                {
-                    var box = await JevClient.Shared.LocateUIElementBoxAsync(target, frame.JpegData, jevKey, ct).ConfigureAwait(false);
-                    if (box is not null)
-                    {
-                        _state.JevCallsCount++;
-                        pt = frame.ToLogicalPoint(box.NormalizedCenter.X * frame.EncodedSize.Width, box.NormalizedCenter.Y * frame.EncodedSize.Height);
-                    }
-                }
-                if (pt is null) return new(false, $"Could not find '{target}'");
-                if (!double.IsFinite(pt.Value.X) || !double.IsFinite(pt.Value.Y))
-                    return new(false, "Blocked: invalid resolved click coordinates", AbortedPipeline: true);
-
-                HitTestResult? ht;
-                try
-                {
-                    ht = await _overlay.WithStatusPillDodgeAsync(pt.Value, () => Task.FromResult(_ax.HitTestElement(pt.Value))).ConfigureAwait(false);
-                }
-                catch (InvalidOperationException ex)
-                {
-                    return new(false, ex.Message, AbortedPipeline: true);
-                }
-                var front = _ax.GetFrontmostApp();
-                bool privacyEnabled = _state.EnablePrivacyShield;
-                if (ht is not null)
-                {
-                    if (PrivacyAppPolicy.IsSystemSecurityOrSelf(ht.ProcessName, ht.Pid) ||
-                        PrivacyAppPolicy.IsSystemSecurityOrSelf(ht.AppName, ht.Pid))
-                    {
-                        const string reason = "Blocked interacting with Benson or Windows security dialog";
-                        _state.AppendLog($"Hard-blocked ocr_click '{target}': {reason}");
-                        _state.ShowReply($"Blocked: {reason}", 5.0);
-                        return new(false, reason, AbortedPipeline: true);
-                    }
-                    if (privacyEnabled && PrivacyAppPolicy.IsPrivacyBlocked(ht.AppName, ht.ProcessName, excluded))
-                    {
-                        var reason = $"Blocked interacting with Privacy Shield hidden app ({ht.AppName})";
-                        _state.AppendLog($"Hard-blocked ocr_click '{target}': {reason}");
-                        _state.ShowReply($"Blocked: {reason}", 5.0);
-                        return new(false, reason, AbortedPipeline: true);
-                    }
-                }
-
-                var (tainted, allowed) = SnapshotWebTaint();
-                var effectiveTitle = !string.IsNullOrWhiteSpace(windowTitle) ? windowTitle : _ax.FocusedWindowHint(front.Pid);
-                var outbound = SnapshotOutboundContext(front, effectiveTitle, browserUrl);
-                SafetyRisk? postRisk = null;
-                string?[] candidates = [target, hit?.LabelText, ht?.Title];
-                outbound = WithDialog(outbound, step, pt, candidates);
-                outbound = WithMessage(outbound, step, candidates);
-                foreach (var candidate in candidates)
-                {
-                    if (string.IsNullOrWhiteSpace(candidate)) continue;
-                    var candidateStep = new ActionStep { Op = "ocr_click", Target = target, Label = candidate };
-                    var r = SafetyGate.EvaluateRisk(
-                        candidateStep,
-                        front.AppName,
-                        front.ProcessName,
-                        targetElementTitle: candidate,
-                        targetAppName: ht?.AppName ?? string.Empty,
-                        targetProcessOrBundle: ht?.ProcessName ?? string.Empty,
-                        excludedAppNames: excluded,
-                        webTainted: tainted,
-                        allowedWebHosts: allowed,
-                        frontmostPid: front.Pid,
-                        targetPid: ht?.Pid ?? 0,
-                        privacyShieldEnabled: privacyEnabled,
-                        outbound: outbound);
-                    if (r is not null)
-                    {
-                        postRisk = r;
-                        if (r.HardBlocked) break;
-                    }
-                }
-                postRisk ??= SafetyGate.EvaluateRisk(
-                    step,
-                    front.AppName,
-                    front.ProcessName,
-                    targetElementTitle: ht?.Title ?? string.Empty,
-                    targetAppName: ht?.AppName ?? string.Empty,
-                    targetProcessOrBundle: ht?.ProcessName ?? string.Empty,
-                    excludedAppNames: excluded,
-                    webTainted: tainted,
-                    allowedWebHosts: allowed,
-                    frontmostPid: front.Pid,
-                    targetPid: ht?.Pid ?? 0,
-                    privacyShieldEnabled: privacyEnabled,
-                    outbound: outbound);
-
-                if (postRisk is not null)
-                {
-                    if (postRisk.HardBlocked)
-                    {
-                        _state.AppendLog($"Hard-blocked ocr_click '{target}': {postRisk.Reason}");
-                        _state.ShowReply($"Blocked: {postRisk.Reason}", 5.0);
-                        return new(false, $"Blocked: {postRisk.Reason}", AbortedPipeline: true);
-                    }
-                    if (SafetyGate.ShouldAsk(postRisk, _state.RequireVoiceConfirmation) &&
-                        confirmedRiskKey != SafetyGate.RiskKey(postRisk))
-                    {
-                        var targetRect = ht?.Frame is { Width: > 0, Height: > 0 } hf
-                            ? hf
-                            : new RectD(pt.Value.X - 24, pt.Value.Y - 16, 48, 32);
-                        bool approved = await RequestConfirmationAsync(postRisk.WithTargetRect(targetRect)).ConfigureAwait(false);
-                        if (!approved && TakeAnsweredInWords())
-                            return new(false, NotSentYetResult, AnsweredInWords: true);
-                        if (!approved)
-                        {
-                            _state.AppendLog($"Cancelled ocr_click: {postRisk.Summary}");
-                            _state.PendingConfirmation = null;
-                            _state.Phase = JarvisPhase.Sleeping;
-                            _overlay.SyncStatusPillNow();
-                            SayMessageWasNotSent(postRisk);
-                            return new(false, $"Cancelled by user ({postRisk.Summary})", AbortedPipeline: true);
-                        }
-                        _state.Phase = JarvisPhase.Acting;
-                        _vision.SetActingHighFps(true);
-                        _overlay.SyncStatusPillNow();
-                    }
-                }
-                _vision.InvalidateBuffer();
-                var ocrRes = await ClickLogicalAsync(pt.Value, false, false, bg, ct).ConfigureAwait(false);
-                if (ocrRes.Ok)
-                    NoteSendIfSendLabel(target, hit?.Text, ht?.Title);
-                if (ocrRes.Ok && hit is { IsInsideLongerText: true })
-                    ocrRes = ocrRes with { Output = ocrRes.Output + WordInsideTextNote };
-                return ocrRes;
-            }
             case "click":
             case "double_click":
             case "right_click":
             {
-                if (step.X is not { } x || step.Y is not { } y || !double.IsFinite(x) || !double.IsFinite(y)) return new(false, "Missing or invalid x/y");
-                var pt = ToLogical(x, y);
-                if (!double.IsFinite(pt.X) || !double.IsFinite(pt.Y)) return new(false, "Invalid x/y");
-                bool dbl = step.Op == "double_click";
-                bool rt = step.Op == "right_click";
-
-                bool? landedOnControl = null;
-                bool snapped = false;
-                ulong preWide = !rt ? preRoiWideHash : 0;
-                ulong preTight = !rt ? preRoiTightHash : 0;
-                if (!rt && desktop is { Nodes.Count: > 0 })
-                {
-                    landedOnControl = desktop.Nodes.Any(n => n.W > 0 && n.H > 0 && TargetResolver.IsInteractive(n.Role) && n.Frame.Contains(pt));
-                    if (landedOnControl == false &&
-                        TargetResolver.SnapTarget(pt, desktop.Nodes) is { } snap)
-                    {
-                        var snapHit = _ax.HitTestElement(snap.Point);
-                        if (snapHit is null || !IsAppProtectedOrPrivacyBlocked(snapHit.AppName, snapHit.ProcessName, snapHit.Pid, excluded))
-                        {
-                            pt = snap.Point;
-                            snapped = true;
-                            if (preWide != 0)
-                            {
-                                preWide = _vision.CurrentRoiHash(pt, 160);
-                                preTight = _vision.CurrentRoiHash(pt, 44);
-                            }
-                        }
-                    }
-                }
-
-                var clickHit = _ax.HitTestElement(pt);
-                bool measureRoi = !rt && preWide != 0 && string.IsNullOrWhiteSpace(step.Expect);
-                int prePid = measureRoi ? _ax.GetFrontmostApp().Pid : 0;
-                var clickRes = await ClickLogicalAsync(pt, rt, dbl, bg, ct).ConfigureAwait(false);
-                if (clickRes.Ok)
-                    NoteSendIfSendLabel(step.Label, step.Target, clickHit?.Title);
-
-                if (clickRes.Ok && measureRoi)
-                {
-                    await Task.Delay(90, ct).ConfigureAwait(false);
-                    if (_ax.GetFrontmostApp().Pid == prePid)
-                    {
-                        ulong postWide = _vision.CurrentRoiHash(pt, 160);
-                        ulong postTight = _vision.CurrentRoiHash(pt, 44);
-                        int wideDiff = postWide != 0 ? VisionMath.HammingDistance(preWide, postWide) : 99;
-                        int? tightDiff = (preTight != 0 && postTight != 0) ? VisionMath.HammingDistance(preTight, postTight) : null;
-                        bool unchanged = postWide != 0 && ClickAccuracy.ClickLeftPixelsUnchanged(wideDiff, tightDiff);
-                        ClickAccuracyLog.Shared.Record(new ClickSample(modelId ?? string.Empty, landedOnControl, snapped, unchanged, Failed: false));
-                        return clickRes with { RoiUnchanged = unchanged, WaitedForRoi = true };
-                    }
-                    ClickAccuracyLog.Shared.Record(new ClickSample(modelId ?? string.Empty, landedOnControl, snapped, ChangedNothing: false, Failed: false));
-                    return clickRes with { WaitedForRoi = true };
-                }
-                if (!rt)
-                    ClickAccuracyLog.Shared.Record(new ClickSample(modelId ?? string.Empty, landedOnControl, snapped, ChangedNothing: false, Failed: !clickRes.Ok));
-                return clickRes;
+                bool rightClick = step.Op == "right_click", doubleClick = step.Op == "double_click";
+                bool isPress = !rightClick && !doubleClick;
+                var pressed = target is { Cells: { } cells, Control: { } first } && isPress
+                    ? await MarkCellsAsync(run, first, cells, bg, ct).ConfigureAwait(false)
+                    : target is { ByName: true, Control: { } control } && isPress
+                    ? await PressControlAsync(run, control, bg, ct).ConfigureAwait(false)
+                    : await ClickAsync(run, target, rightClick, doubleClick, bg, ct).ConfigureAwait(false);
+                if (isPress && target.Control is { } box) pressed = await SaysItsStateAsync(run, box, pressed, ct).ConfigureAwait(false);
+                if (isPress && pressed.Ok && !bg && target is { ByName: true, Cells: null, Control: { } field } && TargetResolver.IsTextField(field.Role))
+                    pressed = await BringKeyboardAsync(run, field, pressed, ct).ConfigureAwait(false);
+                if (pressed.Ok || PressCheck.IsUncertain(pressed.Output)) NoteSendIfSendLabel(run, names);
+                return pressed.Ok && target.InPicture is { IsInsideLongerText: true } ? pressed with { Output = pressed.Output + WordInsideTextNote } : pressed;
+            }
+            case "ax_set_value":
+            {
+                if (target.Control is not { } control) return new(false, "missing `id` or `target`");
+                return await SetControlAsync(run, step, control, bg, ct).ConfigureAwait(false);
+            }
+            case "ax_menu":
+            {
+                string command = step.Target ?? step.Label ?? string.Empty;
+                var mr = _ax.InvokeMenuItem(command, _ax.GetFrontmostApp().Pid);
+                var res = mr.MenusUntold && !bg ? await PressThroughMenusAsync(run, MenuCommand.PathOf(command), ct).ConfigureAwait(false) : null;
+                res ??= new(mr.Ok, mr.Output);
+                if (res.Ok) NoteSendIfSendLabel(run, names);
+                return res;
             }
             case "hover":
             {
-                if (step.X is not { } x || step.Y is not { } y || !double.IsFinite(x) || !double.IsFinite(y)) return new(false, "Missing or invalid x/y");
-                var pt = ToLogical(x, y);
-                if (!double.IsFinite(pt.X) || !double.IsFinite(pt.Y)) return new(false, "Invalid x/y");
+                if (target.At is not { } at) return new(false, "missing or invalid x/y");
+                at = (await PlaceOnAsync(run, target, at, isInText: false).ConfigureAwait(false)).At;
                 try
                 {
-                    await _overlay.WithStatusPillDodgeAsync(pt, async () => { await _input.HoverAsync(pt, bg, ct).ConfigureAwait(false); return true; }).ConfigureAwait(false);
+                    await _overlay.WithStatusPillDodgeAsync(at, async () => { await _input.HoverAsync(at, bg, ct).ConfigureAwait(false); return true; }).ConfigureAwait(false);
                 }
                 catch (InvalidOperationException ex)
                 {
                     return new(false, ex.Message, AbortedPipeline: true);
                 }
-                return new(true, $"Hovered ({(int)pt.X},{(int)pt.Y})");
+                return new(true, $"Hovered at {run.PlaceInWords(at)}");
             }
             case "drag":
             {
-                if (step.X is not { } x || step.Y is not { } y || step.EndX is not { } ex || step.EndY is not { } ey ||
-                    !double.IsFinite(x) || !double.IsFinite(y) || !double.IsFinite(ex) || !double.IsFinite(ey))
-                    return new(false, "Missing or invalid drag coords");
-                var p1 = ToLogical(x, y);
-                var p2 = ToLogical(ex, ey);
-                if (!double.IsFinite(p1.X) || !double.IsFinite(p1.Y) || !double.IsFinite(p2.X) || !double.IsFinite(p2.Y))
-                    return new(false, "Invalid drag coords");
+                if (target is not { At: { } from, EndAt: { } to }) return new(false, "missing or invalid drag coordinates");
                 var tok = _input.BeginAgentActing();
-                try { await _overlay.WithStatusPillDodgeAsync(p1, async () => { await _input.DragAsync(p1, p2, bg, ct).ConfigureAwait(false); return true; }).ConfigureAwait(false); }
+                try { await _overlay.WithStatusPillDodgeAsync(from, async () => { await _input.DragAsync(from, to, bg, ct).ConfigureAwait(false); return true; }).ConfigureAwait(false); }
                 catch (InvalidOperationException dodgeEx) { return new(false, dodgeEx.Message, AbortedPipeline: true); }
                 finally { _input.EndAgentActing(tok); }
-                return new(true, $"Dragged ({(int)p1.X},{(int)p1.Y})->({(int)p2.X},{(int)p2.Y})");
+                return new(true, $"Dragged from {run.PlaceInWords(from)} to {run.PlaceInWords(to)}");
             }
             case "scroll":
             {
                 _state.ClearEphemeralDrawings();
-                PointD? at = step.X is { } x && step.Y is { } y ? ToLogical(x, y) : null;
+                PointD? at = target.At;
                 bool preserve = bg;
                 if (at is null)
                 {
@@ -3906,13 +3142,7 @@ public sealed class JarvisOrchestrator : IDisposable
             case "zoom":
             {
                 if (step.X is not { } x || step.Y is not { } y) return new(false, "Missing zoom x/y");
-                var pt = ToLogical(x, y);
-                var (msxZ, msyZ) = OrchestratorHelpers.ModelScaleFactors(frame, coordSpace);
-                var rawW = step.Width is { } zw ? (coordSpace == ModelCoordinateSpace.Normalized1 && zw <= 1.0 ? zw * msxZ : zw) : 640;
-                var rawH = step.Height is { } zh ? (coordSpace == ModelCoordinateSpace.Normalized1 && zh <= 1.0 ? zh * msyZ : zh) : 640;
-                var w = Math.Clamp(rawW, 200, 1200);
-                var h = Math.Clamp(rawH, 160, 900);
-                return new(true, $"Zooming near ({(int)pt.X},{(int)pt.Y})", ZoomRect: new RectD(pt.X - w / 2, pt.Y - h / 2, w, h));
+                return new(true, "a close-up comes with the next picture", ZoomRect: CloseUp.Region(frame, x, y, step.Width, step.Height, coordSpace));
             }
             case "screen_history":
             {
@@ -3920,19 +3150,13 @@ public sealed class JarvisOrchestrator : IDisposable
                 return new(true, $"Attaching recent {secs}s screen filmstrip", ScreenHistorySeconds: secs);
             }
             case "type_text":
-            {
-                var txt = step.Text ?? string.Empty;
-                var typeFront = _ax.GetFrontmostApp();
-                await TypeWithoutSendingAsync(txt, typeFront, windowTitle, browserUrl, ct).ConfigureAwait(false);
-                NoteTypedText(txt);
-                _journal.Record(ReversibleEntry.TypedText(txt.Length, typeFront.ProcessName, typeFront.AppName, typeFront.MainWindowHandle));
-                return new(true, TargetResolver.TypedDetail(txt.Length, typeFront.AppName));
-            }
+                if (NumberFieldFor(run, step, target.Control) is { } number) return await SetControlAsync(run, step, number, bg, ct).ConfigureAwait(false);
+                return await TypeAsync(run, target.Control, step.Text ?? string.Empty, replaceAll: false, bg, ct).ConfigureAwait(false);
             case "replace_selection":
             {
                 var txt = step.Text ?? string.Empty;
                 var repFront = _ax.GetFrontmostApp();
-                await TypeWithoutSendingAsync(txt, repFront, windowTitle, browserUrl, ct, replacesSelection: true).ConfigureAwait(false);
+                await TypeWithoutSendingAsync(txt, repFront, TitleOf(run, repFront), run.BrowserUrl, ct, replacesSelection: true).ConfigureAwait(false);
                 NoteTypedText(txt);
                 _journal.Record(ReversibleEntry.ReplacedSelection(txt.Length, repFront.ProcessName, repFront.AppName, repFront.MainWindowHandle));
                 return new(true, $"Replaced selection ({txt.Length} chars)");
@@ -3942,83 +3166,39 @@ public sealed class JarvisOrchestrator : IDisposable
                 var keys = step.Keys ?? (step.Key is not null ? [step.Key] : []);
                 if (keys.Count == 0) return new(false, "Missing keys");
                 _input.PressHotkey(keys);
-                NoteKeys(step);
+                NoteKeys(run, step);
                 return new(true, $"Pressed {string.Join("+", keys)}");
             }
             case "key":
             {
                 if (string.IsNullOrEmpty(step.Key)) return new(false, "Missing key");
                 _input.PressKey(step.Key);
-                NoteKeys(step);
+                NoteKeys(run, step);
                 return new(true, $"Pressed {step.Key}");
             }
             case "close_app":
             {
-                var target = BrowserUrlHelpers.CanonicalAppName(step.Target ?? step.Label ?? string.Empty);
-                if (target.Length == 0) return new(false, "missing target");
-                if (IsAppProtectedOrPrivacyBlocked(target, target, 0, excluded)) return new(false, $"{target} is protected and stays open");
-                var closed = await _tools.CloseAppAsync(target, excluded, ct).ConfigureAwait(false);
+                var name = BrowserUrlHelpers.CanonicalAppName(step.Target ?? step.Label ?? string.Empty);
+                if (name.Length == 0) return new(false, "missing target");
+                if (IsAppProtectedOrPrivacyBlocked(name, name, 0, excluded)) return new(false, $"{name} is protected and stays open");
+                var closed = await _tools.CloseAppAsync(name, excluded, ct).ConfigureAwait(false);
                 return new(closed.Ok, closed.Output);
             }
 
             case "open_app":
             {
-                var target = BrowserUrlHelpers.CanonicalAppName(step.Target ?? string.Empty);
-                var front = _ax.GetFrontmostApp();
-                var (tainted, allowed) = SnapshotWebTaint();
-                var effectiveTitle = !string.IsNullOrWhiteSpace(windowTitle) ? windowTitle : _ax.FocusedWindowHint(front.Pid);
-                var outbound = SnapshotOutboundContext(front, effectiveTitle, browserUrl);
-                var appRisk = SafetyGate.EvaluateRisk(
-                    step with { Target = target },
-                    front.AppName,
-                    front.ProcessName,
-                    excludedAppNames: excluded,
-                    webTainted: tainted,
-                    allowedWebHosts: allowed,
-                    frontmostPid: front.Pid,
-                    privacyShieldEnabled: _state.EnablePrivacyShield,
-                    outbound: outbound);
-                if (appRisk is { HardBlocked: true })
+                var app = BrowserUrlHelpers.CanonicalAppName(step.Target ?? string.Empty);
+                var r = await _tools.OpenAppAsync(app, excluded, ct).ConfigureAwait(false);
+                if (!r.Ok) return new(false, r.Output);
+                lock (_lock) _unsent.OpenedApp();
+                if (!OrchestratorHelpers.BrowserAppNames.Contains(app) &&
+                    !OrchestratorHelpers.BrowserAppNames.Contains(PrivacyAppPolicy.NormalizeProcessName(app)))
                 {
-                    _state.AppendLog($"Hard-blocked open_app '{target}': {appRisk.Reason}");
-                    _state.ShowReply($"Blocked: {appRisk.Reason}", 5.0);
-                    return new(false, $"Blocked: {appRisk.Reason}", AbortedPipeline: true);
+                    lock (_lock) _backgroundCdpTabId = null;
+                    _state.ClearBackgroundPip();
                 }
-                if (appRisk is not null &&
-                    SafetyGate.ShouldAsk(appRisk, _state.RequireVoiceConfirmation) &&
-                    confirmedRiskKey != SafetyGate.RiskKey(appRisk))
-                {
-                    bool approved = await RequestConfirmationAsync(appRisk).ConfigureAwait(false);
-                    if (!approved)
-                    {
-                        _state.AppendLog($"Cancelled open_app: {appRisk.Summary}");
-                        _state.PendingConfirmation = null;
-                        _state.Phase = JarvisPhase.Sleeping;
-                        _overlay.SyncStatusPillNow();
-                        return new(false, $"Cancelled by user ({appRisk.Summary})", AbortedPipeline: true);
-                    }
-                    _state.Phase = JarvisPhase.Acting;
-                    _vision.SetActingHighFps(true);
-                    _overlay.SyncStatusPillNow();
-                }
-                var r = await _tools.OpenAppAsync(target, excluded, ct).ConfigureAwait(false);
-                if (r.Ok)
-                {
-                    lock (_lock) _unsent.OpenedApp();
-                    var normTarget = PrivacyAppPolicy.NormalizeProcessName(target);
-                    if (!OrchestratorHelpers.BrowserAppNames.Contains(target) &&
-                        !OrchestratorHelpers.BrowserAppNames.Contains(normTarget))
-                    {
-                        lock (_lock) _backgroundCdpTabId = null;
-                        _state.ClearBackgroundPip();
-                    }
-                    if (!OrchestratorHelpers.CompactUtilityApps.Contains(target))
-                    {
-                        await Task.Delay(250, ct).ConfigureAwait(false);
-                        _ax.FillFrontmostWindowIfCompact(_ax.GetFrontmostApp().Pid);
-                    }
-                }
-                return new(r.Ok, r.Output);
+                run.FillNewWindow = !r.WasInFront && !OrchestratorHelpers.CompactUtilityApps.Contains(app);
+                return new(true, r.Output, Instead: r.WasInFront ? Expected.Nothing : r.WasOpen ? Expected.Change : null);
             }
             case "open_url":
             {
@@ -4034,7 +3214,7 @@ public sealed class JarvisOrchestrator : IDisposable
                     lock (_lock) _unsent.OpenedPage();
                     if (!r.ReusedTab) _journal.Record(ReversibleEntry.OpenedUrl(normUri.AbsoluteUri));
                 }
-                return new(r.Ok, r.Detail, ReusedTab: r.ReusedTab);
+                return new(r.Ok, r.Detail, Instead: r.ReusedTab ? Expected.Change : null);
             }
             case "cdp_eval":
             {
@@ -4046,14 +3226,12 @@ public sealed class JarvisOrchestrator : IDisposable
             case "applescript":
             {
                 if (!_state.AllowShellCommands) return new(false, "Terminal and script commands are off in Settings");
-                var r = await _tools.RunScriptAsync(step.Script ?? string.Empty, 8, ct).ConfigureAwait(false);
-                return new(r.Ok, RedactIfEnabled(r.Output));
+                return await FollowCommandAsync(run, step, await _tools.RunScriptAsync(step.Script ?? string.Empty, CommandAloneSeconds, ct).ConfigureAwait(false), ct).ConfigureAwait(false);
             }
             case "shell":
             {
                 if (!_state.AllowShellCommands) return new(false, "Terminal and script commands are off in Settings");
-                var r = await _tools.RunShellAsync(step.Command ?? string.Empty, 15, true, ct).ConfigureAwait(false);
-                return new(r.Ok, RedactIfEnabled(r.Output));
+                return await FollowCommandAsync(run, step, await _tools.RunShellAsync(step.Command ?? string.Empty, CommandAloneSeconds, true, ct).ConfigureAwait(false), ct).ConfigureAwait(false);
             }
             case "clipboard_set":
             {
@@ -4065,16 +3243,29 @@ public sealed class JarvisOrchestrator : IDisposable
             }
             case "wait_ms":
             {
-                int ms = WaitPolicy.ClampedWaitMs(step.Ms);
-                _vision.SetActingHighFps(false);
+                // Nobody knows in advance how long an app takes, so this ends when the screen has come to rest.
+                await run.Watch.SettleAsync(ct, WaitPolicy.ClampedWaitMs(step.Ms)).ConfigureAwait(false);
+                return IsPausedByUser ? new(false, PausePolicy.NotExecutedReason) : new(true, "Waited until the screen was at rest");
+            }
+            case "pause":
+            {
+                int seconds = WaitPolicy.ClampedPauseSeconds(step.Seconds);
+                if (!WaitPolicy.IsPauseWanted(step.Text, run.Command))
+                {
+                    if (await AwaitCommandAsync(run, seconds, ct).ConfigureAwait(false) is { } waited)
+                        return IsPausedByUser ? new(false, PausePolicy.NotExecutedReason) : waited;
+                    if (seconds < WaitPolicy.ShortPauseSeconds) return new(true, "No pause needed: every step waits for its own control");
+                    // The model knows of something that takes long, an app that starts again. When that is there, there is nothing to wait for.
+                    bool came = await run.Watch.AwaitSomethingAsync(seconds * 1000, ct).ConfigureAwait(false);
+                    if (IsPausedByUser) return new(false, PausePolicy.NotExecutedReason);
+                    return new(true, came ? "Waited until the screen was at rest" : $"Nothing changed on screen in {seconds} s");
+                }
+                bool cutShort = false;
                 var wCts = CreateLinkedCtsOrThrowCanceled(ct);
                 var wToken = wCts.Token;
                 lock (_lock) _activeWaitCts = wCts;
-                try { await Task.Delay(ms, wToken).ConfigureAwait(false); }
-                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-                {
-                    if (IsPausedByUser) return new(false, PausePolicy.NotExecutedReason);
-                }
+                try { await Task.Delay(TimeSpan.FromSeconds(seconds), wToken).ConfigureAwait(false); }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested) { cutShort = true; }
                 finally
                 {
                     lock (_lock)
@@ -4084,19 +3275,18 @@ public sealed class JarvisOrchestrator : IDisposable
                     try { wCts.Dispose(); } catch { }
                 }
                 if (IsPausedByUser) return new(false, PausePolicy.NotExecutedReason);
-                return new(true, $"Waited {ms}ms");
+                return new(true, cutShort ? "Stopped waiting: the user said something" : $"Waited {seconds} s, as the user asked");
             }
             case "wait_for":
             {
-                var target = (step.Target ?? step.Condition ?? step.Expect ?? step.Text ?? string.Empty).Trim();
-                if (target.Length == 0) return new(false, "Missing target text for wait_for");
+                var awaited = (step.Target ?? step.Condition ?? step.Expect ?? step.Text ?? string.Empty).Trim();
+                if (awaited.Length == 0) return new(false, "Missing target text for wait_for");
                 int timeoutMs = WaitPolicy.ClampedTimeout(step.TimeoutMs ?? step.Ms, WaitPolicy.DefaultWaitForTimeoutMs);
-                _vision.SetActingHighFps(false);
-                var (matched, paused) = await WaitForVisibleTextAsync(target, timeoutMs, WaitPolicy.DefaultWaitForTimeoutMs, ct).ConfigureAwait(false);
-                if (paused) return new(false, PausePolicy.NotExecutedReason);
-                return matched
-                    ? new(true, $"Saw \"{target}\"")
-                    : new(false, $"Timed out after {timeoutMs}ms waiting for \"{target}\"");
+                bool seen = await SeesWordsAsync(run.Watch, awaited, timeoutMs, ct).ConfigureAwait(false);
+                if (!seen && IsPausedByUser) return new(false, PausePolicy.NotExecutedReason);
+                return seen
+                    ? new(true, $"Saw \"{awaited}\"")
+                    : new(false, $"Timed out after {timeoutMs}ms waiting for \"{awaited}\"");
             }
             case "read_text":
             {
@@ -4105,6 +3295,8 @@ public sealed class JarvisOrchestrator : IDisposable
                     return new(false, "Blocked: cannot read text from protected or hidden app", AbortedPipeline: true);
                 if (_ax.IsSecureInputEnabled())
                     return new(false, "Blocked: password or secure input is active");
+                // What the steps before it bring is what is to be read.
+                if (run.TouchedScreen) await run.Watch.SettleAsync(ct).ConfigureAwait(false);
 
                 var scope = WindowTextReaderHelpers.ParseScope(step.Target ?? step.Kind);
                 int maxChars = WindowTextReaderHelpers.DefaultMaxChars;
@@ -4197,7 +3389,7 @@ public sealed class JarvisOrchestrator : IDisposable
                 var path = step.Path ?? step.Target ?? step.Url ?? string.Empty;
                 if (string.IsNullOrWhiteSpace(path))
                     return new(false, "Missing path for read_file");
-                var readRes = await FileTools.ReadFileAsync(path, FileTools.DefaultMaxChars, _state.EnablePrivacyShield, ct).ConfigureAwait(false);
+                var readRes = await FileTools.ReadFileAsync(path, FileTools.DefaultMaxChars, _state.EnablePrivacyShield, ct, step.Query).ConfigureAwait(false);
                 if (!readRes.Ok) return new(false, readRes.Text);
                 lock (_lock) _sessionWebTainted = true;
                 var guarded = await ApplyInjectionGuardAsync(readRes.Text, ct).ConfigureAwait(false);
@@ -4205,7 +3397,7 @@ public sealed class JarvisOrchestrator : IDisposable
             }
             case "schedule":
             {
-                if (!LocalScheduler.CommandAsksForLater(userCommand))
+                if (!LocalScheduler.CommandAsksForLater(run.Command))
                     return new(false, "Schedule only runs when you asked for a reminder or delayed action");
                 var now = DateTimeOffset.Now;
                 var fireRes = LocalScheduler.ResolveFireDate(now, step.DelaySeconds, step.At);
@@ -4267,7 +3459,7 @@ public sealed class JarvisOrchestrator : IDisposable
                 return new(true, "Cleared drawings");
             case "guide_steps":
             {
-                if (!OrchestratorHelpers.CommandExplicitlyRequestedGuide(userCommand))
+                if (!OrchestratorHelpers.CommandExplicitlyRequestedGuide(run.Command))
                     return new(false, "Guide mode only runs when explicitly requested");
                 var (msxG, msyG) = OrchestratorHelpers.ModelScaleFactors(frame, coordSpace);
                 var items = (step.Steps ?? []).Take(12).Select(s =>
@@ -4282,7 +3474,7 @@ public sealed class JarvisOrchestrator : IDisposable
             }
             case "watch_screen":
             {
-                if (!OrchestratorHelpers.CommandExplicitlyRequestedWatcher(userCommand))
+                if (!OrchestratorHelpers.CommandExplicitlyRequestedWatcher(run.Command))
                     return new(false, "Watcher only runs when explicitly requested");
                 var cond = step.Condition ?? step.Target ?? "screen change";
                 var trigger = string.IsNullOrWhiteSpace(step.Target) ? WatchTriggerKind.VisuallyFinished : WatchTriggerKind.OcrKeyword;
@@ -4290,6 +3482,7 @@ public sealed class JarvisOrchestrator : IDisposable
                 return new(true, $"Watcher armed: {cond}");
             }
             default:
+                if (JarvisPrompts.IsSaying(step)) return new(false, "nothing was said: `say` had no `text`");
                 return new(false, $"Unknown op: {step.Op} (use top-level 'annotate' array for drawings)");
         }
     }
@@ -4304,14 +3497,70 @@ public sealed class JarvisOrchestrator : IDisposable
             : drawings;
     }
 
+    /// <summary>A command has this long before anything else is looked at. Nearly all of them have ended by then.</summary>
+    private const int CommandAloneSeconds = 1;
+    /// <summary>So long the next look waits for a command. What takes longer goes on by itself.</summary>
+    internal int CommandMs { get; set; } = 15_000;
+
+    /// <summary>
+    /// Waits for the end of a command. When that does not come in time, the command goes on and the model is told so. It
+    /// hears of the end with the first look after it.
+    /// </summary>
+    private async Task<SingleExecResult> FollowCommandAsync(StepRun run, ActionStep step, ToolExecResult result, CancellationToken ct)
+    {
+        if (result.StillRunning is not { } command) return new(result.Ok, RedactIfEnabled(result.Output));
+        long start = Environment.TickCount64;
+        CommandState state;
+        try { state = await run.Watch.AwaitEndAsync(command.End, CommandMs - CommandAloneSeconds * 1000, ct).ConfigureAwait(false); }
+        catch (OperationCanceledException)
+        {
+            command.Stop();
+            throw;
+        }
+        if (state == CommandState.Ended)
+        {
+            result = await command.End.ConfigureAwait(false);
+            return new(result.Ok, RedactIfEnabled(result.Output));
+        }
+        int ranMs = CommandAloneSeconds * 1000 + (int)(Environment.TickCount64 - start);
+        Guid task;
+        lock (_lock) task = _activeTaskId;
+        string name = StepStory.InWords(string.IsNullOrWhiteSpace(step.Label) ? step : new ActionStep { Op = step.Op, Label = step.Label });
+        _commands.Add(name, command, task, state == CommandState.ShowsWindow, ranMs);
+        // Stopped in this very moment: whoever stopped the task did not find it in the list yet.
+        if (ct.IsCancellationRequested) _commands.StopOf(task);
+        if (state == CommandState.ShowsWindow) return new(true, "it goes on, and its window is open");
+        return new(true, RedactIfEnabled($"it has not ended after {ranMs / 1000} s and goes on by itself.{LeftCommands.Written(command)}\nGo on with what does not need it, or wait for its end with `pause` and the seconds it may still take"), IsUnfinished: true);
+    }
+
+    /// <summary>A wait while a command goes on is a wait for its end. Null when none does.</summary>
+    private async Task<SingleExecResult?> AwaitCommandAsync(StepRun run, int seconds, CancellationToken ct)
+    {
+        Guid task;
+        lock (_lock) task = _activeTaskId;
+        if (_commands.EndOfOne(task) is not { } end) return null;
+        run.AwaitedCommand = true;
+        return await run.Watch.AwaitEndAsync(end, seconds * 1000, ct).ConfigureAwait(false) == CommandState.Ended
+            ? new(true, "The command has ended")
+            : new(true, "The command has not ended yet", IsUnfinished: true);
+    }
+
     private static bool IsScreenMutatingOp(string op) => op is
         "click" or "double_click" or "right_click" or "press" or "hover" or "drag" or "scroll" or
         "type_text" or "replace_selection" or "hotkey" or "key" or
         "ax_press" or "ax_set_value" or "ax_menu" or
         "open_app" or "close_app" or "open_url" or "shell" or "applescript" or "cdp_eval";
 
+    /// <summary>A step that was taken to find something out. A command that worked and wrote nothing leaves nothing to read.</summary>
+    private static bool HasToBeRead(StepOutcome s) =>
+        OrchestratorHelpers.ObserveRequiredOps.Contains(s.Step.Op) && !(s.Ok && s.Step.Op is "shell" or "applescript" && s.Detail == CommandRun.Nothing);
+
     private const string WordInsideTextNote =
         " (found only as a word inside a longer text, so check that it was the right control)";
+
+    /// <summary>How large the picture is whose pixels the model's points are in. Nothing when they are shares of it, which fit every size.</summary>
+    private static SizeD PixelsOf(CapturedFrame? frame, ModelCoordinateSpace space) =>
+        frame is not null && space == ModelCoordinateSpace.Pixels ? frame.EncodedSize : SizeD.Zero;
 
     private async Task<SingleExecResult> ClickLogicalAsync(PointD pt, bool rightClick, bool doubleClick, bool bg, CancellationToken ct)
     {
@@ -4323,7 +3572,7 @@ public sealed class JarvisOrchestrator : IDisposable
             {
                 if (bg && !rightClick && !doubleClick)
                 {
-                    var where = $"Background-invoked ({(int)pt.X},{(int)pt.Y})";
+                    const string where = "Background-invoked";
                     switch (_ax.BackgroundPress(pt))
                     {
                         case PressOutcome.Pressed: return new SingleExecResult(true, where, LastClickLogical: pt);
@@ -4331,12 +3580,12 @@ public sealed class JarvisOrchestrator : IDisposable
                         case PressOutcome.Uncertain: return new SingleExecResult(false, PressCheck.Uncertain(where).Output, LastClickLogical: pt);
                     }
                     await _input.ClickPreservingCursorAsync(pt, false, false, ct).ConfigureAwait(false);
-                    return new SingleExecResult(true, $"Background-clicked ({(int)pt.X},{(int)pt.Y})", LastClickLogical: pt);
+                    return new SingleExecResult(true, "Background-clicked", LastClickLogical: pt);
                 }
                 _state.ShowAgentCursor(pt);
                 await _input.ClickAsync(pt, rightClick, doubleClick, ct).ConfigureAwait(false);
-                _state.CursorOverlay.AgentCursorClickTick++;
-                return new SingleExecResult(true, $"Clicked ({(int)pt.X},{(int)pt.Y})", LastClickLogical: pt);
+                _state.ShowAgentPress();
+                return new SingleExecResult(true, "Clicked", LastClickLogical: pt);
             }).ConfigureAwait(false);
         }
         catch (InvalidOperationException ex)
@@ -4693,7 +3942,7 @@ public sealed class JarvisOrchestrator : IDisposable
                             privacyShieldEnabled: privacyEnabled);
                         if (risk is not null)
                         {
-                            if (risk.HardBlocked) { _state.ShowReply($"Blocked: {risk.Reason}", 4.0); return true; }
+                            if (risk.HardBlocked) { _state.ShowReply(risk.Refusal, 4.0); return true; }
                             break;
                         }
                         lock (_lock) _sessionWebTainted = true;
@@ -4719,7 +3968,7 @@ public sealed class JarvisOrchestrator : IDisposable
                             privacyShieldEnabled: privacyEnabled);
                         if (risk is not null)
                         {
-                            if (risk.HardBlocked) { _state.ShowReply($"Blocked: {risk.Reason}", 4.0); return true; }
+                            if (risk.HardBlocked) { _state.ShowReply(risk.Refusal, 4.0); return true; }
                             break;
                         }
                         var r = await _tools.OpenAppAsync(canonical, excluded, ct).ConfigureAwait(false);
@@ -4758,7 +4007,7 @@ public sealed class JarvisOrchestrator : IDisposable
                             privacyShieldEnabled: privacyEnabled);
                         if (risk is not null)
                         {
-                            if (risk.HardBlocked) { _state.ShowReply($"Blocked: {risk.Reason}", 4.0); return true; }
+                            if (risk.HardBlocked) { _state.ShowReply(risk.Refusal, 4.0); return true; }
                             break;
                         }
                         var r = await _tools.CloseBrowserTabAsync(normUri.AbsoluteUri, allowScriptReuse: true, _state.EnableBrowserCdp ? _state.CdpPort : null, ct).ConfigureAwait(false);
@@ -4783,7 +4032,7 @@ public sealed class JarvisOrchestrator : IDisposable
                             privacyShieldEnabled: privacyEnabled);
                         if (risk is not null)
                         {
-                            if (risk.HardBlocked) { _state.ShowReply($"Blocked: {risk.Reason}", 4.0); return true; }
+                            if (risk.HardBlocked) { _state.ShowReply(risk.Refusal, 4.0); return true; }
                             break;
                         }
                         var r = await _tools.CloseAppAsync(canonical, excluded, ct).ConfigureAwait(false);
@@ -5092,7 +4341,7 @@ public sealed class JarvisOrchestrator : IDisposable
     /// After Enter, what was typed is on its way, unless it only picked a person or moved on to the next field. What is
     /// pasted is typed text too.
     /// </summary>
-    private void NoteKeys(ActionStep step)
+    private void NoteKeys(StepRun run, ActionStep step)
     {
         if (SafetyGate.IsPasteAction(step)) NoteTypedText(_tools.GetClipboardIfSafe(redactSecrets: false) ?? UnsentText.Pasted);
         if (!SafetyGate.IsSendKeyAction(step)) return;
@@ -5102,14 +4351,14 @@ public sealed class JarvisOrchestrator : IDisposable
             _typedInto = MessageField.Message;
             if (field == MessageField.Search) _unsent.Picked(_checkedApp);
             // Who it goes to stays part of the message.
-            else if (field == MessageField.Message) _unsent.Sent(_checkedApp);
+            else if (field == MessageField.Message) run.SentMessage |= _unsent.Sent(_checkedApp);
         }
     }
 
-    private void NoteSendIfSendLabel(params string?[] labels)
+    private void NoteSendIfSendLabel(StepRun run, string?[] labels)
     {
         if (!labels.Any(IsSendLabel)) return;
-        lock (_lock) _unsent.Sent(_checkedApp);
+        lock (_lock) run.SentMessage |= _unsent.Sent(_checkedApp);
     }
 
     private static bool IsSendLabel(string? label)
@@ -5248,132 +4497,6 @@ public sealed class JarvisOrchestrator : IDisposable
         return string.Empty;
     }
 
-    private async Task<(bool Matched, bool Paused)> WaitForVisibleTextAsync(
-        string expected,
-        int? requestedTimeoutMs,
-        int defaultTimeoutMs,
-        CancellationToken ct)
-    {
-        var terms = CompletionCheck.SearchTerms(expected);
-        if (terms.Count == 0)
-            return (true, false);
-
-        int timeoutMs = WaitPolicy.ClampedTimeout(requestedTimeoutMs, defaultTimeoutMs);
-        var deadline = DateTimeOffset.UtcNow.AddMilliseconds(timeoutMs);
-        var excluded = _state.ExcludedAppNameSet();
-
-        while (true)
-        {
-            ct.ThrowIfCancellationRequested();
-            if (IsPausedByUser)
-                return (false, true);
-
-            var front = _ax.GetFrontmostApp();
-            var hint = _ax.FocusedWindowHint(front.Pid);
-            if (!string.IsNullOrEmpty(hint) && terms.Any(t => hint.Contains(t, StringComparison.OrdinalIgnoreCase)))
-                return (true, false);
-
-            var snap = _ax.CaptureFrontmostSnapshot(40, 7, excluded);
-            if (!snap.IsPrivacyBlocked)
-            {
-                if (!string.IsNullOrEmpty(snap.WindowTitle) &&
-                    terms.Any(t => snap.WindowTitle.Contains(t, StringComparison.OrdinalIgnoreCase)))
-                    return (true, false);
-
-                foreach (var node in snap.Nodes)
-                {
-                    if (terms.Any(t =>
-                        (!string.IsNullOrEmpty(node.Title) && node.Title.Contains(t, StringComparison.OrdinalIgnoreCase)) ||
-                        (!string.IsNullOrEmpty(node.Value) && node.Value.Contains(t, StringComparison.OrdinalIgnoreCase))))
-                        return (true, false);
-                }
-            }
-
-            foreach (var term in terms)
-            {
-                if (IsPausedByUser)
-                    return (false, true);
-                var ocrHit = await _vision.FindTextOnScreenAsync(term, _state.EnablePrivacyShield, ct: ct).ConfigureAwait(false);
-                if (ocrHit is not null)
-                    return (true, false);
-            }
-
-            if (DateTimeOffset.UtcNow >= deadline)
-                return (false, false);
-
-            int remainingMs = (int)Math.Max(20, (deadline - DateTimeOffset.UtcNow).TotalMilliseconds);
-            int sleepMs = Math.Min(WaitPolicy.PollIntervalMs, remainingMs);
-            var wCts = CreateLinkedCtsOrThrowCanceled(ct);
-            var wToken = wCts.Token;
-            lock (_lock) _activeWaitCts = wCts;
-            try
-            {
-                await Task.Delay(sleepMs, wToken).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-            {
-                if (IsPausedByUser)
-                    return (false, true);
-                if (HasPendingSteering())
-                    return (false, false);
-            }
-            finally
-            {
-                lock (_lock)
-                {
-                    if (ReferenceEquals(_activeWaitCts, wCts)) _activeWaitCts = null;
-                }
-                try { wCts.Dispose(); } catch { }
-            }
-        }
-    }
-
-    /// <summary>
-    /// The completion check runs on this computer: when the model named text that should be visible once the task
-    /// worked, Benson looks for it and speaks up if it is missing. It never asks the model to check.
-    /// </summary>
-    private async Task RunPostDoneCompletionCheckAsync(
-        CompletionCheckMode mode,
-        string goal,
-        ProviderRoute route,
-        PointD? lastActionLogical,
-        CancellationToken ct)
-    {
-        if (mode.Kind == CompletionCheckModeKind.None || ct.IsCancellationRequested || IsPausedByUser)
-            return;
-
-        try
-        {
-            if (mode.Kind == CompletionCheckModeKind.Local && !string.IsNullOrWhiteSpace(mode.ExpectedText))
-            {
-                _vision.SetActingHighFps(false);
-                var (matched, paused) = await WaitForVisibleTextAsync(
-                    mode.ExpectedText,
-                    CompletionCheck.LocalTimeoutMs,
-                    CompletionCheck.LocalTimeoutMs,
-                    ct).ConfigureAwait(false);
-                if (!matched && !paused && !ct.IsCancellationRequested)
-                {
-                    var reply = CompletionCheck.UnconfirmedReply(mode.ExpectedText);
-                    _state.AppendLog($"Completion check: {reply}");
-                    _state.ShowReply(
-                        reply,
-                        10.0,
-                        speak: true,
-                        avoidRect: ResolveCurrentReplyAvoidRect(lastActionLogical, new SizeD(1920, 1080)),
-                        actionLabel: "Retry",
-                        action: () => HandleUserCommand(CompletionCheck.RetryCommand));
-                }
-                return;
-            }
-        }
-        catch (OperationCanceledException) { }
-        catch (Exception ex)
-        {
-            _state.AppendLog($"Completion check skipped: {ScrubExceptionMessage(ex.Message)}");
-        }
-    }
-
     private static bool ContainsSecretRawOrUnescaped(string value)
     {
         if (PrivacyRedactor.ContainsSecret(value)) return true;
@@ -5480,7 +4603,6 @@ public sealed class JarvisOrchestrator : IDisposable
         string OpenAiVision() => _state.UseOpenAITerraForVision
             ? "gpt-6.1-terra"
             : (string.IsNullOrWhiteSpace(_state.OpenAIVisionModel) ? "gpt-6-luna" : _state.OpenAIVisionModel);
-        string OpenAiDeep() => string.IsNullOrWhiteSpace(_state.OpenAIDeepModel) ? "gpt-6.1-terra" : _state.OpenAIDeepModel;
 
         ProviderRoute? OpenRouterRoute()
         {
@@ -5498,7 +4620,6 @@ public sealed class JarvisOrchestrator : IDisposable
                 ApiKey: orKey,
                 ModelId: model,
                 VisionModelId: model,
-                DeepModelId: OpenRouterCatalog.ResolveDeepModelId(model, _state.UseDeepEscalation),
                 Label: "OpenRouter",
                 CustomBaseUrl: OpenRouterCatalog.BaseUrl,
                 IsLocal: false,
@@ -5511,7 +4632,7 @@ public sealed class JarvisOrchestrator : IDisposable
         {
             if (string.IsNullOrEmpty(antKey)) return null;
             LlmFallbackTarget? fallback = !string.IsNullOrEmpty(oaiKey)
-                ? new LlmFallbackTarget("OpenAI", OpenAIClient.Shared, oaiKey, null, OpenAiFast(), OpenAiVision(), OpenAiDeep())
+                ? new LlmFallbackTarget("OpenAI", OpenAIClient.Shared, oaiKey, null, OpenAiFast(), OpenAiVision())
                 : null;
             var resilient = new ResilientLlmClient(AnthropicClient.Shared, "Anthropic", fallback, onNotice: _state.AppendLog);
             return new ProviderRoute(
@@ -5520,7 +4641,6 @@ public sealed class JarvisOrchestrator : IDisposable
                 ApiKey: antKey,
                 ModelId: _state.AnthropicFastModel,
                 VisionModelId: _state.AnthropicFastModel,
-                DeepModelId: _state.AnthropicDeepModel,
                 Label: "Anthropic",
                 CustomBaseUrl: null,
                 IsLocal: false,
@@ -5533,7 +4653,7 @@ public sealed class JarvisOrchestrator : IDisposable
         {
             if (string.IsNullOrEmpty(oaiKey)) return null;
             LlmFallbackTarget? fallback = !string.IsNullOrEmpty(antKey)
-                ? new LlmFallbackTarget("Anthropic", AnthropicClient.Shared, antKey, null, _state.AnthropicFastModel, _state.AnthropicFastModel, _state.AnthropicDeepModel)
+                ? new LlmFallbackTarget("Anthropic", AnthropicClient.Shared, antKey, null, _state.AnthropicFastModel, _state.AnthropicFastModel)
                 : null;
             var resilient = new ResilientLlmClient(OpenAIClient.Shared, "OpenAI", fallback, onNotice: _state.AppendLog);
             return new ProviderRoute(
@@ -5542,7 +4662,6 @@ public sealed class JarvisOrchestrator : IDisposable
                 ApiKey: oaiKey,
                 ModelId: OpenAiFast(),
                 VisionModelId: OpenAiVision(),
-                DeepModelId: OpenAiDeep(),
                 Label: "OpenAI",
                 CustomBaseUrl: null,
                 IsLocal: false,
@@ -5561,7 +4680,6 @@ public sealed class JarvisOrchestrator : IDisposable
                 ApiKey: cusKey ?? string.Empty,
                 ModelId: _state.CustomModelId,
                 VisionModelId: _state.CustomModelId,
-                DeepModelId: _state.CustomModelId,
                 Label: "Custom",
                 CustomBaseUrl: _state.CustomBaseUrl,
                 IsLocal: isLocalCustom,

@@ -93,6 +93,8 @@ public enum SettingsIndex {
 
     // MARK: General
     public static let launchAtLogin = entry("general.launchAtLogin", "Launch at login", .general, ["startup", "login items", "start automatically", "open at login"])
+    public static let onOffShortcut = entry("general.onOffShortcut", "Turn Benson on or off shortcut", .general, ["hotkey", "keyboard", "on", "off", "listening", "microphone", "option b"])
+    public static let muteShortcut = entry("general.muteShortcut", "Mute shortcut", .general, ["hotkey", "keyboard", "mute", "microphone", "option m"])
     public static let commandBarShortcut = entry("general.commandBarShortcut", "Talk to Benson shortcut", .general, ["hotkey", "talk", "listen", "microphone", "command bar", "notch bar", "keyboard", "option space", "type a command"])
     public static let alwaysShowCommandBar = entry("general.alwaysShowCommandBar", "Always show command bar", .general, ["type bar", "resting bar", "idle", "top bar", "position", "drag", "move", "status pill"])
     public static let pushToTalk = entry("general.pushToTalk", "Push to talk", .general, ["hold to talk", "ptt", "fn", "globe", "right option", "key"])
@@ -146,6 +148,7 @@ public enum SettingsIndex {
     // MARK: Privacy & Safety
     public static let hiddenApps = entry("privacy.hiddenApps", "Hidden apps and sites", .privacy, ["privacy shield", "blocked apps", "exclude", "1password", "bank", "banking", "password manager", "websites", "domains", "redact", "mask", "privacy"])
     public static let stealthOnScreenShare = entry("privacy.stealth", "Hide Benson when sharing your screen", .privacy, ["stealth", "zoom", "meet", "discord", "screen share"])
+    public static let remembersConversation = entry("privacy.conversation", "Remember conversations after a restart", .privacy, ["memory", "history", "forget", "remember", "restart", "session", "chat"])
     public static let confirmRiskyActions = entry("privacy.confirmRisky", "Confirm before risky actions", .privacy, ["confirmation", "delete", "send", "safety", "message", "always allow", "deny"])
     public static let terminalCommands = entry("privacy.terminal", "Terminal and AppleScript commands", .privacy, ["shell", "scripts", "applescript", "terminal"], advanced: true)
     public static let backgroundMode = entry("privacy.backgroundMode", "Background mode", .privacy, ["cursor", "mouse", "accessibility", "scripts"], advanced: true)
@@ -169,7 +172,7 @@ public enum SettingsIndex {
 
     /// Every entry, in page order. Settings added by other features append their own entries here.
     public static let all: [SettingsSearchEntry] = [
-        launchAtLogin, commandBarShortcut, alwaysShowCommandBar, pushToTalk, pushToTalkMode,
+        launchAtLogin, onOffShortcut, muteShortcut, commandBarShortcut, alwaysShowCommandBar, pushToTalk, pushToTalkMode,
         updateAutomatically, updates, callMe, persona, personalMemory, voiceShortcuts, thingsToTry, stopShortcut, rerunSetup, mcpServer,
 
         wakePhrase, keepListening, voiceID, voicePack, transcription, replyVoice, voiceSpeed, soundChimes, microphone, echoCancellation, rememberMacAudio,
@@ -182,7 +185,7 @@ public enum SettingsIndex {
         micPermission, accessibilityPermission, screenRecordingPermission, speechPermission,
         inputMonitoringPermission, browserExtension,
 
-        hiddenApps, stealthOnScreenShare, confirmRiskyActions, terminalCommands, backgroundMode, browserCDP,
+        hiddenApps, stealthOnScreenShare, remembersConversation, confirmRiskyActions, terminalCommands, backgroundMode, browserCDP,
 
         localVoicePack, localVoiceID, localEchoCancellation,
     ] + LocalClickModelSlot.searchEntries + [

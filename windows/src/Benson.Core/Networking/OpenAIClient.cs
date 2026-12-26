@@ -90,7 +90,7 @@ public sealed class OpenAIClient : IJarvisLLMClient
         long start = Stopwatch.GetTimestamp();
         bool fastMode = UseFastMode;
         bool hasImage = payload.Messages.Any(static m => m.HasImage);
-        string currentEffort = payload.ReasoningEffort.OpenAIValue(payload.ModelId, payload.Tier);
+        string currentEffort = payload.ReasoningEffort.OpenAIValue(payload.ModelId);
         string currentDetail = DefaultImageDetail;
         bool retriedDetail = false;
         bool retriedEffort = false;
@@ -159,7 +159,7 @@ public sealed class OpenAIClient : IJarvisLLMClient
         long start = Stopwatch.GetTimestamp();
         bool fastMode = UseFastMode;
         bool hasImage = payload.Messages.Any(static m => m.HasImage);
-        string currentEffort = payload.ReasoningEffort.OpenAIValue(payload.ModelId, payload.Tier);
+        string currentEffort = payload.ReasoningEffort.OpenAIValue(payload.ModelId);
         string currentDetail = DefaultImageDetail;
         bool retriedDetail = false;
         bool retriedEffort = false;
@@ -263,7 +263,7 @@ public sealed class OpenAIClient : IJarvisLLMClient
                         ["text"] = msg.Text
                     }
                 };
-                if (msg.ResolvedImageBase64() is { Length: > 0 } b64)
+                foreach (string b64 in msg.PicturesBase64())
                 {
                     content.Add(new JsonObject
                     {
@@ -280,8 +280,8 @@ public sealed class OpenAIClient : IJarvisLLMClient
             }
         }
 
-        string effort = effortOverride ?? payload.ReasoningEffort.OpenAIValue(payload.ModelId, payload.Tier);
-        int maxOut = MaxOutputTokens(effort);
+        string effort = effortOverride ?? payload.ReasoningEffort.OpenAIValue(payload.ModelId);
+        int maxOut = payload.Room(MaxOutputTokens(effort));
 
         var root = new JsonObject
         {
@@ -521,7 +521,7 @@ public sealed class OpenAIClient : IJarvisLLMClient
 
         var sseDecoder = new SseLineDecoder();
         var scanner = new StreamingActionScanner();
-        var sayScanner = onSayDelta is not null ? new StreamingSayScanner() : null;
+        var sayScanner = onSayDelta is not null ? new StreamingSayScanner(payload.HoldsHowTo) : null;
         var ignoreScanner = onIgnoreKnown is not null ? new StreamingIgnoreFlagScanner() : null;
         var argBuffer = new StringBuilder(512);
         var textBuffer = new StringBuilder(256);

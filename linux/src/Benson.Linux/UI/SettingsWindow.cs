@@ -37,6 +37,7 @@ internal sealed record SettingsHost(
     Func<bool> LaunchAtLogin,
     Func<bool, bool> SetLaunchAtLogin,
     bool UpdatesInstallWhenIdle,
+    Action RestartToUpdate,
     Func<Task<string>> InstallGnomeShortcuts,
     Func<string> RefusedShortcuts,
     Action PreviewVoice,
@@ -63,6 +64,8 @@ internal sealed class SettingsWindow : Window
     private TextBlock? _micStatus;
     private TextBlock? _shortcutStatus;
     private TextBlock? _updateLine;
+    private ProgressBar? _updateProgress;
+    private Button? _restartToUpdate;
     private readonly List<(Control Host, TextBlock Line)> _maskingLines = [];
     private bool _disposed;
 
@@ -208,7 +211,7 @@ internal sealed class SettingsWindow : Window
         });
         launchAtLogin.Name = "LaunchAtLogin";
         stack.Children.Add(UiKit.Section("Behaviour",
-            UiKit.Row("Effort", effort, "Fast acts right away. Balanced thinks a little first and is best for most people. Thorough thinks carefully, sends hard steps to the deep model and costs more."),
+            UiKit.Row("Effort", effort, "Fast acts right away, and thinks first only when you ask for a lot at once. Balanced thinks a little before every step. Thorough thinks carefully before every step. It is best for hard tasks, but slower and costs more."),
             UiKit.Row("Show the bar when idle", UiKit.Toggle(_state.AlwaysShowCommandBar, v => _state.AlwaysShowCommandBar = v), "The resting \"Ask Benson\" bar at the top of the screen."),
             UiKit.Row("Bar position", UiKit.Combo(new[] { ("topLeft", "Left"), ("topCenter", "Center"), ("topRight", "Right") }, _state.StatusPillPlacement, v => _state.StatusPillPlacement = v),
                 "The bar stays where you put it here."),
@@ -614,17 +617,25 @@ internal sealed class SettingsWindow : Window
             new StackPanel { Orientation = Orientation.Horizontal, Children = { UiKit.Button("Copy config", () => _host.CopyToClipboard(mcp)) } }));
         string version = typeof(SettingsWindow).Assembly.GetName().Version?.ToString(3) ?? BensonInfo.Version;
         _updateLine = UiKit.Text(string.Empty, 12, UiKit.Muted, wrap: true);
+        _updateProgress = new ProgressBar { IsIndeterminate = true, Height = 3, MinHeight = 3 };
+        _restartToUpdate = UiKit.Button(UpdateText.Restart, _host.RestartToUpdate, primary: true);
+        _restartToUpdate.HorizontalAlignment = HorizontalAlignment.Left;
         RefreshUpdateLine();
         stack.Children.Add(UiKit.Section($"Benson {version} for Linux",
-            _updateLine,
+            _updateLine, _updateProgress, _restartToUpdate,
             UiKit.Row(UpdateText.SwitchTitle, UiKit.Toggle(_state.UpdatesAutomatically, v => _state.UpdatesAutomatically = v), UpdateText.SwitchDetail(_host.UpdatesInstallWhenIdle)),
             UiKit.Text("MIT License. Earlybird-29M (MIT), sherpa-onnx (Apache 2.0), Avalonia (MIT), SkiaSharp (MIT), Tmds.DBus (MIT), Bouncy Castle (MIT).", 11, UiKit.Faint, wrap: true),
             new StackPanel { Orientation = Orientation.Horizontal, Children = { UiKit.Button("Quit Benson", _host.Quit, destructive: true) } }));
         return stack;
     }
 
+    /// <summary>The window is in front, or a text box in it has the cursor. An update must not close it then.</summary>
+    internal bool IsInUse => IsVisible && (IsActive || FocusManager?.GetFocusedElement() is TextBox);
+
     private void RefreshUpdateLine()
     {
+        if (_updateProgress is { } progress) progress.IsVisible = _state.UpdateStatus.State is UpdateState.Downloading or UpdateState.Installing;
+        if (_restartToUpdate is { } restart) restart.IsVisible = _state.UpdateStatus.State == UpdateState.Ready;
         if (_updateLine is { } line)
             line.Text = UpdateText.Describe(_state.UpdateStatus, _state.UpdatesAutomatically, _state.AvailableUpdateTag, _host.UpdatesInstallWhenIdle);
     }

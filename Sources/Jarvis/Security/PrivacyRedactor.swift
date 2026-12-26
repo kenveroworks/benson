@@ -22,7 +22,9 @@ public enum PrivacyRedactor {
         let branches: [String] = [
             #"(?s:-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$))"#, // Full PEM private key block
             #"(?:postgres|postgresql|mysql|mongodb(?:\+srv)?|redis|amqp|https?)://[^:\s/@]+:[^@\s/]+@"#, // Credentialed URLs
-            #"sk-(?:ant-|proj-|live-|test-|or-v1-)?[A-Za-z0-9_\-]{16,}"#,           // OpenAI / Anthropic / OpenRouter / Stripe
+            // OpenAI / Anthropic / OpenRouter / Stripe. Not the end of a word: "task-management-overview" is no key.
+            #"sk-(?:ant-|proj-|live-|test-|or-v1-)[A-Za-z0-9_\-]{16,}"#,
+            #"(?<![A-Za-z0-9])sk-[A-Za-z0-9_\-]{16,}"#,
             #"(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}"#,                            // Stripe live/test keys
             #"whsec_[A-Za-z0-9]{16,}"#,                                              // Stripe webhook secrets
             #"gh[pousr]_[A-Za-z0-9]{20,}"#,                                          // GitHub classic tokens
@@ -44,10 +46,6 @@ public enum PrivacyRedactor {
         ]
         let combined = "(?:" + branches.joined(separator: "|") + ")"
         return (try? NSRegularExpression(pattern: combined)).map(CompiledRegex.init)
-    }()
-
-    private static let cardCandidateRegex: CompiledRegex? = {
-        (try? NSRegularExpression(pattern: #"\b\d(?:[ \-]?\d){12,15}\b"#)).map(CompiledRegex.init)
     }()
 
     @inline(__always)
@@ -193,15 +191,55 @@ public enum PrivacyRedactor {
                 return true
             }
         }
-        if hint.mayHaveCard, let cardRx = cardCandidateRegex?.regex {
-            let ns = text as NSString
-            let matches = cardRx.matches(in: text, range: range)
-            for m in matches {
-                let candidate = ns.substring(with: m.range)
-                if passesLuhn(candidate) { return true }
+        return hint.mayHaveCard && !cardNumbers(in: Array(text.utf16)).isEmpty
+    }
+
+    /// Where card numbers stand: 13 to 16 digits that pass the check, in one piece or in groups. One in ten of all long numbers
+    /// passes it, and a table with holes in it cannot be worked with. So these are none: the places after a decimal point, a row
+    /// of short and long numbers, and what begins as no card does (0, 1, and 20 or 21 as years do). The same as in
+    /// `PrivacyRedactor.cs`.
+    private static func cardNumbers(in text: [UInt16]) -> [Range<Int>] {
+        func isDigit(_ at: Int) -> Bool { at < text.count && (48...57).contains(text[at]) }
+        var found: [Range<Int>] = [], i = 0
+        while i < text.count {
+            guard isDigit(i) else { i += 1; continue }
+            let first = i
+            var groups: [Range<Int>] = []
+            while true {
+                let start = i
+                while isDigit(i) { i += 1 }
+                groups.append(start..<i)
+                guard i + 1 < text.count, [0x20, 0x2D, 0xA0, 0x202F].contains(text[i]), isDigit(i + 1) else { break }
+                i += 1
+            }
+            guard i - first >= 13 else { continue }
+            var a = 0
+            while a < groups.count {
+                if let last = lastOfCard(text, groups, from: a) {
+                    found.append(groups[a].lowerBound..<groups[last].upperBound)
+                    a = last
+                }
+                a += 1
             }
         }
-        return false
+        return found
+    }
+
+    /// The last group of the card number that begins with group `a`.
+    private static func lastOfCard(_ text: [UInt16], _ groups: [Range<Int>], from a: Int) -> Int? {
+        func isPartOfWord(_ at: Int) -> Bool { text.indices.contains(at) && (text[at] == 95 || Unicode.Scalar(text[at])?.properties.isAlphabetic == true) }
+        let start = groups[a].lowerBound, zero: UInt16 = 48
+        if isPartOfWord(start - 1) || text[start] == zero || text[start] == zero + 1 || text[start] == zero + 2 && start + 1 < text.count && [zero, zero + 1].contains(text[start + 1]) { return nil }
+        let isDecimal = start >= 2 && text[start - 1] == 46 && (48...57).contains(text[start - 2])
+        var digits = 0, isEven = true, isLong = true, end: Int?
+        for b in a..<groups.count {
+            guard digits + groups[b].count <= 16 else { break }
+            digits += groups[b].count
+            isEven = isEven && groups[b].count == groups[a].count
+            isLong = isLong && (b == a || groups[b - 1].count >= 3)
+            if digits >= 13, isEven || isLong, !(isDecimal && b == a), !isPartOfWord(groups[b].upperBound), passesLuhn(String(decoding: text[start..<groups[b].upperBound], as: UTF16.self)) { end = b }
+        }
+        return end
     }
 
     /// Redact recognized secrets from any text payload (AX tree values, clipboard, webpage text).
@@ -213,15 +251,8 @@ public enum PrivacyRedactor {
             let range = NSRange(location: 0, length: (out as NSString).length)
             out = fused.stringByReplacingMatches(in: out, range: range, withTemplate: "[REDACTED_SECRET]")
         }
-        if hint.mayHaveCard, let cardRx = cardCandidateRegex?.regex {
-            let ns = out as NSString
-            let matches = cardRx.matches(in: out, range: NSRange(location: 0, length: ns.length))
-            for m in matches.reversed() {
-                let sub = ns.substring(with: m.range)
-                if passesLuhn(sub) {
-                    out = (out as NSString).replacingCharacters(in: m.range, with: "[REDACTED_CARD]")
-                }
-            }
+        if hint.mayHaveCard {
+            for card in cardNumbers(in: Array(out.utf16)).reversed() { out = (out as NSString).replacingCharacters(in: NSRange(card), with: "[REDACTED_CARD]") }
         }
         return out
     }
@@ -229,21 +260,23 @@ public enum PrivacyRedactor {
     /// Search pre-computed Vision OCR observations (0 ms when reusing cached ring-buffer OCR!)
     /// while skipping secret-bearing text lines, computing exact matched substring bounding boxes,
     /// and preferring exact-line hits nearest to `nearPoint`. With `asLabel` the search is for a control to press:
-    /// see `OnScreenLabelSearch`.
+    /// see `OnScreenLabelSearch`. `allows` leaves out what lies elsewhere than in the app the press is for.
     public static func searchObservations(
         _ observations: [VNRecognizedTextObservation],
         query: String,
         logicalBounds: CGRect,
         privacyShieldEnabled: Bool,
         nearPoint: CGPoint? = nil,
-        asLabel: Bool = false
+        asLabel: Bool = false,
+        allows: ((CGPoint) -> Bool)? = nil
     ) -> OCRHit? {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let qLow = q.lowercased()
         guard !qLow.isEmpty, !observations.isEmpty else { return nil }
         if asLabel {
             let lines = screenLines(observations, containing: q, logicalBounds: logicalBounds, privacyShieldEnabled: privacyShieldEnabled)
-            return OnScreenLabelSearch.best(OnScreenLabelSearch.matches(q, in: lines), nearPoint: nearPoint)
+            let hits = OnScreenLabelSearch.matches(q, in: lines).filter { allows?($0.center) ?? true }
+            return OnScreenLabelSearch.best(hits, nearPoint: nearPoint)
         }
 
         var candidates: [(hit: OCRHit, isExact: Bool)] = []
@@ -282,6 +315,7 @@ public enum PrivacyRedactor {
                 searchStart = matchRange.upperBound
             }
         }
+        if let allows { candidates.removeAll { !allows($0.hit.center) } }
         return selectBestOCRHit(candidates, nearPoint: nearPoint)
     }
 
@@ -330,7 +364,8 @@ public enum PrivacyRedactor {
         privacyShieldEnabled: Bool,
         nearPoint: CGPoint? = nil,
         recognitionLevel: VNRequestTextRecognitionLevel = .fast,
-        asLabel: Bool = false
+        asLabel: Bool = false,
+        allows: ((CGPoint) -> Bool)? = nil
     ) throws -> OCRHit? {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return nil }
@@ -353,7 +388,8 @@ public enum PrivacyRedactor {
             logicalBounds: logicalBounds,
             privacyShieldEnabled: privacyShieldEnabled,
             nearPoint: nearPoint,
-            asLabel: asLabel
+            asLabel: asLabel,
+            allows: allows
         )
     }
 

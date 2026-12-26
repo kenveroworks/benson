@@ -547,7 +547,9 @@ public enum JarvisMCPServer {
             ) {
                 return textContent("Blocked by Benson SafetyGate: \(risk.reason)", isError: true)
             }
+            _ = InputInjector.shared.takeHeldBackKeys()
             InputInjector.shared.typeText(text)
+            if InputInjector.shared.takeHeldBackKeys() { return textContent(SystemQuestion.keysHeldBackDetail, isError: true) }
             return textContent("Typed \(text.count) chars")
 
         case "benson_hotkey", "jarvis_hotkey":
@@ -570,7 +572,9 @@ public enum JarvisMCPServer {
             ) {
                 return textContent("Blocked by Benson SafetyGate: \(risk.reason)", isError: true)
             }
+            _ = InputInjector.shared.takeHeldBackKeys()
             let ok = InputInjector.shared.pressHotkey(keys)
+            if InputInjector.shared.takeHeldBackKeys() { return textContent(SystemQuestion.keysHeldBackDetail, isError: true) }
             return textContent(ok ? "Pressed \(keys.joined(separator: "+"))" : "Unknown key in \(keys)", isError: !ok)
 
         case "benson_scroll", "jarvis_scroll":

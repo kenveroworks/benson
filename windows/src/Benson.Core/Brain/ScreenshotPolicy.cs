@@ -3,15 +3,20 @@ using Benson.Core.Models;
 
 namespace Benson.Core.Brain;
 
-/// <summary>
-/// Pure screenshot policy: every-turn default, reading/vision cues, high-resolution tier sizing,
-/// and byte/token estimation for diagnostics and telemetry.
-/// </summary>
+/// <summary>How large the picture of the screen is that goes to the model, and what it costs.</summary>
 public static class ScreenshotPolicy
 {
-    /// <summary>Long-edge and visual-token limits of Anthropic's high-resolution image tier.</summary>
+    /// <summary>Longest side of a picture that Anthropic's high-resolution tier takes.</summary>
     public const int HighResMaxLongEdge = 2576;
-    public const int HighResMaxImageTokens = 4784;
+
+    /// <summary>Wide enough when the app lists its controls: the model goes by their names, and the picture shows where they are.</summary>
+    public const int StandardWidth = 1280;
+
+    /// <summary>
+    /// When the picture is all there is to go by. Of the small targets in the test, 72 in 100 were hit at this width and 56
+    /// at the other, for about 0.1 s more.
+    /// </summary>
+    public const int SharpWidth = 1920;
 
     /// <summary>JPEG quality (1-100) for standard and high-resolution screenshot tiers.</summary>
     public const int StandardJpegQuality = 65;
@@ -27,29 +32,6 @@ public static class ScreenshotPolicy
         "opus-4-7", "opus-4.7", "opus-4-8", "opus-4.8"
     ];
 
-    private static readonly string[] VisualCommandCues =
-    [
-        "what's on", "what is on", "what's going on", "whats going on", "look at", "see on",
-        "screen", "circle", "highlight", "point to", "arrow", "draw", "annotate", "describe",
-        "explain this", "this page", "this screen", "this window", "this tab",
-        "this image", "this graph", "this chart", "figma", "photoshop", "whatsapp", "twitter", " on x"
-    ];
-
-    private static readonly string[] ReadingCommandCues =
-    [
-        "what does", "what do ", "what did", "what's this say", "whats this say", "what is this say",
-        "read this", "read the", "read me", "read out", "read it",
-        "summarize", "summarise", "summary of", "tl;dr", "tldr",
-        "what's in", "what is in", "whats in", "what's written", "what is written",
-        "tell me what", "tell me about this", "what am i looking at",
-        "translate", "proofread", "review this", "check this", "check my",
-        "this email", "this message", "this mail", "this document", "this doc", "this article",
-        "this pdf", "this note", "this file", "this error", "this code", "this text", "this paragraph",
-        "this sentence", "this reply", "this thread", "this invoice", "this form", "this list", "this table",
-        "who sent", "who wrote", "when is this", "how much is this", "is this correct", "what's wrong with this",
-        "whats wrong with this", "what is wrong with this"
-    ];
-
     /// <summary>
     /// Models on the high-resolution image tier (Claude Opus 4.7 and Claude 5 families).
     /// </summary>
@@ -63,6 +45,10 @@ public static class ScreenshotPolicy
         }
         return false;
     }
+
+    /// <param name="goesByPicture">The list of controls is missing or thin, the last click missed, or the model asked for a closer look.</param>
+    public static int WidthFor(bool goesByPicture, string? modelId) =>
+        goesByPicture && SupportsHighResTier(modelId) ? SharpWidth : StandardWidth;
 
     /// <summary>
     /// Anthropic's visual-token count for an image: one token per 28x28 pixel patch, rounded up per side.
@@ -84,62 +70,6 @@ public static class ScreenshotPolicy
         if (jpegBytes <= 0)
             return 0;
         return ((jpegBytes + 2) / 3) * 4;
-    }
-
-    /// <summary>
-    /// Widest screenshot the high-resolution tier takes for this display: one image pixel per logical point,
-    /// reduced only as far as the long-edge and visual-token limits require.
-    /// </summary>
-    public static int HighResMaxWidth(SizeD displayLogicalSize)
-    {
-        double w = Math.Max(1.0, displayLogicalSize.Width);
-        double h = Math.Max(1.0, displayLogicalSize.Height);
-        double scale = Math.Min(1.0, HighResMaxLongEdge / Math.Max(w, h));
-        int width = (int)Math.Floor(w * scale);
-        int height = (int)Math.Floor(h * scale);
-
-        while (EstimatedImageTokens(width, height) > HighResMaxImageTokens && scale > 0.2)
-        {
-            scale -= 0.01;
-            width = (int)Math.Floor(w * scale);
-            height = (int)Math.Floor(h * scale);
-        }
-
-        return Math.Max(320, width);
-    }
-
-    /// <summary>
-    /// A screenshot goes with every interactive turn by default, or only in visual-first apps / forced turns
-    /// when <paramref name="everyTurn"/> is false. Pure factual first-turn commands never need a screenshot.
-    /// </summary>
-    public static bool TurnWantsScreenshot(
-        bool pureNonVisual,
-        bool everyTurn,
-        bool appIsVisual,
-        bool forced)
-    {
-        if (pureNonVisual)
-            return false;
-        return everyTurn || appIsVisual || forced;
-    }
-
-    /// <summary>
-    /// True when the first turn should carry a screenshot because the command is about what is on screen.
-    /// </summary>
-    public static bool CommandWantsVision(string? command)
-    {
-        var low = (command ?? string.Empty).Replace('\u2019', '\'').ToLowerInvariant();
-        foreach (var cue in VisualCommandCues)
-        {
-            if (low.Contains(cue, StringComparison.Ordinal))
-                return true;
-        }
-        foreach (var cue in ReadingCommandCues)
-        {
-            if (low.Contains(cue, StringComparison.Ordinal))
-                return true;
-        }
-        return false;
     }
 
     /// <summary>

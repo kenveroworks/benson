@@ -93,30 +93,22 @@ final class SettingsSimplificationTests: XCTestCase {
         XCTAssertTrue(state.pauseListeningWhenLocked)
         XCTAssertTrue(state.autoEffortBump)
         XCTAssertTrue(state.screenshotEveryTurn)
-        XCTAssertTrue(state.verifyCompletionLocally)
         XCTAssertTrue(state.snapNearMissClicks)
         XCTAssertTrue(state.guardUnrequestedLinks)
-        XCTAssertFalse(state.modelCompletionCheck)
         XCTAssertFalse(state.preferActiveWindowCrop)
-        XCTAssertEqual(state.screenshotHistoryTurns, 3)
+        XCTAssertEqual(state.screenshotHistoryTurns, 2)
         XCTAssertEqual(state.systemAudioBufferSeconds, 90)
         XCTAssertTrue(LatencySettings.skipNavigationScreenshot)
         XCTAssertTrue(LatencySettings.dropEarlierCommandScreenshots)
-        XCTAssertTrue(LatencySettings.trimAccessibilityList)
         XCTAssertEqual(state.sttMode, state.isEarlybirdAvailable ? .earlybird : .appleLocal)
     }
 
     @MainActor
-    func testThoroughIncludesDeepEscalationAndOtherLevelsFold() {
+    func testThoroughStaysOnThePickedModelAndOtherLevelsFold() {
         let state = AppState.shared
         let saved = state.reasoningEffort
         defer { state.reasoningEffort = saved }
-        state.reasoningEffort = .high
-        XCTAssertTrue(state.useDeepEscalation)
-        state.reasoningEffort = .medium
-        XCTAssertFalse(state.useDeepEscalation)
-        state.reasoningEffort = .lowest
-        XCTAssertFalse(state.useDeepEscalation)
+        XCTAssertFalse(SimpleEffortLevel.thorough.detail.contains("stronger model"))
         state.reasoningEffort = .max
         XCTAssertEqual(state.reasoningEffort, .high, "Max folds into Thorough")
         state.reasoningEffort = .low

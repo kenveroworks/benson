@@ -192,7 +192,7 @@ struct InkPage {
         let loose = isDiagram ? items.indices.filter { items[$0].kind == .label && !inBox.contains($0) && !(items[$0].label ?? "").isEmpty } : []
         let title = loose.filter { local(items[$0].x, items[$0].y).y < all.minY }.min { items[$0].y < items[$1].y }
         let named = HUDCanvasView.resolvedCalloutChipLayouts(
-            for: items.indices.filter { !inBox.contains($0) && !items[$0].fillsItsSize && !loose.contains($0) && items[$0].kind != .arrow && placed[$0]?.words != items[$0].label }.map { items[$0] }, in: screen, notchHeight: notchHeight)
+            for: items.indices.filter { !inBox.contains($0) && !items[$0].fillsItsSize && !loose.contains($0) && items[$0].kind != .arrow && placed[$0]?.words != items[$0].label }.map { items[$0] }, in: screen, notchHeight: notchHeight, size: { textSize($0, wordSize - 2) })
 
         // Words next to an arrow of a diagram ("yes", "every day") belong to it and move along with it.
         var namesArrow: [Int: Int] = [:]

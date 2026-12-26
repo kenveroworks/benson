@@ -20,6 +20,8 @@ internal interface IInputBackend : IDisposable
     void EndTyping();
     void Flush();
     bool IsCapsLockOn();
+    /// <summary>Shift, Ctrl, Alt or Super is down. A program that presses keys can leave one behind, and then an "s" locks the screen.</summary>
+    bool HoldsModifier() => false;
 }
 
 /// <summary>Global input observation: hotkeys, Esc twice, push-to-talk and human mouse movement.</summary>

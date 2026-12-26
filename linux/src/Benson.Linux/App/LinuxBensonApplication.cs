@@ -73,21 +73,22 @@ internal sealed class AvaloniaClipboardBridge : IClipboardBridge
         });
     }
 
-    public bool IsConcealed()
+    public bool IsConcealed() => Formats().Contains("x-kde-passwordManagerHint");
+
+    public IReadOnlyList<string> Formats()
     {
-        if (Dispatcher.UIThread.CheckAccess()) return false;
+        if (Dispatcher.UIThread.CheckAccess()) return [];
         try
         {
-            var formats = Dispatcher.UIThread.InvokeAsync(async () =>
+            return Dispatcher.UIThread.InvokeAsync(async () =>
             {
                 var c = _clipboard();
                 return c is null ? Array.Empty<string>() : await c.GetFormatsAsync();
             }).WaitAsync(TimeSpan.FromSeconds(2)).GetAwaiter().GetResult();
-            return formats.Contains("x-kde-passwordManagerHint");
         }
         catch
         {
-            return false;
+            return [];
         }
     }
 }
@@ -217,12 +218,13 @@ internal sealed class LinuxBensonApplication : IOverlayHost, IOwnWindowsProvider
 
     // ---------------- startup ----------------
 
-    /// <summary>"Reduce animation" in GNOME's accessibility settings keeps Benson's mark still.</summary>
-    private static async Task FollowMotionSettingAsync()
+    /// <summary>"Reduce animation" in GNOME's accessibility settings keeps Benson's mark and pointer still.</summary>
+    private async Task FollowMotionSettingAsync()
     {
         if (ProcessRunner.FindOnPath("gsettings") is not { } gsettings) return;
         var read = await ProcessRunner.RunAsync(gsettings, ["get", "org.gnome.desktop.interface", "enable-animations"], TimeSpan.FromSeconds(3));
-        BensonMarkView.AnimationsAllowed = !read.Stdout.Contains("false", StringComparison.Ordinal);
+        _state.KeepsStill = read.Stdout.Contains("false", StringComparison.Ordinal);
+        BensonMarkView.AnimationsAllowed = !_state.KeepsStill;
     }
 
     public void Start()
@@ -303,7 +305,7 @@ internal sealed class LinuxBensonApplication : IOverlayHost, IOwnWindowsProvider
         _platform.Input.DoubleEscapeAbort += OnKeyboardAbort;
         _platform.Input.ManualWakeHotkey += OnTalkShortcut;
         _platform.Input.HumanMouseOverride += () => _orchestrator.PauseForUserTakeover();
-        _platform.Input.CursorGlideFrame += pt => _state.ShowAgentCursor(pt, autoHideAfter: 0.70);
+        _platform.Input.CursorGlideFrame += _state.FollowPointer;
         _platform.Input.PushToTalkDown += () => _wakeStt.BeginPushToTalkCapture();
         _platform.Input.PushToTalkUp += () => _wakeStt.EndPushToTalkCapture();
         _platform.Input.UserClickObserved += pt => _guide.HandleUserClick(pt);
@@ -374,6 +376,7 @@ internal sealed class LinuxBensonApplication : IOverlayHost, IOwnWindowsProvider
         LaunchAtLogin: () => Autostart.IsEnabled,
         SetLaunchAtLogin: Autostart.SetEnabled,
         UpdatesInstallWhenIdle: !_platform.Session.IsWayland,
+        RestartToUpdate: () => _updater.InstallNow(),
         InstallGnomeShortcuts: async () => (await GnomeShortcuts.InstallAsync(Environment.ProcessPath ?? "benson").ConfigureAwait(false)).Detail,
         RefusedShortcuts: RefusedShortcutsText,
         OpenPersonaFile: () => new PersonaFile().OpenInDefaultEditor(_platform.Tools),
@@ -764,7 +767,9 @@ internal sealed class LinuxBensonApplication : IOverlayHost, IOwnWindowsProvider
         IsSessionAwake: _state.IsSessionAwake,
         IsWatching: _state.ActiveWatcherSummary is not null,
         IsDownloading: _state.IsParakeetDownloading,
-        IsWindowOpen: _settings.IsVisible || _updateQuestion is not null,
+        IsWindowInUse: _settings.IsInUse || _updateQuestion is not null,
+        IsSettingsLeftOpen: _settings.IsVisible,
+        HasConversation: _state.SessionTurnCount > 0,
         IsLocked: _isLocked);
 
     private KeyboardAbortActivity CurrentWork() => new(

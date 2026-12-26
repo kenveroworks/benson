@@ -237,23 +237,28 @@ public final class MediaPlaybackMonitor: @unchecked Sendable {
 
     private let queue = DispatchQueue(label: "com.kenveroworks.benson.mediaplayback", qos: .utility)
     private let history = OSAllocatedUnfairLock(initialState: PlaybackHistory())
-    private let look: OSAllocatedUnfairLock<@Sendable () -> Sample>
-    private let changed = OSAllocatedUnfairLock<(@Sendable (Bool) -> Void)?>(initialState: nil)
+    /// In a struct, never bare in the lock: Swift wraps a bare closure once more each time the lock hands it out, and
+    /// after some 5,000 looks calling it ran out of stack.
+    private struct Hooks: Sendable {
+        var look: @Sendable () -> Sample
+        var changed: (@Sendable (Bool) -> Void)?
+    }
+    private let hooks: OSAllocatedUnfairLock<Hooks>
     /// Touched on `queue` only.
     private var timer: DispatchSourceTimer?
 
     init(look: @escaping @Sendable () -> Sample = { AudioOutputProbe.shared.sample() }) {
-        self.look = OSAllocatedUnfairLock(initialState: look)
+        hooks = OSAllocatedUnfairLock(initialState: Hooks(look: look))
     }
 
     /// Replaces the look at Core Audio (tests).
     func setProbe(_ probe: @escaping @Sendable () -> Sample) {
-        look.withLock { $0 = probe }
+        hooks.withLock { $0.look = probe }
     }
 
     /// Called off the main actor when playing starts or stops, and with false when watching ends.
     func onChange(_ handler: @escaping @Sendable (Bool) -> Void) {
-        changed.withLock { $0 = handler }
+        hooks.withLock { $0.changed = handler }
     }
 
     /// Watches while the open mic is on; nothing runs otherwise.
@@ -274,15 +279,15 @@ public final class MediaPlaybackMonitor: @unchecked Sendable {
                     h = PlaybackHistory()
                     return playing
                 }
-                if wasPlaying { self.changed.withLock { $0 }?(false) }
+                if wasPlaying { self.hooks.withLock { $0.changed }?(false) }
             }
         }
     }
 
     func tick(now: Double = ProcessInfo.processInfo.systemUptime) {
-        let sample = look.withLock { $0 }()
+        let sample = hooks.withLock { $0.look }()
         let didChange = history.withLock { $0.record(playing: sample.playing, app: sample.app, isLoud: sample.isLoud, now: now) }
-        if didChange { changed.withLock { $0 }?(sample.playing) }
+        if didChange { hooks.withLock { $0.changed }?(sample.playing) }
     }
 
     public var isPlaying: Bool { history.withLock { $0.isPlaying } }

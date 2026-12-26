@@ -82,7 +82,7 @@ public final class HUDOverlayController {
         rebuildOverlays(appState: appState)
 
         cancellables.removeAll()
-        appState.$drawings
+        appState.$drawings.combineLatest(appState.$areDrawingsAway).map { $1 ? [] : $0 }
             .combineLatest(appState.$pendingConfirmation)
             .combineLatest(CursorOverlayState.shared.$agentCursorPoint)
             .combineLatest(GuideModeController.shared.$activeSteps, GuideModeController.shared.$currentStepIndex)
@@ -103,8 +103,12 @@ public final class HUDOverlayController {
 
         // Compact interactive reply card panel lives independently from full-screen drawing overlays
         // so text-only replies never wake a full-screen 5K backing store or block clicks elsewhere.
-        appState.$drawings
-            .combineLatest(appState.$replyText, appState.$replyAnchorPoint, appState.$pendingConfirmation)
+        appState.$drawings.combineLatest(appState.$areDrawingsAway).map { $1 ? [] : $0 }
+            .combineLatest(
+                appState.$replyText, appState.$replyAnchorPoint,
+                // The next reply waits until the card with the question is gone.
+                appState.$pendingConfirmation.combineLatest(appState.$answeredQuestion).map { $0 ?? $1 }
+            )
             .combineLatest(appState.$replyAvoidRect, appState.$isReplyOnlySpoken)
             .combineLatest(GuideModeController.shared.$activeSteps, GuideModeController.shared.$currentStepIndex)
             .sink { [weak self] combinedReply, steps, stepIdx in
@@ -199,9 +203,7 @@ public final class HUDOverlayController {
                 queue: .main
             ) { _ in
                 Task { @MainActor in
-                    if !appState.drawings.isEmpty, !DrawingsOnScreen.isPicture(appState.drawings) {
-                        appState.clearEphemeralDrawings()
-                    }
+                    appState.handleWorkspaceAppChanged()
                     if appState.pendingConfirmation == nil && appState.replyAnchorPoint != nil {
                         appState.dismissReply()
                     }
@@ -275,7 +277,7 @@ public final class HUDOverlayController {
         }
 
         syncPanelVisibility(
-            drawings: appState.drawings,
+            drawings: appState.drawingsInSight,
             pendingConfirm: appState.pendingConfirmation,
             cursorPoint: CursorOverlayState.shared.agentCursorPoint,
             guideStep: GuideModeController.shared.currentStep,
@@ -511,11 +513,11 @@ public final class HUDOverlayController {
     private func syncReplyPanelFromCurrentState(appState: AppState) {
         syncReplyPanel(
             appState: appState,
-            drawings: appState.drawings,
+            drawings: appState.drawingsInSight,
             replyText: appState.replyCardText,
             replyAnchor: appState.replyAnchorPoint,
             replyAvoidRect: appState.replyAvoidRect,
-            pendingConfirm: appState.pendingConfirmation,
+            pendingConfirm: appState.questionOnScreen,
             guideActive: GuideModeController.shared.isActive
         )
     }
@@ -609,7 +611,7 @@ public final class HUDOverlayController {
                     try? await Task.sleep(nanoseconds: 280_000_000)
                     guard !Task.isCancelled, let self, let state = self.boundAppState else { return }
                     self.replyHideTask = nil
-                    let stillHasReply = (state.pendingConfirmation == nil) && !(state.replyCardText?.isEmpty ?? true)
+                    let stillHasReply = (state.questionOnScreen == nil) && !(state.replyCardText?.isEmpty ?? true)
                     if !stillHasReply {
                         self.replyPanel?.orderOut(nil)
                         self.measuredReplyCardSize = .zero
@@ -665,7 +667,7 @@ public final class HUDOverlayController {
             let openMicActive = StatusPillController.showsOpenMicIndicator(
                 phase: appState.phase,
                 isSessionAwake: appState.isSessionAwake,
-                isListeningEnabled: appState.isWakeListeningEnabled,
+                isListeningEnabled: appState.isWakeListeningEnabled && !appState.isMuted,
                 isPausedForLock: appState.isListeningPausedForLock,
                 hasOtherPillContent: StatusPillController.hasBlockingPillContent(
                     phase: appState.phase,
@@ -684,7 +686,7 @@ public final class HUDOverlayController {
                 hasBackgroundPiP: appState.backgroundPiPThumbnail != nil,
                 openMicIndicatorActive: openMicActive,
                 undoChipOnly: undoOnly,
-                persistentBarVisible: RestingTypeBarSettings.isEnabled()
+                persistentBarVisible: RestingTypeBarSettings.isEnabled() && appState.isWakeListeningEnabled
             )
             let typingLineLocal: CGRect? = replyAvoidRect.flatMap { rect in
                 let local = CGRect(
@@ -848,7 +850,7 @@ public final class HUDOverlayController {
                     self.hideTasks[idx] = nil
                     let stillNeeded = self.screenNeedsVisibility(
                         cgFrame: self.panels[idx].cgFrame,
-                        drawings: state.drawings,
+                        drawings: state.drawingsInSight,
                         pendingConfirm: state.pendingConfirmation,
                         cursorPoint: CursorOverlayState.shared.agentCursorPoint,
                         guideStep: GuideModeController.shared.currentStep,
@@ -1187,23 +1189,25 @@ public struct HUDCanvasView: View {
         }
     }
 
-    internal nonisolated static func clampChipX(_ rawX: CGFloat, screenWidth: CGFloat) -> CGFloat {
-        let margin = min(110, screenWidth * 0.5)
+    internal nonisolated static func clampChipX(_ rawX: CGFloat, screenWidth: CGFloat, halfWidth: CGFloat = 94) -> CGFloat {
+        let margin = min(halfWidth + 16, screenWidth * 0.5)
         return min(max(rawX, margin), max(margin, screenWidth - margin))
     }
 
     /// Computes screen-local centers for callout chips, flipping chips below their target when near the notch/status pill
-    /// and greedily nudging vertically so stacked chips do not overlap.
+    /// and greedily nudging vertically so stacked chips do not overlap. `size`: the room its words take as they are written.
     public nonisolated static func resolvedCalloutChipLayouts(
         for items: [HUDDrawing],
         in cgScreenFrame: CGRect,
-        notchHeight: CGFloat
+        notchHeight: CGFloat,
+        size: (String) -> CGSize
     ) -> [UUID: CGPoint] {
         struct Candidate {
             let id: UUID
             let order: Int
             let x: CGFloat
             let halfW: CGFloat
+            let halfH: CGFloat
             let preferredY: CGFloat
             let minY: CGFloat
             let maxY: CGFloat
@@ -1222,7 +1226,9 @@ public struct HUDCanvasView: View {
             let sy: CGFloat = CGFloat(item.y) - cgScreenFrame.minY
             let itemW: CGFloat = CGFloat(item.width)
             let itemH: CGFloat = CGFloat(item.height)
-            let halfW: CGFloat = min(150, max(40, CGFloat(label.count) * 4.9 + 10))
+            let room = size(label), halfW = room.width / 2 + 6, halfH = room.height / 2 + 2
+            /// From the edge of a shape to the middle of its words.
+            let off = halfH + 7
             let chipX: CGFloat
             let rawPreferredY: CGFloat
 
@@ -1234,11 +1240,11 @@ public struct HUDCanvasView: View {
                 let h: CGFloat = min(item.kind == .circle ? (baseH * 1.25 + 10) : baseH, max(32, sh - 48))
                 let cx: CGFloat = min(max(sx, w / 2 + 12), max(w / 2 + 12, sw - w / 2 - 12))
                 let cy: CGFloat = min(max(sy, h / 2 + 28), max(h / 2 + 28, sh - h / 2 - 12))
-                chipX = clampChipX(cx, screenWidth: sw)
+                chipX = clampChipX(cx, screenWidth: sw, halfWidth: halfW)
                 let topSafe = abs(chipX - sw * 0.5) < 220 ? centerPillTopSafe : edgeTopSafe
                 let shapeTop = cy - h * 0.5
                 let shapeBottom = cy + h * 0.5
-                rawPreferredY = (shapeTop - 36 >= topSafe) ? (shapeTop - 22) : (shapeBottom + 22)
+                rawPreferredY = (shapeTop - off - halfH >= topSafe) ? (shapeTop - off) : (shapeBottom + off)
 
             case .box, .highlight:
                 let minW: CGFloat = item.kind == .box ? 28 : 36
@@ -1247,9 +1253,9 @@ public struct HUDCanvasView: View {
                 let h: CGFloat = min(max(minH, itemH), max(minH, sh - 48))
                 let leftX: CGFloat = min(max(sx, 12), max(12, sw - w - 12))
                 let topY: CGFloat = min(max(sy, 28), max(28, sh - h - 12))
-                chipX = clampChipX(leftX + w * 0.5, screenWidth: sw)
+                chipX = clampChipX(leftX + w * 0.5, screenWidth: sw, halfWidth: halfW)
                 let topSafe = abs(chipX - sw * 0.5) < 220 ? centerPillTopSafe : edgeTopSafe
-                rawPreferredY = (topY - 36 >= topSafe) ? (topY - 20) : (topY + h + 20)
+                rawPreferredY = (topY - off - halfH >= topSafe) ? (topY - off) : (topY + h + off)
 
             case .underline:
                 let rawMinX: CGFloat = CGFloat(item.endX.map { min(item.x, $0) } ?? item.x)
@@ -1259,34 +1265,36 @@ public struct HUDCanvasView: View {
                 let leftX: CGFloat = min(max(rawMinX - cgScreenFrame.minX, 12), max(12, sw - w - 12))
                 let baseY: CGFloat = item.endY.map { max(sy, CGFloat($0) - cgScreenFrame.minY) + 3 } ?? (sy + h + 3)
                 let lineY: CGFloat = min(max(baseY, 32), max(32, sh - 14))
-                chipX = clampChipX(leftX + w * 0.5, screenWidth: sw)
+                chipX = clampChipX(leftX + w * 0.5, screenWidth: sw, halfWidth: halfW)
                 let topSafe = abs(chipX - sw * 0.5) < 220 ? centerPillTopSafe : edgeTopSafe
-                rawPreferredY = (lineY + 20 <= globalMaxY) ? (lineY + 20) : max(topSafe, lineY - 22)
+                rawPreferredY = (lineY + off + halfH <= globalMaxY) ? (lineY + off) : max(topSafe, lineY - off)
 
             case .arrow:
                 let clampedSX = min(max(sx, 14), max(14, sw - 14))
                 let clampedSY = min(max(sy, 28), max(28, sh - 14))
-                chipX = clampChipX(clampedSX, screenWidth: sw)
+                chipX = clampChipX(clampedSX, screenWidth: sw, halfWidth: halfW)
                 let topSafe = abs(chipX - sw * 0.5) < 220 ? centerPillTopSafe : edgeTopSafe
-                rawPreferredY = (clampedSY - 36 >= topSafe) ? (clampedSY - 22) : (clampedSY + 22)
+                rawPreferredY = (clampedSY - off - halfH >= topSafe) ? (clampedSY - off) : (clampedSY + off)
 
             case .label:
-                chipX = clampChipX(sx, screenWidth: sw)
+                chipX = clampChipX(sx, screenWidth: sw, halfWidth: halfW)
                 rawPreferredY = min(max(sy, globalMinY), globalMaxY)
 
             case .line:
                 continue
             }
 
-            let clampedY = min(max(rawPreferredY, globalMinY), globalMaxY)
+            let minY = globalMinY + max(0, halfH - 14), maxY = max(minY, globalMaxY - max(0, halfH - 14))
+            let clampedY = min(max(rawPreferredY, minY), maxY)
             candidates.append(Candidate(
                 id: item.id,
                 order: idx,
                 x: chipX,
                 halfW: halfW,
+                halfH: halfH,
                 preferredY: clampedY,
-                minY: globalMinY,
-                maxY: globalMaxY
+                minY: minY,
+                maxY: maxY
             ))
         }
 
@@ -1295,30 +1303,23 @@ public struct HUDCanvasView: View {
             return $0.order < $1.order
         }
 
-        let minSepY: CGFloat = 34
-        var placed: [(x: CGFloat, halfW: CGFloat, y: CGFloat)] = []
+        var placed: [CGRect] = []
         var result: [UUID: CGPoint] = [:]
         for cand in sorted {
-            var y = cand.preferredY
-            for _ in 0..<8 {
-                if let hit = placed.first(where: { abs($0.x - cand.x) < ($0.halfW + cand.halfW) && abs($0.y - y) < minSepY }) {
-                    let down = hit.y + minSepY
-                    if down <= cand.maxY {
-                        y = down
-                    } else {
-                        let up = hit.y - minSepY
-                        if up >= cand.minY {
-                            y = up
-                        } else {
-                            y = cand.maxY
-                        }
-                        break
-                    }
-                } else {
-                    break
+            func rect(_ y: CGFloat) -> CGRect { CGRect(x: cand.x - cand.halfW, y: y - cand.halfH, width: cand.halfW * 2, height: cand.halfH * 2) }
+            /// The free height next to `from` in one direction: past every label that is in the way.
+            func free(_ from: CGFloat, down: Bool) -> CGFloat? {
+                var y = from
+                for _ in 0...placed.count {
+                    guard y >= cand.minY, y <= cand.maxY else { return nil }
+                    guard let hit = placed.first(where: { $0.intersects(rect(y)) }) else { return y }
+                    y = down ? hit.maxY + cand.halfH + 0.5 : hit.minY - cand.halfH - 0.5
                 }
+                return nil
             }
-            placed.append((x: cand.x, halfW: cand.halfW, y: y))
+            let below = free(cand.preferredY, down: true), above = free(cand.preferredY, down: false)
+            let y = [below, above].compactMap { $0 }.min { abs($0 - cand.preferredY) < abs($1 - cand.preferredY) } ?? cand.preferredY
+            placed.append(rect(y))
             result[cand.id] = CGPoint(x: cand.x, y: y)
         }
         return result
@@ -1509,7 +1510,7 @@ public struct HUDCanvasView: View {
 
     private var drawingsForThisScreen: [HUDDrawing] {
         let expanded = cgScreenFrame.insetBy(dx: -80, dy: -80)
-        return appState.drawings.filter { item in
+        return appState.drawingsInSight.filter { item in
             expanded.intersects(Self.globalBoundingRect(for: item))
         }
     }
@@ -1547,7 +1548,7 @@ private struct HUDReplyPanelView: View {
 
     var body: some View {
         ZStack {
-            if appState.pendingConfirmation == nil, let reply = appState.replyCardText, !reply.isEmpty {
+            if appState.questionOnScreen == nil, let reply = appState.replyCardText, !reply.isEmpty {
                 let state = appState
                 let actionHandler = makeActionHandler()
                 TypewriterReplyCardView(
@@ -1557,7 +1558,8 @@ private struct HUDReplyPanelView: View {
                     actionLabel: state.replyActionLabel,
                     onAction: actionHandler,
                     onDismiss: { @MainActor in state.dismissReply() },
-                    onHoverChanged: onHoverChanged
+                    onHoverChanged: onHoverChanged,
+                    notchWidth: StatusPillController.shared.widthAtNotch
                 )
                 .fixedSize(horizontal: false, vertical: true)
                 .background(
@@ -1666,6 +1668,8 @@ struct TypewriterReplyCardView: View {
     var onAction: (@MainActor @Sendable () -> Void)? = nil
     var onDismiss: (@MainActor @Sendable () -> Void)? = nil
     var onHoverChanged: (@MainActor @Sendable (Bool) -> Void)? = nil
+    /// Set while the bar is as narrow as the notch.
+    var notchWidth: CGFloat? = nil
     /// Tests read faster.
     var timeToRead: (String) -> Double = { ReadingTime.seconds(for: $0) }
 
@@ -1679,6 +1683,14 @@ struct TypewriterReplyCardView: View {
     @State private var secondsToRead: Double = 0
     /// The long text in its window. A plain object, so the card is not drawn again for every step it scrolls.
     @State private var longText = LongTextPlace()
+
+    /// A few words are as narrow as the bar they hang from. What would need a second line there keeps the width that reads well.
+    nonisolated static func width(for plain: String, notchWidth: CGFloat?, isMore: Bool) -> CGFloat {
+        let wide = StatusPillController.compactBarWidth
+        guard let notchWidth, notchWidth < wide, !isMore, !plain.contains("\n") else { return wide }
+        let words = (plain as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 13.8, weight: .medium)]).width
+        return ceil(words) + 28 <= notchWidth ? notchWidth : wide
+    }
 
     private var accentColor: Color {
         useLightSurface
@@ -1932,6 +1944,7 @@ struct TypewriterReplyCardView: View {
                 .transition(.opacity.combined(with: .scale(scale: 0.92)))
             }
         }
+        .frame(width: Self.width(for: plainForCompact, notchWidth: notchWidth, isMore: isStreaming || hasAction))
         // Soft shadow that follows the card's rounded shape and fades out well inside the reply
         // window's 36 pt margin, so it is never cut off into a straight edge.
         .shadow(color: Color.black.opacity(useLightSurface ? 0.42 : 0.32), radius: 10, y: 4)

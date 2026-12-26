@@ -235,39 +235,8 @@ public enum ScreenHistoryPolicy {
         )
     }
 
-    /// True when a Turn-1 user command asks about recent screen motion, videos, loading, or vanished popups
-    /// WITHOUT requesting a direct pixel click/edit/navigation action (so clicking never loses full-res coords).
-    public static func shouldAutoAttachFilmstripOnTurn1(command: String) -> Bool {
-        let cleaned = command
-            .replacingOccurrences(of: "’", with: "'")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-        guard !cleaned.isEmpty, cleaned.count <= 220 else { return false }
-        let padded = " \(cleaned) "
-
-        let directActionExclusions = [
-            " click ", " tap ", " press ", " type ", " open ", " close ", " scroll ",
-            " drag ", " delete ", " send ", " reply ", " compose ", " go to ", " navigate ",
-            " circle ", " highlight ", " underline ", " draw ", " arrow "
-        ]
-        if directActionExclusions.contains(where: { padded.contains($0) }) {
-            return false
-        }
-
-        let temporalCues = [
-            "what just happened", "what happened just now", "what happened",
-            "just happened", "what was that", "what popped up", "what just popped up",
-            "what flashed", "what just flashed", "what disappeared", "what just disappeared",
-            "what changed", "just changed", "a second ago", "few seconds ago",
-            "last few seconds", "last 10 seconds", "last ten seconds", "moment ago",
-            "what moved", "what is happening in this video", "what's happening in this video",
-            "whats happening in this video", "what is happening on screen",
-            "what's happening on screen", "whats happening on screen", "watch this",
-            "did that finish", "did it finish", "is it still loading", "is that still loading",
-            "has anything changed", "what did it just"
-        ]
-        return temporalCues.contains { cleaned.contains($0) }
-    }
+    /// What the model hears when it asked for the last seconds and there are none.
+    static let nothingKept = "SCREEN HISTORY: there are no pictures of the last seconds. Go by what is on screen now, and say so if that does not answer the question."
 
     public static func turnPromptNote(for filmstrip: ScreenFilmstrip) -> String {
         let span = max(1, Int(filmstrip.spanSeconds.rounded()))

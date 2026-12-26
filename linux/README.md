@@ -23,7 +23,7 @@ Needs a 64-bit x86 or ARM PC with a glibc distribution such as Ubuntu 22.04 or l
 
 ## Install
 
-Benson asks during setup whether it may update itself after this. On Wayland it does so only when you quit, because a restart could make your desktop ask for screen access again.
+Benson asks during setup whether it may update itself after this. On Wayland it does so only when you quit or press **Restart to update**, because a restart could make your desktop ask for screen access again.
 
 1. Download `Benson-…-linux-x64.tar.gz` from [Releases](https://github.com/kenveroworks/benson/releases/latest) (`linux-arm64` on an ARM PC).
 2. Unpack it and install for your user (no root needed):
@@ -55,7 +55,7 @@ Benson asks during setup whether it may update itself after this. On Wayland it 
 
 - **Voice, typing and push to talk:** Earlybird-29M speech recognition is bundled and runs on this computer. The Parakeet voice pack (sherpa-onnx, downloaded on request) is more accurate; it picks English or Multilingual from your language. Microphone capture works with PulseAudio and PipeWire.
 - **The agent loop:** the same brain as the Mac and Windows apps (Anthropic, OpenAI, OpenRouter or a custom endpoint), the same SafetyGate confirmations and hard blocks, the same Privacy Shield (always on; a browser tab on a bank, payment or password manager site, or a site you hide, is treated like a hidden app).
-- **Reading and pressing app controls:** through AT-SPI, the accessibility interface GTK, Qt, LibreOffice, Firefox, Chromium and Electron apps publish. Benson turns on the desktop's accessibility flag so browsers publish their page structure, as a screen reader would.
+- **Reading and pressing app controls:** through AT-SPI, the accessibility interface GTK, Qt, LibreOffice, Firefox, Chromium and Electron apps publish. Benson turns on the desktop's accessibility flag and asks each window for its details, which makes browsers and Electron apps publish their pages without starting a screen reader. In a spreadsheet it reads the visible cells, and a cell can be pressed by its address.
 - **Clicking and typing:** XTest on X11, with every character typed through your keyboard layout (and characters it lacks typed anyway). In chat apps newlines become Shift + Enter. Typing is blocked in password fields.
 - **The floating top bar:** "Ask Benson", inline typing and steering, the working status with Stop, Pause and Resume, the Undo chip, guide steps and the confirmation card, with reply cards below it. On-screen drawings and the agent cursor need a compositor (every major desktop has one).
 - **Instant local commands:** opening and closing apps (from your installed `.desktop` files, including Flatpak and Snap), websites, tabs, window tiling (X11), dark mode (GNOME, KDE), media keys, reminders, screen recording and undo.
@@ -96,8 +96,9 @@ benson --run "Open the Downloads folder and rename report.pdf to q4.pdf" --max-t
 ```
 
 - `--max-turns N` sets a fixed turn budget (1 to 500), above the usual 30-turn budget that can grow to 60.
-- Every step that needs a confirmation is declined and logged.
+- Every step that needs a confirmation is declined and logged. Benson goes on without it, once: a second one ends the run. Either way the status is `declined`, and `reply` says what was not done.
 - `--json` prints one line: `status` (`completed`, `turn_limit`, `declined`, `blocked`, `stalled`, `stopped`, `cancelled`, `error`, `timeout`), `turns`, `actions`, `elapsed_seconds`, `cost_usd`, tokens, the final `reply` and the path of the run's log.
+- `--trace` also writes `trace.log` into the run's folder: what the model was asked, every step with how long it took, and what Benson waited for. It holds what was on screen, so look through it before you share it.
 - Exit code 0 means the task completed; 1 means it did not; 2 means a usage or configuration problem.
 - The run uses fresh settings in a temporary folder, so it never reads or changes your own settings, and the key is never written or logged. `--timeout SECONDS` caps the run (default 1800).
 
@@ -141,3 +142,4 @@ dotnet test src/Benson.Linux.Tests/Benson.Linux.Tests.csproj   # also runs on ma
 - **SkiaSharp:** MIT License (`resources/LICENSES/SKIASHARP-LICENSE.txt`); **HarfBuzz:** Old MIT License (`resources/LICENSES/HARFBUZZ-LICENSE.txt`)
 - **Tmds.DBus:** MIT License (`resources/LICENSES/TMDS-DBUS-LICENSE.txt`)
 - **Bouncy Castle** (update signatures): MIT License (`windows/resources/LICENSES/BOUNCYCASTLE-LICENSE.txt`)
+- **PdfPig** (text of PDF files): Apache License 2.0 (`windows/resources/LICENSES/PDFPIG-LICENSE.txt`)

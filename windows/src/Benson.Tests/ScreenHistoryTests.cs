@@ -85,21 +85,6 @@ public sealed class ScreenHistoryTests
     }
 
     [Test]
-    public void ShouldAutoAttachFilmstripOnTurn1_MatchesTemporalQueriesAndSkipsDirectActions()
-    {
-        Assert.That(ScreenHistoryPolicy.ShouldAutoAttachFilmstripOnTurn1("What just happened?"), Is.True);
-        Assert.That(ScreenHistoryPolicy.ShouldAutoAttachFilmstripOnTurn1("what was that popup a second ago"), Is.True);
-        Assert.That(ScreenHistoryPolicy.ShouldAutoAttachFilmstripOnTurn1("What's happening in this video?"), Is.True);
-        Assert.That(ScreenHistoryPolicy.ShouldAutoAttachFilmstripOnTurn1("Did that finish loading?"), Is.True);
-        Assert.That(ScreenHistoryPolicy.ShouldAutoAttachFilmstripOnTurn1("What flashed on screen?"), Is.True);
-
-        Assert.That(ScreenHistoryPolicy.ShouldAutoAttachFilmstripOnTurn1("Open YouTube"), Is.False);
-        Assert.That(ScreenHistoryPolicy.ShouldAutoAttachFilmstripOnTurn1("Summarize this page"), Is.False);
-        Assert.That(ScreenHistoryPolicy.ShouldAutoAttachFilmstripOnTurn1("Click the popup that just appeared"), Is.False);
-        Assert.That(ScreenHistoryPolicy.ShouldAutoAttachFilmstripOnTurn1("Circle what just changed"), Is.False);
-    }
-
-    [Test]
     public void SchemaAndOrchestrator_IncludeScreenHistoryOpAndPromptNote()
     {
         using var doc = JsonDocument.Parse(JarvisPrompts.ExecuteBatchSchemaJson);

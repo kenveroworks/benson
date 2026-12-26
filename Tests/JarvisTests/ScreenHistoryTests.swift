@@ -129,18 +129,21 @@ final class ScreenHistoryTests: XCTestCase {
         XCTAssertLessThanOrEqual(six.canvasSize.width, CGFloat(ScreenHistoryPolicy.filmstripMaxWidth))
     }
 
-    func testTurn1AutoAttachTriggerMatchesTemporalQueriesAndSkipsDirectActions() {
-        XCTAssertTrue(ScreenHistoryPolicy.shouldAutoAttachFilmstripOnTurn1(command: "What just happened?"))
-        XCTAssertTrue(ScreenHistoryPolicy.shouldAutoAttachFilmstripOnTurn1(command: "what was that popup a second ago"))
-        XCTAssertTrue(ScreenHistoryPolicy.shouldAutoAttachFilmstripOnTurn1(command: "What's happening in this video?"))
-        XCTAssertTrue(ScreenHistoryPolicy.shouldAutoAttachFilmstripOnTurn1(command: "Did that finish loading?"))
-        XCTAssertTrue(ScreenHistoryPolicy.shouldAutoAttachFilmstripOnTurn1(command: "What flashed on screen?"))
-
-        // Normal static commands & click/edit/draw commands must NOT replace full-res clickable screenshots
-        XCTAssertFalse(ScreenHistoryPolicy.shouldAutoAttachFilmstripOnTurn1(command: "Open YouTube"))
-        XCTAssertFalse(ScreenHistoryPolicy.shouldAutoAttachFilmstripOnTurn1(command: "Summarize this page"))
-        XCTAssertFalse(ScreenHistoryPolicy.shouldAutoAttachFilmstripOnTurn1(command: "Click the popup that just appeared"))
-        XCTAssertFalse(ScreenHistoryPolicy.shouldAutoAttachFilmstripOnTurn1(command: "Circle what just changed"))
+    /// Looking back is the model's choice. It is told when there is nothing to look back at.
+    func testTheModelHearsWhenThereIsNothingToLookBackAt() {
+        func prompt(_ note: String?) -> String {
+            JarvisOrchestrator.composeTurnText(
+                command: nil, preOpenedNote: nil, turn: 2, defaultBrowser: "Safari",
+                desktop: DesktopContextSnapshot(
+                    appName: "Slides", bundleID: "x", pid: 7, windowTitle: "Window", windowFrame: .zero, screenSize: .zero, elements: [], secureFieldRects: [], elapsedMs: 1
+                ),
+                cdpSummary: nil, frame: nil, cursorGlobal: .zero, previousResults: [], liveSteering: [], unchangedStreak: 0, repetitionHint: nil, shellAllowed: false,
+                backgroundMode: false, privacyEnabled: false, historyNote: note
+            )
+        }
+        XCTAssertTrue(prompt(ScreenHistoryPolicy.nothingKept).hasSuffix(ScreenHistoryPolicy.nothingKept))
+        XCTAssertFalse(prompt(nil).contains("SCREEN HISTORY"))
+        XCTAssertTrue(JarvisPrompts.systemPrompt.contains("`screen_history` to see what just happened"))
     }
 
     func testStitchFilmstripProducesValidContactSheetJPEG() throws {

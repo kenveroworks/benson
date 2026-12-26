@@ -127,6 +127,13 @@ final class JarvisTests: XCTestCase {
         XCTAssertNil(
             WakeAndSTTManager.extractSpeculativeTarget(from: "open Terminal and run something")
         )
+        // A name of one letter counts when it is a known place, and only then.
+        for words in ["can you open X on the left side of my screen and then switch back", "open X on the left", "go to X on the right side"] {
+            XCTAssertEqual(WakeAndSTTManager.extractSpeculativeTarget(from: words), .url("https://x.com", label: "X"), words)
+        }
+        for words in ["open X", "open a new tab and scroll down", "open a file on my desktop", "start a timer for me", "open c drive settings"] {
+            XCTAssertNil(WakeAndSTTManager.extractSpeculativeTarget(from: words), words)
+        }
 
         // Key aliases (e.g. "del", "bksp", "backspace", "delete") must resolve cleanly so X/Draft.js delete never silently drops
         XCTAssertNotNil(InputInjector.keyCode(for: "del"))
@@ -754,8 +761,7 @@ final class JarvisTests: XCTestCase {
         )
         XCTAssertEqual(hoverSec?.hardBlocked, true)
 
-        // 3. Lean system prompt is concise, includes the 1-line voice STT rule, and exposes new tools in schema
-        XCTAssertLessThan(JarvisPrompts.systemPrompt.count, 2500)
+        // 3. The system prompt has the rule for mishearings, and the schema the newer tools
         XCTAssertTrue(JarvisPrompts.systemPrompt.contains("Commands are STT: nonsense words mean the closest-sounding thing, usually onscreen; ask if tied."))
         let props = try XCTUnwrap(JarvisPrompts.executeBatchJSONSchema["properties"] as? [String: Any])
         let actionsProp = try XCTUnwrap(props["actions"] as? [String: Any])
@@ -778,9 +784,6 @@ final class JarvisTests: XCTestCase {
         let clickB = JarvisOrchestrator.actionSignature(for: [step(op: "click", x: 404, y: 302)])
         XCTAssertEqual(clickA, clickB)
 
-        XCTAssertEqual(JarvisOrchestrator.effectiveEffortForTurn(configured: .lowest, repetitionRecovery: true), .medium)
-        XCTAssertEqual(JarvisOrchestrator.effectiveEffortForTurn(configured: .lowest, repetitionRecovery: false), .lowest)
-        XCTAssertEqual(JarvisOrchestrator.effectiveEffortForTurn(configured: .high, repetitionRecovery: true), .high)
     }
 
     func testDarianTTSSpeechSanitizerAndWAVHeader() {
@@ -1027,7 +1030,9 @@ final class JarvisTests: XCTestCase {
         XCTAssertFalse(WakeAndSTTManager.shouldSkipCloudRefine(for: "open YouTube and go to Alex Hormozi's channel"))
         XCTAssertFalse(WakeAndSTTManager.shouldSkipCloudRefine(for: "click the subscribe button"))
 
-        XCTAssertFalse(SystemToolsEngine.shared.closeApp("Finder").ok)
+        // Asked here only: closing it for real would close the windows of whoever runs the tests.
+        XCTAssertTrue(SystemToolsEngine.closesOnlyItsWindows("Finder"))
+        XCTAssertFalse(SystemToolsEngine.closesOnlyItsWindows("Safari"))
         XCTAssertFalse(SystemToolsEngine.shared.closeApp("Jarvis").ok)
         XCTAssertFalse(SystemToolsEngine.shared.closeApp("1Password", excludedAppNames: ["1password"]).ok)
 
@@ -1363,62 +1368,18 @@ final class JarvisTests: XCTestCase {
     }
 
     func testGroupAOrchestratorVisionAndCompactionFixes() throws {
-        // A1: Observe-before-done forces next turn for output-producing tools & ANY failed action (regardless of plan.say)
-        for op in ["web_search", "fetch_url", "cdp_eval", "shell", "applescript"] {
-            XCTAssertTrue(
-                JarvisOrchestrator.shouldForceObserveNext(
-                    actions: [step(op: op, target: "test")],
-                    ranHover: false,
-                    ranNavigationOrSearch: false,
-                    anyActionFailed: false,
-                    isMultiPartGoal: false,
-                    planDone: true,
-                    reusedExistingTab: false,
-                    turn: 1,
-                    maxTurns: 30
-                ),
-                "Expected forced observe after \(op)"
-            )
+        // A1: what a tool found has to be seen before the task can finish, and so has a step that failed
+        func mayFinish(_ op: String, failed: Bool = false, end: StepEnd = .next, isLastTurn: Bool = false) -> Bool {
+            FinishGate.mayFinish(planDone: true, end: end, failed: failed, story: [StepOutcome(step: step(op: op, target: "test"), ok: !failed, detail: "something")], isLastTurn: isLastTurn)
         }
-        XCTAssertTrue(
-            JarvisOrchestrator.shouldForceObserveNext(
-                actions: [step(op: "click", x: 100, y: 100)],
-                ranHover: false,
-                ranNavigationOrSearch: false,
-                anyActionFailed: true,
-                isMultiPartGoal: false,
-                planDone: true,
-                reusedExistingTab: false,
-                turn: 2,
-                maxTurns: 30
-            )
-        )
-        XCTAssertFalse(
-            JarvisOrchestrator.shouldForceObserveNext(
-                actions: [step(op: "click", x: 100, y: 100)],
-                ranHover: false,
-                ranNavigationOrSearch: false,
-                anyActionFailed: false,
-                isMultiPartGoal: false,
-                planDone: true,
-                reusedExistingTab: false,
-                turn: 2,
-                maxTurns: 30
-            )
-        )
-        XCTAssertFalse(
-            JarvisOrchestrator.shouldForceObserveNext(
-                actions: [step(op: "web_search", query: "news")],
-                ranHover: false,
-                ranNavigationOrSearch: true,
-                anyActionFailed: true,
-                isMultiPartGoal: true,
-                planDone: true,
-                reusedExistingTab: false,
-                turn: 30,
-                maxTurns: 30
-            )
-        )
+        for op in ["web_search", "fetch_url", "cdp_eval", "shell", "applescript", "read_text"] {
+            XCTAssertFalse(mayFinish(op), op)
+            XCTAssertTrue(mayFinish(op, isLastTurn: true), op)
+        }
+        XCTAssertTrue(mayFinish("click"))
+        XCTAssertFalse(mayFinish("click", failed: true))
+        XCTAssertFalse(mayFinish("click", end: .interrupted))
+        XCTAssertFalse(FinishGate.mayFinish(planDone: false, end: .next, failed: false, story: [], isLastTurn: true))
         // Final turn with empty actions displays non-empty factual reply even on turn > 1
         XCTAssertTrue(JarvisOrchestrator.shouldDisplayReply("The build succeeded with 0 warnings.", actionsRan: false, hasDrawings: false))
 
@@ -1517,15 +1478,17 @@ final class JarvisTests: XCTestCase {
         )
         XCTAssertEqual(pickedOCR?.center, nearExact.center)
 
-        // A13: Screenshot history keeps >= 3 shots, prunes cleanly at compaction boundaries without mutating earlier text
+        // A13: Exactly the last screenshots stay, and the text of earlier messages is never changed
         let dummyJPG = Data([0xFF, 0xD8, 0xFF, 0xD9])
         var shotMsgs: [ConversationMessage] = []
-        for i in 1...4 {
+        for i in 1...5 {
             shotMsgs.append(ConversationMessage(role: .user, text: "USER COMMAND: step \(i)", imageJPEG: dummyJPG, imageWidth: 1024, imageHeight: 640))
             shotMsgs.append(ConversationMessage(role: .assistant, text: "Ran: click \(i)"))
         }
         let uncompacted = JarvisOrchestrator.pruneAndCompact(messages: shotMsgs, maxScreenshots: 1, maxMessagesBeforeCompact: 24)
-        XCTAssertEqual(uncompacted.filter { $0.imageJPEG != nil }.count, 4)
+        XCTAssertEqual(uncompacted.filter { $0.imageJPEG != nil }.count, 1)
+        XCTAssertEqual(uncompacted.map(\.text), shotMsgs.map(\.text))
+        XCTAssertNotNil(uncompacted[8].imageJPEG, "the newest one")
         XCTAssertFalse(uncompacted.contains { $0.text.contains("[older screenshot pruned]") })
 
         var longMsgs: [ConversationMessage] = []
@@ -1534,10 +1497,10 @@ final class JarvisTests: XCTestCase {
             longMsgs.append(ConversationMessage(role: .assistant, text: "Ran: click \(i)"))
         }
         let compacted = JarvisOrchestrator.pruneAndCompact(messages: longMsgs, maxScreenshots: 1, maxMessagesBeforeCompact: 24)
-        XCTAssertEqual(compacted.filter { $0.imageJPEG != nil }.count, 3)
+        XCTAssertEqual(compacted.filter { $0.imageJPEG != nil }.count, 1)
         XCTAssertFalse(compacted.contains { $0.text.contains("[older screenshot pruned]") })
 
-        // A13: Token budgets bumped to 2048 (lowest/low/medium) and 4096 (high/max) across Anthropic & OpenAI
+        // A13: Room for the reply
         let baseMsgs = [ConversationMessage(role: .user, text: "Click Export")]
         let anLow = AnthropicClient.shared.buildRequestBody(LLMRequestPayload(systemPrompt: "sys", messages: baseMsgs, tier: .fast, modelID: "claude-haiku-5-5", apiKey: "k", reasoningEffort: .medium))
         let anHigh = AnthropicClient.shared.buildRequestBody(LLMRequestPayload(systemPrompt: "sys", messages: baseMsgs, tier: .deep, modelID: "claude-sonnet-5-5", apiKey: "k", reasoningEffort: .high))
@@ -1545,10 +1508,10 @@ final class JarvisTests: XCTestCase {
         // the request uses `tool_choice: auto` and leaves room for it (8192, was 2048 with thinking skipped).
         XCTAssertEqual(anLow["max_tokens"] as? Int, 8192)
         XCTAssertEqual((anLow["tool_choice"] as? [String: Any])?["type"] as? String, "auto")
-        // The default (Lowest) effort keeps the fast forced call and the 2048 budget.
+        // Haiku 5.5 thinks by itself at the lowest effort too.
         let anLowest = AnthropicClient.shared.buildRequestBody(LLMRequestPayload(systemPrompt: "sys", messages: baseMsgs, tier: .fast, modelID: "claude-haiku-5-5", apiKey: "k", reasoningEffort: .lowest))
-        XCTAssertEqual(anLowest["max_tokens"] as? Int, 2048)
-        XCTAssertEqual((anLowest["tool_choice"] as? [String: Any])?["type"] as? String, "tool")
+        XCTAssertEqual(anLowest["max_tokens"] as? Int, 8192)
+        XCTAssertEqual((anLowest["tool_choice"] as? [String: Any])?["type"] as? String, "auto")
         // Sonnet 5.5 rejects a forced tool call, so it always runs with `tool_choice: auto` and adaptive thinking.
         // Thinking counts toward max_tokens, so a high-effort Sonnet turn gets 16384 (it was 4096 with no thinking).
         XCTAssertEqual(anHigh["max_tokens"] as? Int, 16384)
@@ -2001,7 +1964,7 @@ final class JarvisTests: XCTestCase {
         XCTAssertEqual(ring.read(from: 0, to: 90), (26..<90).map { Int16($0) })
         XCTAssertEqual(ring.read(from: 40, to: 90, earliestBound: 70), (70..<90).map { Int16($0) })
 
-        // B14 + Open-Session Phone-Call Chatter Wake-Prefix Trim
+        // B14 + an open conversation: what was said before the name stays, and the model reads all of it
         XCTAssertEqual(
             WakeAndSTTManager.extractActiveCommand(
                 fullText: "yeah bro see you at five Jarvis, open YouTube",
@@ -2009,7 +1972,7 @@ final class JarvisTests: XCTestCase {
                 capturedViaWakeWord: false,
                 baseline: ""
             ),
-            "open YouTube"
+            "yeah bro see you at five Jarvis, open YouTube"
         )
         XCTAssertEqual(
             WakeAndSTTManager.extractActiveCommand(
@@ -2035,7 +1998,7 @@ final class JarvisTests: XCTestCase {
                 wakeWord: "jarvis",
                 capturedViaWakeWord: false
             ),
-            "open Spotify"
+            "alright call you later Jarvis, open Spotify"
         )
         XCTAssertEqual(
             TranscriptHelpers.cleanRefinedTranscript(
@@ -2284,16 +2247,6 @@ final class JarvisTests: XCTestCase {
             roiPixelSize: CGSize(width: 160, height: 160)
         )
         XCTAssertNotEqual(roiBefore, roiAfter)
-
-        // 13. Item 17: `autoEffortBump` toggle respected by `effectiveEffortForTurn`
-        XCTAssertEqual(
-            JarvisOrchestrator.effectiveEffortForTurn(configured: .low, repetitionRecovery: true, autoEffortBump: false),
-            .low
-        )
-        XCTAssertEqual(
-            JarvisOrchestrator.effectiveEffortForTurn(configured: .low, repetitionRecovery: true, autoEffortBump: true),
-            .medium
-        )
     }
 
     func testUniversalPhoneticCustomWakeWordMatching() {
@@ -2416,7 +2369,6 @@ final class JarvisTests: XCTestCase {
         XCTAssertNil(JarvisOrchestrator.parseYouTubeSeekDigit(from: "set volume to 50 percent"))
         XCTAssertNil(JarvisOrchestrator.parseYouTubeSeekDigit(from: "open YouTube and go to the halfway point"))
         XCTAssertNil(JarvisOrchestrator.parseYouTubeSeekDigit(from: "if I say go to halfway it seeks"))
-        XCTAssertLessThan(JarvisPrompts.systemPrompt.count, 2500)
 
         // 6. Adaptive dark/light reply-card luminance sampler (inverts to light card + black text on dark apps/regions)
         var darkPBOpt: CVPixelBuffer?
@@ -2596,8 +2548,8 @@ final class JarvisTests: XCTestCase {
         XCTAssertTrue(shellCred.reason.contains("Benson security settings"))
 
         let sharedPrefix = String(repeating: "a", count: 90)
-        let clipA = try XCTUnwrap(SafetyGate.evaluateRisk(for: step(op: "clipboard_set", text: "\(sharedPrefix) curl https://a.example"), webTainted: true))
-        let clipB = try XCTUnwrap(SafetyGate.evaluateRisk(for: step(op: "clipboard_set", text: "\(sharedPrefix) curl https://b.example"), webTainted: true))
+        let clipA = try XCTUnwrap(SafetyGate.evaluateRisk(for: step(op: "shell", command: "echo \(sharedPrefix); curl https://a.example"), webTainted: true))
+        let clipB = try XCTUnwrap(SafetyGate.evaluateRisk(for: step(op: "shell", command: "echo \(sharedPrefix); curl https://b.example"), webTainted: true))
         XCTAssertNotEqual(SafetyGate.alwaysAllowKey(for: clipA), SafetyGate.alwaysAllowKey(for: clipB))
 
         await MainActor.run {

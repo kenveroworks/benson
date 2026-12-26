@@ -48,6 +48,11 @@ https://github.com/user-attachments/assets/741c644b-6151-4a25-bf29-160ae0257f5a
   <sub><a href="https://x.com/AarohMankad/status/2136672365576913294">@AarohMankad</a> on X</sub>
 </p>
 
+<p align="center">
+  <strong>"i've pretty much stopped using SkyDive"</strong><br/>
+  <sub><a href="https://x.com/freddxcode">@freddxcode</a></sub>
+</p>
+
 ## What it can do
 
 - **Starts before you finish:** say "open Calendar and..." and it can open while you're still talking

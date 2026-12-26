@@ -55,11 +55,12 @@ On X11 there is nothing to grant. On Wayland your desktop asks once to share the
 
 Benson uses your own key, so you pay the model provider directly for what you use and nothing to Benson.
 
-- Get an Anthropic key at [console.anthropic.com/settings/keys](https://console.anthropic.com/settings/keys). Claude Haiku 5.5 is the recommended model.
-- Rough cost: about a tenth of a cent per step on Haiku 5.5, so most tasks cost less than a cent. That is an estimate from Anthropic's published prices; Benson shows the real running cost.
+- **Recommended: DeepSeek V4.1 Flash through OpenRouter.** It is the fastest. Get a key at [openrouter.ai/settings/keys](https://openrouter.ai/settings/keys), then choose DeepSeek V4.1 Flash next to "Quick pick" in Settings.
+- With it, what you send has zero data retention: Benson lets OpenRouter pass it only to American companies that store nothing and do not train on it (Fireworks, Baseten, Inference.net, Modal, Morph and Together), never to DeepSeek itself. OpenRouter does not store it either, unless you switch on logging in your OpenRouter account. This goes for the quick pick, not for another DeepSeek model you search for.
+- Rough cost: about half a cent per command, measured over a night of normal use. Benson shows the real running cost.
 - Opening apps and sites, scrolling, tab and window commands, dictation and your own shortcuts run on your computer and cost nothing.
 - Benson asks before paid models cost more than your daily limit ($5 unless you change it in Settings), and once within a single command that gets expensive.
-- **OpenAI** (`GPT-6 Luna`) and **OpenRouter** also work. For OpenRouter, save your [OpenRouter API key](https://openrouter.ai/settings/keys) and search the live model picker, which lists models with image input and tool calling and shows their prices (it defaults to `anthropic/claude-haiku-5.5`). **DeepSeek V4.1 Flash**, next to "Quick pick", is the fastest. With it, what you send has zero data retention: Benson lets OpenRouter pass it only to American companies that store nothing and do not train on it (Fireworks, Baseten, Inference.net, Modal, Morph and Together), never to DeepSeek itself. OpenRouter does not store it either, unless you switch on logging in your OpenRouter account. This goes for the quick pick, not for another DeepSeek model you search for. Local and custom models are experimental.
+- **Anthropic** (`Claude Haiku 5.5`, key at [console.anthropic.com/settings/keys](https://console.anthropic.com/settings/keys)) and **OpenAI** (`GPT-6 Luna`) also work. OpenRouter has a live model picker too, which lists models with image input and tool calling and shows their prices. Local and custom models are experimental.
 
 ## Talking to Benson
 

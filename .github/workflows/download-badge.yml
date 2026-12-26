@@ -1,11 +1,12 @@
-# Counts app downloads once a day for the badge in the README. GitHub's own total also counts checksum and
-# update files, which are not downloads of Benson.
-# The number is kept in downloads.json on the `badges` branch, so nothing on `main` changes.
+# Counts app downloads every hour for the badge in the README and for usebenson.com. GitHub's own total also counts
+# checksum and update files, which are not downloads of Benson.
+# The numbers are kept on the `badges` branch, so nothing on `main` changes: downloads.json for the badge, and
+# stats.json (downloads and stars) for the website.
 name: Download badge
 
 on:
   schedule:
-    - cron: "23 4 * * *"
+    - cron: "23 * * * *"
   workflow_dispatch:
 
 permissions:
@@ -38,13 +39,15 @@ jobs:
             echo "::warning::Counted only ${total}, which cannot be right. The badge keeps its last number."
             exit 0
           fi
-          echo "App downloads: ${total}"
+          stars=$(gh api repos/kenveroworks/benson --jq .stargazers_count)
+          echo "App downloads: ${total}, stars: ${stars}"
 
-          # One commit, replaced every day, so the branch never grows.
+          # One commit, replaced every time, so the branch never grows.
           cd "$(mktemp -d)"
           git init -q -b badges
           printf '{"schemaVersion":1,"label":"downloads","message":"%s","color":"67ac09"}\n' "${total}" > downloads.json
-          git add downloads.json
+          printf '{"downloads":%d,"stars":%d}\n' "${total}" "${stars}" > stats.json
+          git add downloads.json stats.json
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
             commit -q -m "App downloads: ${total}"
           git push -q --force "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" badges

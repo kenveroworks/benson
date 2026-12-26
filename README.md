@@ -110,7 +110,7 @@ On Linux with Wayland, use the Stop button or `benson --stop`.
 | **Windows** | Windows 10 (2004+) or 11 | Unzip and run `Benson.exe`. If SmartScreen appears, click **More info**, then **Run anyway** |
 | **Linux** | Ubuntu 22.04+, Debian 12, Fedora 40+ or similar | Unpack and run `./install.sh`. X11 works fully, Wayland is experimental |
 
-Benson walks you through the rest. You need an API key from [Anthropic](https://console.anthropic.com/settings/keys) (recommended), [OpenRouter](https://openrouter.ai/settings/keys) or OpenAI.
+Benson walks you through the rest. You need an API key from [OpenRouter](https://openrouter.ai/settings/keys) (recommended, with **DeepSeek V4.1 Flash** as the model), [Anthropic](https://console.anthropic.com/settings/keys) or OpenAI.
 
 On the Mac, setup has a switch for automatic updates. It is on, and you can turn it off there or later in Settings. On Windows and Linux, Benson asks once. New versions then install when you quit or when Benson is idle. Every update has to be signed by us.
 

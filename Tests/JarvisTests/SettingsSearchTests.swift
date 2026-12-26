@@ -102,6 +102,13 @@ final class SettingsSearchTests: XCTestCase {
         XCTAssertTrue(visible(.openRouter, model: "deepseek/deepseek-v4-flash").contains(SettingsIndex.numberedMarks))
         XCTAssertTrue(visible(.openRouter).contains(SettingsIndex.openRouterModel))
         XCTAssertFalse(visible(.anthropic).contains(SettingsIndex.openRouterModel))
+        for entry in [SettingsIndex.chatGPTSignIn, SettingsIndex.chatGPTModel, SettingsIndex.chatGPTFastMode] {
+            XCTAssertTrue(visible(.chatGPT).contains(entry), entry.title)
+            XCTAssertFalse(visible(.openAI).contains(entry), entry.title)
+        }
+        XCTAssertFalse(visible(.chatGPT).contains(SettingsIndex.apiKey), "A plan has no key")
+        XCTAssertTrue(visible(.openAI).contains(SettingsIndex.apiKey))
+        XCTAssertTrue(SettingsSearch.results(for: "chatgpt", in: visible(.anthropic)).contains(SettingsIndex.provider), "How to find it at first")
         // A search for a row another provider would show finds nothing to point at.
         XCTAssertTrue(SettingsSearch.results(for: "terra", in: visible(.anthropic)).isEmpty)
         XCTAssertEqual(SettingsSearch.results(for: "terra", in: visible(.openAI)), [SettingsIndex.openAITerra])

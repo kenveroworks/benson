@@ -257,21 +257,60 @@ public final class OpenAIClient: JarvisLLMClient, @unchecked Sendable {
         )
         body["stream"] = true
 
+        let trace = LLMRequestTrace(payload: payload, endpointURL: Self.endpointURL, api: "responses", streaming: true)
+        let httpBody: Data
+        do {
+            httpBody = try LLMNetworking.serializeRequestBody(body)
+        } catch {
+            trace.finish(error: error)
+            throw error
+        }
+        trace.markBuilt(bodyBytes: httpBody.count, messages: payload.messages)
+        return try await streamResponses(
+            httpBody: httpBody,
+            bearerToken: payload.apiKey,
+            payload: payload,
+            trace: trace,
+            fastMode: fastMode,
+            start: start,
+            clock: clock,
+            onActionReady: onActionReady,
+            onSayDelta: onSayDelta,
+            onIgnoreKnown: onIgnoreKnown
+        )
+    }
+
+    /// Sends a finished `"stream": true` body and reads the plan while it arrives. `ChatGPTPlanClient` sends its own
+    /// bodies through here, with a ChatGPT access token in place of an API key.
+    func streamResponses(
+        httpBody: Data,
+        bearerToken: String,
+        headers: [String: String] = [:],
+        thinksLong: Bool = false,
+        payload: LLMRequestPayload,
+        trace: LLMRequestTrace,
+        fastMode: Bool,
+        start: ContinuousClock.Instant,
+        clock: ContinuousClock,
+        onActionReady: @escaping @Sendable (ActionStep) -> Void,
+        onSayDelta: @escaping @Sendable (String) -> Void,
+        onIgnoreKnown: (@Sendable (Bool) -> Void)?
+    ) async throws -> LLMResponseResult {
         var req = URLRequest(url: Self.endpointURL)
         req.httpMethod = "POST"
         req.assumesHTTP3Capable = true
-        req.setValue("Bearer \(payload.apiKey)", forHTTPHeaderField: "Authorization")
+        for (name, value) in headers {
+            req.setValue(value, forHTTPHeaderField: name)
+        }
+        req.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-        let trace = LLMRequestTrace(payload: payload, endpointURL: Self.endpointURL, api: "responses", streaming: true)
+        req.httpBody = httpBody
         do {
-            req.httpBody = try LLMNetworking.serializeRequestBody(body)
-            trace.markBuilt(bodyBytes: req.httpBody?.count ?? 0, messages: payload.messages)
-
-            let (status, chunkStream) = try await LLMNetworking.streamData(for: req, trace: trace)
+            let (status, chunkStream) = try await LLMNetworking.streamData(for: req, trace: trace, thinksLong: thinksLong)
             guard (200..<300).contains(status) else {
                 let errBytes = await LLMNetworking.collectErrorBody(from: chunkStream, maxBytes: 4096)
-                let errText = LLMNetworking.scrubErrorBody(String(decoding: errBytes, as: UTF8.self), secretKey: payload.apiKey)
+                let errText = LLMNetworking.scrubErrorBody(String(decoding: errBytes, as: UTF8.self), secretKey: bearerToken)
                 throw LLMClientError.httpError(status, errText)
             }
 
@@ -294,7 +333,7 @@ public final class OpenAIClient: JarvisLLMClient, @unchecked Sendable {
                     try accumulator.handleEvent(
                         data,
                         modelID: payload.modelID,
-                        secretKey: payload.apiKey,
+                        secretKey: bearerToken,
                         fastMode: fastMode,
                         onActionReady: tracedAction,
                         onSayDelta: tracedSay
@@ -305,7 +344,7 @@ public final class OpenAIClient: JarvisLLMClient, @unchecked Sendable {
                 try accumulator.handleEvent(
                     data,
                     modelID: payload.modelID,
-                    secretKey: payload.apiKey,
+                    secretKey: bearerToken,
                     fastMode: fastMode,
                     onActionReady: tracedAction,
                     onSayDelta: tracedSay
@@ -482,7 +521,7 @@ public final class OpenAIClient: JarvisLLMClient, @unchecked Sendable {
         return json
     }
 
-    private func buildRequestBody<S: Collection>(
+    func buildRequestBody<S: Collection>(
         messages: S,
         systemPrompt: String,
         modelID: String,
@@ -578,6 +617,8 @@ public final class OpenAIClient: JarvisLLMClient, @unchecked Sendable {
         let code = (rawCode ?? "").lowercased()
         let type = (rawType ?? "").lowercased()
         let lowMsg = message.lowercased()
+        // Kept as they are, for `ChatGPTPlanError`.
+        if ChatGPTPlanError.isPlanCode(code) { return code }
         if code == "insufficient_quota" || code.contains("billing") || type == "billing_error"
             || LLMRetryPolicy.bodySaysDoNotRetry(message) {
             return "billing_error"

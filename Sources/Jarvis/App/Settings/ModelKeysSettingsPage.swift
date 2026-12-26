@@ -1,8 +1,8 @@
 import Security
 import SwiftUI
 
-/// Provider (Anthropic, OpenAI, OpenRouter, or a local or custom endpoint), API keys (saved to the Keychain and
-/// checked right away), model and effort. Show advanced holds the click scale for custom models, the one
+/// Provider (Anthropic, OpenAI, OpenRouter, a ChatGPT plan, or a local or custom endpoint), API keys (saved to the
+/// Keychain and checked right away), model and effort. Show advanced holds the click scale for custom models, the one
 /// provider-specific option of the provider in use, and the optional helper keys.
 struct ModelKeysSettingsPage: View {
     @ObservedObject var appState: AppState
@@ -34,6 +34,7 @@ struct ModelKeysSettingsPage: View {
     @State private var endpointStatusNote = ""
     @State private var isDetectingModels = false
     @StateObject private var openRouterSignIn = OpenRouterSignInController()
+    @StateObject private var chatGPTSignIn = ChatGPTSignInController()
 
     var body: some View {
         SettingsForm(page: .modelAndKeys) {
@@ -69,6 +70,7 @@ struct ModelKeysSettingsPage: View {
         .onReceive(NotificationCenter.default.publisher(for: .bensonSettingsWindowClosed)) { _ in
             cancelPendingKeyVerification()
             openRouterSignIn.cancel()
+            chatGPTSignIn.cancel()
             openAIInput = ""
             openRouterInput = ""
             anthropicInput = ""
@@ -123,6 +125,7 @@ struct ModelKeysSettingsPage: View {
                 Text("Anthropic").tag(LLMProviderChoice.anthropic)
                 Text("OpenAI").tag(LLMProviderChoice.openAI)
                 Text("OpenRouter").tag(LLMProviderChoice.openRouter)
+                Text("ChatGPT plan").tag(LLMProviderChoice.chatGPT)
                 Text("Local or custom").tag(LLMProviderChoice.custom)
             } label: {
                 SettingLabel(
@@ -137,6 +140,7 @@ struct ModelKeysSettingsPage: View {
             .onChange(of: appState.providerChoice) { _, _ in
                 cancelPendingKeyVerification()
                 openRouterSignIn.cancel()
+                chatGPTSignIn.cancel()
                 keyStatusNote = ""
                 openRouterInput = ""
                 dismissFocus()
@@ -175,6 +179,8 @@ struct ModelKeysSettingsPage: View {
                     }
                 )
                 keyStatusRow(.main)
+            case .chatGPT:
+                ChatGPTPlanRows(appState: appState, signIn: chatGPTSignIn)
             case .custom:
                 EmptyView()
             default:
@@ -338,18 +344,26 @@ struct ModelKeysSettingsPage: View {
 
     private var effortSection: some View {
         Section("Thinking") {
-            Picker(selection: simpleEffortBinding) {
-                ForEach(SimpleEffortLevel.allCases) { level in
-                    Text(level.displayName).tag(level)
-                }
-            } label: {
-                SettingLabel(title: "Effort", detail: SimpleEffortLevel(effort: appState.reasoningEffort).detail)
+            if appState.providerChoice == .chatGPT, appState.hasChatGPTSignIn, let model = appState.chatGPTModel, !model.efforts.isEmpty {
+                ChatGPTThinkingRows(appState: appState, model: model)
+            } else {
+                simpleEffortRow
             }
-            .pickerStyle(.segmented)
-            .accessibilityLabel("Effort")
-            .help("How hard the model thinks before acting. You can also say it, for example \u{201C}thorough effort\u{201D}.")
-            .settingAnchor(SettingsIndex.effort)
         }
+    }
+
+    private var simpleEffortRow: some View {
+        Picker(selection: simpleEffortBinding) {
+            ForEach(SimpleEffortLevel.allCases) { level in
+                Text(level.displayName).tag(level)
+            }
+        } label: {
+            SettingLabel(title: "Effort", detail: SimpleEffortLevel(effort: appState.reasoningEffort).detail)
+        }
+        .pickerStyle(.segmented)
+        .accessibilityLabel("Effort")
+        .help("How hard the model thinks before acting. You can also say it, for example \u{201C}thorough effort\u{201D}.")
+        .settingAnchor(SettingsIndex.effort)
     }
 
     // MARK: - Advanced
@@ -415,6 +429,8 @@ struct ModelKeysSettingsPage: View {
                     )
                 }
             }
+        case .chatGPT:
+            EmptyView()
         }
     }
 

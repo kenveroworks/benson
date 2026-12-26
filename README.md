@@ -61,6 +61,7 @@ https://github.com/user-attachments/assets/741c644b-6151-4a25-bf29-160ae0257f5a
 - **Asks first:** you confirm before it deletes files, pays or sends a message it wrote, and you can say what to change
 - **Watches the cost:** it asks before paid models go over your daily limit
 - **Uses the AI you choose:** Claude, GPT or a model from OpenRouter, with your own key
+- **Runs on your ChatGPT plan:** sign in with ChatGPT Plus or Pro instead of using an API key (Mac)
 - **DeepSeek with zero data retention:** the DeepSeek quick pick (through OpenRouter) runs only at American companies that store nothing you send, never at DeepSeek itself
 - **Works with coding agents:** Claude Code, Cursor and Codex can use it to control your computer (MCP)
 
@@ -110,7 +111,7 @@ On Linux with Wayland, use the Stop button or `benson --stop`.
 | **Windows** | Windows 10 (2004+) or 11 | Unzip and run `Benson.exe`. If SmartScreen appears, click **More info**, then **Run anyway** |
 | **Linux** | Ubuntu 22.04+, Debian 12, Fedora 40+ or similar | Unpack and run `./install.sh`. X11 works fully, Wayland is experimental |
 
-Benson walks you through the rest. You need an API key from [Anthropic](https://console.anthropic.com/settings/keys) (recommended), [OpenRouter](https://openrouter.ai/settings/keys) or OpenAI.
+Benson walks you through the rest. You need an API key from [Anthropic](https://console.anthropic.com/settings/keys) (recommended), [OpenRouter](https://openrouter.ai/settings/keys) or OpenAI. On the Mac, a ChatGPT Plus or Pro plan works too.
 
 On the Mac, setup has a switch for automatic updates. It is on, and you can turn it off there or later in Settings. On Windows and Linux, Benson asks once. New versions then install when you quit or when Benson is idle. Every update has to be signed by us.
 

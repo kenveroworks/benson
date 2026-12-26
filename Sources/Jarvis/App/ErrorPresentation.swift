@@ -52,6 +52,7 @@ public enum ErrorPresenter {
         case .anthropic, .auto: return "Anthropic"
         case .openAI: return "OpenAI"
         case .openRouter: return "OpenRouter"
+        case .chatGPT: return "ChatGPT"
         case .custom: return "custom endpoint"
         }
     }
@@ -61,6 +62,7 @@ public enum ErrorPresenter {
         case .anthropic, .auto: return "https://console.anthropic.com/settings/billing"
         case .openAI: return "https://platform.openai.com/settings/organization/billing/overview"
         case .openRouter: return "https://openrouter.ai/credits"
+        case .chatGPT: return ChatGPTOAuth.usageURL.absoluteString
         case .custom: return nil
         }
     }
@@ -112,6 +114,11 @@ public enum ErrorPresenter {
 
         guard low.hasPrefix("api error:") || low.hasPrefix("llm error:") else { return nil }
         let status = httpStatus(in: trimmed)
+        // The plan has no key and no credits, so none of the wording below fits it.
+        if provider == .chatGPT, let status,
+           let error = ChatGPTPlanError.explained(LLMClientError.httpError(status, trimmed)) as? ChatGPTPlanError {
+            return present(classification: LLMErrorClassifier.present(error, provider: name), provider: provider)
+        }
         // Before the 503 "overloaded" and 404 "model" cases, which share these statuses.
         if (status == 404 || status == 503), OpenRouterRouting.isNoMatchingProviderError(trimmed) {
             return noMatchingProvider(message: OpenRouterRouting.noMatchingProviderMessage(routing: openRouterRouting))
@@ -312,6 +319,30 @@ public enum ErrorPresenter {
         case .noMatchingProvider:
             return noMatchingProvider(
                 message: message(fallback: OpenRouterRouting.noMatchingProviderMessage(routing: .off))
+            )
+        case .signInNeeded:
+            return FriendlyError(
+                kind: .missingKey,
+                message: message(fallback: "Sign in to ChatGPT in Settings."),
+                pillLabel: "Not signed in",
+                actionLabel: "Sign In",
+                action: .openSettings
+            )
+        case .planLimit:
+            return FriendlyError(
+                kind: .noCredits,
+                message: message(fallback: "You reached a ChatGPT usage limit."),
+                pillLabel: "Limit reached",
+                actionLabel: "Manage Usage",
+                action: .openURL(ChatGPTOAuth.usageURL.absoluteString)
+            )
+        case .planNotAllowed:
+            return FriendlyError(
+                kind: .rejectedKey,
+                message: message(fallback: "This ChatGPT account does not let Benson use its plan."),
+                pillLabel: "Plan not allowed",
+                actionLabel: "Open Settings",
+                action: .openSettings
             )
         case .requestTooLarge:
             return FriendlyError(

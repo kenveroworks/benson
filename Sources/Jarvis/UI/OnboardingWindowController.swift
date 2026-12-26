@@ -268,6 +268,7 @@ struct OnboardingPalette {
 
 private enum OnboardingProvider: String, CaseIterable, Identifiable {
     case openRouter = "OpenRouter"
+    case chatGPT = "ChatGPT"
     case anthropic = "Anthropic"
     case openAI = "OpenAI"
     case local = "Local"
@@ -310,6 +311,7 @@ struct OnboardingRootView: View {
     @State private var lastRejectedKey: String? = nil
     @State private var keyValidationGeneration: Int = 0
     @StateObject private var openRouterSignIn = OpenRouterSignInController()
+    @StateObject private var chatGPTSignIn = ChatGPTSignInController()
 
     // Voice pack step
     @State private var downloadError: String? = nil
@@ -338,6 +340,7 @@ struct OnboardingRootView: View {
             switch appState.providerChoice {
             case .openAI: return .openAI
             case .openRouter: return .openRouter
+            case .chatGPT: return .chatGPT
             case .custom: return .local
             case .anthropic, .auto:
                 // With no key saved yet, start on OpenRouter: signing in takes one browser approval.
@@ -361,12 +364,15 @@ struct OnboardingRootView: View {
         case .anthropic: return appState.hasAnthropicKey
         case .openAI: return appState.hasOpenAIKey
         case .openRouter: return appState.hasOpenRouterKey
+        case .chatGPT: return appState.hasChatGPTSignIn
         case .local:
             let modelOK = !localModelInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             let endpointOK = CustomOpenAIClient.resolvedEndpointURL(from: localHostInput).map(CustomOpenAIClient.isLocalEndpoint) ?? false
             return modelOK && endpointOK
         }
     }
+
+    private var isWaitingForBrowser: Bool { openRouterSignIn.isWaiting || chatGPTSignIn.isWaiting }
 
     private var hasKeyOrLocalReady: Bool {
         if selectedKeySaved { return true }
@@ -439,6 +445,7 @@ struct OnboardingRootView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .ignoresSafeArea()
         .onAppear {
+            guard !SettingsActions.isRenderingSnapshot else { return }
             appState.refreshKeychainStatus()
             appState.isSileroVADInstalled = SileroVADController.isModelCachedOnDisk()
             ParakeetLocalSTT.shared.refreshInstallState()
@@ -632,6 +639,7 @@ struct OnboardingRootView: View {
                             keyValidationGeneration &+= 1
                             isCheckingKey = false
                             openRouterSignIn.cancel()
+                            chatGPTSignIn.cancel()
                             provider = item
                             apiKeyInput = ""
                             keyError = nil
@@ -678,6 +686,9 @@ struct OnboardingRootView: View {
                     }
                 }
                 .padding(.top, 20)
+            } else if provider == .chatGPT {
+                chatGPTBlock
+                    .padding(.top, 22)
             } else {
                 let (placeholder, modelHint) = cloudKeyDetails
                 let offersSignIn = provider == .openRouter && !selectedKeySaved
@@ -691,22 +702,7 @@ struct OnboardingRootView: View {
                         .foregroundStyle(p.textSecondary)
 
                     if selectedKeySaved && apiKeyInput.isEmpty {
-                        HStack(spacing: 8) {
-                            Image(systemName: "checkmark.circle.fill")
-                                .font(.system(size: 15))
-                                .foregroundStyle(Color.green)
-                            Text("Saved in macOS Keychain")
-                                .font(.system(size: 13, weight: .medium))
-                                .foregroundStyle(p.textPrimary)
-                            Spacer()
-                        }
-                        .padding(.horizontal, 12)
-                        .frame(height: 40)
-                        .background(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(p.fieldBg)
-                                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(p.border, lineWidth: 0.85))
-                        )
+                        connectedField("Saved in macOS Keychain")
                     } else {
                         HStack(spacing: 8) {
                             SecureField(placeholder, text: $apiKeyInput)
@@ -765,12 +761,12 @@ struct OnboardingRootView: View {
 
             footerNav(
                 backStep: 0,
-                backDisabled: isCheckingKey || openRouterSignIn.isWaiting,
+                backDisabled: isCheckingKey || isWaitingForBrowser,
                 primaryTitle: isCheckingKey
                     ? "Checking key…"
                     : (allowContinueDespiteKeyProblem ? "Continue anyway" : (hasKeyOrLocalReady ? "Continue" : "Skip for now")),
                 primaryHighlighted: hasKeyOrLocalReady && !isCheckingKey,
-                primaryDisabled: isCheckingKey || openRouterSignIn.isWaiting,
+                primaryDisabled: isCheckingKey || isWaitingForBrowser,
                 primaryAction: { commitProviderAndContinue() }
             )
         }
@@ -778,40 +774,104 @@ struct OnboardingRootView: View {
 
     /// The main way to connect: approve Benson on openrouter.ai and the key arrives by itself.
     private var openRouterSignInBlock: some View {
+        signInBlock(
+            title: "Sign in with OpenRouter",
+            hint: "Opens your browser. Benson keeps the new key in your Keychain.",
+            accessibilityHint: "Opens OpenRouter in your browser",
+            isWaiting: openRouterSignIn.isWaiting,
+            failure: openRouterSignIn.failureMessage,
+            onStart: { startOpenRouterSignIn() },
+            onCancel: { openRouterSignIn.cancel() }
+        )
+    }
+
+    /// The ChatGPT plan has no key to paste: signing in is the only way.
+    private var chatGPTBlock: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if appState.hasChatGPTSignIn {
+                connectedField("Signed in to ChatGPT")
+                Text("Benson now uses your ChatGPT plan. You can see and limit that in your [ChatGPT settings](https://chatgpt.com/settings/usage).")
+                    .font(.system(size: 12))
+                    .foregroundStyle(p.textTertiary)
+                    .padding(.top, 2)
+            } else {
+                signInBlock(
+                    title: "Continue with ChatGPT",
+                    hint: "Opens your browser. Benson keeps the sign-in in your Keychain.",
+                    accessibilityHint: "Opens ChatGPT in your browser",
+                    isWaiting: chatGPTSignIn.isWaiting,
+                    failure: chatGPTSignIn.failureMessage,
+                    onStart: { chatGPTSignIn.start { appState.providerChoice = .chatGPT } },
+                    onCancel: { chatGPTSignIn.cancel() }
+                )
+                Text("Runs Benson on your ChatGPT Plus or Pro plan, with no API key. Benson is tuned best for Claude Haiku 5.5.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(p.textTertiary)
+                    .padding(.top, 8)
+            }
+        }
+    }
+
+    /// Where a key field would be, once the provider is connected.
+    private func connectedField(_ text: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 15))
+                .foregroundStyle(Color.green)
+            Text(text)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(p.textPrimary)
+            Spacer()
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 40)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(p.fieldBg)
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(p.border, lineWidth: 0.85))
+        )
+    }
+
+    /// One big button that signs in through the browser, with what is going on below it.
+    private func signInBlock(
+        title: String,
+        hint: String,
+        accessibilityHint: String,
+        isWaiting: Bool,
+        failure: String?,
+        onStart: @escaping () -> Void,
+        onCancel: @escaping () -> Void
+    ) -> some View {
         VStack(alignment: .leading, spacing: 7) {
-            Button {
-                startOpenRouterSignIn()
-            } label: {
+            Button(action: onStart) {
                 HStack(spacing: 8) {
-                    if openRouterSignIn.isWaiting {
+                    if isWaiting {
                         ProgressView()
                             .controlSize(.small)
                     }
-                    Text(openRouterSignIn.isWaiting ? "Waiting for your browser…" : "Sign in with OpenRouter")
+                    Text(isWaiting ? "Waiting for your browser…" : title)
                         .font(.system(size: 13.5, weight: .semibold))
                 }
-                .foregroundStyle(openRouterSignIn.isWaiting ? p.primaryMutedFg : p.primaryFg)
+                .foregroundStyle(isWaiting ? p.primaryMutedFg : p.primaryFg)
                 .frame(maxWidth: .infinity)
                 .frame(height: 40)
-                .background(Capsule().fill(openRouterSignIn.isWaiting ? p.primaryMutedBg : p.primaryBg))
+                .background(Capsule().fill(isWaiting ? p.primaryMutedBg : p.primaryBg))
             }
             .buttonStyle(.plain)
-            .disabled(openRouterSignIn.isWaiting || isCheckingKey)
-            .accessibilityHint("Opens OpenRouter in your browser")
+            .disabled(isWaiting || isCheckingKey)
+            .accessibilityHint(accessibilityHint)
 
             HStack(spacing: 6) {
-                if let failure = openRouterSignIn.failureMessage {
+                if let failure {
                     Text(failure)
                         .foregroundStyle(Color.orange)
                 } else {
-                    Text(openRouterSignIn.isWaiting
-                         ? "Approve Benson in your browser, then come back here."
-                         : "Opens your browser. Benson keeps the new key in your Keychain.")
+                    Text(isWaiting ? "Approve Benson in your browser, then come back here." : hint)
                         .foregroundStyle(p.textTertiary)
                 }
                 Spacer(minLength: 4)
-                if openRouterSignIn.isWaiting {
-                    Button("Cancel") { openRouterSignIn.cancel() }
+                if isWaiting {
+                    Button("Cancel", action: onCancel)
                         .buttonStyle(.plain)
                         .foregroundStyle(p.textSecondary)
                 }
@@ -837,13 +897,16 @@ struct OnboardingRootView: View {
         case .anthropic: return ("sk-ant-api03-...", "Benson is tuned for Claude Haiku 5.5.")
         case .openAI: return ("sk-proj-...", "Uses GPT-6 Luna. Benson is tuned best for Claude Haiku 5.5.")
         case .openRouter: return ("sk-or-v1-...", "Uses \(appState.openRouterModelID). Change models from the Benson menu.")
-        case .local: return ("", "")
+        case .chatGPT, .local: return ("", "")
         }
     }
 
     private func commitProviderAndContinue() {
         keyError = nil
         switch provider {
+        case .chatGPT:
+            appState.providerChoice = .chatGPT
+            go(to: 2)
         case .anthropic, .openAI, .openRouter:
             let account: KeychainStore.Account
             let choice: LLMProviderChoice
@@ -861,7 +924,7 @@ struct OnboardingRootView: View {
                 account = .openRouter
                 choice = .openRouter
                 validatorProvider = .openRouter
-            case .local:
+            case .chatGPT, .local:
                 return
             }
 

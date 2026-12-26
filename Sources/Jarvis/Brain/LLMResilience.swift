@@ -306,6 +306,10 @@ public enum LLMErrorKind: String, Sendable, Equatable {
     /// OpenRouter has no provider for the model that fits the routing (no-retention providers only, or the
     /// account's own privacy settings).
     case noMatchingProvider
+    /// The three ways the ChatGPT plan says no (`ChatGPTPlanError`).
+    case signInNeeded
+    case planLimit
+    case planNotAllowed
     case rateLimited
     case overloaded
     case serverError
@@ -421,6 +425,13 @@ public enum LLMErrorClassifier {
                 }
             }
         }
+        if let plan = error as? ChatGPTPlanError {
+            switch plan {
+            case .signInNeeded: return .signInNeeded
+            case .limitReached: return .planLimit
+            case .notAllowed: return .planNotAllowed
+            }
+        }
         if error is DecodingError {
             return .invalidOutput
         }
@@ -493,6 +504,25 @@ public enum LLMErrorClassifier {
             return LLMErrorPresentation(
                 kind: kind,
                 message: OpenRouterRouting.noMatchingProviderMessage(routing: openRouterRouting),
+                actionLabel: "Open Settings",
+                action: .openSettings
+            )
+        case .signInNeeded:
+            return LLMErrorPresentation(
+                kind: kind,
+                message: "Benson is no longer signed in to ChatGPT. Sign in again in Settings.",
+                actionLabel: "Sign In",
+                action: .openSettings
+            )
+        case .planLimit:
+            return LLMErrorPresentation(
+                kind: kind,
+                message: "You reached a ChatGPT usage limit: your plan's, or the one you set for Benson. See which in your ChatGPT settings."
+            )
+        case .planNotAllowed:
+            return LLMErrorPresentation(
+                kind: kind,
+                message: "This ChatGPT account does not let Benson use its plan. It needs ChatGPT Plus or Pro, and a workspace may turn it off. Pick another provider in Settings.",
                 actionLabel: "Open Settings",
                 action: .openSettings
             )

@@ -1581,6 +1581,8 @@ public enum LLMNetworking {
     private static let sharedDelegate = StrictNoRedirectDelegate()
     private static let prewarmTracker = PrewarmTracker()
     private static let sharedChunkedStream = ChunkedHTTPStream(requestTimeout: 35, resourceTimeout: 70)
+    /// For efforts where a model may think for minutes before it says anything.
+    private static let patientChunkedStream = ChunkedHTTPStream(requestTimeout: 180, resourceTimeout: 300)
 
     public static func makeHardenedSession(requestTimeout: TimeInterval = 30, resourceTimeout: TimeInterval = 60) -> URLSession {
         let cfg = URLSessionConfiguration.ephemeral
@@ -1598,11 +1600,13 @@ public enum LLMNetworking {
 
     /// Stream chunked HTTP response `Data` blocks (no byte-by-byte `AsyncBytes` overhead, strict no-redirect).
     /// A `trace` gets the send time, response headers and connection metrics (clients mark the first event).
+    /// `thinksLong` waits minutes instead of seconds for a model that is still thinking.
     public static func streamData(
         for request: URLRequest,
-        trace: LLMRequestTrace? = nil
+        trace: LLMRequestTrace? = nil,
+        thinksLong: Bool = false
     ) async throws -> (statusCode: Int, stream: AsyncThrowingStream<Data, Error>) {
-        try await sharedChunkedStream.stream(for: request, trace: trace)
+        try await (thinksLong ? patientChunkedStream : sharedChunkedStream).stream(for: request, trace: trace)
     }
 
     /// Per-task delegate for non-streaming requests: collects connection metrics into the trace and keeps

@@ -125,10 +125,13 @@ public enum SettingsIndex {
     public static let rememberMacAudio = entry("voice.rememberMacAudio", "Remember recent Mac audio", .voice, ["system audio", "buffer", "what did they say", "transcribe"], advanced: true)
 
     // MARK: Model & Keys
-    public static let provider = entry("model.provider", "Provider", .modelAndKeys, ["anthropic", "openai", "openrouter", "local", "custom", "claude", "gpt", "api", "model", "ollama", "lm studio"])
+    public static let provider = entry("model.provider", "Provider", .modelAndKeys, ["anthropic", "openai", "openrouter", "chatgpt", "plus", "pro", "subscription", "local", "custom", "claude", "gpt", "api", "model", "ollama", "lm studio"])
     public static let apiKey = entry("model.apiKey", "API key", .modelAndKeys, ["key", "keychain", "token", "secret", "verify", "sk-"])
     public static let openRouterModel = entry("model.openRouterModel", "OpenRouter model", .modelAndKeys, ["model picker", "price", "models", "catalog"])
     public static let openRouterSignIn = entry("model.openRouterSignIn", "Sign in with OpenRouter", .modelAndKeys, ["openrouter", "log in", "login", "oauth", "account", "key"])
+    public static let chatGPTSignIn = entry("model.chatGPTSignIn", "ChatGPT plan", .modelAndKeys, ["sign in", "log in", "login", "sign out", "account", "plus", "pro", "subscription", "usage", "limit", "openai"])
+    public static let chatGPTModel = entry("model.chatGPTModel", "ChatGPT model", .modelAndKeys, ["model picker", "models", "gpt"])
+    public static let chatGPTFastMode = entry("model.chatGPTFastMode", "Fast mode", .modelAndKeys, ["chatgpt", "speed", "priority", "quick"])
     public static let customEndpoint = entry("model.customEndpoint", "Local or custom endpoint", .modelAndKeys, ["ollama", "lm studio", "mlx", "omlx", "vllm", "vercel", "base url", "model id", "local model", "self-hosted"])
     public static let effort = entry("model.effort", "Effort", .modelAndKeys, ["reasoning", "thinking", "fast", "balanced", "thorough", "speed", "deep model", "sonnet", "sol", "boost"])
     public static let clickCoordinates = entry("model.clickCoordinates", "Click coordinates", .modelAndKeys, ["pixels", "0-1000", "normalized", "custom model", "grounding"], advanced: true)
@@ -179,7 +182,7 @@ public enum SettingsIndex {
 
         skills,
 
-        provider, apiKey, openRouterSignIn, openRouterModel, customEndpoint, effort, clickCoordinates,
+        provider, apiKey, openRouterSignIn, openRouterModel, chatGPTSignIn, chatGPTModel, customEndpoint, effort, chatGPTFastMode, clickCoordinates,
         numberedMarks, openAITerra, serverWebSearch, helperKeys,
 
         micPermission, accessibilityPermission, screenRecordingPermission, speechPermission,
@@ -209,6 +212,11 @@ public enum SettingsIndex {
         switch entry.id {
         case openRouterModel.id, openRouterSignIn.id:
             return provider == .openRouter
+        case chatGPTSignIn.id, chatGPTModel.id, chatGPTFastMode.id:
+            return provider == .chatGPT
+        case apiKey.id:
+            // A ChatGPT plan is signed in to and has no key.
+            return provider != .chatGPT
         case customEndpoint.id, clickCoordinates.id:
             return provider == .custom
         case openAITerra.id:
@@ -228,7 +236,7 @@ public enum SettingsIndex {
         switch provider {
         case .custom: return true
         case .openRouter: return !OpenRouterCatalog.usesAnthropicMessagesAPI(modelID: openRouterModelID)
-        case .anthropic, .openAI, .auto: return false
+        case .anthropic, .openAI, .chatGPT, .auto: return false
         }
     }
 

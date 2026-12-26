@@ -61,6 +61,19 @@ Benson uses your own key, so you pay the model provider directly for what you us
 - Benson asks before paid models cost more than your daily limit ($5 unless you change it in Settings), and once within a single command that gets expensive.
 - **OpenAI** (`GPT-6 Luna`) and **OpenRouter** also work. For OpenRouter, save your [OpenRouter API key](https://openrouter.ai/settings/keys) and search the live model picker, which lists models with image input and tool calling and shows their prices (it defaults to `anthropic/claude-haiku-5.5`). **DeepSeek V4.1 Flash**, next to "Quick pick", is the fastest. With it, what you send has zero data retention: Benson lets OpenRouter pass it only to American companies that store nothing and do not train on it (Fireworks, Baseten, Inference.net, Modal, Morph and Together), never to DeepSeek itself. OpenRouter does not store it either, unless you switch on logging in your OpenRouter account. This goes for the quick pick, not for another DeepSeek model you search for. Local and custom models are experimental.
 
+### Using your ChatGPT plan instead of a key (Mac)
+
+With ChatGPT Plus or Pro, Benson can run on your plan. Choose **ChatGPT plan** under Provider in Settings (or **ChatGPT** in setup), press **Continue with ChatGPT** and approve Benson in your browser.
+
+- You can pick any model your plan offers to apps, how long it thinks, and Fast mode where the model has it.
+- What Benson uses counts toward your plan. On Plus, the five-hour limit is shared by all apps that use your plan. **Manage Usage** opens your ChatGPT settings, where you see what Benson has used and can give it a weekly limit. OpenAI does not let apps show what is left.
+- When a limit is reached, Benson stops and says so. It never switches to an API key you have saved, so nothing is charged.
+- The sign-in stays in your Keychain, and Benson sees nothing of your ChatGPT conversations. After your Mac has been asleep for some hours, OpenAI may ask you to sign in again.
+- It is for one account at a time. After signing out, **Use Another Account** switches.
+- Cloud transcription is not part of the plan and still needs a key.
+
+This is a preview by OpenAI and may change.
+
 ## Talking to Benson
 
 Say the wake word once, then keep talking naturally. You can choose "Benson" or "Hey Benson" in Settings.

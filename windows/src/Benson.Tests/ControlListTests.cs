@@ -56,7 +56,7 @@ public class ControlListTests
     public void ThePlaceOfTheWindowIsToldOnlyWithoutAPicture()
     {
         var screen = Screen(At("Button", "Save", 100, 200, 80));
-        Assert.That(screen.CompactPromptSummary().Split('\n')[0], Does.EndWith("[0,0 1000x800]"));
-        Assert.That(screen.CompactPromptSummary(imageLogicalBounds: new RectD(0, 0, 2000, 1600), imageEncodedSize: new SizeD(1000, 800)).Split('\n')[0], Does.EndWith("\"Window\""), "its pixels are not those of the picture");
+        Assert.That(screen.CompactPromptSummary().Split('\n')[0].TrimEnd(), Does.EndWith("[0,0 1000x800]"));
+        Assert.That(screen.CompactPromptSummary(imageLogicalBounds: new RectD(0, 0, 2000, 1600), imageEncodedSize: new SizeD(1000, 800)).Split('\n')[0].TrimEnd(), Does.EndWith("\"Window\""), "its pixels are not those of the picture");
     }
 }

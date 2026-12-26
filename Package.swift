@@ -24,6 +24,7 @@ let package = Package(
         .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.11.0")
     ],
     targets: [
+        .target(name: "AudioInputBridge", path: "Sources/AudioInputBridge"),
         // Foundation only: the browser protocol, framing and local socket, shared by the app and the host.
         .target(
             name: "BrowserBridgeKit",
@@ -39,7 +40,8 @@ let package = Package(
             dependencies: [
                 .product(name: "FluidAudio", package: "FluidAudio"),
                 .product(name: "Sparkle", package: "Sparkle"),
-                "BrowserBridgeKit"
+                "BrowserBridgeKit",
+                "AudioInputBridge"
             ],
             path: "Sources/Jarvis",
             linkerSettings: [

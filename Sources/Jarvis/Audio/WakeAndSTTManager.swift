@@ -1,5 +1,6 @@
 import Accelerate
 import AppKit
+import AudioInputBridge
 @preconcurrency import AVFoundation
 import Combine
 import CoreAudio
@@ -981,12 +982,10 @@ private enum AudioCallbackBridge {
 
     static func installTap(
         on inputNode: AVAudioInputNode,
-        format: AVAudioFormat,
         box: AudioRequestBox,
         callbacks: AudioTapCallbacks
-    ) {
-        inputNode.removeTap(onBus: 0)
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, time in
+    ) -> NSError? {
+        BensonInstallInputTap(inputNode) { buffer, time in
             box.append(buffer, at: SixteenKilohertz.seconds(time), callbacks: callbacks)
         }
     }
@@ -1476,7 +1475,7 @@ public final class WakeAndSTTManager {
     private var watchesForMicrophone = false
     /// The engine's input has been used. Asked for while no microphone is connected, it stays deaf to one that is
     /// connected later, so nothing touches it before.
-    private var hasOpenedMicrophone = false
+    private var hasMicrophoneTap = false
     private var routeChangeTask: Task<Void, Never>?
 
     public private(set) var isRunning = false
@@ -2059,8 +2058,10 @@ public final class WakeAndSTTManager {
     }
 
     private func removeMicrophoneTap() {
-        guard hasOpenedMicrophone else { return }
+        activeInputFormat = nil
+        guard hasMicrophoneTap else { return }
         audioEngine.inputNode.removeTap(onBus: 0)
+        hasMicrophoneTap = false
     }
 
     /// A Mac mini, Mac Studio or Mac Pro has no microphone of its own. The engine reports nothing before it has run
@@ -2116,7 +2117,7 @@ public final class WakeAndSTTManager {
 
     private func installAudioEngineTapAndStart() -> AVAudioFormat? {
         guard hasMicrophone() else { return nil }
-        hasOpenedMicrophone = true
+        removeMicrophoneTap()
         if !audioEngine.isRunning {
             audioEngine.reset()
         }
@@ -2133,29 +2134,30 @@ public final class WakeAndSTTManager {
         ) else {
             return nil
         }
-        let format = choice == .node ? nodeFormat : deviceFormat
+        if let error = AudioCallbackBridge.installTap(
+            on: inputNode,
+            box: requestBox,
+            callbacks: Self.makeTapCallbacks()
+        ) {
+            AppState.shared.appendLog("Microphone tap unavailable: \(error.localizedDescription)")
+            return nil
+        }
+        hasMicrophoneTap = true
 
-        activeInputFormat = format
+        let outputFormat = inputNode.outputFormat(forBus: 0)
+        let format = outputFormat.sampleRate > 0 && outputFormat.channelCount > 0
+            ? outputFormat : (choice == .node ? nodeFormat : deviceFormat)
         requestBox.configureInputFormat(format)
         requestBox.setSpeechEnhancer(SpeechEnhancerController.shared)
 
-        AudioCallbackBridge.installTap(
-            on: inputNode,
-            format: format,
-            box: requestBox,
-            callbacks: Self.makeTapCallbacks()
-        )
-
-        do {
-            audioEngine.prepare()
-            try audioEngine.start()
-            clearMicFailure()
-            return format
-        } catch {
-            inputNode.removeTap(onBus: 0)
+        if let error = BensonStartInputEngine(audioEngine) {
+            removeMicrophoneTap()
             AppState.shared.appendLog("AudioEngine start error: \(error.localizedDescription)")
             return nil
         }
+        activeInputFormat = format
+        clearMicFailure()
+        return format
     }
 
     /// Cleanly rebuilds the CoreAudio tap + AVAudioConverter on route / format changes (e.g. AirPods joining a
@@ -2782,9 +2784,15 @@ public final class WakeAndSTTManager {
             try? audioEngine.outputNode.setVoiceProcessingEnabled(false)
         }
         voiceProcessingEnabled = false
-        if isRunning, let fmt = installAudioEngineTapAndStart() {
-            activeInputFormat = fmt
-            rewireActiveSpeechBackend(for: fmt)
+        if isRunning {
+            if let format = installAudioEngineTapAndStart() {
+                rewireActiveSpeechBackend(for: format)
+            } else {
+                // Retry after this call clears the voice-processing reconfiguration guard.
+                Task { @MainActor [weak self] in
+                    self?.handleAudioConfigurationChange()
+                }
+            }
         }
     }
 

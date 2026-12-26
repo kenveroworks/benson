@@ -1,0 +1,174 @@
+{
+  "default-configuration": "Debug",
+  "configurations": [
+    "Debug",
+    "Release",
+  ],
+  "localizations": {
+    "development": "en",
+    "supported": [
+      "Base",
+    ],
+  },
+  "packages": [
+    {
+      "kind": "local",
+      "path": ".",
+    },
+  ],
+  "files": [
+    { "path": "Package.swift" },
+    {
+      "kind": "group",
+      "path": "Sources",
+      "children": [
+        { "kind": "folder", "path": "Jarvis" },
+        { "kind": "folder", "path": "JarvisEntry", "target-membership": [ "Benson" ] },
+      ],
+    }, {
+      "kind": "group",
+      "path": "Tests",
+      "children": [
+        { "kind": "folder", "path": "JarvisTests", "target-membership": [ "BensonTests" ] },
+      ],
+    }, {
+      "kind": "group",
+      "path": "Resources",
+      "children": [
+        { "path": "Info.plist" },
+        { "path": "Jarvis.entitlements" },
+        { "path": "AppIcon.icns" },
+        { "path": "Earlybird" },
+        { "path": "LICENSES" },
+        { "path": "Shared" },
+      ],
+    }, {
+      "kind": "group",
+      "path": "scripts",
+      "children": [
+        { "path": "build_app.sh" },
+        { "path": "build_llama_server.sh" },
+      ],
+    }, {
+      "kind": "group",
+      "name": "Products",
+      "children": [
+        { "path": "<PRODUCTS>/Benson.app", "id": "A7B3F2C941D8E54B70A1C603", "type": "wrapper.application", "index": false },
+        { "path": "<PRODUCTS>/BensonTests.xctest", "id": "A7B3F2C941D8E54B70A1C604", "type": "wrapper.cfbundle", "index": false },
+      ],
+    },
+  ],
+  "targets": [
+    {
+      "name": "Benson",
+      "id": "A7B3F2C941D8E54B70A1C601",
+      "product": "Products/Benson.app",
+      "product-type": "application",
+      "dependencies": [
+        { "kind": "package", "product-name": "JarvisCore" },
+      ],
+      "build-phases": [
+        "compile-sources",
+        "frameworks",
+        "resources",
+        {
+          "kind": "script",
+          "name": "Bundle Resources & Helpers",
+          "run-on-every-build": true,
+          "shell": "/bin/zsh",
+          "script": [
+            "set -euo pipefail",
+            "# Mirror scripts/build_app.sh's bundle layout so Xcode builds match release builds.",
+            "APP_ROOT=\"${TARGET_BUILD_DIR}/${CONTENTS_FOLDER_PATH}\"",
+            "RES_DIR=\"${APP_ROOT}/Resources\"",
+            "HELPERS_DIR=\"${APP_ROOT}/Helpers\"",
+            "mkdir -p \"${RES_DIR}\" \"${HELPERS_DIR}\"",
+            "if [ -f \"${SRCROOT}/Resources/AppIcon.icns\" ]; then cp \"${SRCROOT}/Resources/AppIcon.icns\" \"${RES_DIR}/AppIcon.icns\"; fi",
+            "if [ -d \"${SRCROOT}/Resources/LICENSES\" ]; then mkdir -p \"${RES_DIR}/LICENSES\"; cp -R \"${SRCROOT}/Resources/LICENSES/.\" \"${RES_DIR}/LICENSES/\"; fi",
+            "if [ -f \"${SRCROOT}/Resources/Earlybird/earlybird.safetensors\" ]; then mkdir -p \"${RES_DIR}/Earlybird\"; cp \"${SRCROOT}/Resources/Earlybird/earlybird.safetensors\" \"${SRCROOT}/Resources/Earlybird/config.json\" \"${SRCROOT}/Resources/Earlybird/tokenizer.json\" \"${RES_DIR}/Earlybird/\"; fi",
+            "if [ -d \"${SRCROOT}/Resources/Shared\" ]; then mkdir -p \"${RES_DIR}/Shared\"; cp \"${SRCROOT}/Resources/Shared/\"*.json \"${RES_DIR}/Shared/\"; fi",
+            "for tier in pico nano clear; do if [ -x \"${SRCROOT}/Resources/Darian/darian-${tier}\" ]; then cp \"${SRCROOT}/Resources/Darian/darian-${tier}\" \"${HELPERS_DIR}/\"; chmod +x \"${HELPERS_DIR}/darian-${tier}\"; fi; done",
+            "# Optional local-click runtime; cached under Vendor/llama.cpp by the script itself. Absent =>",
+            "# the local click model is unavailable in this build (same warning path as build_app.sh).",
+            "if /bin/zsh \"${SRCROOT}/scripts/build_llama_server.sh\" > /dev/null 2>&1; then LLAMA_BIN=\"$(/bin/zsh \"${SRCROOT}/scripts/build_llama_server.sh\" --print 2>/dev/null || true)\"; else LLAMA_BIN=\"\"; fi",
+            "if [ -n \"${LLAMA_BIN}\" ] && [ -x \"${LLAMA_BIN}\" ]; then",
+            "  cp \"${LLAMA_BIN}\" \"${HELPERS_DIR}/llama-server\"",
+            "  chmod 755 \"${HELPERS_DIR}/llama-server\"",
+            "  codesign --force --sign - \"${HELPERS_DIR}/llama-server\" > /dev/null 2>&1 || true",
+            "else",
+            "  echo \"warning: llama-server could not be built; the local click model is unavailable in this build.\"",
+            "fi",
+            "",
+          ],
+        },
+      ],
+      "package-product-members": [
+        {
+          "product-name": "JarvisCore",
+          "build-phase": { "build-phase": "frameworks" },
+        },
+      ],
+      "build-settings": {
+        "CODE_SIGN_ENTITLEMENTS": "Resources/Jarvis.entitlements",
+        "CODE_SIGN_STYLE": "Automatic",
+        "CURRENT_PROJECT_VERSION": "15",
+        "DEVELOPMENT_TEAM": "WAUXK95DJB",
+        "ENABLE_HARDENED_RUNTIME": "YES",
+        "GENERATE_INFOPLIST_FILE": "NO",
+        "INFOPLIST_FILE": "Resources/Info.plist",
+        "INFOPLIST_KEY_CFBundleDisplayName": "Benson",
+        "INFOPLIST_KEY_LSApplicationCategoryType": "public.app-category.utilities",
+        "LD_RUNPATH_SEARCH_PATHS": [
+          "$(inherited)",
+          "@executable_path/../Frameworks",
+        ],
+        "MACOSX_DEPLOYMENT_TARGET": "26.6",
+        "MARKETING_VERSION": "0.5.12",
+        "PRODUCT_BUNDLE_IDENTIFIER": "com.kenveroworks.benson",
+        "PRODUCT_NAME": "$(TARGET_NAME)",
+      },
+    }, {
+      "name": "BensonTests",
+      "id": "A7B3F2C941D8E54B70A1C602",
+      "product": "Products/BensonTests.xctest",
+      "product-type": "bundle.unit-test",
+      "dependencies": [
+        { "kind": "package", "product-name": "JarvisCore" },
+      ],
+      "build-phases": [
+        "compile-sources",
+        "frameworks",
+        "resources",
+      ],
+      "package-product-members": [
+        {
+          "product-name": "JarvisCore",
+          "build-phase": { "build-phase": "frameworks" },
+        },
+      ],
+      "build-settings": {
+        "CODE_SIGN_STYLE": "Automatic",
+        "DEVELOPMENT_TEAM": "WAUXK95DJB",
+        "GENERATE_INFOPLIST_FILE": "YES",
+        "PRODUCT_BUNDLE_IDENTIFIER": "com.kenveroworks.benson.tests",
+        "PRODUCT_NAME": "$(TARGET_NAME)",
+        "SWIFT_VERSION": "6.0",
+      },
+    },
+  ],
+  "build-settings": {
+    "DEBUG_INFORMATION_FORMAT[config=Debug]": "dwarf",
+    "DEBUG_INFORMATION_FORMAT[config=Release]": "dwarf-with-dsym",
+    "ENABLE_TESTABILITY[config=Debug]": "YES",
+    "MACOSX_DEPLOYMENT_TARGET": "14.0",
+    "ONLY_ACTIVE_ARCH[config=Debug]": "YES",
+    "SDKROOT": "macosx",
+    "SWIFT_ACTIVE_COMPILATION_CONDITIONS[config=Debug]": "DEBUG $(inherited)",
+    "SWIFT_COMPILATION_MODE[config=Release]": "wholemodule",
+    "SWIFT_OPTIMIZATION_LEVEL[config=Debug]": "-Onone",
+    "SWIFT_OPTIMIZATION_LEVEL[config=Release]": "-O",
+    "SWIFT_VERSION": "6.0",
+  },
+  "last-upgrade": "27.3",
+  "last-swift-update": "27.3",
+}

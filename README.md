@@ -44,8 +44,8 @@
 https://github.com/user-attachments/assets/741c644b-6151-4a25-bf29-160ae0257f5a
 
 <p align="center">
-  <strong>"I just had Benson post 68 videos with descriptions, titles, and thumbnails to both tiktok AND instagram. It cost me $0.07"</strong><br/>
-  <sub><a href="https://x.com/TideTrends/status/2136005078721110095">@TideTrends</a> on X</sub>
+  <strong>"I've been experimenting with a lot of the Skydive alternatives today, this is the best I've tried so far"</strong><br/>
+  <sub><a href="https://x.com/AarohMankad/status/2136672365576913294">@AarohMankad</a> on X</sub>
 </p>
 
 ## What it can do

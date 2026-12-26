@@ -124,16 +124,7 @@ public enum OpenRouterOAuth {
 
     // MARK: - Callback
 
-    public enum CallbackOutcome: Equatable, Sendable {
-        /// The authorization code, from a callback whose `state` matches.
-        case code(String)
-        /// The user turned the request down.
-        case denied
-        /// A callback whose `state` is missing or wrong: not from this sign-in.
-        case foreign
-        /// Something else the browser asked for, such as /favicon.ico.
-        case notFound
-    }
+    public typealias CallbackOutcome = OAuthCallbackOutcome<String>
 
     /// Reads a request target such as `/callback?code=...&state=...`.
     public static func callbackOutcome(requestTarget: String, expectedState: String) -> CallbackOutcome {
@@ -158,7 +149,7 @@ public enum OpenRouterOAuth {
         return String(parts[1])
     }
 
-    static func httpResponse(for outcome: CallbackOutcome) -> Data {
+    static func httpResponse<Grant>(for outcome: OAuthCallbackOutcome<Grant>) -> Data {
         let (status, title, text): (String, String, String)
         switch outcome {
         case .code:
@@ -233,9 +224,9 @@ public enum OpenRouterOAuth {
         openURL: @escaping @Sendable (URL) async -> Bool
     ) async throws -> String {
         let pkce = makePKCE()
-        let listener: OAuthCallbackListener
+        let listener: OAuthCallbackListener<String>
         do {
-            listener = try OAuthCallbackListener(expectedState: pkce.state)
+            listener = try OAuthCallbackListener { callbackOutcome(requestTarget: $0, expectedState: pkce.state) }
         } catch {
             throw SignInError.listenerFailed
         }
@@ -249,23 +240,37 @@ public enum OpenRouterOAuth {
     }
 }
 
-/// Answers OpenRouter's redirect on a loopback-only port. It takes the first callback whose `state` matches,
-/// ignores everything else (a stray /favicon.ico, a page that guessed the port), and stops when sign-in ends.
-final class OAuthCallbackListener: @unchecked Sendable {
+/// What a request to a sign-in's loopback port turned out to be. `Grant` is what the provider hands over.
+public enum OAuthCallbackOutcome<Grant: Equatable & Sendable>: Equatable, Sendable {
+    /// The authorization code, from a callback whose `state` matches.
+    case code(Grant)
+    /// The user turned the request down.
+    case denied
+    /// A callback whose `state` is missing or wrong: not from this sign-in.
+    case foreign
+    /// Something else the browser asked for, such as /favicon.ico.
+    case notFound
+}
+
+/// Answers a provider's redirect on a loopback-only port, for OpenRouter and ChatGPT. It takes the first callback
+/// whose `state` matches, ignores everything else (a stray /favicon.ico, a page that guessed the port), and stops when
+/// sign-in ends.
+final class OAuthCallbackListener<Grant: Equatable & Sendable>: @unchecked Sendable {
     private struct State {
         var ready: CheckedContinuation<UInt16, Error>?
-        var waiter: CheckedContinuation<String, Error>?
-        var outcome: Result<String, Error>?
+        var waiter: CheckedContinuation<Grant, Error>?
+        var outcome: Result<Grant, Error>?
     }
 
     private let listener: NWListener
-    private let queue = DispatchQueue(label: "benson.openrouter.oauth-callback")
+    private let queue = DispatchQueue(label: "benson.oauth-callback")
     private let state = OSAllocatedUnfairLock(initialState: State())
-    private let expectedState: String
-    private static let maxRequestHead = 16 * 1024
+    private let outcomeOfTarget: @Sendable (String) -> OAuthCallbackOutcome<Grant>
+    private static var maxRequestHead: Int { 16 * 1024 }
 
-    init(expectedState: String) throws {
-        self.expectedState = expectedState
+    /// - Parameter outcomeOfTarget: reads a request target such as `/callback?code=...&state=...`.
+    init(outcomeOfTarget: @escaping @Sendable (String) -> OAuthCallbackOutcome<Grant>) throws {
+        self.outcomeOfTarget = outcomeOfTarget
         let parameters = NWParameters.tcp
         // Loopback only: nothing on the network can reach the port, and macOS shows no firewall prompt.
         parameters.requiredInterfaceType = .loopback
@@ -332,7 +337,7 @@ final class OAuthCallbackListener: @unchecked Sendable {
     }
 
     private func answer(_ connection: NWConnection, target: String) {
-        let outcome = OpenRouterOAuth.callbackOutcome(requestTarget: target, expectedState: expectedState)
+        let outcome = outcomeOfTarget(target)
         connection.send(content: OpenRouterOAuth.httpResponse(for: outcome), completion: .contentProcessed { _ in
             connection.cancel()
         })
@@ -347,13 +352,13 @@ final class OAuthCallbackListener: @unchecked Sendable {
     }
 
     /// Waits for the code. Ends with `.timedOut` after `timeout`, or `.cancelled` if the calling task is cancelled.
-    func waitForCode(timeout: TimeInterval) async throws -> String {
+    func waitForCode(timeout: TimeInterval) async throws -> Grant {
         queue.asyncAfter(deadline: .now() + timeout) { [weak self] in
             self?.finish(.failure(OpenRouterOAuth.SignInError.timedOut))
         }
         return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<String, Error>) in
-                let early = state.withLock { s -> Result<String, Error>? in
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Grant, Error>) in
+                let early = state.withLock { s -> Result<Grant, Error>? in
                     if let outcome = s.outcome { return outcome }
                     s.waiter = continuation
                     return nil
@@ -366,8 +371,8 @@ final class OAuthCallbackListener: @unchecked Sendable {
     }
 
     /// Records the first outcome and wakes the waiter; later outcomes are ignored.
-    private func finish(_ result: Result<String, Error>) {
-        let waiter = state.withLock { s -> CheckedContinuation<String, Error>? in
+    private func finish(_ result: Result<Grant, Error>) {
+        let waiter = state.withLock { s -> CheckedContinuation<Grant, Error>? in
             guard s.outcome == nil else { return nil }
             s.outcome = result
             defer { s.waiter = nil }

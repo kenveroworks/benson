@@ -153,6 +153,9 @@ public struct MenuBarPanelView: View {
         input.anthropicModelID = appState.anthropicFastModel
         input.openAIModelID = appState.openAIFastModel
         input.openRouterModelID = appState.openRouterModelID
+        input.hasChatGPTSignIn = appState.hasChatGPTSignIn
+        input.chatGPTModelID = appState.chatGPTModelID
+        input.chatGPTModels = appState.chatGPTModels
         input.customBaseURL = appState.customBaseURL
         input.customModelID = appState.customModelID
         input.now = Date()
@@ -247,14 +250,21 @@ public struct MenuBarPanelView: View {
         menu.addItem(.sectionHeader(title: model.place))
         for choice in model.choices {
             let item = actions.item(choice.name, state: choice.isCurrent ? .on : .off) { [appState] in
-                guard !choice.isCurrent, model.provider == .openRouter else { return }
-                appState.openRouterModelID = choice.id
+                guard !choice.isCurrent else { return }
+                switch model.provider {
+                case .openRouter: appState.openRouterModelID = choice.id
+                case .chatGPT: appState.chatGPTModelID = choice.id
+                default: break
+                }
             }
             item.toolTip = choice.id
             menu.addItem(item)
         }
         menu.addItem(.separator())
-        menu.addItem(actions.item("More Models\u{2026}") { [onOpenSettings] in
+        if model.provider == .chatGPT {
+            menu.addItem(actions.item("Manage Usage\u{2026}") { NSWorkspace.shared.open(ChatGPTOAuth.usageURL) })
+        }
+        menu.addItem(actions.item(model.provider == .chatGPT ? "Model Settings\u{2026}" : "More Models\u{2026}") { [onOpenSettings] in
             onOpenSettings?(.modelAndKeys)
         })
         keyboard.menuActions = actions
@@ -318,7 +328,8 @@ public struct MenuBarPanelView: View {
     private func setupSection(_ setup: MenuBarPanelContent.Setup) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             PanelSectionHeader(title: "Finish Setting Up")
-            setupStep(.setupModel, symbol: "cpu", title: "Connect a model", action: "Add Key", done: setup.hasModel)
+            setupStep(.setupModel, symbol: "cpu", title: "Connect a model",
+                      action: appState.providerChoice == .chatGPT ? "Sign In" : "Add Key", done: setup.hasModel)
             setupStep(.setupAccessibility, symbol: "accessibility", title: ControlPermission.thisMac.title, action: "Allow", done: setup.hasAccessibility)
             setupStep(.setupScreenRecording, symbol: "rectangle.dashed.badge.record", title: "Screen Recording", action: "Allow", done: setup.hasScreenRecording)
             PanelActionRow(

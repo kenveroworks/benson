@@ -237,6 +237,26 @@ final class MenuBarPanelTests: XCTestCase {
         XCTAssertEqual(onDefault.choices.map(\.isCurrent), [true, false])
     }
 
+    func testChatGPTPlanRow() {
+        let signedOut = model { $0.providerChoice = .chatGPT; $0.hasAnthropicKey = true }
+        XCTAssertEqual(signedOut.status, .signedOut, "A plan never falls back to a key")
+        XCTAssertEqual(signedOut.statusLabel, "Not signed in")
+        XCTAssertEqual(signedOut.actionTitle, "Sign In")
+        XCTAssertEqual(signedOut.title, "GPT-6 Luna \u{00B7} ChatGPT plan")
+
+        let signedIn = model {
+            $0.providerChoice = .chatGPT
+            $0.hasChatGPTSignIn = true
+            $0.chatGPTModelID = "gpt-6.2-sol"
+            $0.chatGPTModels = [ChatGPTPlanModel(id: "gpt-6-luna", name: "Luna"), ChatGPTPlanModel(id: "gpt-6.2-sol", name: "Sol")]
+        }
+        XCTAssertEqual(signedIn.status, .ready)
+        XCTAssertEqual(signedIn.title, "Sol \u{00B7} ChatGPT plan")
+        XCTAssertEqual(signedIn.choices, [.init(id: "gpt-6-luna", name: "Luna", isCurrent: false), .init(id: "gpt-6.2-sol", name: "Sol", isCurrent: true)])
+        // The sign-in is used only when it is the provider.
+        XCTAssertEqual(model { $0.hasAnthropicKey = false; $0.hasChatGPTSignIn = true }.status, .missingKey)
+    }
+
     // MARK: - Session
 
     func testSessionRow() throws {

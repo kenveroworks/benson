@@ -50,6 +50,7 @@ public final class JarvisAppDelegate: NSObject, NSApplicationDelegate, NSPopover
             // Public lists behind Benson's per-model OpenRouter routing; requests never wait for them.
             OpenRouterPrivacyStore.shared.refreshIfStale()
         }
+        Task { await ChatGPTSession.shared.startKeepingFresh() }
         // An install from before the vision-only projector makes it once now (see LocalClickModelStore).
         if LocalClickModelFiles.needsVisionStrip() {
             _ = LocalClickModelStore.shared
@@ -168,6 +169,7 @@ public final class JarvisAppDelegate: NSObject, NSApplicationDelegate, NSPopover
                 hasOpenAIKey: state.hasOpenAIKey,
                 hasCustomKey: state.hasCustomKey,
                 hasOpenRouterKey: state.hasOpenRouterKey,
+                hasChatGPTSignIn: state.hasChatGPTSignIn,
                 customBaseURL: state.customBaseURL,
                 customModelID: state.customModelID,
                 hasAccessibility: state.permissions.accessibility,
@@ -582,6 +584,7 @@ public final class JarvisAppDelegate: NSObject, NSApplicationDelegate, NSPopover
         hasOpenAIKey: Bool,
         hasCustomKey: Bool,
         hasOpenRouterKey: Bool = false,
+        hasChatGPTSignIn: Bool = false,
         customBaseURL: String,
         customModelID: String,
         hasAccessibility: Bool,
@@ -595,9 +598,11 @@ public final class JarvisAppDelegate: NSObject, NSApplicationDelegate, NSPopover
             }
             return CustomOpenAIClient.isLocalEndpoint(endpoint)
         }()
-        let hasConfiguredProvider = providerChoice == .openRouter
-            ? hasOpenRouterKey
-            : hasAnthropicKey || hasOpenAIKey || hasCustomKey || hasLocalCustomEndpoint
+        let hasConfiguredProvider = switch providerChoice {
+        case .openRouter: hasOpenRouterKey
+        case .chatGPT: hasChatGPTSignIn
+        default: hasAnthropicKey || hasOpenAIKey || hasCustomKey || hasLocalCustomEndpoint
+        }
         return !hasConfiguredProvider || !hasAccessibility || !hasScreenRecording
     }
 

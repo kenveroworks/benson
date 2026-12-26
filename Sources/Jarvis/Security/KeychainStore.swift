@@ -31,6 +31,11 @@ public enum KeychainStore {
         /// Saved by earlier versions; no longer shown in Settings. Only cloud transcription uses it, when no
         /// OpenRouter or OpenAI key is saved.
         case groq = "groq_api_key"
+        /// The tokens of "Continue with ChatGPT", as JSON (`ChatGPTCredential`). Gone after signing out.
+        case chatGPT = "chatgpt_credential"
+        /// Which ChatGPT account Benson is registered with (`ChatGPTRegistration`). Kept after signing out, so that
+        /// signing in again does not register Benson once more.
+        case chatGPTRegistration = "chatgpt_registration"
     }
 
     @discardableResult

@@ -184,6 +184,9 @@ struct MenuBarPanelInputs: Equatable {
     var anthropicModelID = "claude-haiku-5-5"
     var openAIModelID = "gpt-6-luna"
     var openRouterModelID = OpenRouterCatalog.defaultModel
+    var hasChatGPTSignIn = false
+    var chatGPTModelID = ChatGPTPlanCatalog.preferredModelID
+    var chatGPTModels: [ChatGPTPlanModel] = []
     var customBaseURL = ""
     var customModelID = ""
     var now = Date()
@@ -213,6 +216,8 @@ struct MenuBarPanelContent: Equatable {
             case ready
             /// The provider needs a key and none is saved.
             case missingKey
+            /// The ChatGPT plan, with nobody signed in.
+            case signedOut
             /// A custom endpoint without an address or a model name.
             case notSetUp
             /// The provider turned the key down on the last request.
@@ -239,6 +244,7 @@ struct MenuBarPanelContent: Equatable {
             switch status {
             case .ready: return nil
             case .missingKey: return "No API key"
+            case .signedOut: return "Not signed in"
             case .notSetUp: return "Finish setting it up"
             case .keyRejected: return "Key rejected"
             }
@@ -249,6 +255,7 @@ struct MenuBarPanelContent: Equatable {
             switch status {
             case .ready: return nil
             case .missingKey: return "Add Key"
+            case .signedOut: return "Sign In"
             case .notSetUp: return "Set Up"
             case .keyRejected: return "Fix Key"
             }
@@ -412,8 +419,8 @@ struct MenuBarPanelContent: Equatable {
     // MARK: - Model
 
     /// The model the next command goes to. Follows the same order as the orchestrator's provider
-    /// route: the chosen provider first, then the other configured ones (OpenRouter never falls
-    /// back to another provider).
+    /// route: the chosen provider first, then the other configured ones (OpenRouter and the ChatGPT plan
+    /// never fall back to another provider).
     static func model(_ input: MenuBarPanelInputs) -> Model {
         let customEndpoint = CustomOpenAIClient.resolvedEndpointURL(from: input.customBaseURL)
         let customModel = input.customModelID.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -453,6 +460,15 @@ struct MenuBarPanelContent: Equatable {
                 name: name, place: "OpenRouter", title: "\(name) \u{00B7} OpenRouter", provider: .openRouter,
                 status: !input.hasOpenRouterKey ? .missingKey : (id.isEmpty ? .notSetUp : .ready),
                 choices: id.isEmpty ? [] : choices
+            )
+        case .chatGPT:
+            let id = ChatGPTPlanCatalog.selection(input.chatGPTModelID, in: input.chatGPTModels)
+            var choices = input.chatGPTModels.map { Model.Choice(id: $0.id, name: $0.name, isCurrent: $0.id == id) }
+            if choices.isEmpty { choices = [Model.Choice(id: id, name: displayName(forModelID: id), isCurrent: true)] }
+            let name = choices.first(where: \.isCurrent)?.name ?? displayName(forModelID: id)
+            model = Model(
+                name: name, place: "ChatGPT plan", title: "\(name) \u{00B7} ChatGPT plan", provider: .chatGPT,
+                status: input.hasChatGPTSignIn ? .ready : .signedOut, choices: choices
             )
         case .openAI:
             if input.hasOpenAIKey { model = openAI(.ready) }

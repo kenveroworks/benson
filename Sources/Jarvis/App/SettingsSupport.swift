@@ -285,6 +285,7 @@ public enum DiagnosticsReport {
         hasAnthropicKey: Bool,
         hasOpenAIKey: Bool,
         hasOpenRouterKey: Bool,
+        hasChatGPTSignIn: Bool = false,
         hasCustomKey: Bool,
         openRouterModelID: String,
         customBaseURL: String,
@@ -299,6 +300,8 @@ public enum DiagnosticsReport {
             if !hasOpenRouterKey { return "missing key" }
             let model = openRouterModelID.trimmingCharacters(in: .whitespacesAndNewlines)
             return model.isEmpty ? "missing model" : "ready (\(model))"
+        case .chatGPT:
+            return hasChatGPTSignIn ? "ready" : "not signed in"
         case .custom:
             let model = customModelID.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !model.isEmpty else { return "missing model" }
@@ -324,6 +327,7 @@ public enum DiagnosticsReport {
             hasAnthropicKey: state.hasAnthropicKey,
             hasOpenAIKey: state.hasOpenAIKey,
             hasOpenRouterKey: state.hasOpenRouterKey,
+            hasChatGPTSignIn: state.hasChatGPTSignIn,
             hasCustomKey: state.hasCustomKey,
             openRouterModelID: state.openRouterModelID,
             customBaseURL: state.customBaseURL,

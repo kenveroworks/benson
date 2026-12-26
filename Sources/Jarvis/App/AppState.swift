@@ -9,6 +9,8 @@ public enum LLMProviderChoice: String, CaseIterable, Identifiable, Codable, Send
     case anthropic = "anthropic"
     case openAI = "openai"
     case openRouter = "openrouter"
+    /// The user's ChatGPT plan, signed in to instead of paid for by key (`ChatGPTPlanClient`).
+    case chatGPT = "chatgpt"
     case custom = "custom"
 
     public var id: String { rawValue }
@@ -19,6 +21,7 @@ public enum LLMProviderChoice: String, CaseIterable, Identifiable, Codable, Send
         case .anthropic: return "Anthropic"
         case .openAI: return "OpenAI"
         case .openRouter: return "OpenRouter"
+        case .chatGPT: return "ChatGPT"
         case .custom: return "Custom"
         }
     }
@@ -744,6 +747,8 @@ public final class AppState: ObservableObject {
             if folded != reasoningEffort {
                 reasoningEffort = folded
             }
+            // Another level, from the menu bar or by voice, replaces the exact one picked for ChatGPT.
+            if folded != oldValue { chatGPTEffort = nil }
             UserDefaults.standard.set(reasoningEffort.rawValue, forKey: "jarvis.reasoningEffort")
         }
     }
@@ -966,6 +971,49 @@ public final class AppState: ObservableObject {
     public var activeOpenRouterRouting: OpenRouterRouting {
         providerChoice == .openRouter ? OpenRouterPrivacyStore.shared.routing(forModel: openRouterModelID) : .off
     }
+    /// The model on the user's ChatGPT plan, one of `chatGPTModels`.
+    @Published public var chatGPTModelID: String {
+        didSet {
+            UserDefaults.standard.set(chatGPTModelID, forKey: "jarvis.chatGPT.modelID")
+            if let effort = chatGPTEffort, chatGPTModel?.efforts.contains(effort) != true { chatGPTEffort = nil }
+        }
+    }
+    /// An exact effort of that model, such as "xhigh". Nil follows `reasoningEffort`.
+    @Published public private(set) var chatGPTEffort: String? {
+        didSet { UserDefaults.standard.set(chatGPTEffort, forKey: "jarvis.chatGPT.effort") }
+    }
+    /// Sooner answers that use more of the plan. Only some models have it.
+    @Published public var chatGPTFastMode: Bool {
+        didSet { UserDefaults.standard.set(chatGPTFastMode, forKey: "jarvis.chatGPT.fastMode") }
+    }
+    /// What the signed-in account may use, from the last time OpenAI was asked.
+    @Published public internal(set) var chatGPTModels: [ChatGPTPlanModel]
+    public var chatGPTModel: ChatGPTPlanModel? { chatGPTModels.first { $0.id == chatGPTModelID } }
+
+    /// The effort ChatGPT requests run at now, by OpenAI's name.
+    public var chatGPTEffortInUse: String {
+        chatGPTPlanOptions.effort(for: reasoningEffort, modelID: chatGPTModelID)
+    }
+    /// Picks an exact effort. Fast, Balanced or Thorough moves along, so the menu bar shows the nearest of them.
+    public func chooseChatGPTEffort(_ effort: String) {
+        reasoningEffort = ChatGPTEffort.level(of: effort).effort
+        chatGPTEffort = effort
+    }
+    var chatGPTPlanOptions: ChatGPTPlanOptions {
+        ChatGPTPlanOptions(
+            offeredEfforts: chatGPTModel?.efforts ?? [],
+            exactEffort: chatGPTEffort,
+            level: reasoningEffort,
+            fastMode: chatGPTFastMode && chatGPTModel?.offersFastMode == true
+        )
+    }
+    /// Takes over a new list, and another model when the chosen one is no longer on it.
+    func takeChatGPTModels(_ models: [ChatGPTPlanModel]) {
+        chatGPTModels = models
+        ChatGPTPlanCatalog.save(models)
+        chatGPTModelID = ChatGPTPlanCatalog.selection(chatGPTModelID, in: models)
+    }
+
     @Published public var customBaseURL: String {
         didSet { UserDefaults.standard.set(customBaseURL, forKey: "jarvis.custom.baseURL") }
     }
@@ -981,6 +1029,7 @@ public final class AppState: ObservableObject {
     @Published public var hasAnthropicKey: Bool = false
     @Published public var hasCustomKey: Bool = false
     @Published public var hasOpenRouterKey: Bool = false
+    @Published public var hasChatGPTSignIn: Bool = false
     @Published public var hasJevKey: Bool = false
     @Published public var hasGeminiDecisionKey: Bool = false
     /// Who judges whether a sentence with Benson's name in it was said to Benson (`JevClient`). An OpenRouter key is
@@ -1069,6 +1118,10 @@ public final class AppState: ObservableObject {
         self.anthropicFastModel = "claude-haiku-5-5"
         self.anthropicDeepModel = "claude-sonnet-5-6"
         self.openRouterModelID = defaults.string(forKey: "jarvis.openRouter.modelID") ?? OpenRouterCatalog.defaultModel
+        self.chatGPTModels = ChatGPTPlanCatalog.saved(in: defaults)
+        self.chatGPTModelID = defaults.string(forKey: "jarvis.chatGPT.modelID") ?? ChatGPTPlanCatalog.preferredModelID
+        self.chatGPTEffort = defaults.string(forKey: "jarvis.chatGPT.effort")
+        self.chatGPTFastMode = defaults.bool(forKey: "jarvis.chatGPT.fastMode")
         self.customBaseURL = defaults.string(forKey: "jarvis.custom.baseURL") ?? "https://openrouter.ai/api/v1"
         self.customModelID = defaults.string(forKey: "jarvis.custom.modelID") ?? "anthropic/claude-haiku-5-5"
         self.customCoordinateSpace = ModelCoordinateSpace(rawValue: defaults.string(forKey: "jarvis.custom.coordinateSpace") ?? "") ?? .auto
@@ -1235,6 +1288,7 @@ public final class AppState: ObservableObject {
         hasAnthropicKey = KeychainStore.exists(.anthropic)
         hasCustomKey = KeychainStore.exists(.custom)
         hasOpenRouterKey = KeychainStore.exists(.openRouter)
+        hasChatGPTSignIn = KeychainStore.exists(.chatGPT)
         hasJevKey = KeychainStore.exists(.jev)
         hasGeminiDecisionKey = KeychainStore.exists(.geminiDecision)
         hasGroqKey = KeychainStore.exists(.groq)

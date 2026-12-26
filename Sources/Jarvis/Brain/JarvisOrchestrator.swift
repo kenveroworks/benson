@@ -916,6 +916,8 @@ public final class JarvisOrchestrator {
                     )
                 }
             }
+        } else if route.label == ProviderRoute.chatGPTLabel {
+            ChatGPTPlanClient.prewarm()
         } else {
             CustomOpenAIClient.shared.prewarmConnection(rawBaseURL: route.customBaseURL)
         }
@@ -941,6 +943,8 @@ public final class JarvisOrchestrator {
             AnthropicClient.shared.prewarmConnection(rawBaseURL: route.customBaseURL)
         } else if route.label == "OpenAI" {
             OpenAIClient.shared.prewarmConnection()
+        } else if route.label == ProviderRoute.chatGPTLabel {
+            ChatGPTPlanClient.prewarm()
         } else {
             CustomOpenAIClient.shared.prewarmConnection(rawBaseURL: route.customBaseURL)
         }
@@ -3321,14 +3325,17 @@ public final class JarvisOrchestrator {
         // ── Tier 1–3: Provider-Routed Streaming Loop ──
         guard let route = resolveProviderRoute() else {
             cancelDraftIfUnused()
-            state.errorPillLabel = "No API key"
+            let wantsSignIn = state.providerChoice == .chatGPT
+            state.errorPillLabel = wantsSignIn ? "Not signed in" : "No API key"
             state.phase = .error
             state.showReply(
-                state.providerChoice == .openRouter
+                wantsSignIn
+                    ? "Sign in to ChatGPT in Benson to continue."
+                    : state.providerChoice == .openRouter
                     ? "Add your OpenRouter key in Benson to continue."
                     : "Open Benson to choose a model and add an API key.",
                 autoHideAfter: 5.0,
-                actionLabel: "Add Key",
+                actionLabel: wantsSignIn ? "Sign In" : "Add Key",
                 isError: true
             ) {
                 PopoverMetricsState.shared.openSettings(page: .modelAndKeys)
@@ -11866,6 +11873,8 @@ public final class JarvisOrchestrator {
     // MARK: - Helpers & Routing
 
     private struct ProviderRoute: Sendable {
+        static let chatGPTLabel = "ChatGPT"
+
         let label: String
         let apiKey: String
         let customBaseURL: String?
@@ -11952,6 +11961,24 @@ public final class JarvisOrchestrator {
         }
         let words = trimmed.lowercased().split { !$0.isLetter && !$0.isNumber }
         return words.contains("send")
+    }
+
+    /// The user's ChatGPT plan. It has no key: the client gets a token of its own for each request.
+    private func chatGPTRoute() -> ProviderRoute? {
+        let state = AppState.shared
+        guard state.hasChatGPTSignIn else { return nil }
+        let model = ChatGPTPlanCatalog.selection(state.chatGPTModelID, in: state.chatGPTModels)
+        return ProviderRoute(
+            label: ProviderRoute.chatGPTLabel,
+            apiKey: "",
+            customBaseURL: nil,
+            client: ChatGPTPlanClient(options: state.chatGPTPlanOptions),
+            fastModel: model,
+            visionModel: model,
+            deepModel: model,
+            coordinateSpace: .pixels,
+            usesAnthropicClient: false
+        )
     }
 
     private func resolveProviderRoute() -> ProviderRoute? {
@@ -12066,6 +12093,8 @@ public final class JarvisOrchestrator {
         let ordered: [ProviderRoute?]
         switch state.providerChoice {
         case .openRouter: ordered = [openRouterRoute]
+        // Alone, so that a used-up plan never turns into spending on a saved API key.
+        case .chatGPT: ordered = [chatGPTRoute()]
         case .anthropic: ordered = [anthropicRoute, openAIRoute, customRoute]
         case .openAI: ordered = [openAIRoute, anthropicRoute, customRoute]
         case .custom: ordered = [customRoute, anthropicRoute, openAIRoute]

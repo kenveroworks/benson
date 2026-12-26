@@ -1,0 +1,21 @@
+name: Report a bug
+description: Something does not work, or Benson did the wrong thing.
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you said or typed, what Benson did, and what you wanted instead.
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Your computer
+      description: Benson's version, your system and the AI model. Benson fills this in when you come from its Settings.
+      placeholder: Benson 1.1.1, macOS 26.5, DeepSeek V4.1 Flash
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics (optional)
+      description: "In Benson: Settings > Activity > Copy Diagnostics. Everyone can read this page, so look through it before you send it."

@@ -121,7 +121,7 @@ On the Mac, setup has a switch for automatic updates. It is on, and you can turn
 - [Build from source](docs/building.md), and the [Windows](windows/README.md) and [Linux](linux/README.md) apps
 - Optional local click model: [Swooplet-Omni-2B](https://huggingface.co/kareemgameel/Swooplet-Omni-2B) by [Kareem Gameel](https://github.com/kareem-g)
 
-[Bug reports](https://github.com/kenveroworks/benson/issues) and pull requests are welcome.
+[Report a bug](https://github.com/kenveroworks/benson/issues/new?template=bug.yml) or [send feedback](https://github.com/kenveroworks/benson/issues/new?template=feedback.yml). Pull requests are welcome too.
 
 ## Sponsors
 

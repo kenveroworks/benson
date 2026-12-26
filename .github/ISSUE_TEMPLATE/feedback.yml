@@ -1,0 +1,14 @@
+name: Send feedback
+description: An idea, a wish, or what you think of Benson.
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What is on your mind?
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Your computer (optional)
+      placeholder: Benson 1.1.1, macOS 26.5

@@ -41,9 +41,7 @@
   <sub><a href="https://github.com/kenveroworks/benson/issues/1">@ribeck18</a> on GitHub</sub>
 </p>
 
-https://github.com/user-attachments/assets/a097c641-787c-4eeb-92fe-eb5b4cdb278a
-
-<sub>The video shows an earlier version.</sub>
+https://github.com/user-attachments/assets/741c644b-6151-4a25-bf29-160ae0257f5a
 
 <p align="center">
   <strong>"I just had Benson post 68 videos with descriptions, titles, and thumbnails to both tiktok AND instagram. It cost me $0.07"</strong><br/>

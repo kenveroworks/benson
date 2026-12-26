@@ -91,10 +91,10 @@ public enum OutboundSendPolicy {
 
     /// True when the user holds back the word at `index`: "don't press submit", "stop before you submit it", "so I can
     /// submit it", "let me check, then submit", "get it ready to submit". Getting this wrong only means Benson asks.
-    static func isHeldBack(_ ws: [String], at index: Int) -> Bool {
+    static func isHeldBack(_ ws: [String], at index: Int, alsoWhenTheyDoIt: Bool = true) -> Bool {
         let before = Array(ws[max(0, index - 5)..<index])
         if before.contains(where: { holdWords.contains($0) }) || containsPhrase("let me", inWords: before) { return true }
-        if before.suffix(2).contains(where: { ["i", "ill", "id", "we", "well"].contains($0) }) { return true }
+        if alsoWhenTheyDoIt, before.suffix(2).contains(where: { ["i", "ill", "id", "we", "well"].contains($0) }) { return true }
         return before.last == "to" && ["ready", "how", "where", "when"].contains(before.dropLast().last ?? "")
     }
 

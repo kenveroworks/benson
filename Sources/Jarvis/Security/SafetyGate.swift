@@ -114,6 +114,8 @@ public struct SafetyOutboundContext: Sendable, Equatable {
     public var userCommand: String
     /// What is typed into a terminal is sent right after, so the question is about sending it and one yes covers both.
     public var sendsNext: Bool = false
+    /// What waits in the terminal from an earlier step while more is typed there. A line break sends it too.
+    public var waitsThere: String = ""
     /// The user has just said yes to exactly the text that waits in the terminal in front, or is typed there now.
     public var typedTextAllowed: Bool = false
     /// What a saved skill types into the terminal this step opens, so that one question shows and covers both.
@@ -328,7 +330,8 @@ public final class SafetyGate {
     /// `tail -f` read on by themselves, `sort -o` writes.
     private nonisolated static let pickers = ["grep": "ivcnowxEFqABCm", "head": "nc", "tail": "nc", "wc": "lwmc", "cat": "n", "sort": "nruh"]
     /// What makes a shell do more than start one program. Parentheses too: zsh runs what is in `ls *(e:'…':)` for each file.
-    private nonisolated static let shellSigns = Set("&><$`*?()\n\r".unicodeScalars)
+    /// And braces: `-{delete,print}` becomes two words.
+    private nonisolated static let shellSigns = Set("&><$`*?(){}\n\r".unicodeScalars)
     /// Everything `find` can do besides finding.
     private nonisolated static let findersThatAct = ["-exec", "-ok", "-delete", "-fprint", "-fls"]
 
@@ -338,12 +341,17 @@ public final class SafetyGate {
         let kept = cmd.replacingOccurrences(
             of: #"(?<=\s)(?:[12&]?>\s?/dev/null|2>&1)(?=\s|$|;)"#, with: " ", options: .regularExpression
         )
-        // Quoted text that holds a separator is cut there too, and then a part does not start with a program that is known.
+        // For the shell a separator in quotes or behind a backslash belongs to a name. Cut there, the parts say something else
+        // than what runs, and one of them is left with half a pair of quotes or with the backslash.
+        func isWhole(_ part: String) -> Bool {
+            !part.replacingOccurrences(of: #""[^"\\]*"|'[^']*'|\\ "#, with: "", options: .regularExpression).contains { "\"'\\".contains($0) }
+        }
         let parts = kept.replacingOccurrences(of: "&&", with: ";").replacingOccurrences(of: "||", with: ";")
             .replacingOccurrences(of: "|", with: ";|").split(separator: ";", omittingEmptySubsequences: false)
         return parts.allSatisfy { piece in
             let isPiped = piece.hasPrefix("|")
             let part = isPiped ? piece.dropFirst() : piece
+            guard isWhole(String(part)) else { return false }
             let norm = normalizeForInspection(String(part))
             let ws = norm.split(separator: " ").map(String.init)
             let program = ws.first ?? ""
@@ -351,7 +359,7 @@ public final class SafetyGate {
             let isPlain = isSafe && !part.unicodeScalars.contains { Self.shellSigns.contains($0) }
             // Only what comes through the pipe: a file named after it would be read. `grep` takes the words to look for.
             if isPiped, let options = pickers[program] {
-                let rest = part.split(separator: " ").dropFirst()
+                let rest = part.split(separator: " ").dropFirst().map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "\"'")) }
                 return isPlain && rest.allSatisfy { !$0.hasPrefix("-") || $0.dropFirst().allSatisfy { $0.isNumber || options.contains($0) } }
                     && rest.count { !$0.hasPrefix("-") && !(["grep", "head", "tail"].contains(program) && Int($0) != nil) } <= (program == "grep" ? 1 : 0)
             }
@@ -1941,9 +1949,13 @@ public final class SafetyGate {
             || (program.isAssistant || outbound.isAssistant) && outbound.isUserRequestedSend(app: app, toAssistant: true, text: trimmed)
         switch program {
         case .assistant:
-            // Typed words wait there until Return, which is when Benson asks. A line break in them may send them at once.
-            guard !ownWords, trimmed.contains(where: \.isNewline) || txt.last?.isNewline == true else { return nil }
-            return promptRisk(trimmed, app: app, webTainted: webTainted, outbound: outbound)
+            // Typed words wait there until Return, which is when Benson asks. A line break in them may send them at once, and
+            // whatever waits there from before.
+            guard txt.contains(where: \.isNewline) else { return nil }
+            let before = outbound.waitsThere.trimmingCharacters(in: .whitespacesAndNewlines)
+            let isBeforeOwn = before.isEmpty || outbound.isUserRequestedSend(app: app, toAssistant: true, text: before)
+            if isBeforeOwn, ownWords || trimmed.isEmpty { return nil }
+            return promptRisk([before, trimmed].filter { !$0.isEmpty }.joined(separator: "\n"), app: app, webTainted: webTainted, outbound: outbound)
         case .interpreter(let name):
             let what = outbound.sendsNext ? program.sending(in: app) : "Type into \(name)"
             if webTainted && !ownWords {

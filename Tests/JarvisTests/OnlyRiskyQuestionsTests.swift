@@ -27,6 +27,35 @@ final class OnlyRiskyQuestionsTests: XCTestCase {
         XCTAssertNotNil(risk(ActionStep(op: "close_app", target: "Brave Browser"), app: "Notes", said: "close the notes app"))
     }
 
+    func testAnAppThatIsNamedIsClosedHoweverTheSentenceBegins() {
+        for app in ["App Store", "Notes", "Calculator"] {
+            for said in ["I could close app store notes and calculator.", "could you close App Store, Notes and Calculator", "I'd like to close the App Store, Notes and the Calculator"] {
+                XCTAssertNil(risk(ActionStep(op: "close_app", target: app), said: said), "\(app): \(said)")
+            }
+            for said in ["don't close app store notes or calculator", "wait before you close app store, notes and calculator", "let me close app store notes and calculator",
+                         "what is this page about, so I can close it", "I could close it"] {
+                XCTAssertNotNil(risk(ActionStep(op: "close_app", target: app), said: said), "\(app): \(said)")
+            }
+        }
+        XCTAssertNotNil(risk(ActionStep(op: "close_app", target: "Mail"), said: "I could close app store notes and calculator."), "nobody named it")
+    }
+
+    func testALineBreakAloneSendsWhatWaitsInAnAgent() {
+        let lineBreak = ActionStep(op: "type_text", text: "\n")
+        var context = terminal("claude")
+        XCTAssertNil(risk(lineBreak, app: "Terminal", context), "nothing waits there")
+        context.waitsThere = "delete the old backups and push"
+        let asked = risk(lineBreak, app: "Terminal", context)
+        XCTAssertEqual(asked?.message, "delete the old backups and push")
+        XCTAssertEqual(risk(ActionStep(op: "type_text", text: "now\n"), app: "Terminal", context)?.message, "delete the old backups and push\nnow")
+        XCTAssertNotNil(risk(ActionStep(op: "type_text", text: "\nnow"), app: "Terminal", context), "the break comes first")
+        XCTAssertNil(risk(ActionStep(op: "type_text", text: "now"), app: "Terminal", context), "it only waits there")
+        // The user's own words need no question, typed in one step or two.
+        var own = terminal("claude", said: "tell claude the build failed again")
+        own.waitsThere = "the build failed again"
+        XCTAssertNil(risk(lineBreak, app: "Terminal", own))
+    }
+
     func testAMisheardNameOfTheBrowserInFrontIsStillThatBrowser() {
         XCTAssertNil(risk(ActionStep(op: "close_app", target: "Brave Browser"), said: "now you can quit bread"))
         XCTAssertNil(risk(ActionStep(op: "close_app", target: "Safari"), app: "Safari", said: "quit safar"))
@@ -390,6 +419,11 @@ final class RepliesToReadTests: XCTestCase {
             // zsh runs what is in the parentheses behind a file name.
             "ls ~/Documents(e:'touch made':)", "echo a(e:'touch made':)", "ls ~/Documents(+cmd)", "ls | grep a(e:'touch made':)",
             "find ~/Documents(e:'touch made':) -name x", "wc -l ~/a(e:'touch made':)",
+            // For the shell a separator in quotes or behind a backslash is part of a name, and braces make two words.
+            "find ~/Documents ! -name \"a;ls\" -delete", "find ~/Documents ! -name 'a|ls' -delete", "find ~/Documents ! -name 'a&&ls' -type f -delete",
+            "find ~/Documents ! -name a\\;ls -delete", "find ~/Documents ! -name \"a\\\";ls\" -delete", "find ~/Documents ! -name 'it\"s;ls' -delete",
+            "find ~/Documents -type f -{delete,print}", "find ~/Documents \"-delete\"", "find ~/Documents -del'ete'", "find ~/Documents -d\\elete",
+            "ls | grep \"-re.\"", "ls | grep '-r' x", "ls | sort \"-o\" x",
         ] {
             XCTAssertTrue(asks(command, afterWeb: false), command)
             XCTAssertTrue(asks(command, afterWeb: true), command)

@@ -36,8 +36,10 @@ enum AppCloseRequest {
             let said = OutboundSendPolicy.words(clause)
             for i in said.indices {
                 guard closing.contains(said[i]) || (said[i] == "rid" && i > 0 && ["get", "getting"].contains(said[i - 1])) else { continue }
-                if OutboundSendPolicy.isHeldBack(said, at: i) { return false }
+                if OutboundSendPolicy.isHeldBack(said, at: i, alsoWhenTheyDoIt: false) { return false }
                 isAsked = true
+                // "Okay, close Notes" can be heard as "I could close Notes". The app's name settles it, "it" does not.
+                if OutboundSendPolicy.isHeldBack(said, at: i) { continue }
                 let what = said[(i + 1)...].prefix(3)
                 guard !what.isEmpty, !what.contains(where: pageWords.contains) else { continue }
                 if what.contains(where: pointing.contains) {

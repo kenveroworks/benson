@@ -11324,6 +11324,8 @@ public final class JarvisOrchestrator {
         private(set) var bundleID = ""
         /// The user asked for other words, so what is typed next takes the place of what is in the field.
         var isBeingReworded = false
+        /// The last text ended with a line break, which sends it in a terminal.
+        var wentWithBreak = false
         /// The field with the keyboard, as it was last read.
         var field: String?
 
@@ -11380,6 +11382,7 @@ public final class JarvisOrchestrator {
         let app = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? ""
         var typed = pendingTypedTexts[app] ?? TypedText()
         typed.add(trimmed, bundleID: app)
+        typed.wentWithBreak = text.last?.isNewline == true
         pendingTypedTexts[app] = typed
         typedThisTask = typed.text
     }
@@ -11576,6 +11579,9 @@ public final class JarvisOrchestrator {
                     // The Return after it belongs to the same yes.
                     allowedTerminalText = (line.text, frontApp.bundleIdentifier ?? "", program, Date())
                 }
+            }
+            if let before = pendingTypedTexts[frontApp.bundleIdentifier ?? ""], !before.wentWithBreak, before.isWaiting(inField: nil) {
+                context.waitsThere = before.text
             }
             context.sendsNext = returnFollows || (action.text ?? "").hasSuffix("\n")
                 || (!activeCommandIsUntrusted && !isDoingSkillSteps && OutboundSendPolicy.commandAsksToSend(activeUserCommand))

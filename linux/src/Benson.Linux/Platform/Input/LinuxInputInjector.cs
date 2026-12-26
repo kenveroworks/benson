@@ -755,7 +755,8 @@ internal sealed class LinuxInputInjector : IInputInjector
             ct.ThrowIfCancellationRequested();
             RecordSyntheticPoint(point);
             _backend.Button(button, true);
-            await Task.Delay(HoldMs, ct).ConfigureAwait(false);
+            // Not stopped in between: the button would stay down.
+            await Task.Delay(HoldMs, CancellationToken.None).ConfigureAwait(false);
             _backend.Button(button, false);
             if (i < clicks - 1) await Task.Delay(24, ct).ConfigureAwait(false);
         }

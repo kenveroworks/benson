@@ -650,7 +650,13 @@ internal sealed class LinuxBensonApplication : IOverlayHost, IOwnWindowsProvider
         bool shouldLoad = _state.IsSessionAwake && _state.NeedsParakeet && _parakeet.IsModelDownloaded;
         if (shouldLoad == _lastParakeetShouldLoad) return;
         _lastParakeetShouldLoad = shouldLoad;
-        if (shouldLoad) _ = _parakeet.WarmLoadIfInstalledAsync();
+        if (shouldLoad)
+        {
+            _ = _parakeet.WarmLoadIfInstalledAsync().ContinueWith(loaded =>
+            {
+                if (!loaded.Result && SherpaLibrary.Note is { } note) _state.ParakeetStatusNote = note;
+            }, TaskContinuationOptions.OnlyOnRanToCompletion);
+        }
         else _ = _parakeet.UnloadFromMemoryAsync();
     }
 

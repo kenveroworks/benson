@@ -477,7 +477,7 @@ public sealed class SherpaParakeetStt : IParakeetStt
             cfg.ModelConfig.Debug = 0;
             cfg.DecodingMethod = "greedy_search";
 
-            created = new OfflineRecognizer(cfg);
+            created = SherpaLibrary.Recognizer(cfg);
             bool keep;
             OfflineRecognizer? displaced = null;
             lock (_stateLock)

@@ -60,7 +60,8 @@ public sealed class WindowsInputInjector : IInputInjector
     private readonly object _lifecycleLock = new();
     private volatile Func<bool> _secureInputProvider = static () => false;
 
-    private bool _isAgentActing;
+    /// <summary>Changed only under the lock. Every movement of the mouse, in any app, waits for the hook that reads it.</summary>
+    private volatile bool _isAgentActing;
     private ulong _actingGeneration;
     private PointD? _lastSyntheticPoint;
     private long _lastSyntheticTickMs;
@@ -675,6 +676,8 @@ public sealed class WindowsInputInjector : IInputInjector
                 uint msg = unchecked((uint)wParam.ToInt64());
                 if (msg == Win32.WM_MOUSEMOVE)
                 {
+                    // Nothing to do while Benson leaves the mouse alone, which is nearly always.
+                    if (!_isAgentActing) return Win32.CallNextHookEx(IntPtr.Zero, nCode, wParam, lParam);
                     bool acting;
                     PointD? synthPt;
                     long synthAt;
@@ -904,7 +907,8 @@ public sealed class WindowsInputInjector : IInputInjector
             ct.ThrowIfCancellationRequested();
             RecordSyntheticPoint(point);
             SendMouseButton(point, downFlag);
-            await Task.Delay(28, ct).ConfigureAwait(false);
+            // Not stopped in between: the button would stay down.
+            await Task.Delay(28, CancellationToken.None).ConfigureAwait(false);
             SendMouseButton(point, upFlag);
             if (i < clicks - 1) await Task.Delay(24, ct).ConfigureAwait(false);
         }

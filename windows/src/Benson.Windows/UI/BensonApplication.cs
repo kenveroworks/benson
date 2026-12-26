@@ -992,7 +992,10 @@ public sealed class BensonApplication : IOverlayHost, IDisposable
         if (shouldLoad)
         {
             _ = _parakeet.WarmLoadIfInstalledAsync().ContinueWith(_ =>
-                _state.IsParakeetLoadedInRam = _parakeet.IsLoadedInRam);
+            {
+                _state.IsParakeetLoadedInRam = _parakeet.IsLoadedInRam;
+                if (!_parakeet.IsLoadedInRam && SherpaLibrary.Note is { } note) _state.ParakeetStatusNote = note;
+            });
         }
         else
         {

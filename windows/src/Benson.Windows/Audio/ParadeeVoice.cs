@@ -172,8 +172,8 @@ public sealed class ParadeeVoice : IDisposable
     };
 
     /// <summary>
-    /// "Benson --voice-check": every voice says a sentence without playing it. Proves in a finished app that the files
-    /// are there and that the library is the right one.
+    /// "Benson --voice-check": every voice says a sentence without playing it, and the speech library is loaded. Proves in
+    /// a finished app that the files are there and that the libraries are the right ones.
     /// </summary>
     public static int Check(TextWriter output)
     {
@@ -189,6 +189,8 @@ public sealed class ParadeeVoice : IDisposable
                 if (seconds is < 2 or > 8 || said!.Max(s => Math.Abs((int)s)) < 3_000) all = false;
             }
         }
+        output.WriteLine($"speech library: {SherpaLibrary.Problem ?? "ok"}");
+        if (SherpaLibrary.Problem is not null) all = false;
         output.WriteLine(all ? "voices: ok" : "voices: failed");
         return all ? 0 : 1;
     }

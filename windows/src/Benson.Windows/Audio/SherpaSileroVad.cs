@@ -291,7 +291,7 @@ public sealed class SherpaSileroVad : ISileroVad, IAsyncDisposable
                 cfg.Provider = "cpu";
                 cfg.Debug = 0;
 
-                created = new VoiceActivityDetector(cfg, 30.0f);
+                created = SherpaLibrary.Detector(cfg, 30.0f);
             }
             catch (Exception ex)
             {

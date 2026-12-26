@@ -984,7 +984,7 @@ private enum AudioCallbackBridge {
         on inputNode: AVAudioInputNode,
         box: AudioRequestBox,
         callbacks: AudioTapCallbacks
-    ) -> NSError? {
+    ) -> (any Error)? {
         BensonInstallInputTap(inputNode) { buffer, time in
             box.append(buffer, at: SixteenKilohertz.seconds(time), callbacks: callbacks)
         }

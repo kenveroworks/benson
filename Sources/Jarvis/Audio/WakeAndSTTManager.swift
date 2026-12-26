@@ -3491,8 +3491,9 @@ public final class WakeAndSTTManager {
 
     /// Any other way to ask for a site or an app, and the apps a sentence names further on. Only where the words are
     /// surely for Benson: whoever else is talking must not open anything.
-    private func getReadyEarly(for words: String) {
-        guard Self.isEarlybirdConfidentForSpeculativePreOpen(latestEarlybirdUpdate), mayBeActedOnEarly(words) else { return }
+    /// `isSure`: the voice pack heard them, which is right far more often than the small model that hears them first.
+    private func getReadyEarly(for words: String, isSure: Bool = false) {
+        guard isSure || Self.isEarlybirdConfidentForSpeculativePreOpen(latestEarlybirdUpdate), mayBeActedOnEarly(words) else { return }
         // "My messages" with a website in front may be that site's own.
         guard SpokenPlaces.partOfPage(in: words) == nil || !SafetyGate.isBrowserApp(NSWorkspace.shared.frontmostApplication?.localizedName ?? "") else { return }
         EarlyOpener.shared.heard(words, hasOpened: { [weak self] in self?.hasFiredSpeculativeTarget ?? true }) { [weak self] target in
@@ -3500,6 +3501,16 @@ public final class WakeAndSTTManager {
             self.hasFiredSpeculativeTarget = true
             self.onSpeculativeTarget?(target)
         }
+    }
+
+    /// The words in the bar, as the voice pack has heard them so far. The small model is often not sure enough of its own.
+    private func actEarly(on words: String) {
+        guard !words.isEmpty, !isCommittingCommand, !isSteeringCapture, !isLiveDictating, !isLiveScrollingPure, !capturedViaPushToTalk else { return }
+        if !hasFiredSpeculativeTarget, mayBeActedOnEarly(words), let target = Self.targetToPreOpen(in: words) {
+            hasFiredSpeculativeTarget = true
+            onSpeculativeTarget?(target)
+        }
+        getReadyEarly(for: words, isSure: true)
     }
 
     /// Said to Benson, and something to do now.
@@ -4217,6 +4228,7 @@ public final class WakeAndSTTManager {
                 guard !Task.isCancelled, self.isCommandActive, self.sessionGeneration == gen, self.mayActOnLiveWords else { continue }
                 let seconds = Double(clip.count) / 16_000
                 self.show(self.previewText.add(self.wordsWithoutWakeWord(pass, isCut: foundWakeWord), windowSeconds: seconds))
+                self.actEarly(on: self.previewText.said)
                 if let dropped = self.previewText.advance(windowSeconds: seconds) {
                     from = clipStart + Int64(dropped * 16_000)
                 }
@@ -5185,6 +5197,7 @@ public final class WakeAndSTTManager {
         capturedViaWakeWord = viaWakeWord
         capturedViaManualTrigger = manualTrigger
         wakeWordNeedsProof = viaWakeWord && isSpeechHeldForMedia()
+        if wakeWordNeedsProof { AppState.shared.appendLog("Voice: something is playing, so nothing starts early until the name was heard for certain") }
         wakeHeardCursor = requestBox.currentWriteCursor()
         lastAcousticSilenceMs = 0
         invalidateFinalPass()

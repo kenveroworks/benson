@@ -363,6 +363,21 @@ final class OpenMicMediaTests: XCTestCase {
         XCTAssertEqual(preview.add(words("go to YouTube, and search"), windowSeconds: 2), .init(confirmed: "go to", uncertain: "YouTube, and search"))
     }
 
+    /// What Benson may act on while the user is still talking: all of it, not only what fits in the bar.
+    func testTheWordsHeardSoFarLeaveOutWhatIsNotSure() {
+        var preview = LivePreviewText()
+        let long = "Open my terminal and move it to the right and then"
+        _ = preview.add(words(long), windowSeconds: 4)
+        XCTAssertEqual(preview.said, long)
+        _ = preview.add(words(long + " op"), windowSeconds: 3.6)
+        XCTAssertEqual(preview.said, long, "a word that is still being said")
+        var doubted = words("Open Spotify and play")
+        doubted[1] = RecognizedWord(text: "Spotty", start: 0.3, end: 0.6, confidence: 0.3)
+        preview = LivePreviewText()
+        _ = preview.add(doubted, windowSeconds: 2)
+        XCTAssertEqual(preview.said, "Open")
+    }
+
     func testAWordStillBeingSaidOrDoubtedIsNotShown() {
         var preview = LivePreviewText()
         XCTAssertEqual(preview.add(words("Open Sport"), windowSeconds: 0.62), .init(confirmed: "", uncertain: "Open"), "Spotify, half said")

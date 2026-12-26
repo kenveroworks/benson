@@ -87,6 +87,10 @@ final class EarlyOpener {
     var isRunning: @MainActor (String) -> Bool = { name in
         NSWorkspace.shared.runningApplications.contains { $0.localizedName == name || $0.bundleURL?.deletingPathExtension().lastPathComponent == name }
     }
+    var isInFront: @MainActor (String) -> Bool = { name in
+        guard let app = NSWorkspace.shared.frontmostApplication else { return false }
+        return app.localizedName == name || app.bundleURL?.deletingPathExtension().lastPathComponent == name
+    }
     var start: @MainActor (String) -> Void = { EarlyOpener.startInBackground($0) }
     /// The words so far and how many apps they name: a window may have to move.
     var named: @MainActor (String, Int) -> Void = { _, _ in }
@@ -122,7 +126,11 @@ final class EarlyOpener {
                 guard !self.asked.contains(mention.target), self.hasSomethingToGetReady(mention.target, isFirst: isFirst) else { continue }
                 self.asked.append(mention.target)
                 questions.append(Task {
-                    guard await self.ask(isFirst ? .isFirstStep : .isNeeded, mention, words), during == self.sentence else { return }
+                    guard await self.ask(isFirst ? .isFirstStep : .isNeeded, mention, words) else {
+                        AppState.shared.appendLog("Early: \(mention.name) was named, not opened yet")
+                        return
+                    }
+                    guard during == self.sentence else { return }
                     if isFirst { open(mention.target) } else if case .app(let name) = mention.target, !self.isRunning(name) { self.start(name) }
                 })
             }
@@ -130,10 +138,10 @@ final class EarlyOpener {
         }
     }
 
-    /// An app that runs is ready. A site named further on is left: if it was not meant, its tab would stay behind.
+    /// An app that runs is ready, but the one the sentence begins with has to come to the front too. A site named further on is left: if it was not meant, its tab would stay behind.
     private func hasSomethingToGetReady(_ target: SpeculativeTarget, isFirst: Bool) -> Bool {
         switch target {
-        case .app(let name): return !isRunning(name)
+        case .app(let name): return isFirst ? !isInFront(name) : !isRunning(name)
         case .url: return isFirst
         }
     }

@@ -103,6 +103,34 @@ final class EarlyArrangeTests: XCTestCase {
         XCTAssertEqual(desk.moved, ["Terminal right", "Calculator left"], "each window moves once")
     }
 
+    /// The first question came one word before the place, and the next one only after the pause.
+    func testItAsksAgainSoonWhenThePlaceWasNotSaidYet() async {
+        let words = "Open my terminal and move it to the right and".split(separator: " ")
+        let (arranger, desk) = arranger([words.prefix(9).joined(separator: " "): WindowPlan(places: [terminal])])
+        for count in 1...words.count {
+            arranger.heard(words.prefix(count).joined(separator: " "), apps: count < 4 ? 0 : 1)
+            await settle()
+        }
+        XCTAssertEqual(desk.asked.map { $0.split(separator: " ").count }, [7, 9])
+        XCTAssertEqual(desk.moved, ["Terminal right"])
+    }
+
+    /// "Open my terminal and move it to the right and ... | then open the calculator": the pause was not the end.
+    func testAWindowDoesNotWaitForTheEndWhenTheUserGoesOn() async {
+        let said = "open my terminal and move it to the right and"
+        let (arranger, desk) = arranger([said: WindowPlan(places: [terminal])])
+        desk.isModelLooking = true
+        arranger.goesOn()
+        _ = await arranger.handOver(said) { true }
+        await settle()
+        XCTAssertEqual(desk.moved, [], "the model looks at the screen, and nobody goes on yet")
+        arranger.newSentence()
+        arranger.goesOn()
+        XCTAssertEqual(desk.moved, ["Terminal right"])
+        arranger.goesOn()
+        XCTAssertEqual(desk.moved, ["Terminal right"], "once")
+    }
+
     func testASentenceWithoutAnAppAsksOnlyWhenItIsOver() async {
         let (arranger, desk) = arranger(["put that on the right side": WindowPlan(places: [terminal], isAll: true)])
         for words in ["put that on", "put that on the right side"] { arranger.heard(words, apps: 0) }

@@ -2320,6 +2320,7 @@ public final class JarvisOrchestrator {
         let now = ProcessInfo.processInfo.systemUptime
         voiceHold = VoiceHoldState(taskID: taskID, startedAt: now, lastHeardAt: now, continuesCommand: continuingCommand)
         AppState.shared.isHoldingForVoice = true
+        if continuingCommand { EarlyArranger.shared.goesOn() }
         StatusPillController.shared.syncNow(appState: AppState.shared)
         voiceHoldMonitor?.cancel()
         voiceHoldMonitor = Task { @MainActor [weak self] in
@@ -6774,7 +6775,8 @@ public final class JarvisOrchestrator {
 
     // MARK: Windows moved while the user is talking (`EarlyArranger`)
 
-    var isModelLooking: Bool { speculativeDraft != nil || activeTask != nil }
+    /// Not while the user goes on with the same sentence: the task starts again with all of it.
+    var isModelLooking: Bool { activeTask != nil && voiceHold?.continuesCommand != true }
 
     /// Which window goes where, asked of the model in use. nil where it cannot be asked, or need not be.
     func windowPlan(for words: String, isFinished: Bool) async -> WindowPlan? {
@@ -6819,7 +6821,7 @@ public final class JarvisOrchestrator {
     private func didOnlyMoveWindows(_ command: String, taskID: UUID) async -> (isAll: Bool, hasMoved: Bool) {
         let said = await EarlyArranger.shared.handOver(command) { [weak self] in
             guard let self else { return false }
-            return self.activeTaskID == taskID && self.steeringQueue.isEmpty && self.voiceHold == nil && AppState.shared.phase != .confirming
+            return self.activeTaskID == taskID && self.steeringQueue.isEmpty && self.voiceHold?.continuesCommand != false && AppState.shared.phase != .confirming
         }
         guard isTaskStillCurrent(taskID) else { return (true, true) }
         if said.isAll {
@@ -6831,7 +6833,7 @@ public final class JarvisOrchestrator {
         if let later = said.later {
             Task {
                 // The model that sees the screen has been asked by now. As long as it has done nothing, it is not needed.
-                guard let moves = await later.value, self.activeTaskID == taskID, self.activeTask != nil, !self.activeTaskActed else { return }
+                guard let moves = await later.value, self.activeTaskID == taskID, self.activeTask != nil, !self.activeTaskActed, self.voiceHold == nil else { return }
                 if self.sessionMessages.count > self.sessionMessageCountAtTaskStart {
                     self.sessionMessages.removeLast(self.sessionMessages.count - self.sessionMessageCountAtTaskStart)
                 }
@@ -10464,7 +10466,7 @@ public final class JarvisOrchestrator {
                 let ok = await Task.detached(priority: .high) {
                     InputInjector.shared.pasteReplacingSelection(txt)
                 }.value
-                if ok { noteTypedText(txt) }
+                if ok { noteTypedText(txt, isPasted: true) }
                 return SingleExecResult(ok ? "replaced selection (\(txt.count) chars)" : "failed to replace selection", failed: !ok)
 
             case "guide_steps":
@@ -11018,7 +11020,7 @@ public final class JarvisOrchestrator {
                 if ok, a.isPaste {
                     let clipboard = NSPasteboard.general
                     let isPrivate = SystemToolsEngine.isPasteboardConcealed(clipboard.types ?? [])
-                    noteTypedText((isPrivate ? nil : clipboard.string(forType: .string)) ?? TypedText.pasted)
+                    noteTypedText((isPrivate ? nil : clipboard.string(forType: .string)) ?? TypedText.pasted, isPasted: true)
                 }
                 return SingleExecResult(ok ? "hotkey \(keys.joined(separator: "+"))" : "unknown hotkey \(keys.joined(separator: "+"))", failed: !ok)
 
@@ -11376,13 +11378,14 @@ public final class JarvisOrchestrator {
         }
     }
 
-    private func noteTypedText(_ text: String) {
+    /// `isPasted`: a terminal keeps a pasted line break as text, so what was pasted still waits.
+    private func noteTypedText(_ text: String, isPasted: Bool = false) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         let app = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? ""
         var typed = pendingTypedTexts[app] ?? TypedText()
         typed.add(trimmed, bundleID: app)
-        typed.wentWithBreak = text.last?.isNewline == true
+        typed.wentWithBreak = !isPasted && text.last?.isNewline == true
         pendingTypedTexts[app] = typed
         typedThisTask = typed.text
     }

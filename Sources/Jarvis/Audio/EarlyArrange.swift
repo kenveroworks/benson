@@ -73,12 +73,18 @@ final class EarlyArranger {
     static let shared = EarlyArranger()
 
     /// A long story asks no more than this.
-    static let mostQuestions = 5
+    static let mostQuestions = 8
     /// "Move the terminal | to the right side": what is said about a name has mostly been said by then.
     static let wordsAfterName = 4
+    /// "Open the terminal and move it to | the right": when the place was not in it yet, it asks again this soon, twice.
+    static let wordsUntilAgain = 2
 
     var ask: @MainActor (_ words: String, _ isFinished: Bool) async -> WindowPlan? = { await JarvisOrchestrator.shared.windowPlan(for: $0, isFinished: $1) }
-    var move: @MainActor (WindowPlan.Place) -> Task<WindowMove, Never> = { JarvisOrchestrator.shared.beginMove($0.layout, target: $0.app) }
+    var move: @MainActor (WindowPlan.Place) -> Task<WindowMove, Never> = {
+        // A draft on the words so far has the picture from before.
+        JarvisOrchestrator.shared.cancelSpeculativeDraft()
+        return JarvisOrchestrator.shared.beginMove($0.layout, target: $0.app)
+    }
     /// The model is looking at the screen already: a window that moves now would make its picture wrong.
     var isModelLooking: @MainActor () -> Bool = { JarvisOrchestrator.shared.isModelLooking }
 
@@ -96,7 +102,7 @@ final class EarlyArranger {
         /// Of the newest question that was answered.
         fileprivate var answer: (id: Int, plan: WindowPlan)?
         fileprivate var moves: [(place: WindowPlan.Place, task: Task<WindowMove, Never>)] = []
-        fileprivate var names = 0, wordsAtLastQuestion = 0
+        fileprivate var names = 0, wordsAtLastQuestion = 0, askedAgain = 0
         fileprivate var isTaken = false
         fileprivate let began = Date()
         /// False once the user has said something else, or the command is over.
@@ -116,6 +122,8 @@ final class EarlyArranger {
 
     private var sentence = Sentence()
     private var before: Sentence?
+    /// The one whose command is being carried out.
+    private var handedOver: Sentence?
 
     func newSentence() {
         if sentence.questions > 0 { before = sentence }
@@ -128,7 +136,7 @@ final class EarlyArranger {
             sentence.isStillWanted = { false }
             sentence.moves.forEach { $0.task.cancel() }
         }
-        before = nil
+        (before, handedOver) = (nil, nil)
         sentence = Sentence()
     }
 
@@ -139,7 +147,10 @@ final class EarlyArranger {
         defer { sentence.names = max(names, sentence.names) }
         if sentence.names == 0 { sentence.wordsAtLastQuestion = count - 1 }
         // With the next name, what was said about the one before is complete.
-        guard (sentence.names > 0 && names > sentence.names) || count >= sentence.wordsAtLastQuestion + Self.wordsAfterName else { return }
+        let isNextName = sentence.names > 0 && names > sentence.names
+        let lacksPlace = sentence.questions > 0 && sentence.askedAgain < 2 && (sentence.answer?.plan.places.count ?? 0) < names
+        guard isNextName || count >= sentence.wordsAtLastQuestion + (lacksPlace ? Self.wordsUntilAgain : Self.wordsAfterName) else { return }
+        sentence.askedAgain = isNextName ? 0 : sentence.askedAgain + (lacksPlace ? 1 : 0)
         sentence.wordsAtLastQuestion = count
         question(words, isFinished: false, in: sentence)
     }
@@ -147,12 +158,24 @@ final class EarlyArranger {
     /// The user has stopped talking, perhaps only for a moment.
     func paused(_ words: String) { question(words, isFinished: true, in: sentence) }
 
+    /// The user goes on with the sentence that was just handed over. What it has said about windows is done now, not at its end.
+    func goesOn() {
+        if let handedOver, handedOver.isStillWanted() { moveWhatIsKnown(in: handedOver) }
+    }
+
+    private func moveWhatIsKnown(in sentence: Sentence) {
+        for place in sentence.answer?.plan.places ?? [] where sentence.moves.last(where: { $0.place.app == place.app })?.place != place {
+            sentence.moves.append((place, move(place)))
+        }
+    }
+
     /// The command is about to be carried out: finishes what has begun. `isAll`: nothing is left to do. Otherwise `later`
     /// comes back with the same once an answer that is still on its way says so, or with nil.
     func handOver(_ command: String, isStillWanted: @escaping () -> Bool) async -> (moves: [WindowMove], isAll: Bool, later: Task<[WindowMove]?, Never>?) {
         let said = [sentence, before].compactMap { $0 }.first { $0.questions > 0 && !$0.isTaken && Date().timeIntervalSince($0.began) < 60 } ?? Sentence()
         said.isTaken = true
         said.isStillWanted = isStillWanted
+        handedOver = said
         let asked = question(command, isFinished: true, in: said), words = Self.normalized(command)
         if let done = await said.whole(for: words) { return (done, true, nil) }
         var moves: [WindowMove] = []
@@ -179,9 +202,7 @@ final class EarlyArranger {
             guard let plan = await self.ask(words, isFinished), sentence.isStillWanted(), id > sentence.answer?.id ?? 0 else { return nil }
             sentence.answer = (id, plan)
             guard plan.isAll || !self.isModelLooking() else { return plan }
-            for place in plan.places where sentence.moves.last(where: { $0.place.app == place.app })?.place != place {
-                sentence.moves.append((place, self.move(place)))
-            }
+            self.moveWhatIsKnown(in: sentence)
             return plan
         }
         sentence.last = .init(id: id, words: normalized, isFinished: isFinished, task: task)

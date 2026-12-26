@@ -45,6 +45,8 @@ public struct LivePreviewText: Sendable {
     private var settled: [String] = []
     private var previous: [RecognizedWord] = []
     private var confirmedCount = 0
+    /// All words heard so far, without one that is still being said or that the model doubts.
+    public private(set) var said = ""
 
     public init() {}
 
@@ -65,6 +67,7 @@ public struct LivePreviewText: Sendable {
         let tail = words[agreed...].prefix { word in
             word.end <= windowSeconds - Self.cutOffSeconds && word.confidence >= Self.minTailConfidence
         }
+        said = (settled + words[..<agreed].map(\.text) + tail.map(\.text)).joined(separator: " ")
         return display(confirmed: settled + words[..<agreed].map(\.text), tail: tail.map(\.text))
     }
 

@@ -177,6 +177,21 @@ final class AppUpdaterTests: XCTestCase {
         XCTAssertTrue(workflow.contains("    if: \(tagPush)\n    permissions:\n      contents: write\n"))
     }
 
+    func testReleaseWorkflowReservesProductionSigningForPushedTags() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let workflow = try String(contentsOf: root.appendingPathComponent(".github/workflows/release.yml"), encoding: .utf8)
+        let tagPush = "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')"
+        XCTAssertTrue(workflow.contains("id: signing\n        if: \(tagPush)\n"))
+        XCTAssertTrue(workflow.contains("SIGN_IDENTITY: ${{ \(tagPush) && secrets.BENSON_SIGN_IDENTITY || '' }}"))
+        XCTAssertTrue(workflow.contains("IS_TAG: ${{ \(tagPush) }}"))
+        XCTAssertTrue(workflow.contains("SIGNING_MODE: ${{ steps.signing.outputs.mode || 'adhoc' }}"))
+        XCTAssertTrue(workflow.contains("if [ \"${IS_TAG}\" = \"true\" ]; then"))
+        XCTAssertTrue(workflow.contains("if [ \"${SIGNING_MODE}\" != \"signed\" ] || [ -z \"${SIGN_IDENTITY}\" ]; then"))
+        XCTAssertTrue(workflow.contains("export BENSON_SIGN_IDENTITY=\"-\""))
+        XCTAssertTrue(workflow.contains("Notarize and staple\n        if: \(tagPush) && steps.signing.outputs.mode == 'signed'\n"))
+        XCTAssertTrue(workflow.contains("\(tagPush) && secrets.BENSON_UPDATE_PRIVATE_KEY || ''"))
+    }
+
     // MARK: - Wording
 
     func testTheUpdateLineSaysWhatHappens() {

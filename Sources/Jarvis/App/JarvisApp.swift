@@ -156,6 +156,8 @@ public final class JarvisAppDelegate: NSObject, NSApplicationDelegate, NSPopover
         OpenAIClient.shared.useWebSocketMode = UserDefaults.standard.bool(forKey: "jarvis.useOpenAIWebSocket")
         // A bank or password manager site in the front browser tab hides that browser like a hidden app.
         SensitiveSiteGuard.shared.startMonitoring()
+        // Protected video goes black while the screen is captured: no captures while it plays.
+        ProtectedPlayback.shared.startMonitoring()
 
         Task {
             state.permissions.accessibility = AccessibilityEngine.shared.isTrusted(prompt: false)
@@ -281,6 +283,18 @@ public final class JarvisAppDelegate: NSObject, NSApplicationDelegate, NSPopover
             .receive(on: RunLoop.main)
             .sink { [weak self] isAwake, phase, _, audioEar in
                 self?.syncLiveScreenBuffer(isAwake: isAwake, phase: phase, audioEar: audioEar)
+            }
+            .store(in: &cancellables)
+
+        // The stream stops by itself for protected video. Once that has stopped it runs again, if Benson is awake.
+        NotificationCenter.default.publisher(for: ProtectedPlayback.didChange)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                let state = AppState.shared, isOn = ProtectedPlayback.shared.isOn
+                // Not what plays, or where: people paste this log into public reports.
+                state.appendLog(isOn ? "Screen captures off for protected video" : "Screen captures back on")
+                if isOn { return }
+                self?.syncLiveScreenBuffer(isAwake: state.isSessionAwake, phase: state.phase, audioEar: state.enableSystemAudioEar)
             }
             .store(in: &cancellables)
 

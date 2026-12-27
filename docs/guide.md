@@ -98,6 +98,10 @@ A skill is a few steps under one name. Say "Benson, morning setup" and Benson do
 
 Benson saves a skill only when you ask, and it still asks before anything risky.
 
+### Movies and shows (Mac)
+
+Apple TV, HBO Max, Prime Video and similar go black while anything captures the screen, so Benson stops its captures and navigates from buttons and keyboard while video plays.
+
 ## How to stop it
 
 | To do this | Do this |

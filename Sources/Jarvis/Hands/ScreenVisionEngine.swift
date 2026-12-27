@@ -1219,9 +1219,14 @@ public final class ScreenVisionEngine: @unchecked Sendable {
             if capAudio {
                 try? stream.addStreamOutput(output, type: SCStreamOutputType.audio, sampleHandlerQueue: audioStreamQueue)
             }
+            guard await !ProtectedPlayback.shared.blocksCapture(), lock.withLock({ isBufferStarting }) else {
+                lock.withLock { isBufferStarting = false }
+                return
+            }
             try await stream.startCapture()
 
-            let needsFPSResync: Bool = lock.withLock {
+            let (needsFPSResync, isWanted): (Bool, Bool) = lock.withLock {
+                let isWanted = isBufferStarting
                 liveStream = stream
                 liveOutput = output
                 liveDisplayBounds = bounds
@@ -1234,7 +1239,12 @@ public final class ScreenVisionEngine: @unchecked Sendable {
                 pendingDirtyNormalizedTopLeft = nil
                 pendingDirtyRequiresFullOCR = false
                 let desiredNow = isActingHighFPS || settleHighFPSCount > 0
-                return desiredNow != highFPS
+                return (desiredNow != highFPS, isWanted)
+            }
+            // Stopped while it was starting, or a protected player came up.
+            if !isWanted || ProtectedPlayback.shared.isOn {
+                stopLiveBuffer()
+                return
             }
             if needsFPSResync {
                 await applyStreamFrameRateIfNeeded()
@@ -1866,6 +1876,7 @@ public final class ScreenVisionEngine: @unchecked Sendable {
         jpegQuality: CGFloat = ScreenshotPolicy.standardJPEGQuality,
         realPixels: Bool = false
     ) async throws -> CapturedFrame {
+        if await ProtectedPlayback.shared.blocksCapture() { throw VisionError.protectedVideo }
         let clock = ContinuousClock()
         let start = clock.now
         let excludedKey = Self.excludedAppsCacheKey(privacyShieldEnabled: privacyShieldEnabled, excludedAppNames: excludedAppNames)
@@ -2496,6 +2507,7 @@ public final class ScreenVisionEngine: @unchecked Sendable {
 
     /// A part of the screen larger than it is there, see `CloseUp`. The newest picture that is kept stays that of the whole.
     func captureCloseUp(of part: CGRect, privacyShieldEnabled: Bool, excludedAppNames: Set<String>, secureFieldGlobalRects: [CGRect]) async throws -> CapturedFrame {
+        if await ProtectedPlayback.shared.blocksCapture() { throw VisionError.protectedVideo }
         let started = ContinuousClock.now
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         guard let display = content.displays.first(where: { $0.frame.contains(CGPoint(x: part.midX, y: part.midY)) }) ?? content.displays.first else { throw VisionError.noDisplay }
@@ -3048,6 +3060,7 @@ public final class ScreenVisionEngine: @unchecked Sendable {
     }
 
     private func quickDisplayHash(windowFrame: CGRect? = nil, cursorGlobalPoint: CGPoint?) async -> UInt64? {
+        if await ProtectedPlayback.shared.blocksCapture() { return nil }
         guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
               !content.displays.isEmpty else { return nil }
         let displayIdx = Self.selectDisplayIndex(
@@ -3264,6 +3277,7 @@ public final class ScreenVisionEngine: @unchecked Sendable {
         allowAccurateFallback: Bool = true,
         asLabel: Bool = false
     ) async throws -> OCRHit? {
+        if await ProtectedPlayback.shared.blocksCapture() { throw VisionError.protectedVideo }
         // A press looks only in the windows of the app in front: the same word is often on screen in another one.
         let allows: (@Sendable (CGPoint) -> Bool)? = asLabel
             ? AccessibilityEngine.shared.placesOf(app: NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0)
@@ -4136,11 +4150,13 @@ public final class ScreenVisionEngine: @unchecked Sendable {
     public enum VisionError: Error, LocalizedError {
         case noDisplay
         case encodeFailed
+        case protectedVideo
 
         public var errorDescription: String? {
             switch self {
             case .noDisplay: return "No active display found"
             case .encodeFailed: return "Failed to encode screenshot JPEG"
+            case .protectedVideo: return "Screen captures are off while protected video plays. Use the accessibility list instead."
             }
         }
     }

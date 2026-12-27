@@ -5293,7 +5293,7 @@ public final class JarvisOrchestrator {
                         text: privacyEnabled ? PrivacyRedactor.redactText(observeMemo) : observeMemo
                     ))
                     forceScreenshot = true
-                    lastStepResults = ["Capturing requested screenshot..."]
+                    lastStepResults = [ProtectedPlayback.shared.isOn ? "No screenshot: captures are off for protected video." : "Capturing requested screenshot..."]
                     return true
                 }
                 // The screen was not looked at, so the steps that act on it were held back (`QuickAnswerPolicy.needsALook`).
@@ -13351,6 +13351,8 @@ public final class JarvisOrchestrator {
         }
         if macAsksUser { parts.append(SystemQuestion.noteForModel) } else if frame?.showsSystemQuestion == true { parts.append(SystemQuestion.goneNote) }
         if let skillNote { parts.append(skillNote) }
+        // A picture from before the player opened may still be attached.
+        if ProtectedPlayback.shared.isOn, frame == nil, filmstrip == nil { parts.append(ProtectedPlayback.noteForModel) }
         if let alreadyDoneNote { parts.append(alreadyDoneNote) }
         if let preOpenedNote {
             parts.append("ALREADY PRE-OPENED WHILE USER WAS SPEAKING: \(preOpenedNote) — IT IS ALREADY OPEN & FOCUSED ON SCREEN. DO NOT call open_url or open_app for it again; act directly on the visible page/app!")

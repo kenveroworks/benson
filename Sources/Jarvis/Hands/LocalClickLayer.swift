@@ -235,6 +235,7 @@ public enum LocalClickLayer {
         privacyShieldEnabled: Bool,
         excludedAppNames: Set<String>
     ) async throws -> (image: CGImage, frame: CGRect) {
+        if await ProtectedPlayback.shared.blocksCapture() { throw ScreenVisionEngine.VisionError.protectedVideo }
         if let ring = ScreenVisionEngine.shared.snapshotLiveRingCGImage(
             containing: hint,
             privacyShieldEnabled: privacyShieldEnabled,

@@ -29,11 +29,28 @@ plutil -replace CFBundleDisplayName -string "Benson Browser" "$plist"
 /usr/libexec/PlistBuddy -c 'Add :LSBackgroundOnly bool true' "$plist"
 plutil -replace SUEnableAutomaticChecks -bool NO "$plist"
 plutil -replace SUAutomaticallyUpdate -bool NO "$plist"
-for key in CFBundleDocumentTypes CFBundleURLTypes LSHasLocalizedDisplayName SUPublicEDKey; do
+for key in CFBundleDocumentTypes CFBundleURLTypes LSHasLocalizedDisplayName; do
     if plutil -extract "$key" xml1 -o /dev/null "$plist" 2>/dev/null; then
         plutil -remove "$key" "$plist"
     fi
 done
+
+# Helium uses a fixed Keychain service name regardless of the bundle ID and profile.
+# Give the worker its own Keychain item before signing the copy. Never authorize the
+# worker to read regular Helium's encryption key.
+framework="$app/Contents/Frameworks/Helium Framework.framework/Versions/Current/Helium Framework"
+python3 - "$framework" <<'PY'
+import mmap
+import sys
+
+original = b"Helium Storage Key\0"
+isolated = b"Benson Storage Key\0"
+with open(sys.argv[1], "r+b") as executable, mmap.mmap(executable.fileno(), 0) as binary:
+    offset = binary.find(original)
+    if offset < 0 or binary.find(original, offset + 1) >= 0:
+        sys.exit("This Helium build does not have a supported Keychain service name.")
+    binary[offset:offset + len(original)] = isolated
+PY
 
 # Preserve JIT where the signed original used it. Leave library validation and Hardened Runtime on.
 sign=(/usr/bin/codesign --force --options runtime --sign "$BENSON_SIGN_IDENTITY")

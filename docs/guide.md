@@ -30,13 +30,13 @@ Setup finishes right away. A more accurate voice pack (about 632 MB) downloads i
 
 The **Separate Helium profile** setting in **Privacy & Safety → Advanced settings** sends browser tasks to a private, persistent data directory. It uses a windowless copy of Helium with its own macOS app ID so desktop automation can still identify your regular Helium windows.
 
-Install the official Helium app in `/Applications`, then run this from the Benson source checkout on a Mac with an Apple code-signing identity:
+Install the official Helium app in `/Applications`, then run this from the Benson source checkout on a Mac with Python 3 and an Apple code-signing identity:
 
 ```sh
 BENSON_SIGN_IDENTITY="Apple Development: Your Name" ./scripts/prepare_helium_worker.sh
 ```
 
-Enable the setting in Benson. Repeat the setup script with Benson closed after updating Helium to refresh the background copy. If the worker is missing or fails to start, Benson reports the failure and leaves your regular browser alone.
+Enable the setting in Benson. The worker stores its own encryption key in Keychain. Repeat the setup script with Benson closed after updating Helium to refresh the background copy. If the worker is missing or fails to start, Benson reports the failure and leaves your regular browser alone.
 
 ### Windows
 

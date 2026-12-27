@@ -53,7 +53,9 @@ public extension AppState {
 
     /// The browser's debugging port for background browser control: read from the browser's
     /// `DevToolsActivePort` file, else 9222.
-    var cdpPort: Int { CDPPortDiscovery.port() }
+    var cdpPort: Int {
+        DedicatedHelium.isEnabled ? (DedicatedHelium.portHint ?? 0) : CDPPortDiscovery.port()
+    }
 }
 
 /// Finds the debugging port a Chromium browser was started with, from the `DevToolsActivePort` file it writes in

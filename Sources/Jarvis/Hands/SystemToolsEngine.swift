@@ -28,19 +28,6 @@ private final class AtomicFlag: @unchecked Sendable {
     }
 }
 
-/// Strictly refuses all HTTP redirects on local CDP probes.
-private final class LocalCDPNoRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
-    func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest,
-        completionHandler: @escaping @Sendable (URLRequest?) -> Void
-    ) {
-        completionHandler(nil)
-    }
-}
-
 /// Thread-safe TTL cache for default browser detection (30s) and trusted app bundle resolution (60s).
 private final class SystemLookupCache: @unchecked Sendable {
     private let lock = NSLock()
@@ -625,6 +612,7 @@ public actor SystemToolsEngine {
 
     private let noRedirectDelegate = LocalCDPNoRedirectDelegate()
     private let session: URLSession
+    private var isolatedTabID: String?
     private var nextCDPRequestID: Int = 0
     private var cdpSocketPool: [CDPPoolKey: PooledCDPWebSocket] = [:]
     private var cdpIdleSweepTask: Task<Void, Never>?
@@ -684,6 +672,7 @@ public actor SystemToolsEngine {
 
     /// Prefers the frontmost supported browser over `defaultBrowserName()`.
     public nonisolated static func preferredBrowserName() -> String {
+        if DedicatedHelium.isEnabled { return DedicatedHelium.displayName }
         if let front = NSWorkspace.shared.frontmostApplication,
            let matched = canonicalSupportedBrowserName(appName: front.localizedName, bundleID: front.bundleIdentifier) {
             return matched
@@ -717,6 +706,10 @@ public actor SystemToolsEngine {
             return ToolExecResult(ok: false, output: "Blocked unsafe app target: \(trimmed)")
         }
 
+        if DedicatedHelium.isEnabled && DedicatedHelium.matches(appName: trimmed) {
+            let ready = await DedicatedHelium.shared.port() != nil
+            return ToolExecResult(ok: ready, output: ready ? "Opened \(DedicatedHelium.displayName) in the background" : Self.isolatedBrowserUnavailable)
+        }
         if privacyShieldEnabled && PrivacyAppPolicy.isPrivacyBlocked(appName: trimmed, bundleID: "", userExcludedApps: excludedAppNames) {
             return ToolExecResult(ok: false, output: "Blocked launching Privacy Shield hidden app: \(trimmed)")
         }
@@ -773,6 +766,10 @@ public actor SystemToolsEngine {
     /// Starts an app and leaves what is in front where it is, for a sentence that will need it (`EarlyOpen`). It takes the
     /// apps that `openApp` takes, and no others.
     func startInBackground(_ name: String, excludedAppNames: Set<String>, privacyShieldEnabled: Bool) async {
+        if DedicatedHelium.isEnabled && DedicatedHelium.matches(appName: name) {
+            _ = await DedicatedHelium.shared.port()
+            return
+        }
         guard let appURL = Self.resolveTrustedAppURL(named: name) else { return }
         let displayName = appURL.deletingPathExtension().lastPathComponent, bid = Bundle(url: appURL)?.bundleIdentifier ?? ""
         guard !PrivacyAppPolicy.isSystemSecurityOrSelf(bundleID: bid), !privacyShieldEnabled || ![name, displayName].contains(where: {
@@ -913,6 +910,9 @@ public actor SystemToolsEngine {
             return ToolExecResult(ok: false, output: "Blocked unsafe URL scheme: \(raw)")
         }
 
+        if DedicatedHelium.isEnabled {
+            return await openInIsolatedHelium(url, reuse: allowTabReuse)
+        }
         OpenedSites.record(normalized, isHidden: SensitiveSiteGuard.shared.isHiddenSite(url: normalized))
         if activateBrowser { await PreviousApp.shared.willOpenPage() }
         let browser = Self.preferredBrowserName()
@@ -1008,6 +1008,42 @@ public actor SystemToolsEngine {
         return ToolExecResult(ok: ok, output: ok ? "Opened \(normalized)" : "Failed to open \(normalized)")
     }
 
+    private nonisolated static let isolatedBrowserUnavailable = "Benson’s Helium profile is unavailable. Check that the separate Benson Browser is installed."
+
+    private func openInIsolatedHelium(_ url: URL, reuse: Bool) async -> ToolExecResult {
+        guard let host = url.host, !host.isEmpty, url.user == nil, url.password == nil,
+              !SensitiveSiteGuard.shared.isHiddenSite(url: url.absoluteString) else {
+            return ToolExecResult(ok: false, output: "Privacy Shield blocked opening this page in Benson’s Helium profile.")
+        }
+        guard let port = await DedicatedHelium.shared.port() else {
+            return ToolExecResult(ok: false, output: Self.isolatedBrowserUnavailable)
+        }
+        let pages = await listCDPTabs(port: port)
+        let existing = reuse ? (pages.first { Self.tabURLMatchesHost($0.url, targetHost: host) }
+                                ?? pages.first { Self.isDisposableBrowserTabURL($0.url) }) : nil
+        let tabID: String
+        if let existing {
+            tabID = existing.id
+        } else {
+            var request = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/json/new?about:blank")!)
+            request.httpMethod = "PUT"
+            guard let (data, response) = try? await session.data(for: request),
+                  let http = response as? HTTPURLResponse, http.statusCode == 200,
+                  let tab = try? JSONDecoder().decode(CDPTab.self, from: data) else {
+                return ToolExecResult(ok: false, output: Self.isolatedBrowserUnavailable)
+            }
+            tabID = tab.id
+        }
+        let result = await sendCDPCommand(method: "Page.navigate", params: ["url": url.absoluteString],
+                                          port: port, tabID: tabID, timeoutSeconds: 4)
+        guard result.ok, (result.rawJSON?["result"] as? [String: Any])?["errorText"] == nil else {
+            return ToolExecResult(ok: false, output: "Benson’s Helium profile could not navigate to \(host).")
+        }
+        isolatedTabID = tabID
+        OpenedSites.record(url.absoluteString, isHidden: false)
+        return ToolExecResult(ok: true, output: "Opened \(Self.sanitizedTabURL(url.absoluteString)) in \(DedicatedHelium.displayName) in the background")
+    }
+
     /// Opens a page in a new browser window of its own, so that it can sit beside the ones that are open.
     /// `newWindow` asks the browser in front for an empty window, for browsers that can't be told directly.
     public func openURLInOwnWindow(_ raw: String, newWindow: @Sendable () async -> Void) async -> ToolExecResult {
@@ -1016,6 +1052,7 @@ public actor SystemToolsEngine {
         guard let url = URL(string: normalized), let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
             return ToolExecResult(ok: false, output: "Blocked unsafe URL scheme: \(raw)")
         }
+        if DedicatedHelium.isEnabled { return await openInIsolatedHelium(url, reuse: false) }
         OpenedSites.record(normalized, isHidden: SensitiveSiteGuard.shared.isHiddenSite(url: normalized))
         await PreviousApp.shared.willOpenPage()
         let browser = Self.preferredBrowserName()
@@ -1139,6 +1176,13 @@ public actor SystemToolsEngine {
     /// `again`: a browser that is busy opening or closing a page is asked a second time a moment later. `mayShow`: the browser
     /// may come to the front for it, as the step is about to change its tabs.
     private func tabsNow(browser: String, allowAppleScript: Bool, cdpPort: Int?, again: Bool = false, mayShow: Bool = false) async -> [BrowserTab]? {
+        if DedicatedHelium.isEnabled {
+            guard let port = await DedicatedHelium.shared.port() else { return nil }
+            return await listCDPTabs(port: port).enumerated().map { index, tab in
+                BrowserTab(window: 0, index: index + 1, url: tab.url, title: tab.title,
+                           isActive: tab.id == isolatedTabID, portID: tab.id)
+            }
+        }
         if let port = cdpPort {
             let tabs = await listCDPTabs(port: Self.clampedPort(port))
             if !tabs.isEmpty {
@@ -1202,6 +1246,13 @@ public actor SystemToolsEngine {
         // Showing the wrong one costs nothing, so the first one will do.
         case .several(let several): target = several[0]
         }
+        if DedicatedHelium.isEnabled {
+            guard let id = target.portID, await cdpTabCommand("activate", id: id, port: cdpPort ?? 0) else {
+                return ToolExecResult(ok: false, output: Self.isolatedBrowserUnavailable)
+            }
+            isolatedTabID = id
+            return ToolExecResult(ok: true, output: "Switched tabs in \(DedicatedHelium.displayName)")
+        }
         if let id = target.portID, let port = cdpPort {
             let safePort = Self.clampedPort(port)
             guard await cdpTabCommand("activate", id: id, port: safePort) else {
@@ -1261,6 +1312,13 @@ public actor SystemToolsEngine {
 
     private func close(_ tab: BrowserTab, browser: String, cdpPort: Int?) async -> ToolExecResult {
         let closed: Bool
+        if DedicatedHelium.isEnabled {
+            guard let id = tab.portID, await cdpTabCommand("close", id: id, port: cdpPort ?? 0) else {
+                return ToolExecResult(ok: false, output: Self.isolatedBrowserUnavailable)
+            }
+            if isolatedTabID == id { isolatedTabID = nil }
+            return ToolExecResult(ok: true, output: "Closed tab in \(DedicatedHelium.displayName)")
+        }
         if let id = tab.portID, let port = cdpPort {
             let safePort = Self.clampedPort(port)
             closed = await cdpTabCommand("close", id: id, port: safePort)
@@ -1280,7 +1338,8 @@ public actor SystemToolsEngine {
 
     /// Asks the debugging port to show or close one tab.
     private func cdpTabCommand(_ command: String, id: String, port: Int) async -> Bool {
-        guard Self.isValidCDPTabID(id), let url = URL(string: "http://127.0.0.1:\(port)/json/\(command)/\(id)"),
+        guard let port = await browserPort(port), Self.isValidCDPTabID(id),
+              let url = URL(string: "http://127.0.0.1:\(port)/json/\(command)/\(id)"),
               let (_, response) = try? await session.data(from: url), let http = response as? HTTPURLResponse else { return false }
         return (200..<300).contains(http.statusCode)
     }
@@ -1311,6 +1370,13 @@ public actor SystemToolsEngine {
             return await close(others[0], browser: browser, cdpPort: cdpPort)
         }
 
+        if DedicatedHelium.isEnabled {
+            guard let tabs = await tabsNow(browser: browser, allowAppleScript: false, cdpPort: cdpPort),
+                  let tab = tabs.first(where: { BrowserTabs.isOn($0, site: cleanHost) }) else {
+                return ToolExecResult(ok: false, output: "No open \(cleanHost) tab in \(DedicatedHelium.displayName)")
+            }
+            return await close(tab, browser: browser, cdpPort: cdpPort)
+        }
         // Fast-path 1: Loopback CDP tab close (~3 ms)
         if let port = cdpPort {
             let safePort = Self.clampedPort(port)
@@ -1744,8 +1810,13 @@ public actor SystemToolsEngine {
         return String((comps.string ?? raw).prefix(70))
     }
 
+    private func browserPort(_ port: Int) async -> Int? {
+        if DedicatedHelium.isEnabled { return await DedicatedHelium.shared.port() }
+        return Self.clampedPort(port)
+    }
+
     public func listCDPTabs(port: Int = 9222) async -> [CDPTab] {
-        let safePort = Self.clampedPort(port)
+        guard let safePort = await browserPort(port) else { return [] }
         guard let url = URL(string: "http://127.0.0.1:\(safePort)/json") else { return [] }
         do {
             let (data, response) = try await session.data(from: url)
@@ -1760,13 +1831,14 @@ public actor SystemToolsEngine {
     }
 
     public func cdpSummary(port: Int = 9222) async -> String? {
-        let safePort = Self.clampedPort(port)
+        guard let safePort = await browserPort(port) else { return nil }
         let tabs = await listCDPTabs(port: safePort)
         guard !tabs.isEmpty else { return nil }
         let lines = tabs.prefix(12).enumerated().map { idx, t in
             "  Tab \(idx + 1): \"\(t.title.prefix(50))\" (\(Self.sanitizedTabURL(t.url)))"
         }
-        return "Browser CDP Tabs (port \(safePort)):\n" + lines.joined(separator: "\n")
+        let label = DedicatedHelium.isEnabled ? DedicatedHelium.displayName : "Browser CDP"
+        return "\(label) tabs:\n" + lines.joined(separator: "\n")
     }
 
     /// Select the most relevant active browser page tab (matching focused window title if available,
@@ -2076,9 +2148,15 @@ public actor SystemToolsEngine {
             return ToolExecResult(ok: false, output: "Blocked JS containing NUL byte")
         }
 
-        let safePort = Self.clampedPort(port)
+        guard let safePort = await browserPort(port) else { return ToolExecResult(ok: false, output: Self.isolatedBrowserUnavailable) }
         let tabs = await listCDPTabs(port: safePort)
-        if let targetTab = Self.selectBestCDPTab(from: tabs, expectedPort: safePort, preferredTitle: preferredWindowTitle),
+        let selected: CDPTab?
+        if DedicatedHelium.isEnabled, let isolatedTabID {
+            selected = tabs.first { $0.id == isolatedTabID }
+        } else {
+            selected = Self.selectBestCDPTab(from: tabs, expectedPort: safePort, preferredTitle: preferredWindowTitle)
+        }
+        if let targetTab = selected,
            let wsRaw = targetTab.webSocketDebuggerUrl,
            let wsURL = URL(string: wsRaw) {
             nextCDPRequestID = (nextCDPRequestID % 900_000) + 1
@@ -2105,8 +2183,8 @@ public actor SystemToolsEngine {
             }
         }
 
-        guard allowAppleScriptFallback else {
-            return ToolExecResult(ok: false, output: "CDP unavailable and AppleScript fallback disabled")
+        guard allowAppleScriptFallback, !DedicatedHelium.isEnabled else {
+            return ToolExecResult(ok: false, output: "The background page is unavailable.")
         }
 
         // Pass `js` strictly out-of-band via `on run argv` — completely immune to AppleScript string/quote injection!
@@ -2141,7 +2219,8 @@ public actor SystemToolsEngine {
         preferredWindowTitle: String? = nil,
         timeoutSeconds: Double = 3.0
     ) async -> (ok: Bool, rawJSON: [String: Any]?, rawOutput: String, tab: CDPTab?) {
-        let safePort = Self.clampedPort(port)
+        guard let safePort = await browserPort(port) else { return (false, nil, Self.isolatedBrowserUnavailable, nil) }
+        let tabID = tabID ?? (DedicatedHelium.isEnabled ? isolatedTabID : nil)
         pruneExpiredCDPSockets()
 
         nextCDPRequestID = (nextCDPRequestID % 900_000) + 1
@@ -2157,7 +2236,7 @@ public actor SystemToolsEngine {
         }
 
         // Fast-path: reuse cached WebSocket target metadata for an explicit `tabID` without an extra `/json` GET.
-        if let tabID, !tabID.isEmpty,
+        if !DedicatedHelium.isEnabled, let tabID, !tabID.isEmpty,
            let pooled = cdpSocketPool[CDPPoolKey(port: safePort, tabID: tabID)],
            pooled.task.state == .running,
            Self.isValidLocalCDPWebSocketURL(pooled.wsURL, expectedPort: safePort) {
@@ -2183,6 +2262,8 @@ public actor SystemToolsEngine {
                $0.id == tabID && $0.webSocketDebuggerUrl.flatMap(URL.init(string:)).map({ Self.isValidLocalCDPWebSocketURL($0, expectedPort: safePort) }) == true
            }) {
             targetTab = matched
+        } else if DedicatedHelium.isEnabled && tabID != nil {
+            targetTab = nil
         } else {
             targetTab = Self.selectBestCDPTab(from: tabs, expectedPort: safePort, preferredTitle: preferredWindowTitle)
         }
@@ -2413,6 +2494,11 @@ public actor SystemToolsEngine {
 
     /// C13: Focus a specific CDP tab by `tabID` (invoked when clicking the Mini-PiP preview!).
     public func cdpFocusTab(port: Int = 9222, tabID: String) async -> Bool {
+        if DedicatedHelium.isEnabled {
+            guard await cdpTabCommand("activate", id: tabID, port: port) else { return false }
+            isolatedTabID = tabID
+            return true
+        }
         let safePort = Self.clampedPort(port)
         guard Self.isValidCDPTabID(tabID),
               let activateURL = URL(string: "http://127.0.0.1:\(safePort)/json/activate/\(tabID)") else {

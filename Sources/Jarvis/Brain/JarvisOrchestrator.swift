@@ -492,6 +492,18 @@ public final class JarvisOrchestrator {
     private var pendingScreenHistorySeconds: Int?
     /// C13: Active CDP tab targeted by zero-hijack Background Mode browser automation.
     private var backgroundCDPTabID: String?
+    private var dedicatedBrowserInTask = false
+    private static let desktopActionsDuringBrowserWork: Set<String> = BackgroundModePolicy.foregroundOnlyOps.union([
+        "click", "press", "ax_press", "ax_set_value", "ax_menu", "ocr_click", "scroll", "focus_window",
+        "arrange_window", "open_system_settings", "clipboard_set", "copy_text", "shell", "applescript"
+    ])
+
+    private func blocksDesktopInputDuringBrowserWork(_ op: String) -> Bool {
+        DedicatedHelium.isEnabled && dedicatedBrowserInTask && Self.desktopActionsDuringBrowserWork.contains(op)
+    }
+
+    private static let backgroundBrowserInputRefusal =
+        "Use cdp_eval on Benson’s Helium profile for this page action. Desktop input is unavailable during background browsing."
     /// Active user command text for the current task (used to prevent unrequested `watch_screen`/`guide_steps` triggers).
     private var activeUserCommand: String = ""
     /// The command and what was added while it runs: "also open Notes" does not take back "remind me at five".
@@ -3211,6 +3223,7 @@ public final class JarvisOrchestrator {
         let state = AppState.shared
         let startedWithErrorReply = (state.phase == .error)
         activeUserCommand = command
+        dedicatedBrowserInTask = false
         saidThisTask = [command]
         unseenSteps = UnseenSteps()
         activeCommandIsUntrusted = untrustedOrigin
@@ -9085,6 +9098,9 @@ public final class JarvisOrchestrator {
         private func judgeAndAct(
             _ action: ActionStep, snapped: ResolvedSafetyTarget?, isAsWritten: Bool, app: String, bundle: String, outbound: SafetyOutboundContext, run: StepRun, mayAsk: Bool
         ) async -> Judged {
+            if brain.blocksDesktopInputDuringBrowserWork(action.op) {
+                return .failed(JarvisOrchestrator.backgroundBrowserInputRefusal)
+            }
             guard let at = JarvisOrchestrator.pointerLogicalPoint(for: action, frame: frame, coordinateSpace: coordinateSpace) else {
                 return await judgeAndActWithoutPoint(action, app: app, bundle: bundle, outbound: outbound, run: run, mayAsk: mayAsk)
             }
@@ -9628,6 +9644,9 @@ public final class JarvisOrchestrator {
     ) async -> SingleExecResult {
         let state = AppState.shared
         let privacyOn = state.enablePrivacyShield
+        if blocksDesktopInputDuringBrowserWork(a.op) {
+            return SingleExecResult(Self.backgroundBrowserInputRefusal, failed: true)
+        }
 
         func mapPoint(_ x: Double, _ y: Double) -> CGPoint {
             if let frame {
@@ -10320,6 +10339,15 @@ public final class JarvisOrchestrator {
                 let front = NSWorkspace.shared.frontmostApplication
                 let frontName = front?.localizedName ?? ""
                 let frontBundle = front?.bundleIdentifier ?? ""
+                if DedicatedHelium.isEnabled && (dedicatedBrowserInTask || DedicatedHelium.matches(appName: frontName, bundleIdentifier: frontBundle)) {
+                    dedicatedBrowserInTask = true
+                    let page = await SystemToolsEngine.shared.browserEvalJS(WindowTextReader.pageTextScript(),
+                                                                           port: state.cdpPort, onlyReads: true)
+                    guard page.ok else { return SingleExecResult(page.output, failed: true) }
+                    sessionWebTainted = true
+                    let text = privacyOn ? PrivacyRedactor.redactText(page.output) : page.output
+                    return SingleExecResult(await applyJevInjectionGuardIfEnabled(text))
+                }
                 if PrivacyAppPolicy.isSystemSecurityOrSelf(bundleID: frontBundle)
                     || (privacyOn && PrivacyAppPolicy.isPrivacyBlocked(appName: frontName, bundleID: frontBundle, userExcludedApps: excludedApps)) {
                     return SingleExecResult("Blocked: this app is protected by Privacy Shield.", failed: true)
@@ -11040,6 +11068,9 @@ public final class JarvisOrchestrator {
             switch a.op {
             case "open_app":
                 guard let target = a.target else { return SingleExecResult(Self.missing("target", in: a), failed: true) }
+                if DedicatedHelium.isEnabled && dedicatedBrowserInTask && !DedicatedHelium.matches(appName: target) {
+                    return SingleExecResult("Benson is working in its background browser. Desktop apps stay in place during this task.", failed: true)
+                }
                 if DesktopCommand.isDesktopTarget(target) {
                     let outcome = await goToDesktop()
                     return SingleExecResult(outcome.detail, failed: !outcome.worked)
@@ -11054,6 +11085,11 @@ public final class JarvisOrchestrator {
                     return SingleExecResult(privacyOn ? PrivacyRedactor.redactText(shown.output) : shown.output, failed: false, instead: .change)
                 }
                 if r.ok {
+                    if DedicatedHelium.isEnabled && DedicatedHelium.matches(appName: canonical) {
+                        dedicatedBrowserInTask = true
+                        await refreshBackgroundPiPThumbnail(tabID: nil)
+                        return SingleExecResult(r.output)
+                    }
                     if !Self.browserAppNames.contains(canonical.lowercased()) {
                         backgroundCDPTabID = nil
                     }
@@ -11077,7 +11113,8 @@ public final class JarvisOrchestrator {
 
             case "open_url":
                 guard let url = a.url ?? a.target else { return SingleExecResult(Self.missing("url", in: a), failed: true) }
-                if let layout = a.layout.flatMap({ WindowArranger.Layout($0) }), !state.backgroundModeEnabled {
+                if DedicatedHelium.isEnabled { dedicatedBrowserInTask = true }
+                if let layout = a.layout.flatMap({ WindowArranger.Layout($0) }), !state.backgroundModeEnabled, !DedicatedHelium.isEnabled {
                     let opened = await SystemToolsEngine.shared.openURLInOwnWindow(url) {
                         InputInjector.shared.pressHotkey(["cmd", "n"])
                         try? await Task.sleep(nanoseconds: 400_000_000)
@@ -11131,6 +11168,7 @@ public final class JarvisOrchestrator {
                     allowAppleScriptFallback: state.enableShellAndAppleScript,
                     preferredWindowTitle: frontTitle
                 )
+                if DedicatedHelium.isEnabled { dedicatedBrowserInTask = true }
                 if state.backgroundModeEnabled && r.ok {
                     await refreshBackgroundPiPThumbnail(tabID: backgroundCDPTabID)
                 }
@@ -11147,6 +11185,7 @@ public final class JarvisOrchestrator {
                 return await followCommand(a, r, taskID: taskID)
 
             case "list_tabs":
+                if DedicatedHelium.isEnabled { dedicatedBrowserInTask = true }
                 let r = await SystemToolsEngine.shared.listBrowserTabs(
                     allowAppleScript: state.allowShellCommands,
                     cdpPort: state.enableBrowserCDP ? state.cdpPort : nil
@@ -11156,6 +11195,7 @@ public final class JarvisOrchestrator {
             case "switch_tab":
                 let query = (a.target ?? a.query ?? a.url ?? a.label ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !query.isEmpty else { return SingleExecResult(Self.missing("tab query", in: a), failed: true) }
+                if DedicatedHelium.isEnabled { dedicatedBrowserInTask = true }
                 let r = await SystemToolsEngine.shared.switchBrowserTab(
                     matching: query,
                     allowAppleScript: state.allowShellCommands,
@@ -11166,6 +11206,7 @@ public final class JarvisOrchestrator {
             case "close_tab":
                 let query = (a.target ?? a.query ?? a.url ?? a.label ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !query.isEmpty else { return SingleExecResult(Self.missing("tab query", in: a), failed: true) }
+                if DedicatedHelium.isEnabled { dedicatedBrowserInTask = true }
                 let r = await SystemToolsEngine.shared.closeBrowserTabMatching(
                     query: query,
                     allowAppleScript: state.allowShellCommands,
@@ -13353,7 +13394,14 @@ public final class JarvisOrchestrator {
         if let skillNote { parts.append(skillNote) }
         if let alreadyDoneNote { parts.append(alreadyDoneNote) }
         if let preOpenedNote {
-            parts.append("ALREADY PRE-OPENED WHILE USER WAS SPEAKING: \(preOpenedNote) — IT IS ALREADY OPEN & FOCUSED ON SCREEN. DO NOT call open_url or open_app for it again; act directly on the visible page/app!")
+            if DedicatedHelium.isEnabled && preOpenedNote.contains("://") {
+                parts.append("PRE-OPENED IN BENSON’S HELIUM PROFILE: \(preOpenedNote). Read the background page with read_text.")
+            } else {
+                parts.append("ALREADY PRE-OPENED WHILE USER WAS SPEAKING: \(preOpenedNote) — IT IS ALREADY OPEN & FOCUSED ON SCREEN. DO NOT call open_url or open_app for it again; act directly on the visible page/app!")
+            }
+        }
+        if DedicatedHelium.isEnabled {
+            parts.append("BACKGROUND BROWSER: Web tasks use Benson’s separate Helium profile. The user’s on-screen Helium windows are private. Use open_url, list_tabs, switch_tab, read_text and cdp_eval for page actions. Do not send desktop clicks or keystrokes to a browser task.")
         }
 
         let nonce = String(UUID().uuidString.prefix(8)).lowercased()
@@ -14484,6 +14532,10 @@ extension JarvisOrchestrator {
 
     /// An app or a site the user named was opened before the planner started.
     private func noteOpened(_ action: ActionStep) {
+        if DedicatedHelium.isEnabled && (action.op == "open_url"
+            || (action.op == "open_app" && DedicatedHelium.matches(appName: action.target ?? ""))) {
+            dedicatedBrowserInTask = true
+        }
         SkillRecorder.shared.record(action, context: .init(siteWasAsked: true))
     }
 

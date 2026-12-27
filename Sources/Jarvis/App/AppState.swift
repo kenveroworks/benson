@@ -813,6 +813,15 @@ public final class AppState: ObservableObject {
             }
         }
     }
+    @Published public var useDedicatedHelium: Bool {
+        didSet {
+            UserDefaults.standard.set(useDedicatedHelium, forKey: DedicatedHelium.preferenceKey)
+            if useDedicatedHelium {
+                backgroundModeEnabled = true
+                enableBrowserCDP = true
+            }
+        }
+    }
     @Published public var enableBrowserCDP: Bool {
         didSet { UserDefaults.standard.set(enableBrowserCDP, forKey: "jarvis.enableCDP") }
     }
@@ -1045,6 +1054,7 @@ public final class AppState: ObservableObject {
         self.backgroundModeEnabled = defaults.object(forKey: "jarvis.backgroundMode") as? Bool ?? false
         self.excludedPrivacyApps = defaults.string(forKey: "jarvis.excludedPrivacyApps") ?? AppState.defaultHiddenApps
         // Default CDP off (opt-in) so open browser tab titles/URLs aren't polled automatically unless requested.
+        self.useDedicatedHelium = defaults.bool(forKey: DedicatedHelium.preferenceKey)
         self.enableBrowserCDP = defaults.object(forKey: "jarvis.enableCDP") as? Bool ?? false
         self.requireVoiceConfirmation = defaults.object(forKey: "jarvis.confirmDestructive") as? Bool ?? true
         self.hasCompletedOnboarding = defaults.object(forKey: "jarvis.hasCompletedOnboarding") as? Bool ?? false

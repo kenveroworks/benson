@@ -778,7 +778,8 @@ public final class SafetyGate {
                     hardBlocked: true
                 )
             }
-            if privacyShieldEnabled && isPrivacyProtected(appName: target, bundleID: target, excludedAppNames: excludedAppNames) {
+            let opensDedicatedHelium = action.op == "open_app" && DedicatedHelium.isEnabled && DedicatedHelium.matches(appName: target)
+            if privacyShieldEnabled && !opensDedicatedHelium && isPrivacyProtected(appName: target, bundleID: target, excludedAppNames: excludedAppNames) {
                 return SafetyRisk(
                     reason: "Blocked launching Privacy Shield hidden app (\(target))",
                     summary: "Blocked open_app \(target)",

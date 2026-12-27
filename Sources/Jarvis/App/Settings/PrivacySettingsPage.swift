@@ -159,9 +159,12 @@ struct PrivacySettingsPage: View {
                 isOn: $appState.backgroundModeEnabled,
                 entry: SettingsIndex.backgroundMode
             )
+            Toggle(isOn: $appState.useDedicatedHelium) {
+                SettingLabel(title: "Separate Helium profile", detail: "Benson uses its own Helium profile in the background. Your regular Helium windows stay private.")
+            }
             SettingsToggle(
                 title: "Background browser control (CDP)",
-                detail: "Optional. Reads pages and opens links through the debugging port of Brave, Chrome or Arc, found on its own (port \(appState.cdpPort) now). Clicks and typing still use the front window.",
+                detail: appState.useDedicatedHelium ? "Uses the local control connection for Benson’s Helium profile." : "Optional. Reads pages and opens links through the debugging port of Brave, Chrome or Arc, found on its own (port \(appState.cdpPort) now). Clicks and typing still use the front window.",
                 isOn: $appState.enableBrowserCDP,
                 entry: SettingsIndex.browserCDP
             )

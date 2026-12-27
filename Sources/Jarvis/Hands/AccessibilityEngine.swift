@@ -77,7 +77,7 @@ public enum PrivacyAppPolicy {
                 return true
             }
         }
-        return false
+        return DedicatedHelium.isEnabled && DedicatedHelium.matches(appName: appName, bundleIdentifier: bundleID)
     }
 }
 

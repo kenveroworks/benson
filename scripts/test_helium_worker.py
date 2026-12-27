@@ -7,10 +7,12 @@ from pathlib import Path
 import selectors
 import subprocess
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -75,12 +77,27 @@ def process_exited(pid):
     return False
 
 
+class FixturePage(BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = b"<script>document.title='Benson isolation check'</script>"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *_):
+        pass
+
+
 def main():
     if not WORKER.is_dir():
         raise SystemExit("Run scripts/prepare_helium_worker.sh first.")
     personal, workers = identities()
     assert not workers, "Quit Benson before running the isolated worker test."
-    with tempfile.TemporaryDirectory(prefix="benson-helium-test-") as directory:
+    with (tempfile.TemporaryDirectory(prefix="benson-helium-test-") as directory,
+          ThreadingHTTPServer(("127.0.0.1", 0), FixturePage) as fixture):
+        threading.Thread(target=fixture.serve_forever, daemon=True).start()
         scratch = Path(directory)
         harness = scratch / "HeliumProbe.swift"
         binary = scratch / "probe"
@@ -107,7 +124,7 @@ def main():
 
                     [worker_pid] = until(check_identity)
                     base = f"http://127.0.0.1:{port}"
-                    url = urllib.parse.quote("data:text/html,<script>document.title='Benson isolation check'</script>", safe="")
+                    url = urllib.parse.quote(f"http://127.0.0.1:{fixture.server_port}/", safe="")
                     page = get(base + "/json/new?" + url, "PUT")["id"]
                     until(lambda: any(tab["id"] == page and tab["title"] == "Benson isolation check"
                                       for tab in get(base + "/json/list")))

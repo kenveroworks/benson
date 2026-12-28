@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net9.0</TargetFramework>
+    <TargetFramework>net9.0-windows10.0.19041.0</TargetFramework>
+    <UseWPF>true</UseWPF>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <LangVersion>13</LangVersion>
@@ -11,6 +12,13 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Benson.Core\Benson.Core.csproj" />
+    <ProjectReference Include="..\Benson.Windows\Benson.Windows.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- UseWPF drops these two from the SDK's implicit usings; the existing tests rely on them. -->
+    <Using Include="System.IO" />
+    <Using Include="System.Net.Http" />
   </ItemGroup>
 
   <ItemGroup>

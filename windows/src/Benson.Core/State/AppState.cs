@@ -1099,6 +1099,7 @@ public sealed class AppState : INotifyPropertyChanged
     public TopBarPlace? TopBarPlace { get => _topBarPlace; internal set => SetField(ref _topBarPlace, value); }
 
     public bool AlwaysShowCommandBar { get => _settings.AlwaysShowCommandBar; set { if (_settings.AlwaysShowCommandBar != value) { _settings.AlwaysShowCommandBar = value; Persist(); OnPropertyChanged(); } } }
+    public bool LiquidUiTopCenter { get => _settings.LiquidUiTopCenter; set { if (_settings.LiquidUiTopCenter != value) { _settings.LiquidUiTopCenter = value; Persist(); OnPropertyChanged(); } } }
 
     // MARK: - Automatic behaviour
     // These used to be settings and now just work. Each is fixed or follows another setting; none is saved, so a

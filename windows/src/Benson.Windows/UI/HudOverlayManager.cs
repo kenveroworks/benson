@@ -37,6 +37,7 @@ public sealed class HudOverlayManager : IDisposable
     private readonly AppState _appState;
     private readonly GuideModeController _guide;
     private readonly WpfThreading.Dispatcher _dispatcher;
+    private readonly bool _showLegacyReplyCard;
     private readonly List<MonitorOverlay> _overlays = [];
     private readonly OverlayWindow _replyWindow;
     private readonly TypewriterReplyCard _replyCard;
@@ -58,10 +59,15 @@ public sealed class HudOverlayManager : IDisposable
     private string _lockedReplyBaseText = string.Empty;
     private bool _disposed;
 
-    public HudOverlayManager(AppState appState, GuideModeController guide, WpfThreading.Dispatcher? dispatcher = null)
+    public HudOverlayManager(
+        AppState appState,
+        GuideModeController guide,
+        WpfThreading.Dispatcher? dispatcher = null,
+        bool showLegacyReplyCard = true)
     {
         _appState = appState;
         _guide = guide;
+        _showLegacyReplyCard = showLegacyReplyCard;
         _dispatcher = dispatcher ?? Wpf.Application.Current?.Dispatcher ?? WpfThreading.Dispatcher.CurrentDispatcher;
 
         _replyCard = new TypewriterReplyCard(
@@ -252,7 +258,7 @@ public sealed class HudOverlayManager : IDisposable
         }
 
         if (replyDirty)
-            UpdateReplyWindow(replyText, replyAnchor, replyAvoidRect, replyLight, replyStreaming, replyActionLabel, drawings, statusActive, hasPip);
+            UpdateReplyWindow(_showLegacyReplyCard ? replyText : null, replyAnchor, replyAvoidRect, replyLight, replyStreaming, replyActionLabel, drawings, statusActive, hasPip);
     }
 
     private void UpdateReplyWindow(

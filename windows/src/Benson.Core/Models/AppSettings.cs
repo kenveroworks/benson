@@ -97,6 +97,7 @@ public sealed class AppSettings
     public string StatusPillPlacement { get; set; } = "topCenter";
     /// <summary>Where the bar was dragged to, by display (see <c>TopBarSpot.Written</c>).</summary>
     public Dictionary<string, string> TopBarSpots { get; set; } = new();
+    public bool LiquidUiTopCenter { get; set; } = true;
     public bool AlwaysShowCommandBar { get; set; } = true;
 
     public List<DailyUsageBucket> MonthlyUsageBuckets { get; set; } = [];

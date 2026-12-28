@@ -140,6 +140,8 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
     private readonly WpfControls.Grid _pttModeRow;
     private readonly WpfControls.ComboBox _pttModeCombo;
     private readonly WpfControls.CheckBox _stealthToggle;
+    private readonly WpfControls.ComboBox _pillPlacementCombo;
+    private readonly WpfControls.CheckBox _liquidUiTopCenterToggle;
     private readonly WpfControls.CheckBox _launchAtLoginToggle;
     private readonly WpfControls.TextBlock _launchAtLoginSubtitle;
     private readonly WpfControls.CheckBox _updatesToggle;
@@ -277,7 +279,7 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
         Foreground = WpfHelpers.TextPrimaryBrush;
 
         WpfHelpers.ApplyOverlayWindowStyles(this, clickThrough: false, noActivate: false);
-        WpfHelpers.SetStealthExcludeFromCapture(this, true);
+        WpfHelpers.SetStealthExcludeFromCapture(this, false);
 
         var contentStack = new WpfControls.StackPanel
         {
@@ -341,7 +343,7 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
         // 7. Collapsible More Settings & Activity Log, with "Show advanced" inside
         var more = BuildMoreExpander(
             out _chimesToggle, out _pttTriggerCombo, out _pttModeRow, out _pttModeCombo,
-            out _stealthToggle,
+            out _stealthToggle, out _pillPlacementCombo, out _liquidUiTopCenterToggle,
             out _launchAtLoginToggle, out _launchAtLoginSubtitle,
             out _updatesToggle, out _updatesSubtitle,
             out _alwaysShowCommandBarToggle,
@@ -360,7 +362,7 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
         var scroll = new WpfControls.ScrollViewer
         {
             Content = contentStack,
-            VerticalScrollBarVisibility = WpfControls.ScrollBarVisibility.Auto,
+            VerticalScrollBarVisibility = WpfControls.ScrollBarVisibility.Hidden,
             HorizontalScrollBarVisibility = WpfControls.ScrollBarVisibility.Disabled,
             PanningMode = WpfControls.PanningMode.VerticalOnly,
             CanContentScroll = false
@@ -368,10 +370,11 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
 
         var outer = new WpfControls.Border
         {
-            Background = WpfHelpers.HexBrush("#F714161B"),
-            BorderBrush = WpfHelpers.HexBrush("#2AFFFFFF"),
+            Background = WpfHelpers.Freeze(new WpfMedia.LinearGradientBrush(new WpfMedia.GradientStopCollection { new(WpfHelpers.HexColor("#FC030304"), 0.0), new(WpfHelpers.HexColor("#F409090D"), 0.50), new(WpfHelpers.HexColor("#E61C1C23"), 0.88), new(WpfHelpers.HexColor("#D9282830"), 1.0) }, new Wpf.Point(0.5, 0.0), new Wpf.Point(0.5, 1.0))),
+            BorderBrush = WpfHelpers.Freeze(new WpfMedia.LinearGradientBrush(new WpfMedia.GradientStopCollection { new(WpfHelpers.HexColor("#1EFFFFFF"), 0.0), new(WpfHelpers.HexColor("#38FFFFFF"), 0.65), new(WpfHelpers.HexColor("#80FFFFFF"), 1.0) }, new Wpf.Point(0.5, 0.0), new Wpf.Point(0.5, 1.0))),
             BorderThickness = new Wpf.Thickness(1),
-            CornerRadius = new Wpf.CornerRadius(14),
+            CornerRadius = new Wpf.CornerRadius(22),
+            ClipToBounds = true,
             SnapsToDevicePixels = true,
             Child = scroll
         };
@@ -477,7 +480,7 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
             try
             {
                 Show();
-                WpfHelpers.SetStealthExcludeFromCapture(this, true);
+                WpfHelpers.SetStealthExcludeFromCapture(this, false);
                 Topmost = true;
                 Activate();
                 _appState.PopoverMetrics.SetPopoverVisible(true, CurrentDipFrame());
@@ -507,7 +510,7 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
     {
         base.OnDpiChanged(oldDpi, newDpi);
         if (!_disposed)
-            WpfHelpers.SetStealthExcludeFromCapture(this, true);
+            WpfHelpers.SetStealthExcludeFromCapture(this, false);
     }
 
     private void ClearAllPasswordBoxes()
@@ -606,6 +609,7 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
             _sessionLabel.Foreground = hasHistory ? WpfHelpers.TextPrimaryBrush : WpfHelpers.TextSecondaryBrush;
             _clearDrawingsBtn.Visibility = _appState.Drawings.Count > 0 ? Wpf.Visibility.Visible : Wpf.Visibility.Collapsed;
             _newSessionBtn.Background = hasHistory ? WpfHelpers.AccentBlueBrush : WpfHelpers.HexBrush("#1CFFFFFF");
+            _newSessionBtn.Foreground = hasHistory ? WpfHelpers.HexBrush("#FF09090B") : WpfHelpers.TextPrimaryBrush;
 
             // Provider selector (3 main options: Anthropic | OpenAI | OpenRouter; Custom lives in Advanced)
             var provider = _appState.ProviderChoice == LLMProviderChoice.Auto ? LLMProviderChoice.Anthropic : _appState.ProviderChoice;
@@ -626,7 +630,7 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
             if (provider == LLMProviderChoice.Anthropic)
             {
                 _modelBadgeText.Text = "Claude Haiku 5.5";
-                _modelBadge.Background = WpfHelpers.HexBrush("#243A9BFF");
+                _modelBadge.Background = WpfHelpers.HexBrush("#1EFFFFFF");
                 _providerCompatNote.Foreground = WpfHelpers.TextMutedBrush;
                 _providerCompatNote.Text = "Recommended: OpenRouter with DeepSeek V4.1 Flash.";
                 _providerCompatNote.Visibility = Wpf.Visibility.Visible;
@@ -644,7 +648,7 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
                 string orModel = _appState.OpenRouterModelId;
                 _modelBadgeText.Text = orModel;
                 _modelBadge.Background = OpenRouterCatalog.UsesAnthropicMessagesApi(orModel)
-                    ? WpfHelpers.HexBrush("#243A9BFF")
+                    ? WpfHelpers.HexBrush("#1EFFFFFF")
                     : WpfHelpers.HexBrush("#18FFFFFF");
                 if (OpenRouterCatalog.UsesAnthropicMessagesApi(orModel))
                 {
@@ -778,6 +782,8 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
             _pttModeRow.Visibility = _appState.PushToTalkTrigger != PushToTalkTrigger.Off ? Wpf.Visibility.Visible : Wpf.Visibility.Collapsed;
             SelectComboByTag(_pttModeCombo, _appState.PushToTalkMode);
             _stealthToggle.IsChecked = _appState.StealthOnScreenShare;
+            SelectComboByTag(_pillPlacementCombo, StatusPillPolicy.ParsePlacement(_appState.StatusPillPlacement));
+            _liquidUiTopCenterToggle.IsChecked = _appState.LiquidUiTopCenter;
             _launchAtLoginToggle.IsChecked = LaunchAtLogin.IsEnabled;
             _updatesToggle.IsChecked = _appState.UpdatesAutomatically;
             _updatesSubtitle.Text = _appState.UpdatesAutomatically && _appState.UpdateStatus.State == UpdateState.Idle
@@ -1213,7 +1219,7 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
         modelBadge = WpfHelpers.MakeRoundedBorder(
             child: modelBadgeText,
             cornerRadius: 8,
-            background: WpfHelpers.HexBrush("#243A9BFF"),
+            background: WpfHelpers.HexBrush("#1EFFFFFF"),
             padding: new Wpf.Thickness(7, 2, 7, 2));
         modelBadge.HorizontalAlignment = Wpf.HorizontalAlignment.Left;
         modelBadge.VerticalAlignment = Wpf.VerticalAlignment.Center;
@@ -1794,6 +1800,8 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
         out WpfControls.Grid pttModeRow,
         out WpfControls.ComboBox pttModeCombo,
         out WpfControls.CheckBox stealthToggle,
+        out WpfControls.ComboBox pillPlacementCombo,
+        out WpfControls.CheckBox liquidUiTopCenterToggle,
         out WpfControls.CheckBox launchAtLoginToggle,
         out WpfControls.TextBlock launchAtLoginSubtitle,
         out WpfControls.CheckBox updatesToggle,
@@ -1851,6 +1859,19 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
         var (stRow, stCb, _) = MakeToggleRow("Stealth on Screen Share", "Hide the status pill & HUD overlays during screen shares", _appState.StealthOnScreenShare, on => { if (!_isSyncing) _appState.StealthOnScreenShare = on; });
         stealthToggle = stCb;
         displayBody.Children.Add(stRow);
+
+        // The status pill cannot be dragged on Windows, so its place stays a setting.
+        var (pillRow, pillCb) = MakeLabeledCombo(
+            "Status Pill",
+            Enum.GetValues<StatusPillPlacement>().Select(p => ((object)p, StatusPillPolicy.DisplayName(p))),
+            v => { if (!_isSyncing) _appState.StatusPillPlacement = StatusPillPolicy.ToWireValue((StatusPillPlacement)v); });
+        pillPlacementCombo = pillCb;
+        displayBody.Children.Add(pillRow);
+
+        var (luiRow, luiCb, _) = MakeToggleRow("Liquid UI Top-Center", "Show the Liquid Glass pill as a top-center droplet instead of the bottom-left corner", _appState.LiquidUiTopCenter, on => { if (!_isSyncing) _appState.LiquidUiTopCenter = on; });
+        liquidUiTopCenterToggle = luiCb;
+        luiRow.Margin = new Wpf.Thickness(0, 6, 0, 0);
+        displayBody.Children.Add(luiRow);
         body.Children.Add(MakeAdvSubGroup("Display", displayBody));
 
         // 3. System & Data
@@ -2709,7 +2730,9 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
             ("openai_terra_vision", _appState.UseOpenAITerraForVision ? "on" : "off"),
             ("anthropic_web_search", _appState.EnableAnthropicWebSearch ? "on" : "off"),
             ("terminal_and_script_commands", _appState.AllowShellCommands ? "on" : "off"),
-            ("top_bar", $"{_appState.StatusPillPlacement}, moved on {_appState.TopBarSpots.Count} displays")
+            ("top_bar", $"{_appState.StatusPillPlacement}, moved on {_appState.TopBarSpots.Count} displays"),
+            ("status_pill_placement", _appState.StatusPillPlacement),
+            ("liquid_ui_top_center", _appState.LiquidUiTopCenter ? "on" : "off")
         };
 
         var modelRows = new List<(string Key, string Value)>
@@ -2936,25 +2959,56 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
 
     private static WpfControls.Button MakeSegmentButton(string text, Action onClick, double fontSize = 11.2)
     {
-        return WpfHelpers.MakeModernButton(
-            content: text,
-            onClick: onClick,
-            cornerRadius: 6,
-            padding: new Wpf.Thickness(4, 3.5, 4, 3.5),
-            background: WpfHelpers.TransparentBrush,
-            hoverBackground: WpfHelpers.HexBrush("#18FFFFFF"),
-            pressedBackground: WpfHelpers.HexBrush("#28FFFFFF"),
-            foreground: WpfHelpers.TextSecondaryBrush,
-            borderBrush: WpfHelpers.TransparentBrush,
-            borderThickness: 0,
-            fontSize: fontSize,
-            fontWeight: Wpf.FontWeights.Medium);
+        var template = new WpfControls.ControlTemplate(typeof(WpfControls.Button));
+        var bd = new Wpf.FrameworkElementFactory(typeof(WpfControls.Border)) { Name = "bd" };
+        bd.SetValue(WpfControls.Border.CornerRadiusProperty, new Wpf.CornerRadius(6));
+        bd.SetValue(WpfControls.Border.BackgroundProperty, new Wpf.TemplateBindingExtension(WpfControls.Control.BackgroundProperty));
+        bd.SetValue(WpfControls.Border.PaddingProperty, new Wpf.TemplateBindingExtension(WpfControls.Control.PaddingProperty));
+        bd.SetValue(Wpf.UIElement.SnapsToDevicePixelsProperty, true);
+
+        var cp = new Wpf.FrameworkElementFactory(typeof(WpfControls.ContentPresenter));
+        cp.SetValue(Wpf.FrameworkElement.HorizontalAlignmentProperty, Wpf.HorizontalAlignment.Center);
+        cp.SetValue(Wpf.FrameworkElement.VerticalAlignmentProperty, Wpf.VerticalAlignment.Center);
+        cp.SetValue(WpfControls.ContentPresenter.RecognizesAccessKeyProperty, false);
+        bd.AppendChild(cp);
+        template.VisualTree = bd;
+
+        var hoverUnselected = new Wpf.MultiTrigger();
+        hoverUnselected.Conditions.Add(new Wpf.Condition(Wpf.UIElement.IsMouseOverProperty, true));
+        hoverUnselected.Conditions.Add(new Wpf.Condition(Wpf.FrameworkElement.TagProperty, "unselected"));
+        hoverUnselected.Setters.Add(new Wpf.Setter(WpfControls.Border.BackgroundProperty, WpfHelpers.HexBrush("#18FFFFFF"), "bd"));
+        template.Triggers.Add(hoverUnselected);
+
+        var hoverSelected = new Wpf.MultiTrigger();
+        hoverSelected.Conditions.Add(new Wpf.Condition(Wpf.UIElement.IsMouseOverProperty, true));
+        hoverSelected.Conditions.Add(new Wpf.Condition(Wpf.FrameworkElement.TagProperty, "selected"));
+        hoverSelected.Setters.Add(new Wpf.Setter(WpfControls.Border.BackgroundProperty, WpfHelpers.AccentBlueHoverBrush, "bd"));
+        template.Triggers.Add(hoverSelected);
+
+        var btn = new WpfControls.Button
+        {
+            Content = text,
+            Template = template,
+            Tag = "unselected",
+            Background = WpfHelpers.TransparentBrush,
+            Foreground = WpfHelpers.TextSecondaryBrush,
+            Padding = new Wpf.Thickness(4, 3.5, 4, 3.5),
+            FontFamily = WpfHelpers.UiFont,
+            FontSize = fontSize,
+            FontWeight = Wpf.FontWeights.Medium,
+            Cursor = WpfInput.Cursors.Hand,
+            Focusable = true,
+            SnapsToDevicePixels = true
+        };
+        btn.Click += (_, _) => onClick();
+        return btn;
     }
 
     private static void ApplySegmentStyle(WpfControls.Button btn, bool selected)
     {
+        btn.Tag = selected ? "selected" : "unselected";
         btn.Background = selected ? WpfHelpers.AccentBlueBrush : WpfHelpers.TransparentBrush;
-        btn.Foreground = selected ? WpfHelpers.WhiteBrush : WpfHelpers.TextSecondaryBrush;
+        btn.Foreground = selected ? WpfHelpers.HexBrush("#FF09090B") : WpfHelpers.TextSecondaryBrush;
         btn.FontWeight = selected ? Wpf.FontWeights.SemiBold : Wpf.FontWeights.Medium;
     }
 
@@ -2973,7 +3027,7 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
     private static void ApplyPresetStyle(WpfControls.Button btn, bool selected)
     {
         btn.Background = selected ? WpfHelpers.AccentBlueTintBrush : WpfHelpers.HexBrush("#1CFFFFFF");
-        btn.Foreground = selected ? WpfHelpers.HexBrush("#FF80CCFF") : WpfHelpers.TextPrimaryBrush;
+        btn.Foreground = selected ? WpfHelpers.WhiteBrush : WpfHelpers.TextSecondaryBrush;
     }
 
     private static (WpfControls.Grid Row, WpfControls.CheckBox Toggle, WpfControls.TextBlock? Subtitle) MakeToggleRow(
@@ -3235,8 +3289,8 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
         var border = WpfHelpers.MakeRoundedBorder(
             child: grid,
             cornerRadius: 10,
-            background: WpfHelpers.HexBrush("#1E3A9BFF"),
-            borderBrush: WpfHelpers.HexBrush("#403A9BFF"),
+            background: WpfHelpers.HexBrush("#18FFFFFF"),
+            borderBrush: WpfHelpers.HexBrush("#33FFFFFF"),
             borderThickness: 0.75,
             padding: new Wpf.Thickness(10, 6, 10, 6));
         return (border, title, detail, btn);

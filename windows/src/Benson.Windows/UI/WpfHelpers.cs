@@ -88,15 +88,15 @@ internal static class WpfHelpers
     public static readonly WpfMedia.SolidColorBrush TextPrimaryBrush = Freeze(HexBrush("#F5FFFFFF"));
     public static readonly WpfMedia.SolidColorBrush TextSecondaryBrush = Freeze(HexBrush("#9EFFFFFF"));
     public static readonly WpfMedia.SolidColorBrush TextMutedBrush = Freeze(HexBrush("#6EFFFFFF"));
-    public static readonly WpfMedia.SolidColorBrush SurfaceWindowBrush = Freeze(HexBrush("#F714161B"));
-    public static readonly WpfMedia.SolidColorBrush SurfaceCardBrush = Freeze(HexBrush("#0FFFFFFF"));
-    public static readonly WpfMedia.SolidColorBrush SurfaceInputBrush = Freeze(HexBrush("#FF1C1F26"));
-    public static readonly WpfMedia.SolidColorBrush SurfaceInputHoverBrush = Freeze(HexBrush("#FF232730"));
-    public static readonly WpfMedia.SolidColorBrush BorderSubtleBrush = Freeze(HexBrush("#1EFFFFFF"));
-    public static readonly WpfMedia.SolidColorBrush BorderStrongBrush = Freeze(HexBrush("#33FFFFFF"));
-    public static readonly WpfMedia.SolidColorBrush AccentBlueBrush = Freeze(HexBrush("#FF3A9BFF"));
-    public static readonly WpfMedia.SolidColorBrush AccentBlueHoverBrush = Freeze(HexBrush("#FF53A9FF"));
-    public static readonly WpfMedia.SolidColorBrush AccentBlueTintBrush = Freeze(HexBrush("#2E63B3FF"));
+    public static readonly WpfMedia.SolidColorBrush SurfaceWindowBrush = Freeze(HexBrush("#F40A0A0D"));
+    public static readonly WpfMedia.SolidColorBrush SurfaceCardBrush = Freeze(HexBrush("#11FFFFFF"));
+    public static readonly WpfMedia.SolidColorBrush SurfaceInputBrush = Freeze(HexBrush("#FF141418"));
+    public static readonly WpfMedia.SolidColorBrush SurfaceInputHoverBrush = Freeze(HexBrush("#FF1C1C22"));
+    public static readonly WpfMedia.SolidColorBrush BorderSubtleBrush = Freeze(HexBrush("#24FFFFFF"));
+    public static readonly WpfMedia.SolidColorBrush BorderStrongBrush = Freeze(HexBrush("#3DFFFFFF"));
+    public static readonly WpfMedia.SolidColorBrush AccentBlueBrush = Freeze(HexBrush("#FFEAEAEF"));
+    public static readonly WpfMedia.SolidColorBrush AccentBlueHoverBrush = Freeze(HexBrush("#FFFFFFFF"));
+    public static readonly WpfMedia.SolidColorBrush AccentBlueTintBrush = Freeze(HexBrush("#24FFFFFF"));
     public static readonly WpfMedia.SolidColorBrush AccentGreenBrush = Freeze(HexBrush("#FF30D158"));
     public static readonly WpfMedia.SolidColorBrush AccentAmberBrush = Freeze(HexBrush("#FFFFB340"));
     public static readonly WpfMedia.SolidColorBrush AccentRedBrush = Freeze(HexBrush("#FFFF5A5F"));
@@ -575,11 +575,11 @@ internal static class WpfHelpers
                 ? HexBrush("#44FF453A")
                 : HexBrush("#2BFFFFFF"));
         WpfMedia.Brush pressedBg = pressedBackground ?? (isPrimary
-            ? HexBrush("#FF247CE0")
+            ? HexBrush("#FFD0D0D8")
             : isDestructive
                 ? HexBrush("#5EFF453A")
                 : HexBrush("#38FFFFFF"));
-        WpfMedia.Brush fg = foreground ?? (isDestructive ? HexBrush("#FFFF7B74") : WhiteBrush);
+        WpfMedia.Brush fg = foreground ?? (isPrimary ? HexBrush("#FF09090B") : isDestructive ? HexBrush("#FFFF7B74") : WhiteBrush);
         WpfMedia.Brush bd = borderBrush ?? (isPrimary
             ? TransparentBrush
             : isDestructive
@@ -615,7 +615,17 @@ internal static class WpfHelpers
         template.Triggers.Add(pressedTrigger);
 
         var disabledTrigger = new Wpf.Trigger { Property = Wpf.UIElement.IsEnabledProperty, Value = false };
-        disabledTrigger.Setters.Add(new Wpf.Setter(Wpf.UIElement.OpacityProperty, 0.42, "bd"));
+        if (isPrimary)
+        {
+            disabledTrigger.Setters.Add(new Wpf.Setter(WpfControls.Border.BackgroundProperty, HexBrush("#14FFFFFF"), "bd"));
+            disabledTrigger.Setters.Add(new Wpf.Setter(WpfControls.Border.BorderBrushProperty, HexBrush("#1CFFFFFF"), "bd"));
+            disabledTrigger.Setters.Add(new Wpf.Setter(WpfControls.Border.BorderThicknessProperty, new Wpf.Thickness(0.75), "bd"));
+            disabledTrigger.Setters.Add(new Wpf.Setter(WpfControls.Control.ForegroundProperty, HexBrush("#66FFFFFF")));
+        }
+        else
+        {
+            disabledTrigger.Setters.Add(new Wpf.Setter(Wpf.UIElement.OpacityProperty, 0.42, "bd"));
+        }
         template.Triggers.Add(disabledTrigger);
 
         var btn = new WpfControls.Button
@@ -951,7 +961,7 @@ internal static class WpfHelpers
         itemTemplate.VisualTree = itemBd;
 
         var itemHover = new Wpf.Trigger { Property = WpfControls.ComboBoxItem.IsHighlightedProperty, Value = true };
-        itemHover.Setters.Add(new Wpf.Setter(WpfControls.Border.BackgroundProperty, AccentBlueBrush, "ibd"));
+        itemHover.Setters.Add(new Wpf.Setter(WpfControls.Border.BackgroundProperty, AccentBlueTintBrush, "ibd"));
         itemTemplate.Triggers.Add(itemHover);
 
         var itemStyle = new Wpf.Style(typeof(WpfControls.ComboBoxItem));

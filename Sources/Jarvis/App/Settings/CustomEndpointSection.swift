@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The local or custom OpenAI-compatible endpoint (Ollama, LM Studio, MLX, oMLX, vLLM, Vercel AI Gateway),
+/// The local or custom OpenAI-compatible endpoint (Ollama, LM Studio, MLX, oMLX, vLLM, Vercel AI Gateway, TrustedRouter),
 /// shown while "Local or custom" is the provider. Its click scale is under Show advanced.
 struct CustomEndpointSection: View {
     @ObservedObject var appState: AppState
@@ -66,6 +66,8 @@ struct CustomEndpointSection: View {
                                 model: "deepseek/deepseek-v4.1-flash-1017-ultrafast"
                             )
                             .help("Vercel AI Gateway: deepseek-v4.1-flash-1017-ultrafast (~1,000 tok/s, needs a Vercel AI Gateway API key)")
+                            presetChip("TrustedRouter", url: TrustedRouter.baseURL, model: OpenRouterCatalog.deepSeekFlashDecModel)
+                                .help("Encrypted gateway to many models. Detect Models lists those that take screenshots (needs a TrustedRouter API key)")
                         }
                     }
                 } label: {
@@ -213,7 +215,8 @@ struct CustomEndpointSection: View {
             }
             var req = URLRequest(url: url)
             req.timeoutInterval = 3.0
-            let apiKey = target.isFallback ? "" : (KeychainStore.load(.custom) ?? "")
+            // TrustedRouter's list is public, and the saved key can still be the one of another preset.
+            let apiKey = target.isFallback || TrustedRouter.isEndpoint(url) ? "" : (KeychainStore.load(.custom) ?? "")
             let sentKey = CustomOpenAIClient.shouldAttachBearerKey(apiKey, scheme: scheme, isLocal: CustomOpenAIClient.isLocalEndpoint(url))
             if sentKey {
                 req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
@@ -231,14 +234,12 @@ struct CustomEndpointSection: View {
                     return
                 }
                 guard (200..<300).contains(http.statusCode),
-                      let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                      let models = obj["data"] as? [[String: Any]] else {
+                      let ids = try CustomOpenAIClient.modelIDs(from: data, url: url) else {
                     fail(http.statusCode == 200
                         ? "Server responded, but no OpenAI-style model list"
                         : "Server responded HTTP \(http.statusCode)")
                     return
                 }
-                let ids = models.compactMap { $0["id"] as? String }.filter { !$0.isEmpty }
                 detectedModels = ids
                 detectedModelsBaseURL = probeBase
                 if let first = ids.first {

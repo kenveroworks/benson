@@ -570,7 +570,12 @@ public sealed class CustomOpenAIClient : IJarvisLLMClient
         }
 
         if (stream)
+        {
             root["stream"] = true;
+            // It reports the tokens of a stream only when asked.
+            if (TrustedRouter.IsEndpoint(ResolvedEndpointUrl(payload.CustomBaseUrl)))
+                root["stream_options"] = new JsonObject { ["include_usage"] = true };
+        }
 
         return root;
     }

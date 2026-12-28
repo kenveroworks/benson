@@ -147,7 +147,7 @@ public enum SettingsIndex {
     public static let chatGPTSignIn = entry("model.chatGPTSignIn", "Use OpenAI with an API key or ChatGPT plan", .modelAndKeys, ["sign in", "log in", "login", "sign out", "account", "plus", "pro", "subscription", "usage", "limit", "openai"])
     public static let chatGPTModel = entry("model.chatGPTModel", "ChatGPT model", .modelAndKeys, ["model picker", "models", "gpt"])
     public static let chatGPTFastMode = entry("model.chatGPTFastMode", "Fast mode", .modelAndKeys, ["chatgpt", "speed", "priority", "quick"], advanced: true)
-    public static let customEndpoint = entry("model.customEndpoint", "Local or custom endpoint", .modelAndKeys, ["ollama", "lm studio", "mlx", "omlx", "vllm", "vercel", "base url", "model id", "local model", "self-hosted"])
+    public static let customEndpoint = entry("model.customEndpoint", "Local or custom endpoint", .modelAndKeys, ["ollama", "lm studio", "mlx", "omlx", "vllm", "vercel", "trustedrouter", "base url", "model id", "local model", "self-hosted"])
     public static let effort = entry("model.effort", "Effort", .modelAndKeys, ["reasoning", "thinking", "fast", "balanced", "thorough", "speed", "deep model", "sonnet", "sol", "boost"])
     public static let clickCoordinates = entry("model.clickCoordinates", "Click coordinates", .modelAndKeys, ["pixels", "0-1000", "normalized", "custom model", "grounding"], advanced: true)
     public static let numberedMarks = entry("model.numberedMarks", "Numbered marks", .modelAndKeys, ["set of marks", "labels", "custom model", "click by number"], advanced: true)

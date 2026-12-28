@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using Benson.Core.Models;
 using Benson.Core.Networking;
 using NUnit.Framework;
@@ -65,6 +66,30 @@ public sealed class CustomEndpointAuthTests
 
         // No request at all for plain HTTP to another machine.
         Assert.That(ApiKeyValidator.BuildRequest(ApiKeyValidationTarget.Custom("http://192.168.1.50:8000/v1"), "k"), Is.Null);
+    }
+
+    [Test]
+    public void TrustedRouterKeyCheckAsksForTheKeyNotTheModels()
+    {
+        // Its list of models is public, so it would accept a mistyped key.
+        using var check = ApiKeyValidator.BuildRequest(ApiKeyValidationTarget.Custom(TrustedRouter.BaseUrl), " sk-tr-test ");
+        Assert.That(check?.RequestUri?.AbsoluteUri, Is.EqualTo("https://api.trustedrouter.com/v1/key"));
+        Assert.That(check!.Headers.GetValues("Authorization").Single(), Is.EqualTo("Bearer sk-tr-test"));
+        Assert.That(ApiKeyValidator.BuildRequest(ApiKeyValidationTarget.Custom("http://api.trustedrouter.com/v1"), "k"), Is.Null);
+    }
+
+    [Test]
+    public void OnlyTrustedRouterIsAskedForTheTokensOfAStream()
+    {
+        static JsonObject Body(string baseUrl, bool stream) =>
+            JsonNode.Parse(CustomOpenAIClient.BuildRequestJson(Payload("sk-tr-test", baseUrl), stream: stream))!.AsObject();
+
+        var streaming = Body(TrustedRouter.BaseUrl, stream: true);
+        Assert.That(streaming["stream_options"]?["include_usage"]?.GetValue<bool>(), Is.True);
+        // What only OpenRouter reads stays out.
+        foreach (string key in new[] { "provider", "service_tier", "reasoning" }) Assert.That(streaming.ContainsKey(key), Is.False, key);
+        Assert.That(Body(TrustedRouter.BaseUrl, stream: false).ContainsKey("stream_options"), Is.False);
+        Assert.That(Body("https://ai-gateway.vercel.sh/v1", stream: true).ContainsKey("stream_options"), Is.False);
     }
 
     [Test]

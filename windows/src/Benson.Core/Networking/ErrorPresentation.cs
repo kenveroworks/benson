@@ -484,7 +484,7 @@ public static class ApiKeyValidator
 
                 // Same rule as the chat client, so a key that checks out here also reaches the server
                 // on a real request: HTTPS anywhere, plain HTTP only to this PC.
-                req = new HttpRequestMessage(HttpMethod.Get, uri);
+                req = new HttpRequestMessage(HttpMethod.Get, TrustedRouter.IsEndpoint(uri) ? TrustedRouter.KeyUri : uri);
                 if (CustomOpenAIClient.ShouldAttachBearerKey(trimmedKey, uri))
                     req.Headers.TryAddWithoutValidation("Authorization", $"Bearer {trimmedKey}");
                 break;

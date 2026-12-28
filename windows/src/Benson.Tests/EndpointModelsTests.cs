@@ -78,6 +78,32 @@ public sealed class EndpointModelsTests
     }
 
     [Test]
+    public async Task TrustedRouterListsOnlyModelsThatTakeScreenshotsAndCallTools()
+    {
+        const string list = """
+            { "data": [
+              { "id": "a/sees", "architecture": { "input_modalities": ["text", "image"], "output_modalities": ["text"] }, "supported_parameters": ["tools"] },
+              { "id": "b/blind", "architecture": { "input_modalities": ["text"], "output_modalities": ["text"] }, "supported_parameters": ["tools"] },
+              { "id": "c/no-tools", "architecture": { "input_modalities": ["text", "image"], "output_modalities": ["text"] }, "supported_parameters": [] }
+            ] }
+            """;
+        var preset = EndpointModels.Presets.Single(p => p.Title == "TrustedRouter");
+        var server = new Server(HttpStatusCode.OK, list);
+        var found = await EndpointModels.FindAsync(preset.BaseUrl, WithKey(), server);
+        Assert.That(found.Models, Is.EqualTo(new[] { "a/sees" }));
+        Assert.That(server.Asked?.AbsoluteUri, Is.EqualTo("https://api.trustedrouter.com/v1/models?view=compact&output_modalities=text"));
+        Assert.That(server.Key, Is.Null, "the list is public, and the saved key can be the one of another preset");
+        Assert.That((await EndpointModels.FindAsync(preset.BaseUrl, WithKey(), new Server(HttpStatusCode.OK, "{}"))).Note,
+            Is.EqualTo("Server responded, but no OpenAI-style model list"));
+
+        // Other servers say only what a model is called, and a lookalike is another server.
+        var lookalike = new Server(HttpStatusCode.OK, list);
+        found = await EndpointModels.FindAsync("https://api.trustedrouter.com.example.com/v1", WithKey(), lookalike);
+        Assert.That(found.Models, Is.EqualTo(new[] { "a/sees", "b/blind", "c/no-tools" }));
+        Assert.That(lookalike.Asked?.AbsoluteUri, Is.EqualTo("https://api.trustedrouter.com.example.com/v1/models"));
+    }
+
+    [Test]
     public async Task ItSaysWhatIsWrong()
     {
         async Task<string> Note(HttpStatusCode status, string body, ISecretStore? secrets = null) =>

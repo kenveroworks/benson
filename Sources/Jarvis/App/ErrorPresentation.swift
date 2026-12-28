@@ -461,7 +461,8 @@ public enum APIKeyValidator {
                   ) else {
                 return nil
             }
-            request = URLRequest(url: url)
+            guard let checkURL = TrustedRouter.isEndpoint(url) ? TrustedRouter.keyURL : url else { return nil }
+            request = URLRequest(url: checkURL)
             request.setValue("Bearer \(trimmedKey)", forHTTPHeaderField: "Authorization")
         }
         request.httpMethod = "GET"

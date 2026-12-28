@@ -78,7 +78,17 @@ public final class CustomOpenAIClient: JarvisLLMClient, @unchecked Sendable {
         let suffix = "/chat/completions"
         let base = stripped.hasSuffix(suffix) ? String(stripped.dropLast(suffix.count)) : stripped
         guard !base.isEmpty else { return nil }
-        return URL(string: "\(base)/models")
+        let url = URL(string: "\(base)/models")
+        return TrustedRouter.isEndpoint(url) ? TrustedRouter.modelsURL : url
+    }
+
+    /// The model IDs in the answer of `modelsURL`, or nil when that is no OpenAI-style list. TrustedRouter says what each
+    /// model can do, so only those that take screenshots and call tools are left, as in the OpenRouter picker.
+    static func modelIDs(from data: Data, url: URL) throws -> [String]? {
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let models = root["data"] as? [[String: Any]] else { return nil }
+        if TrustedRouter.isEndpoint(url) { return try OpenRouterCatalog.models(from: data).map(\.id) }
+        return models.compactMap { $0["id"] as? String }.filter { !$0.isEmpty }
     }
 
     public static let ollamaBaseURL = "http://localhost:11434/v1"
@@ -556,6 +566,8 @@ public final class CustomOpenAIClient: JarvisLLMClient, @unchecked Sendable {
         )
         if streaming {
             body["stream"] = true
+            // It reports the tokens of a stream only when asked.
+            if TrustedRouter.isEndpoint(endpointURL) { body["stream_options"] = ["include_usage": true] }
         }
         var req = URLRequest(url: endpointURL)
         req.httpMethod = "POST"

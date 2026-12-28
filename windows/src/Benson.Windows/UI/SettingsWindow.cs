@@ -1271,7 +1271,7 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
         customPanel.Children.Add(customRow.Row);
         customPanel.Children.Add(new WpfControls.TextBlock
         {
-            Text = "Set the base URL, model ID and local presets (Vercel, Ollama, LM Studio, vLLM) under More Settings > Show advanced.",
+            Text = "Set the base URL, model ID and local presets (Vercel, Ollama, LM Studio, vLLM, TrustedRouter) under More Settings > Show advanced.",
             FontSize = 10,
             Foreground = WpfHelpers.TextMutedBrush,
             TextWrapping = Wpf.TextWrapping.Wrap,

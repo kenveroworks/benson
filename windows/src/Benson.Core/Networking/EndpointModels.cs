@@ -35,7 +35,9 @@ public static class EndpointModels
         new("Ollama", OllamaBaseUrl, "qwen3.5:9b"),
         new("LM Studio", "http://localhost:1234/v1", "local-model"),
         new("vLLM", "http://localhost:8000/v1", "Qwen/Qwen3.8-27B",
-            "Local or SSH-tunneled vLLM / SGLang server (e.g. Qwen/Qwen3.8-27B or Hcompany/Holo3.1-35B-A3B)")
+            "Local or SSH-tunneled vLLM / SGLang server (e.g. Qwen/Qwen3.8-27B or Hcompany/Holo3.1-35B-A3B)"),
+        new("TrustedRouter", TrustedRouter.BaseUrl, OpenRouterCatalog.DeepSeekFlashModel,
+            "Encrypted gateway to many models. Detect Models lists those that take screenshots (needs a TrustedRouter API key)")
     ];
 
     /// <summary>
@@ -61,7 +63,7 @@ public static class EndpointModels
         string trimmed = (baseUrl ?? string.Empty).Trim().TrimEnd('/');
         if (trimmed.EndsWith(chat, StringComparison.Ordinal)) trimmed = trimmed[..^chat.Length];
         return trimmed.Length > 0 && Uri.TryCreate($"{trimmed}/models", UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https" && uri.Host.Length > 0
-            ? uri
+            ? TrustedRouter.IsEndpoint(uri) ? TrustedRouter.ModelsUri : uri
             : null;
     }
 
@@ -100,6 +102,7 @@ public static class EndpointModels
         if (ListUri(baseUrl) is not { } uri) return Nothing("Enter a valid Base URL first");
 
         bool isLocal = CustomOpenAIClient.IsLocalEndpoint(uri);
+        bool isTrustedRouter = TrustedRouter.IsEndpoint(uri);
         using var client = new HttpClient(handler ?? new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false, UseProxy = !isLocal })
         {
             Timeout = TimeSpan.FromSeconds(3),
@@ -108,7 +111,8 @@ public static class EndpointModels
         try
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, uri);
-            string? key = isFallback ? null : secrets.Load(SecretAccount.Custom);
+            // TrustedRouter's list is public, and the saved key can still be the one of another preset.
+            string? key = isFallback || isTrustedRouter ? null : secrets.Load(SecretAccount.Custom);
             bool sendsKey = CustomOpenAIClient.ShouldAttachBearerKey(key, uri);
             if (sendsKey) request.Headers.TryAddWithoutValidation("Authorization", $"Bearer {key}");
             using var response = await client.SendAsync(request).ConfigureAwait(false);
@@ -117,8 +121,11 @@ public static class EndpointModels
                     ? $"The server at {uri.Host} rejected the saved API key. Save the correct key."
                     : $"The server at {uri.Host} needs an API key. Save it first.");
             if (!response.IsSuccessStatusCode) return Nothing($"Server responded HTTP {(int)response.StatusCode}");
-            if (Names(await response.Content.ReadAsStringAsync().ConfigureAwait(false)) is not { } names)
+            string list = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+            if (Names(list) is not { } names)
                 return Nothing("Server responded, but no OpenAI-style model list");
+            // It says what each model can do: only those that take screenshots and call tools, as in the OpenRouter picker.
+            if (isTrustedRouter) names = [.. OpenRouterCatalog.ParseModels(list).Select(model => model.Id)];
             return names.Count == 0
                 ? Nothing("Server is running, but no models are loaded yet")
                 : new Found(names, baseUrl, isFallback, $"Found {names.Count} model(s) on {uri.Host}");

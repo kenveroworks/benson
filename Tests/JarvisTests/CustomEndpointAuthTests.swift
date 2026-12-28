@@ -63,6 +63,63 @@ final class CustomEndpointAuthTests: XCTestCase {
         XCTAssertFalse(CustomOpenAIClient.modelDetectionTarget(configuredBaseURL: "https://notopenrouter.ai/v1").isFallback)
     }
 
+    func testTrustedRouterKeyCheckAsksForTheKeyNotTheModels() throws {
+        // Its list of models is public, so it would accept a mistyped key.
+        for base in [TrustedRouter.baseURL, TrustedRouter.baseURL + "/", TrustedRouter.baseURL + "/chat/completions"] {
+            let check = try XCTUnwrap(APIKeyValidator.makeRequest(provider: .custom(baseURL: base), key: " sk-tr-test "))
+            XCTAssertEqual(check.url?.absoluteString, "https://api.trustedrouter.com/v1/key", base)
+            XCTAssertEqual(check.value(forHTTPHeaderField: "Authorization"), "Bearer sk-tr-test")
+        }
+        XCTAssertNil(APIKeyValidator.makeRequest(provider: .custom(baseURL: "http://api.trustedrouter.com/v1"), key: "k"))
+    }
+
+    func testTrustedRouterListsOnlyModelsThatTakeScreenshotsAndCallTools() throws {
+        let list = Data(#"""
+        { "data": [
+            { "id": "a/sees", "architecture": { "input_modalities": ["text", "image"], "output_modalities": ["text"] }, "supported_parameters": ["tools"] },
+            { "id": "b/blind", "architecture": { "input_modalities": ["text"], "output_modalities": ["text"] }, "supported_parameters": ["tools"] },
+            { "id": "c/no-tools", "architecture": { "input_modalities": ["text", "image"], "output_modalities": ["text"] }, "supported_parameters": [] }
+        ] }
+        """#.utf8)
+        let url = try XCTUnwrap(CustomOpenAIClient.modelsURL(from: TrustedRouter.baseURL))
+        XCTAssertEqual(url.absoluteString, "https://api.trustedrouter.com/v1/models?view=compact&output_modalities=text")
+        XCTAssertEqual(try CustomOpenAIClient.modelIDs(from: list, url: url), ["a/sees"])
+        XCTAssertNil(try CustomOpenAIClient.modelIDs(from: Data("{}".utf8), url: url))
+
+        // Other servers say only what a model is called, and a lookalike is another server.
+        for base in ["http://localhost:1234/v1", "https://api.trustedrouter.com.example.com/v1"] {
+            let other = try XCTUnwrap(CustomOpenAIClient.modelsURL(from: base))
+            XCTAssertEqual(other.absoluteString, base + "/models")
+            XCTAssertEqual(try CustomOpenAIClient.modelIDs(from: list, url: other), ["a/sees", "b/blind", "c/no-tools"])
+        }
+    }
+
+    func testOnlyTrustedRouterIsAskedForTheTokensOfAStream() throws {
+        func body(baseURL: String, streaming: Bool) throws -> [String: Any] {
+            let endpoint = try XCTUnwrap(CustomOpenAIClient.resolvedEndpointURL(from: baseURL))
+            let request = try CustomOpenAIClient.shared.makeURLRequest(
+                payload: LLMRequestPayload(
+                    systemPrompt: "sys",
+                    messages: [ConversationMessage(role: .user, text: "open notes")],
+                    tier: .vision,
+                    modelID: OpenRouterCatalog.deepSeekFlashDecModel,
+                    apiKey: "sk-tr-test",
+                    customBaseURL: baseURL
+                ),
+                endpointURL: endpoint,
+                streaming: streaming
+            )
+            XCTAssertEqual(request.value(forHTTPHeaderField: "X-Title"), "Benson")
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: try XCTUnwrap(request.httpBody)) as? [String: Any])
+        }
+        let stream = try body(baseURL: TrustedRouter.baseURL, streaming: true)
+        XCTAssertEqual(stream["stream_options"] as? [String: Bool], ["include_usage": true])
+        // What only OpenRouter reads stays out.
+        for key in ["provider", "service_tier", "reasoning"] { XCTAssertNil(stream[key], key) }
+        XCTAssertNil(try body(baseURL: TrustedRouter.baseURL, streaming: false)["stream_options"])
+        XCTAssertNil(try body(baseURL: "https://ai-gateway.vercel.sh/v1", streaming: true)["stream_options"])
+    }
+
     func testAuthHintIsOnlyAddedForLocalServers() {
         // A cloud provider's own error body is left alone: its key may live on another Settings tab.
         XCTAssertNil(CustomOpenAIClient.authenticationFailureHint(status: 401, isLocal: false))

@@ -285,6 +285,31 @@ final class OpenMicMediaTests: XCTestCase {
         XCTAssertFalse(plays(Output(pid: 1, bundleID: "", devices: [])), "Benson's own voice")
     }
 
+    /// In a call the user talks to somebody else, also with headphones on, and there are pauses in it.
+    func testInACallOnlyTheNameCounts() {
+        typealias Output = AudioOutputProbe.RunningOutput
+        func call(_ outputs: Output...) -> String? { AudioOutputProbe.call(in: outputs, ownPID: 1) }
+        let film = Output(pid: 8, bundleID: "com.apple.TV", devices: [])
+        XCTAssertEqual(call(film, Output(pid: 7, bundleID: "us.zoom.xos", devices: [], isListening: true)), "us.zoom.xos")
+        XCTAssertNil(call(film), "a film is no call")
+        XCTAssertNil(call(Output(pid: 1, bundleID: "", devices: [], isListening: true)), "Benson listens and speaks too")
+
+        let app = "us.zoom.xos"
+        let monitor = MediaPlaybackMonitor(look: { .init(playing: true, app: app, isCall: true) })
+        for second in 0..<20 { monitor.tick(now: 100 + Double(second)) }
+        XCTAssertTrue(monitor.isInCall)
+        XCTAssertEqual(OpenMicMediaPolicy.verdict(speechStart: 115, now: 116, playback: monitor.playback()), .held, "nobody has to be heard for it")
+        let paused = OpenMicMediaPolicy.afterOwnPause(monitor.playback(), pausedAt: 110, onsets: [], speechStart: 115)
+        XCTAssertEqual(OpenMicMediaPolicy.verdict(speechStart: 115, now: 116, playback: paused), .held, "the pause key ends no call")
+        monitor.setProbe { .init(playing: true, app: "com.apple.TV") }
+        monitor.tick(now: 120)
+        XCTAssertFalse(monitor.isInCall, "the call is over, and a film plays on")
+        monitor.setProbe { .init(playing: false) }
+        monitor.tick(now: 121)
+        XCTAssertFalse(monitor.isInCall)
+        XCTAssertEqual(OpenMicMediaPolicy.verdict(speechStart: 125, now: 126, playback: monitor.playback()), .open)
+    }
+
     func testBensonAndAlertSoundsDoNotCount() {
         func ignored(_ id: String, pid: Int32 = 7) -> Bool { AudioOutputProbe.isIgnored(bundleID: id, pid: pid, ownPID: 1) }
         XCTAssertTrue(ignored("", pid: 1))

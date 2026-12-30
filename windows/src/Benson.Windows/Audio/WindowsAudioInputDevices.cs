@@ -211,6 +211,21 @@ public sealed class WindowsAudioInputDevices : IAudioInputDeviceProvider
         }
     }
 
+    /// <summary>Whether another app plays sound and has a microphone open too. One that only listens records, and is in no call.</summary>
+    public static bool IsAnotherAppInCall()
+    {
+        try
+        {
+            using var enumerator = new MMDeviceEnumerator();
+            var listening = AppsAt(enumerator, DataFlow.Capture);
+            return listening.Count > 0 && listening.Overlaps(AppsAt(enumerator, DataFlow.Render));
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     /// <summary>The apps with a running stream, without Benson and the sounds of Windows itself.</summary>
     private static HashSet<uint> AppsAt(MMDeviceEnumerator enumerator, DataFlow flow)
     {

@@ -108,6 +108,14 @@ final class TopBarSnapshotTests: XCTestCase {
                 s.liveStatusText = "Opening"
                 s.liveStatusTarget = "Mail"
             },
+            Scenario(name: "thinking-notch", expectedForm: .full) { s in
+                s.phase = .thinking
+            },
+            Scenario(name: "acting-notch", expectedForm: .full) { s in
+                s.phase = .acting
+                s.liveStatusText = "Opening"
+                s.liveStatusTarget = "Mail"
+            },
             Scenario(name: "error", display: .plain, expectedForm: .full) { s in
                 s.phase = .error
                 s.errorPillLabel = "Offline"
@@ -145,6 +153,34 @@ final class TopBarSnapshotTests: XCTestCase {
             Scenario(name: "listening-notch", expectedForm: .full) { s in
                 s.phase = .listening
                 VoiceMeterState.shared.update(0.5)
+            },
+            // Before the first word: the wave is a row of dots. While the microphone opens the bar says so.
+            Scenario(name: "dropped", display: .plain, barOnly: false, expectedForm: .full) { _ in BarDrop.shared.add([Self.report]) },
+            Scenario(name: "dropped-notch", barOnly: false, expectedForm: .full) { _ in BarDrop.shared.add([Self.picture, Self.report]) },
+            Scenario(name: "dropped-many", barOnly: false, expectedForm: .full) { _ in
+                BarDrop.shared.add([Self.report, Self.picture, Self.picture, DroppedThing(name: "Rain on Tuesday and sun", text: "Rain on Tuesday and sun after that"), Self.report])
+            },
+            Scenario(name: "dropped-low", display: .plain, spot: .custom(x: 0.5, y: 0.9), barOnly: false, expectedForm: .full) { _ in BarDrop.shared.add([Self.picture, Self.report]) },
+            Scenario(name: "dropped-typing", barOnly: false, expectedForm: .full) { _ in
+                BarDrop.shared.add([Self.picture, Self.report])
+                StatusPillController.shared.showCommandBar()
+            },
+            // Asked about: in sight until the answer is there.
+            Scenario(name: "dropped-asked", barOnly: false, expectedForm: .full) { s in
+                BarDrop.shared.begin(with: [Self.picture, Self.report])
+                s.phase = .thinking
+            },
+            Scenario(name: "dropping", display: .plain, expectedForm: .full) { _ in BarDrop.shared.isOver = true },
+            Scenario(name: "dropping-notch", expectedForm: .full) { _ in BarDrop.shared.isOver = true },
+            Scenario(name: "listening-quiet", display: .plain, expectedForm: .full) { s in s.phase = .listening },
+            Scenario(name: "listening-quiet-notch", expectedForm: .full) { s in s.phase = .listening },
+            Scenario(name: "starting", display: .plain, expectedForm: .full) { s in
+                s.phase = .listening
+                s.isMicrophoneStarting = true
+            },
+            Scenario(name: "starting-notch", expectedForm: .full) { s in
+                s.phase = .listening
+                s.isMicrophoneStarting = true
             },
             // Keeping an eye on a window, with the ✕ that ends it.
             Scenario(name: "watching", expectedForm: .full) { s in s.activeWatcherSummary = "Watching until there is a new O on the board" },
@@ -359,6 +395,12 @@ final class TopBarSnapshotTests: XCTestCase {
 
     // MARK: - State
 
+    private static var report: DroppedThing { DroppedThing(name: "Quarterly report.pdf", url: URL(fileURLWithPath: "/tmp/\(UUID().uuidString)/Quarterly report.pdf")) }
+    private static var picture: DroppedThing {
+        let docs = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("docs")
+        return DroppedThing(name: "hud-states.png", url: docs.appendingPathComponent("hud-states.png"))
+    }
+
     private func reset(_ state: AppState) {
         StatusPillController.shared.hideCommandBar(restoreFocus: false)
         state.replyText = nil
@@ -372,10 +414,14 @@ final class TopBarSnapshotTests: XCTestCase {
         state.isSessionAwake = false
         state.isScreenRecording = false
         state.isWakeListeningEnabled = true
+        state.isMicrophoneStarting = false
         state.isMuted = false
         state.isOpenMicHeldForMedia = false
         state.activeWatcherSummary = nil
         state.updateCard = nil
+        _ = BarDrop.shared.take()
+        BarDrop.shared.answered()
+        BarDrop.shared.isOver = false
         VoiceMeterState.shared.update(0)
         LiveCaptionState.shared.clear()
         state.phase = .sleeping

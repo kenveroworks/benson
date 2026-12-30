@@ -119,8 +119,9 @@ public sealed partial class JarvisOrchestrator
     }
 
     /// <summary>What is planned, open or going on beside the conversation.</summary>
-    private string? Besides() =>
-        string.Join('\n', new[] { Scheduler.Note(), MiniApps?.Note(), Errands?.Note(), WatchOrder.Note(_desk.Orders), _guide.Note() }.Where(static note => note is not null)) is { Length: > 0 } notes ? notes : null;
+    /// <param name="said">The user's own words, null when they are somebody else's.</param>
+    private string? Besides(string? said) =>
+        string.Join('\n', new[] { Scheduler.Note(), MiniApps?.Note(), Errands?.Note(), WatchOrder.Note(_desk.Orders), _guide.Note(), Images?.Note(IsItTheImage()), said is null ? null : Images?.WallpaperNote(said) }.Where(static note => note is not null)) is { Length: > 0 } notes ? notes : null;
 
     /// <summary>Ends the watching and the background tasks that are still at work. What it says about it, null when there were none.</summary>
     private string? EndWhatGoesOn()

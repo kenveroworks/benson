@@ -97,6 +97,15 @@ final class QuickAnswerAndCompletionTests: XCTestCase {
         }
     }
 
+    func testTellMeWhenNeedsALook() {
+        for q in ["Tell me when the download is done", "tell me once she has answered", "Benson, tell me if the build fails", "tell me as soon as it's my turn"] {
+            XCTAssertNotEqual(QuickAnswerPolicy.classify(q, wakeWord: "benson"), .answer, q)
+        }
+        for q in ["tell me a joke", "tell me about the French Revolution", "tell me how a pendulum works"] {
+            XCTAssertEqual(QuickAnswerPolicy.classify(q, wakeWord: "benson"), .answer, q)
+        }
+    }
+
     func testQuestionsAboutWhatBensonDidLookAtTheScreen() {
         for q in ["Why haven't you written it?", "why didn't you send that one", "what did you click", "where have you put the file",
                   "did you finish", "how did you get there", "have you replied to her yet"] {

@@ -63,6 +63,36 @@ private final class StatusPillPanel: NSPanel {
 /// even while another application is frontmost.
 private final class UnifiedBarHostingView<Content: View>: NSHostingView<Content> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    required init(rootView: Content) {
+        super.init(rootView: rootView)
+        registerForDraggedTypes(BarDrop.types)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    // A file, a picture or some text can be dropped on the bar. The window is larger than what is seen of it.
+    private func over(_ drag: NSDraggingInfo) -> NSDragOperation {
+        let isOver = StatusPillController.shared.isBar(at: NSEvent.mouseLocation)
+        if BarDrop.shared.isOver != isOver { BarDrop.shared.isOver = isOver }
+        return isOver ? .copy : []
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { over(sender) }
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { over(sender) }
+    override func draggingExited(_ sender: NSDraggingInfo?) { BarDrop.shared.isOver = false }
+    override func draggingEnded(_ sender: NSDraggingInfo) { BarDrop.shared.isOver = false }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        BarDrop.shared.isOver = false
+        let things = BarDrop.things(on: sender.draggingPasteboard)
+        guard things.isEmpty else {
+            BarDrop.shared.add(things)
+            return true
+        }
+        return BarDrop.shared.addPromised(on: sender.draggingPasteboard)
+    }
 }
 
 /// Observable presentation, geometry, and inline command-input state for the unified top bar.
@@ -214,7 +244,10 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
         PausePolicy.pausedStatusLabel
     ]
 
-    public nonisolated static let voiceHoldLabel = "Listening"
+    /// The bar never writes it: the wave stands in its place, and VoiceOver reads it.
+    public nonisolated static let listeningLabel = "Listening"
+    /// The wave shows from the moment Benson listens. In every other line it waits for the first word.
+    nonisolated static func showsWave(title: String, hasWords: Bool) -> Bool { hasWords || title == listeningLabel }
     /// Benson is stuck, and its effort is higher than the user's setting until the task is over.
     nonisolated static let thinkingHarderLabel = "Thinking harder"
 
@@ -257,13 +290,13 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
         }
         // The user is speaking mid-task: Benson waits for them, calmly.
         if isHoldingForVoice && (phase == .thinking || phase == .acting) {
-            return voiceHoldLabel
+            return listeningLabel
         }
         // The user has just changed it, and the task goes on.
         if phase == .thinking || phase == .acting, isEffortLabel(liveStatusText) { return liveStatusText }
         switch phase {
         case .listening:
-            return isMicrophoneStarting ? "Starting" : "Listening"
+            return isMicrophoneStarting ? "Starting" : listeningLabel
         case .thinking:
             return liveStatusText == thinkingHarderLabel ? thinkingHarderLabel : "Thinking"
         case .acting:
@@ -541,6 +574,13 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
             .sink { [weak self] _, _, _, _ in
                 self?.sync(appState: appState)
             }
+            .store(in: &cancellables)
+
+        BarDrop.shared.$items
+            .combineLatest(BarDrop.shared.$isOver, BarDrop.shared.$inUse)
+            .dropFirst()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _, _, _ in self?.sync(appState: appState) }
             .store(in: &cancellables)
 
         // At once when the setup was done before, else at its end.
@@ -827,6 +867,7 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
             return
         }
 
+        OwnWords.shared.typed(cmd)
         recordCommandHistory(cmd)
         restoreFocus(to: prev)
         if wasSteering {
@@ -932,8 +973,9 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
         if appState.questionOnScreen != nil || appState.updateCard != nil || appState.backgroundPiPThumbnail != nil || barState.isTyping {
             rect = panel.frame
         } else {
-            // Just the bar, so clicks beside it never trigger needless dodges.
-            rect = layout.barRect.insetBy(dx: -8, dy: -7)
+            // Just the bar and what lies on it, so clicks beside it never trigger needless dodges.
+            let shown = BarDrop.shared.shown.isEmpty ? layout.barRect : layout.barRect.union(layout.cardRect ?? layout.barRect)
+            rect = shown.insetBy(dx: -8, dy: -7)
         }
         return Self.cgRect(fromAppKit: rect, primaryHeight: primaryH)
     }
@@ -1084,7 +1126,7 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
             pausedByUserTakeover: appState.pausedByUserTakeover,
             isGuideActive: GuideModeController.shared.isActive,
             isMuted: appState.isMuted,
-            note: appState.barNote ?? appState.activeWatcherSummary ?? appState.updateCard?.title
+            note: appState.barNote ?? appState.activeWatcherSummary ?? appState.updateCard?.title ?? BarDrop.shared.items.first?.name
         )
     }
 
@@ -1102,10 +1144,14 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
         return Self.compactPanelWidth
     }
 
-    /// The confirmation card, the card about an update or the background tab preview, when one shows next to the bar.
+    /// The confirmation card, what was dropped on the bar, the card about an update or the background tab preview, when one shows next to the bar.
     private func cardInfo(for appState: AppState) -> (width: CGFloat, extent: CGFloat)? {
         if let pending = appState.questionOnScreen {
             return (ConfirmCard.width(for: pending), confirmCardHeight(for: pending) + Self.barFarPadding)
+        }
+        if !BarDrop.shared.shown.isEmpty {
+            let tray = DropTray.size(BarDrop.shared.shown)
+            return (tray.width, tray.height + Self.barFarPadding)
         }
         if let update = appState.updateCard, !barState.isTyping {
             return (UpdateCardView.width, updateCardHeight(for: update) + Self.barFarPadding)
@@ -1320,6 +1366,8 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
         }
     }
 
+    fileprivate func isBar(at point: NSPoint) -> Bool { layout?.hoverZone.contains(point) ?? false }
+
     /// The pointer entered the bar. The small bar opens after a short rest, so sweeping across the
     /// top of the screen does not set it off.
     fileprivate func pointerEnteredBar() {
@@ -1510,6 +1558,7 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
             hasNotch: placement.hasNotch
         )
         formInputsBase.hasNote = appState.isMuted || appState.barNote != nil || appState.activeWatcherSummary != nil || appState.updateCard != nil
+            || !BarDrop.shared.shown.isEmpty || BarDrop.shared.isOver
         let activeExpanded = TopBarFormPolicy.needsFullBar(formInputsBase)
         if wasActiveExpanded && !activeExpanded && !isPointerOverBar && collapseHoldTask == nil {
             startCollapseHold()
@@ -1815,7 +1864,7 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
 
 // MARK: - Inline Voice Wave (Isolated from AppState)
 
-/// While the user speaks the bar shows a wave that follows their voice, not their words, and otherwise its own text.
+/// While Benson listens the bar shows a wave that follows the voice, not the words, and otherwise its own text.
 private struct HearingLine: View {
     let usual: String
     let color: Color
@@ -1824,11 +1873,11 @@ private struct HearingLine: View {
     @ObservedObject private var caption = LiveCaptionState.shared
 
     var body: some View {
-        if caption.hasText {
+        if StatusPillController.showsWave(title: usual, hasWords: caption.hasText) {
             VoiceWave(isWide: true)
                 .accessibilityHidden(false)
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Hearing: \(caption.confirmedText) \(caption.uncertainText)")
+                .accessibilityLabel(caption.hasText ? "Hearing: \(caption.confirmedText) \(caption.uncertainText)" : usual)
         } else {
             Text(usual)
                 .font(.system(size: 12.5, weight: weight))
@@ -1940,6 +1989,7 @@ private struct UnifiedTopBarView: View {
     @ObservedObject var appState: AppState
     @ObservedObject var barState: UnifiedBarState
     @ObservedObject var guideController: GuideModeController
+    @ObservedObject private var drop = BarDrop.shared
 
     @FocusState private var isFieldFocused: Bool
     @State private var isHoveringReady: Bool = false
@@ -1964,7 +2014,7 @@ private struct UnifiedTopBarView: View {
             pausedByUserTakeover: appState.pausedByUserTakeover,
             isGuideActive: guideController.isActive,
             isMuted: appState.isMuted,
-            note: appState.barNote ?? appState.activeWatcherSummary ?? appState.updateCard?.title
+            note: appState.barNote ?? appState.activeWatcherSummary ?? appState.updateCard?.title ?? BarDrop.shared.items.first?.name
         )
     }
 
@@ -2199,13 +2249,17 @@ private struct UnifiedTopBarView: View {
         .environment(\.colorScheme, .dark)
     }
 
-    /// The confirmation card, the card about an update and the background tab preview, next to the bar.
+    /// The confirmation card, what was dropped on the bar, the card about an update and the background tab preview, next to the bar.
     @ViewBuilder
     private var barCards: some View {
         // SafetyGate Confirm popover unfolds cleanly next to the unified bar.
         if let pending = appState.questionOnScreen {
             confirmPill(pending)
                 .offset(x: barState.offset(forWidth: ConfirmCard.width(for: pending)))
+        } else if !drop.shown.isEmpty {
+            DropTray(items: drop.shown, isInUse: drop.items.isEmpty)
+                .offset(x: barState.offset(forWidth: DropTray.size(drop.shown).width))
+                .transition(.opacity)
         } else if let update = appState.updateCard, !barState.isTyping {
             UpdateCardView(card: update, onAnswer: { UpdateNews.shared.answer(yes: $0) }, onLink: { UpdateNews.shared.openPage() })
                 .offset(x: barState.offset(forWidth: UpdateCardView.width))
@@ -2214,7 +2268,7 @@ private struct UnifiedTopBarView: View {
 
         // Background Browser Mini-PiP tucked cleanly next to the bar.
         if !barState.isTyping,
-           appState.questionOnScreen == nil, appState.updateCard == nil,
+           appState.questionOnScreen == nil, drop.shown.isEmpty, appState.updateCard == nil,
            let thumbData = appState.backgroundPiPThumbnail,
            let nsImage = NSImage(data: thumbData) {
             backgroundPiPCard(
@@ -2339,13 +2393,17 @@ private struct UnifiedTopBarView: View {
     /// The name people chose for it in Settings, "Benson" until they do.
     private var assistantName: String { WakePhraseChoice.assistantName(wakeWord: appState.wakeWord) }
 
+    private var askAboutIt: String? { drop.items.isEmpty ? nil : "Ask about it…" }
+
     /// Why Benson let the last words go, when it did.
     private var readyText: String {
+        if drop.isOver { return "Drop it here" }
         if let note = appState.barNote { return note }
         // At the notch's width there is room for its first word. The rest is in the tooltip and in the menu.
         if let watching = appState.activeWatcherSummary { return barState.isNotchWide ? watching.prefix { $0.isLetter } + "…" : watching }
         if appState.isMuted { return "Muted" }
         if appState.isVoiceIDRejectionShown { return appState.voiceIDRejectionNote }
+        if let askAboutIt { return askAboutIt }
         // Follow-ups need the wake word while something plays.
         guard appState.isOpenMicHeldForMedia else { return "Ask \(assistantName)…" }
         return "Say \(appState.wakeWord.capitalized)" + (barState.isNotchWide ? "" : " first")
@@ -2396,22 +2454,22 @@ private struct UnifiedTopBarView: View {
             .padding(.trailing, 1)
 
             HStack(spacing: 6) {
-                if isOpenMic {
+                if isOpenMic, !drop.isOver {
                     HearingLine(usual: readyText, color: Color.white.opacity(isHoveringReady ? 0.88 : 0.58), weight: .medium)
                 } else {
-                    Text(appState.isVoiceIDRejectionShown || appState.isMuted || appState.barNote != nil || appState.activeWatcherSummary != nil ? readyText : "Ask \(assistantName)…")
+                    Text(drop.isOver || !drop.items.isEmpty || appState.isVoiceIDRejectionShown || appState.isMuted || appState.barNote != nil || appState.activeWatcherSummary != nil ? readyText : "Ask \(assistantName)…")
                         .font(.system(size: 12.5, weight: .medium))
                         .foregroundStyle(Color.white.opacity(isHoveringReady ? 0.88 : 0.58))
                         .lineLimit(1)
                         .minimumScaleFactor(0.85)
                 }
 
-                if let unmuteKey { keycap(RestingTypeBarLayout.keycapHint(forHotkeyName: unmuteKey)).padding(.leading, 2) }
+                if let unmuteKey, !drop.isOver { keycap(RestingTypeBarLayout.keycapHint(forHotkeyName: unmuteKey)).padding(.leading, 2) }
 
                 Spacer(minLength: 6)
 
                 // No room for both at the notch's width; the shortcut is also in the tooltip. A note needs the room, and there may be no key.
-                if !barState.isNotchWide, !appState.isMuted, appState.barNote == nil, appState.activeWatcherSummary == nil, !barState.hotkeyHint.isEmpty {
+                if !barState.isNotchWide, !drop.isOver, !appState.isMuted, appState.barNote == nil, appState.activeWatcherSummary == nil, !barState.hotkeyHint.isEmpty {
                     keycap(barState.hotkeyHint)
                 }
             }
@@ -2454,7 +2512,7 @@ private struct UnifiedTopBarView: View {
             BensonMark(size: Self.markSize, palette: .blue, motion: .still)
                 .accessibilityHidden(true)
 
-            TextField(isSteering ? "Steer \(assistantName)…" : barState.placeholder, text: $barState.inputText)
+            TextField(isSteering ? "Steer \(assistantName)…" : askAboutIt ?? barState.placeholder, text: $barState.inputText)
                 .accessibilityLabel(isSteering ? "Steer \(assistantName)" : "Command for \(assistantName)")
                 .textFieldStyle(.plain)
                 .font(.system(size: 14, weight: .medium))

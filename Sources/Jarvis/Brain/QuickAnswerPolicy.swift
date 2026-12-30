@@ -342,7 +342,9 @@ public enum QuickAnswerPolicy {
 
         let second = words.count > 1 ? words[1] : ""
         if first == "tell" || first == "give" {
-            return second == "me" || second == "us" ? .answer : .task
+            guard second == "me" || second == "us" else { return .task }
+            // "Tell me when the download is done": Benson has to see what it waits for.
+            return first == "tell" && words.count > 3 && ["when", "once", "if", "as"].contains(words[2]) ? .screenQuestion : .answer
         }
         if first == "write" {
             let object = words.dropFirst().first { !["me", "us", "a", "an", "short", "quick", "funny", "little"].contains($0) }

@@ -74,6 +74,14 @@ public sealed record SafetyOutboundContext(
     /// <summary>The names of the mini apps that <c>mini_app</c> would delete, when one of them is kept.</summary>
     public IReadOnlyList<string> MiniAppsToDelete { get; init; } = [];
 
+    /// <summary>The files the user dropped on the bar and asked about, each as the path it is read at.</summary>
+    public IReadOnlySet<string> HandedOver { get; init; } = new HashSet<string>();
+    /// <summary>Those of them that sound private, until the user agrees.</summary>
+    public IReadOnlySet<string> HeldBack { get; init; } = new HashSet<string>();
+
+    /// <summary>The whole addresses that `web_search` returned in this session.</summary>
+    public IReadOnlySet<string> SearchResultPages { get; init; } = new HashSet<string>();
+
     /// <summary>
     /// True when Enter alone picks the person or moves on to the next field, so nothing is sent. After web content that
     /// needs the user's own words in the field, as a page can call its field anything.
@@ -1203,7 +1211,8 @@ public sealed class SafetyGate
                 if (webTainted)
                 {
                     var hostLow = uri.Host.ToLowerInvariant();
-                    if (!HostMatchesAllowed(hostLow, allowedWebHosts))
+                    // An address just as the search returned it says nothing of what was read since. With anything added it could.
+                    if (!HostMatchesAllowed(hostLow, allowedWebHosts) && !effectiveOutbound.SearchResultPages.Contains(uri.AbsoluteUri))
                     {
                         return new SafetyRisk(
                             $"Background fetch to unrequested domain ({hostLow}) after web content",
@@ -1241,12 +1250,13 @@ public sealed class SafetyGate
                         Truncate(resolved, 100),
                         HardBlocked: true);
                 }
-                // A file the user spoke of is simply read. One they did not may be what a page is after.
+                // A file the user spoke of or dropped on the bar is simply read. Any other may be what a page is after.
                 var fileName = resolved.Replace('\\', '/').Split('/')[^1];
-                if (webTainted && !SpeaksOfFile(fileName, effectiveOutbound.UserCommand))
+                bool isHeldBack = effectiveOutbound.HeldBack.Contains(resolved);
+                if (isHeldBack || webTainted && !effectiveOutbound.HandedOver.Contains(resolved) && !SpeaksOfFile(fileName, effectiveOutbound.UserCommand))
                 {
                     return new SafetyRisk(
-                        "Reading a file you did not mention, after web or message content",
+                        isHeldBack ? "Reading a file that sounds private" : "Reading a file you did not mention, after web or message content",
                         $"Read {Truncate(fileName, 48)}",
                         Truncate(resolved, 160),
                         FullPayload: resolved,

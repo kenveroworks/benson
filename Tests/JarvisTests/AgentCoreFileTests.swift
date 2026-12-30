@@ -37,8 +37,28 @@ final class AgentCoreFileTests: XCTestCase {
         let capped = FileTools.readFile(atPath: big, maxChars: 500)
         XCTAssertTrue(capped.ok)
         XCTAssertTrue(capped.text.contains("cut off at 500 characters"))
-        XCTAssertEqual(capped.text.components(separatedBy: "abcdefghij").count - 1, 50, "500 characters of the file and no more")
-        XCTAssertTrue(capped.text.hasSuffix("[It goes on. `read_file` with `query` finds the places about something.]"), "how to go on")
+        XCTAssertEqual(capped.text.components(separatedBy: "abcdefghij").count - 1, 49, "500 characters of the file and no more")
+        XCTAssertTrue(capped.text.hasSuffix("`read_file` with `query` finds the places about something in all of it.]"), "how to go on")
+    }
+
+    /// "What was decided at the end?" needs no command, and no question about one.
+    func testALongFileShowsItsBeginningAndItsEnd() throws {
+        let lines = (["First line"] + (0..<900).map { "Line \($0) of the talk" } + ["Decided: we go in May"]).joined(separator: "\n")
+        let read = FileTools.readFile(atPath: try write("talk.txt", lines))
+        XCTAssertTrue(read.ok && read.text.contains("First line") && read.text.contains("Decided: we go in May"), read.text)
+        XCTAssertTrue(read.text.contains("cut off at 8000 characters of \(lines.count), its beginning and its end"), read.text)
+        let end = try XCTUnwrap(read.text.components(separatedBy: FileTools.leftOut + "\n").last)
+        XCTAssertTrue(end.hasPrefix("Line "), "it begins with a whole line: \(end.prefix(30))")
+        XCTAssertLessThan(read.text.count, 8_500)
+    }
+
+    func testAFileNamedAfterWhatItKeepsSafe() {
+        for name in ["Passwords.txt", "my-api-keys.csv", "netflix_password.docx", "MySecrets.md", "Seed Phrase.rtf", "Passwo\u{308}rter.txt", "logins 2026.xlsx", "Mots de passe.pdf"] {
+            XCTAssertTrue(FileTools.soundsPrivate("/files/\(name)"), name)
+        }
+        for name in ["Sample of Benson.txt", "secretary letter.docx", "report.pdf", "passport photo.txt", "login page.html", "keys.md"] {
+            XCTAssertFalse(FileTools.soundsPrivate("/passwords/\(name)"), name)
+        }
     }
 
     func testReadsRichTextAndListsFolders() throws {

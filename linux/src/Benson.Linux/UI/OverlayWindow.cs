@@ -384,6 +384,7 @@ internal sealed class OverlayManager : IDisposable
             var drawings = _state.Drawings;
             bool isOther = !ReferenceEquals(drawings, _drawn);
             _drawn = drawings;
+            if (drawings.Any(item => item.IsAway)) drawings = [.. drawings.Where(item => !item.IsAway)];
             var cursor = _state.CursorOverlay.AgentCursorPoint;
             var step = _guide.IsActive ? _guide.CurrentStep : null;
             var pending = _state.PendingConfirmation;

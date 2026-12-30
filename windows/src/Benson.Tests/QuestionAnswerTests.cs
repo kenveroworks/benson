@@ -191,15 +191,16 @@ public sealed class QuestionAnswerTests
     public void TheWaveMovesWithTheVoiceAndRestsWithoutIt()
     {
         var meter = new VoiceMeterState();
-        Assert.That(meter.Recent, Is.EqualTo(new[] { 0f, 0f, 0f }));
+        Assert.That(meter.Recent, Is.EqualTo(new float[7]));
         foreach (float level in new[] { 0.1f, 0.4f, 0.2f }) meter.Update(level);
-        Assert.That(meter.Recent, Is.EqualTo(new[] { 0.2f, 0.4f, 0.1f }), "the newest first, so that the wave runs outwards");
+        Assert.That(meter.Recent.Take(4), Is.EqualTo(new[] { 0.2f, 0.4f, 0.1f, 0f }), "the newest first, so that the wave runs outwards");
         // Speech at a desk (0.1 to 0.3) is easy to see, a shout stays inside the line, and silence is a row of dots.
         Assert.That(VoiceWaveShape.BarHeight(1, 0.12f), Is.GreaterThan(7));
         Assert.That(VoiceWaveShape.BarHeight(1, 1), Is.LessThanOrEqualTo(VoiceWaveShape.Height));
         Assert.That(VoiceWaveShape.BarHeight(1, 0), Is.EqualTo(3));
         meter.Update(0);
-        Assert.That(meter.Recent, Is.EqualTo(new[] { 0f, 0f, 0f }));
+        Assert.That(meter.Recent, Is.EqualTo(new float[7]));
+        Assert.That(VoiceWaveShape.Small.Concat(VoiceWaveShape.Wide).Max(b => b.Behind), Is.EqualTo(meter.Recent.Count - 1), "every bar has its level");
     }
 
     /// <summary>From the sound to the answer, with a voice pack that hears <paramref name="heard"/>.</summary>

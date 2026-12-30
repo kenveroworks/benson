@@ -4593,7 +4593,7 @@ public final class WakeAndSTTManager {
         guard !current.isShort(now: ProcessInfo.processInfo.systemUptime) else { return }
         hasLoggedHeldSpeech = true
         AppState.shared.appendLog(
-            "Open mic: ignored speech while \(Self.appName(bundleID: current.app)) plays sound (say \"\(AppState.shared.wakeWord)\" first)"
+            "Open mic: ignored speech while \(Self.appName(bundleID: current.app)) \(current.isCall ? "is in a call" : "plays sound") (say \"\(AppState.shared.wakeWord)\" first)"
         )
     }
 
@@ -4631,7 +4631,7 @@ public final class WakeAndSTTManager {
             guard !Task.isCancelled, self.activeCloudRefineID == refineID else { return }
             let heard = local.status == .unavailable ? liveText : local.text
             let isForGuide = GuideModeController.shared.isActive && GuideOrder(heard, wakeWord: wakeWord) != nil
-            guard let command = isForGuide ? heard : OpenMicMediaPolicy.localCommand(in: heard),
+            guard let command = isForGuide ? heard : MediaPlaybackMonitor.shared.isInCall ? nil : OpenMicMediaPolicy.localCommand(in: heard),
                   !JarvisOrchestrator.shared.hasRunningTask, !(self.isCommandActive && self.isCaptureAddressed) else {
                 self.logHeldSpeech()
                 // "Benson, ..." that Earlybird missed: the watch finds it, and hears the rest of the sentence out.
@@ -5971,7 +5971,9 @@ public final class WakeAndSTTManager {
             }
             if command != text { AppState.shared.appendLog("Scrolled while listening, left to do: \(command)") }
         }
-        let text = left.command ?? text
+        // "Open <name>" is compared with everything that exists, so only what was corrected before is put right in it.
+        let isOpening = Tier0Phrases.namedTarget(fromCommand: left.command ?? text) != nil
+        let text = OwnWords.shared.corrected(left.command ?? text, exactly: isOpening)
         // Pillar 5.3: Fast (<2 ms) deterministic post-ASR screen-entity snapping (works for Earlybird AND Parakeet v2/v3!)
         // "Open <name>" keeps the words as heard: `NameMatcher` compares them with everything that exists.
         let effectiveText: String
@@ -6001,6 +6003,7 @@ public final class WakeAndSTTManager {
         )
         StageTimingRecorder.shared.mark(.dispatch)
         AppState.shared.noteHeardCommand(effectiveText)
+        OwnWords.shared.heard(effectiveText)
         ShortAnswerWindow.close()
         if openSession { openMicUsed() } else { openMicStillInUse() }
         lastOwnWords = (effectiveText, lastCommitUptime)
@@ -6070,6 +6073,8 @@ public final class WakeAndSTTManager {
         }
         if left.alreadyScrolled > 0 { note += " (the scrolling in this is done)" }
         let effectiveNote: String = {
+            let note = OwnWords.shared.corrected(note)
+            OwnWords.shared.heard(note)
             guard !screenEntities.isEmpty else { return note }
             let snapped = ScreenEntitySnapper.snap(note, entities: screenEntities)
             if snapped.didSnap {
@@ -6192,7 +6197,7 @@ public final class WakeAndSTTManager {
         }
         let extraTerms = ParakeetLocalSTT.extractWindowTitleTerms(from: windowTitle, maxTerms: 10)
         // Names Apple's speech recognition should expect when it transcribes a command in another language.
-        let appleTerms = Self.contextualStrings(for: wakeWord) + extraTerms + [app].compactMap { $0 }
+        let appleTerms = Self.contextualStrings(for: wakeWord) + OwnWords.shared.names.suffix(50) + extraTerms + [app].compactMap { $0 }
         // Visible control labels, the window title and memory names, for snapping a misheard name in the final
         // transcript onto what is on screen (`ScreenEntitySnapper`). The speech engines' own vocabulary is unchanged.
         let visibleAXTitles: [String] = isPrivacyBlockedFront

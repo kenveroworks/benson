@@ -167,6 +167,25 @@ final class OnlyRiskyQuestionsTests: XCTestCase {
         XCTAssertNotNil(risk(ActionStep(op: "read_file", path: path), said: "summarize this page"))
     }
 
+    func testAFileDroppedOnTheBarIsSimplyRead() {
+        let home = NSHomeDirectory(), path = "\(home)/Documents/Lease 2027.pdf"
+        var context = SafetyOutboundContext(userCommand: "what is this about?")
+        XCTAssertNotNil(risk(ActionStep(op: "read_file", path: path), context))
+        context.handedOver = [path]
+        XCTAssertNil(risk(ActionStep(op: "read_file", path: path), context))
+        XCTAssertNotNil(risk(ActionStep(op: "read_file", path: "\(home)/Documents/Taxes.pdf"), context), "only that one")
+        // One that sounds private waits for a yes, even when they said its name.
+        let secret = "\(home)/Documents/Passwords.txt"
+        (context.userCommand, context.handedOver, context.heldBack) = ("what is in passwords", [secret], [secret])
+        let asks = risk(ActionStep(op: "read_file", path: secret), context)
+        XCTAssertEqual(asks?.reason, "Reading a file that sounds private")
+        XCTAssertEqual(asks?.hardBlocked, false)
+        context.heldBack = []
+        XCTAssertNil(risk(ActionStep(op: "read_file", path: secret), context))
+        context.handedOver = ["\(home)/.ssh/id_ed25519"]
+        XCTAssertEqual(risk(ActionStep(op: "read_file", path: "\(home)/.ssh/id_ed25519"), context)?.hardBlocked, true)
+    }
+
     // MARK: - Still a question
 
     func testWhatCanDoHarmIsStillAskedAbout() {
@@ -521,6 +540,22 @@ final class RepliesToReadTests: XCTestCase {
         XCTAssertEqual(state.replyText, "It leaves in five minutes.", "the next reply takes its place at once")
         state.dismissReply()
         XCTAssertNil(state.replyText)
+    }
+
+    func testAReplyLeavesUnlessItWaitsForAnAnswer() {
+        func seconds(_ say: String) -> Double { JarvisOrchestrator.secondsForAnAnswer(to: say) }
+        XCTAssertEqual(seconds("Which of the two files do you mean?"), 20)
+        XCTAssertEqual(seconds("There are two. **Which one do you mean?**"), 20)
+        XCTAssertEqual(seconds("Let me know which option to open."), 20)
+        XCTAssertEqual(seconds("Is it safe? Yes, it only reads the page."), 10, "Benson's own question, with the answer behind it")
+        XCTAssertEqual(seconds("It is ten past nine."), ReadingTime.shortest)
+    }
+
+    func testOnlyAMouseThatWasMovedOntoAReplyHoldsIt() {
+        let there = CGPoint(x: 700, y: 90)
+        XCTAssertFalse(AppState.holdsReply(mouse: there, whenReplyCame: there), "it was there before the reply")
+        XCTAssertFalse(AppState.holdsReply(mouse: CGPoint(x: 702, y: 91), whenReplyCame: there), "a bumped desk")
+        XCTAssertTrue(AppState.holdsReply(mouse: CGPoint(x: 720, y: 95), whenReplyCame: there))
     }
 
     // MARK: - What is shown

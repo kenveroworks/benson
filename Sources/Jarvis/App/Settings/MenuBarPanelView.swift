@@ -790,6 +790,7 @@ private struct PanelRowLabel: View {
                     .foregroundStyle(isEnabled ? Color.primary : Color.secondary.opacity(0.7))
                     .lineLimit(titleLines)
                     .truncationMode(.tail)
+                    .minimumScaleFactor(0.9)
                     .fixedSize(horizontal: false, vertical: true)
                 if let subtitle, !subtitle.isEmpty {
                     Text(subtitle)

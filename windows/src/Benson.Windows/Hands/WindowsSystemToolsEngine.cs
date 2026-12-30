@@ -221,9 +221,9 @@ public sealed class WindowsSystemToolsEngine : ISystemToolsEngine, IDisposable
         string? resolved = ResolveApplicationTarget(raw, canonical);
         if (resolved is null)
         {
-            if (!isRooted && TryLaunchStoreApp(raw, canonical, windows, excluded, out var storeResult))
+            if (!isRooted && (StartedFromStartMenu(raw, canonical, windows, excluded) is { } started || TryLaunchStoreApp(raw, canonical, windows, excluded, out started)))
             {
-                return storeResult;
+                return started;
             }
             return new ToolExecResult(false, $"Application not found: {canonical}") { IsMissing = true };
         }
@@ -1173,12 +1173,15 @@ public sealed class WindowsSystemToolsEngine : ISystemToolsEngine, IDisposable
             }
         }
 
-        string? found =
-            FindInBuiltInAliases(raw, canonical) ??
-            FindInAppPathsRegistry(raw, canonical) ??
-            FindInStartMenu(raw, canonical) ??
-            FindInProgramDirs(raw, canonical) ??
-            FindInSystem32(raw, canonical);
+        string? found = FindInBuiltInAliases(raw, canonical);
+        // What the Start menu calls exactly that is what is meant.
+        var listed = found is null ? StartMenuApp(raw, canonical, inFull: true) : null;
+        if (listed is { StartsItself: false } && IsAllowedTrustedExePath(listed.Program, out string named)) found = named;
+        found ??= FindInAppPathsRegistry(raw, canonical);
+        if (found is null && listed is { StartsItself: true }) return null;
+        found ??= FindInStartMenu(raw, canonical);
+        if (found is null && StartMenuApp(raw, canonical, inFull: false) is { StartsItself: true }) return null;
+        found ??= FindInProgramDirs(raw, canonical) ?? FindInSystem32(raw, canonical);
 
         if (found is not null && IsAllowedLaunchExePath(found, out string verified))
         {
@@ -1535,6 +1538,68 @@ public sealed class WindowsSystemToolsEngine : ISystemToolsEngine, IDisposable
         }
     }
 
+    /// <summary>An app as the Start menu has it.</summary>
+    /// <param name="Program">Empty for an app of the store.</param>
+    /// <param name="StartsItself">The Start menu has to start it: its program alone would do nothing or something else, or is in the user's own folder.</param>
+    private sealed record ListedApp(string Name, string Id, string Program, string Arguments, bool StartsItself);
+
+    /// <summary>
+    /// The app that the Start menu calls this. Many apps are installed for one user only, in that user's own folder, and some
+    /// are started by way of another program that is told which one ("Update.exe --processStart Chat.exe", a page installed as an app).
+    /// </summary>
+    private ListedApp? StartMenuApp(string raw, string canonical, bool inFull, bool fresh = false)
+    {
+        if (BrowserUrlHelpers.SelectStartMenuApp(InstalledApps(fresh), raw, canonical, inFull) is not { } app) return null;
+        if (BrowserUrlHelpers.TryValidateStoreAppUserModelId(app.Id, out _)) return new(app.Name, app.Id, string.Empty, string.Empty, StartsItself: true);
+        var (program, arguments) = Win32.RunOnSta(() => WindowApp.StartOf(app.Id), null, timeoutMs: 1500) ?? (string.Empty, string.Empty);
+        bool isTrusted = IsAllowedTrustedExePath(program, out _);
+        // The Control Panel and the like are a place of Windows itself.
+        bool isPlace = program.StartsWith("::{", StringComparison.Ordinal) && Guid.TryParse(program[2..], out _);
+        return new(app.Name, app.Id, program, arguments, StartsItself: isTrusted ? arguments.Length > 0 : isPlace || IsInstalledProgram(program));
+    }
+
+    /// <summary>
+    /// A program outside the folders that only an administrator can write to. In the Start menu it was put by the user or by what
+    /// they installed: Benson itself can write nothing there. What still has the mark of a download was not installed.
+    /// </summary>
+    private static bool IsInstalledProgram(string program)
+    {
+        if (program.Length < 4 || program.Any(char.IsControl) || program.Contains("..", StringComparison.Ordinal) || !Path.IsPathFullyQualified(program) ||
+            !char.IsAsciiLetter(program[0]) || program[1] != ':' || program.IndexOf(':', 2) >= 0 || !program.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) return false;
+        // A letter can also stand for a folder on the network, or for a stick.
+        try { if (new DriveInfo(program[..1]).DriveType != DriveType.Fixed) return false; }
+        catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException) { return false; }
+        string windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        return windows.Length > 0 && !program.StartsWith(windows + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) && File.Exists(program) && !FileTools.IsFromTheWeb(program);
+    }
+
+    /// <summary>Does what a click on it in the Start menu does. Null when there is no such app there, or it is one of the store.</summary>
+    private ToolExecResult? StartedFromStartMenu(string raw, string canonical, List<OpenWindow> windows, IReadOnlySet<string> excluded)
+    {
+        // An app that was installed a moment ago is not in the list yet.
+        if ((StartMenuApp(raw, canonical, inFull: false) ?? StartMenuApp(raw, canonical, inFull: false, fresh: true)) is not { StartsItself: true, Program.Length: > 0 } app) return null;
+        string stem = Path.GetFileNameWithoutExtension(app.Program), described = string.Empty;
+        try { described = FileVersionInfo.GetVersionInfo(app.Program).FileDescription?.Trim() ?? string.Empty; }
+        catch { }
+        foreach (string name in new[] { app.Name, stem, described })
+        {
+            if (name.Length > 0 && (PrivacyAppPolicy.IsSystemSecurityOrSelf(name) || PrivacyAppPolicy.IsPrivacyBlocked(name, stem, excluded)))
+                return new ToolExecResult(false, $"Blocked by Privacy Shield: {canonical}");
+        }
+        // A program that starts others has nothing to do with the windows of those.
+        bool isIt = app.Arguments.Length == 0;
+        if (SwitchToOpen(new AppToOpen(NamesOf(raw, canonical, app.Name, isIt ? described : string.Empty), isIt ? app.Program : string.Empty, app.Id), app.Name, windows, excluded) is { } switched) return switched;
+        try
+        {
+            using var started = Process.Start(new ProcessStartInfo($"shell:AppsFolder\\{app.Id}") { UseShellExecute = true });
+            return new ToolExecResult(true, $"Opened {app.Name}");
+        }
+        catch (Exception ex)
+        {
+            return new ToolExecResult(false, $"Could not open '{app.Name}': {ex.Message}");
+        }
+    }
+
     private bool TryLaunchStoreApp(
         string raw,
         string canonical,
@@ -1592,7 +1657,7 @@ public sealed class WindowsSystemToolsEngine : ISystemToolsEngine, IDisposable
     }
 
     public IReadOnlyList<string> InstalledAppNames() =>
-        [.. InstalledApps().Select(static a => a.Name.Trim()).Where(static n => !n.Contains("uninstall", StringComparison.OrdinalIgnoreCase))];
+        [.. InstalledApps().Where(static a => BrowserUrlHelpers.IsStartMenuApp(a.Name, a.Id)).Select(static a => a.Name.Trim())];
 
     public string? InstalledApp(string name)
     {
@@ -1600,6 +1665,7 @@ public sealed class WindowsSystemToolsEngine : ISystemToolsEngine, IDisposable
         if (raw.Length == 0 || Path.IsPathRooted(raw)) return null;
         var app = new AppToOpen(NamesOf(raw, canonical), string.Empty);
         return InstalledApps().Where(a => app.IsNamed(a.Name)).Select(static a => a.Name.Trim()).FirstOrDefault() ??
+            BrowserUrlHelpers.SelectStartMenuApp(InstalledApps(), raw, canonical)?.Name ??
             (ResolveApplicationTarget(raw, canonical) is null ? null : canonical);
     }
 

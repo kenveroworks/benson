@@ -129,6 +129,7 @@ public enum SettingsIndex {
     public static let voiceID = entry("voice.voiceID", "Voice ID", .voice, ["speaker verification", "speaker recognition", "my voice", "enroll", "record", "fingerprint"])
     public static let voicePack = entry("voice.voicePack", "Voice pack", .voice, ["speech recognition", "speech engine", "parakeet", "earlybird", "apple speech", "language", "languages", "download", "accuracy", "transcription", "speech detection", "silero"])
     public static let transcription = entry("voice.transcription", "Transcription", .voice, ["cloud", "hybrid", "on this mac", "openrouter", "elevenlabs", "scribe", "speech to text", "accuracy", "accurate", "private"])
+    public static let ownWords = entry("voice.ownWords", "Your names", .voice, ["vocabulary", "dictionary", "custom words", "misheard", "spelling", "pronunciation", "learn"])
     public static let replyVoice = entry("voice.replyVoice", "Reply voice", .voice, ["speak replies", "talk back", "voices", "spoken replies", "tts", "text to speech", "system voice", "paradee", "darian", "speak"])
     public static let voiceSpeed = entry("voice.voiceSpeed", "Voice speed", .voice, ["speaking rate", "talk faster", "slower", "pace", "reply voice", "quick"])
     public static let soundChimes = entry("voice.chimes", "Sound chimes", .voice, ["sounds", "chime", "beep", "audio cues"])
@@ -202,7 +203,7 @@ public enum SettingsIndex {
         provider, apiKey, openRouterSignIn, openRouterModel, deepSeekModel, chatGPTSignIn, chatGPTModel, customEndpoint, effort, imageModel, imageQuality, keepImages, clickCoordinates,
         numberedMarks, openAITerra, chatGPTFastMode, serverWebSearch, helperKeys, jevKey,
 
-        wakePhrase, keepListening, voiceID, voicePack, transcription, replyVoice, voiceSpeed, soundChimes, microphone, echoCancellation, rememberMacAudio,
+        wakePhrase, keepListening, voiceID, voicePack, transcription, ownWords, replyVoice, voiceSpeed, soundChimes, microphone, echoCancellation, rememberMacAudio,
 
         launchAtLogin, onOffShortcut, muteShortcut, commandBarShortcut, alwaysShowCommandBar, mascot, pushToTalk, pushToTalkMode,
         updateAutomatically, updates, callMe, persona, personalMemory, learnsFacts, voiceShortcuts, thingsToTry, stopShortcut, rerunSetup, mcpServer,

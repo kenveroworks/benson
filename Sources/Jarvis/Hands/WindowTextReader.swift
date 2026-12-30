@@ -214,4 +214,15 @@ public enum WindowTextReader {
         let cutShort = assembled.truncated || pagesRead < doc.pageCount
         return ReadResult(ok: true, text: assembled.text, source: "pdf", truncated: cutShort)
     }
+
+    /// What the last pages of a PDF say.
+    static func endOfPDF(at url: URL, maxChars: Int) -> String? {
+        guard let doc = PDFDocument(url: url), !doc.isLocked else { return nil }
+        var end = ""
+        for index in (0..<doc.pageCount).reversed() where end.count < maxChars {
+            let page = (doc.page(at: index)?.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !page.isEmpty { end = "[page \(index + 1) of \(doc.pageCount)]\n\(page)\n\(end)" }
+        }
+        return String(end.suffix(maxChars))
+    }
 }

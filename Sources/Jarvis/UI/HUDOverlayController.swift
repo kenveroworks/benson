@@ -155,6 +155,17 @@ public final class HUDOverlayController {
             }
             .store(in: &cancellables)
 
+        // What is dropped on the bar takes the place next to it.
+        BarDrop.shared.$items
+            .combineLatest(BarDrop.shared.$inUse)
+            .dropFirst()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _, _ in
+                guard let self, appState.replyText != nil else { return }
+                self.syncReplyPanelFromCurrentState(appState: appState)
+            }
+            .store(in: &cancellables)
+
         // C17a: Live Stealth on Screen Share sharingType toggle
         appState.$stealthOnScreenShare
             .sink { [weak self] stealth in
@@ -516,7 +527,8 @@ public final class HUDOverlayController {
     }
 
     private func handleReplyHoverChanged(_ hovering: Bool) {
-        guard isReplyHovered != hovering else { return }
+        // Every move on it is passed on: the first one after it came up is what holds it.
+        guard hovering || isReplyHovered else { return }
         isReplyHovered = hovering
         onReplyHoverChanged?(hovering)
     }
@@ -733,7 +745,8 @@ public final class HUDOverlayController {
                     barRectLocal: bar.rect,
                     opensAbove: bar.opensAbove,
                     barVisible: barVisible,
-                    extraClearance: (statusActive && appState.backgroundPiPThumbnail != nil && !undoOnly) ? 134 : 0,
+                    extraClearance: !BarDrop.shared.shown.isEmpty ? DropTray.size(BarDrop.shared.shown).height + 6
+                        : (statusActive && appState.backgroundPiPThumbnail != nil && !undoOnly) ? 134 : 0,
                     cardSize: cardSize,
                     screenSize: entry.cgFrame.size,
                     notchHeight: entry.notchHeight
@@ -2047,6 +2060,7 @@ struct TypewriterReplyCardView: View {
             }
             onHoverChanged?(hovering)
         }
+        .onContinuousHover { if case .active = $0 { onHoverChanged?(true) } }
         .onDisappear {
             copyResetTask?.cancel()
             copyResetTask = nil

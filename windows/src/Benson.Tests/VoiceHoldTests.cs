@@ -291,7 +291,7 @@ public sealed class VoiceHoldTests
         rig.Hum();
         rig.Partial("no");
         Assert.That(rig.State.IsHoldingForVoice, Is.True, "from the first word on");
-        Assert.That(StatusPillPolicy.ShowsHeardWords(rig.State), Is.True);
+        Assert.That(StatusPillPolicy.ShowsWave(rig.State), Is.True);
         rig.Hum();
         Assert.That(rig.State.VoiceMeter.Level, Is.GreaterThan(0), "the wave in the bar moves with the voice");
         await Speak(rig, "no wait the other one on the left", wordMs: 250);

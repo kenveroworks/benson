@@ -50,6 +50,22 @@ public sealed class StatusPillPolicyTests
             Is.EqualTo("API key rejected"));
     }
 
+    [Test]
+    public void TheWaveStandsInPlaceOfTheWordListeningFromTheStart()
+    {
+        var state = new AppState(new InMemorySecretStore(), settingsPath: Path.Combine(Path.GetTempPath(), $"benson-{Guid.NewGuid():N}.json")) { Phase = JarvisPhase.Listening };
+        Assert.That(state.LiveCaption.HasText, Is.False);
+        Assert.That(StatusPillPolicy.ShowsWave(state), Is.True, "nothing was said yet");
+        state.ScreenRecordingCountdown = 3;
+        Assert.That(StatusPillPolicy.ShowsWave(state), Is.False, "the countdown stays readable");
+        state.ScreenRecordingCountdown = null;
+        foreach (var phase in new[] { JarvisPhase.Sleeping, JarvisPhase.Thinking, JarvisPhase.Acting, JarvisPhase.Confirming, JarvisPhase.Paused })
+        {
+            state.Phase = phase;
+            Assert.That(StatusPillPolicy.ShowsWave(state), Is.False, phase.ToString());
+        }
+    }
+
     /// <summary>The bar says so while the effort is higher than the user's setting, and only then.</summary>
     [Test]
     public void TheBarSaysWhenBensonThinksHarder()

@@ -9,6 +9,7 @@ using Benson.Core.Abstractions;
 using Benson.Core.Audio;
 using Benson.Core.Brain;
 using Benson.Core.Errands;
+using Benson.Core.Images;
 using Benson.Core.MCP;
 using Benson.Core.MiniApps;
 using Benson.Core.Models;
@@ -341,6 +342,7 @@ internal sealed class SettingsWindow : Window
             UiKit.Row("Show the bar when idle", UiKit.Toggle(_state.AlwaysShowCommandBar, v => _state.AlwaysShowCommandBar = v), $"The resting \"Ask {AssistantName.Current}\" bar at the top of the screen. It goes away while listening is off. Drag it to move it; right-click it to put it back."),
             UiKit.Row(MascotText.Title, UiKit.Toggle(_state.ShowsMascot, v => _state.ShowsMascot = v), MascotText.Detail),
             UiKit.Row("Launch at login", launchAtLogin, $"Opens {AssistantName.Current} when you sign in, so it is always ready.")));
+        if (!IsSetup) stack.Children.Add(BuildImages());
         stack.Children.Add(BuildSpending());
 
         var callMe = new TextBox { Name = "CallMe", Text = _state.CallMe, Watermark = "Optional", MinWidth = 160, FontSize = 12, MaxLength = Personas.LongestName };
@@ -506,6 +508,19 @@ internal sealed class SettingsWindow : Window
             rows.Children.Add(UiKit.Row($"\u201C{example.Phrase}\u201D", new Panel(), example.Note));
         rows.Children.Add(UiKit.Text(ThingsToTry.HowToStop(_host.SeesInput), 11.5, UiKit.Muted, wrap: true));
         return Folded("ThingsToTry", ThingsToTry.Title, rows);
+    }
+
+    /// <summary>Which AI makes images, how good, and how long they are kept.</summary>
+    private Border BuildImages()
+    {
+        var model = UiKit.Combo(ImageSettingsText.Models, _state.ImageModel, v => _state.ImageModel = v);
+        var quality = UiKit.Combo(ImageSettingsText.Qualities, ImageQuality.Of(_state.ImageQuality).Id, v => _state.ImageQuality = v);
+        var kept = UiKit.Combo(ImageKeeping.Choices, _state.ImagesKeptMinutes, v => _state.ImagesKeptMinutes = v);
+        (model.Name, quality.Name, kept.Name) = ("ImageModelCombo", "ImageQualityCombo", "ImagesKeptCombo");
+        return UiKit.Section(ImageSettingsText.Section,
+            UiKit.Row(ImageSettingsText.Model, model, ImageSettingsText.ModelDetail),
+            UiKit.Row(ImageSettingsText.Quality, quality, ImageSettingsText.QualityDetail),
+            UiKit.Row(ImageSettingsText.Keep, kept, ImageSettingsText.KeepDetail));
     }
 
     /// <summary>What Benson has cost, and the most it may cost in a day.</summary>
@@ -720,6 +735,17 @@ internal sealed class SettingsWindow : Window
         yield return UiKit.Row("Click coordinates", UiKit.Combo(scales, _state.CustomCoordinateSpace, s => _state.CustomCoordinateSpace = s), EndpointModels.CoordinatesNote);
     }
 
+    private TextBox OwnNames()
+    {
+        var names = new OwnWords(() => _state.OwnWords, words => _state.OwnWords = words);
+        var box = new TextBox { Name = "OwnNames", Text = names.Text, Watermark = "for example: Kanvero", MinWidth = 260, FontSize = 12 };
+        Avalonia.Automation.AutomationProperties.SetName(box, OwnWords.SettingTitle);
+        // One may have been learned since the window was opened.
+        box.GotFocus += (_, _) => box.Text = names.Text;
+        box.LostFocus += (_, _) => { names.Keep(box.Text ?? string.Empty); box.Text = names.Text; };
+        return box;
+    }
+
     private static TextBox TextField(string value, Action<string> onCommit)
     {
         var box = new TextBox { Text = value, MinWidth = 260, FontSize = 12 };
@@ -857,6 +883,7 @@ internal sealed class SettingsWindow : Window
             UiKit.Row("Wake phrase", WakePhrase(ownName), "\"Hey Benson\" is harder to trigger by accident than the name alone."),
             ownName,
             UiKit.Row("Keep listening for", UiKit.Combo(OpenMicWindow.Choices.Select(m => (m, OpenMicWindow.Label(m))), _state.OpenMicMinutes, m => _state.OpenMicMinutes = m), $"Counted from the last time you used {AssistantName.Current}. After that, say its name again. \"Sleep\" ends it at once."),
+            UiKit.Row(OwnWords.SettingTitle, OwnNames(), OwnWords.SettingDetail),
             UiKit.Row("Sound chimes", UiKit.Toggle(_state.EnableChimes, v => _state.EnableChimes = v), $"Subtle sounds when {AssistantName.Current} wakes, finishes a task or needs you to confirm. Reminders always make one.")));
 
         // Speech recognition picks itself: Earlybird hears the wake phrase and the voice pack transcribes commands.

@@ -184,8 +184,8 @@ public class OfficeTextTests
             var read = await FileTools.ReadFileAsync(path, maxChars: 500);
 
             Assert.That(read.Ok, Is.True, read.Text);
-            Assert.That(read.Text, Does.Contain("(document, cut off at 500 characters)").And.Contain("Line 3").And.Not.Contain("0366"));
-            Assert.That(read.Text, Does.EndWith("[It goes on. `read_file` with `query` finds the places about something.]"));
+            Assert.That(read.Text, Does.Contain("(document, cut off at 500 characters of ").And.Contain("Line 3").And.Not.Contain("0366"));
+            Assert.That(read.Text, Does.EndWith("Line 399\n[That is its end. `read_file` with `query` finds the places about something in all of it.]"));
 
             var place = await FileTools.ReadFileAsync(path, maxChars: 500, about: "line 377");
             Assert.That(place.Text, Does.Contain("only the places about \"line 377\"").And.Contain("Line 375\nLine 376\nLine 377\nLine 378").And.Not.Contain("Line 12\n"));

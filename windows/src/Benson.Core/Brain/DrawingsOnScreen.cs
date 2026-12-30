@@ -20,8 +20,8 @@ public static class DrawingsOnScreen
     /// <returns>Null when nothing is drawn.</returns>
     public static DrawingsNote? Describe(IReadOnlyList<HUDDrawing> items, CapturedFrame? frame, ModelCoordinateSpace space, bool justDrawn = false)
     {
+        items = [.. items.Where(item => !item.IsAway).Select(item => item.Placed)];
         if (items.Count == 0) return null;
-        items = [.. items.Select(item => item.Placed)];
         string? At(double x, double y) =>
             frame is null || frame.LogicalBounds.Contains(x, y) ? OrchestratorHelpers.TellPoint(frame, new PointD(x, y), space) : null;
 

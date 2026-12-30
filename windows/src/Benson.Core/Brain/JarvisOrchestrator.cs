@@ -7,6 +7,7 @@ using Benson.Core.Abstractions;
 using Benson.Core.Accessibility;
 using Benson.Core.Audio;
 using Benson.Core.Browser;
+using Benson.Core.Images;
 using Benson.Core.Models;
 using Benson.Core.Networking;
 using Benson.Core.Security;
@@ -52,7 +53,7 @@ public sealed partial class JarvisOrchestrator : IDisposable
     private readonly PersonaFile _personaFile = new();
     private string? PersonaPrompt() => Personas.Prompt(_state.Persona, _state.CallMe, _personaFile.Style);
     private IReadOnlySet<string> SwitchedOffActions() =>
-        OfferedActions.SwitchedOff(_state.AllowShellCommands, _state.EnableBrowserCdp, Skills?.Store.IsOn == true, HasMiniApps, HasBackgroundBrowser, hasImages: false);
+        OfferedActions.SwitchedOff(_state.AllowShellCommands, _state.EnableBrowserCdp, Skills?.Store.IsOn == true, HasMiniApps, HasBackgroundBrowser, hasImages: Images is not null);
     private void LogAskedAgain(double seconds) => _state.AppendLog(string.Create(CultureInfo.InvariantCulture, $"AI: no answer had begun, so it was asked again ({seconds:0.0} s in all)"));
     private readonly GuideModeController _guide;
     private readonly IAccessibilityEngine _ax;
@@ -123,6 +124,12 @@ public sealed partial class JarvisOrchestrator : IDisposable
         public DateTimeOffset? LastWordAt;
         /// <summary>What was heard right after the command and may have been somebody else.</summary>
         public string? HeardAfter;
+        /// <summary>What the user had dropped on the bar for this command.</summary>
+        public IReadOnlyList<DroppedThing> Dropped = [];
+        public BarDrop.Told? DroppedTold;
+        public bool HasReadDropped;
+        /// <summary>The model tried a command on a dropped file and was sent to <c>read_file</c>.</summary>
+        public bool SentToReadFile;
         public int Turns;
         public int Actions;
         public int Declined;
@@ -163,6 +170,7 @@ public sealed partial class JarvisOrchestrator : IDisposable
     private readonly List<ConversationMessage> _sessionMessages = [];
     private readonly HashSet<string> _allowedWebHosts = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _searchResultUrls = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _searchResultPages = new(StringComparer.Ordinal);
     private readonly List<string> _steeringQueue = [];
     private readonly UnsentText _unsent = new();
     private readonly LeftCommands _commands = new();
@@ -676,7 +684,8 @@ public sealed partial class JarvisOrchestrator : IDisposable
     public void StartSpeculativeDraft(string partial, bool fromOpenSession)
     {
         var trimmed = (partial ?? string.Empty).Trim();
-        if (trimmed.Length == 0 || HasRunningTask || IsCurrentlyOrRecentlyScrolling()) return;
+        // What lies on the bar goes with the finished request only.
+        if (trimmed.Length == 0 || HasRunningTask || _state.Drop.Items.Count > 0 || IsCurrentlyOrRecentlyScrolling()) return;
         if (OrchestratorHelpers.ShouldReadSelectionContext(trimmed) ||
             OrchestratorHelpers.ShouldReadClipboardContext(trimmed) ||
             VoiceCommandParsers.ParseSystemAudioEarRequest(trimmed) is not null || Shortcuts?.Lookup(trimmed) is not null ||
@@ -932,13 +941,14 @@ public sealed partial class JarvisOrchestrator : IDisposable
             _openMicStillInUse();
         }
 
+        var dropped = preserveTaintSkipHostSeed ? [] : _state.Drop.Take();
         bool shouldSettleScroll = CancelLiveScrollAndCheckRecent();
         var norm = DraftKey(command);
         ActiveDraft? matchingDraft = null;
         NameCheck? startedNameCheck;
         lock (_lock)
         {
-            if (!preserveTaintSkipHostSeed && !shouldSettleScroll && _speculativeDraft?.NormCmd == norm)
+            if (!preserveTaintSkipHostSeed && !shouldSettleScroll && dropped.Count == 0 && _speculativeDraft?.NormCmd == norm)
             {
                 matchingDraft = _speculativeDraft;
                 _speculativeDraft = null;
@@ -955,6 +965,7 @@ public sealed partial class JarvisOrchestrator : IDisposable
 
         var openWav = fromOpenSession ? _consumeLatestWav() : null;
         CancelActiveWork();
+        _state.Drop.Begin(dropped);
         _tts.Stop();
         if (!fromOpenSession) _state.DismissReplyOnceRead();
         else if (_state.IsReplyStreaming) _state.HideReply();
@@ -962,8 +973,9 @@ public sealed partial class JarvisOrchestrator : IDisposable
         Guid taskId = Guid.NewGuid();
         var cts = new CancellationTokenSource();
         var taskToken = cts.Token;
-        var run = new RunTracker(taskId) { Watched = watched, Planned = preserveTaintSkipHostSeed ? command : null };
+        var run = new RunTracker(taskId) { Watched = watched, Planned = preserveTaintSkipHostSeed ? command : null, Dropped = dropped };
         double spentBefore = _state.UsageStats.TotalEstimatedUsd;
+        long began = Environment.TickCount64;
         string? clipboard = _tools.ClipboardMark();
         if (!preserveTaintSkipHostSeed && SecondsSinceLastWord?.Invoke() is { } quiet) run.LastWordAt = DateTimeOffset.UtcNow.AddSeconds(-quiet);
         run.HeardAfter = Interlocked.Exchange(ref _heardAfter, null);
@@ -1005,7 +1017,7 @@ public sealed partial class JarvisOrchestrator : IDisposable
                 taskToken.ThrowIfCancellationRequested();
                 string? windowsNote = watched?.Order.NoteOnceItHappened;
                 // What a schedule or a page brings was not said by anybody.
-                if (!preserveTaintSkipHostSeed)
+                if (!preserveTaintSkipHostSeed && dropped.Count == 0)
                 {
                     (bool isAll, bool hasMoved, windowsNote) = await MovedWindowsOnlyAsync(command, taskId, run, taskToken).ConfigureAwait(false);
                     if (isAll) return;
@@ -1064,7 +1076,12 @@ public sealed partial class JarvisOrchestrator : IDisposable
                     startsAfresh = isCurrentTask && _wantsNewSession && !taskToken.IsCancellationRequested;
                     hasRested = _endCheckOf == taskId;
                     if (hasRested) _endCheckOf = null;
-                    if (run.WasSideTalk) ForgetUserWordsLocked(command);
+                    if (run.WasSideTalk)
+                    {
+                        ForgetUserWordsLocked(command);
+                        // Not said to Benson: it waits for a question again.
+                        _state.Drop.Add(run.Dropped);
+                    }
                     if (ReferenceEquals(_activeCts, cts))
                     {
                         _activeCts = null;
@@ -1084,6 +1101,9 @@ public sealed partial class JarvisOrchestrator : IDisposable
                     if (ReferenceEquals(_activeRun, run)) _activeRun = null;
                 }
                 _desk.Add(_state.UsageStats.TotalEstimatedUsd - spentBefore, run.StartedToWatch);
+                // A question that was answered, too: "it" may be what the answer was about.
+                if (Images is not { } images || images.DealtWithAt <= began) DidOther();
+                if (isCurrentTask) _state.Drop.Answered();
                 RaiseTaskFinished(taskId, command, run, taskToken.IsCancellationRequested);
                 // After a last look the user may be speaking again, and all of this has been done.
                 if (isCurrentTask && !hasRested) RestAfterWork();
@@ -1236,9 +1256,11 @@ public sealed partial class JarvisOrchestrator : IDisposable
     private Guid? JoinCommand(Guid taskId, string whole, string? heardAfter, bool fromOpenSession)
     {
         if (string.IsNullOrWhiteSpace(whole)) return null;
+        IReadOnlyList<DroppedThing>? first;
         lock (_lock)
         {
             if (!CanJoinCommand(taskId)) return null;
+            first = _activeRun?.Dropped;
             // From here on the first part takes no step any more, and the whole sentence takes its place in the conversation.
             _activeTaskId = Guid.NewGuid();
             ForgetUserWordsLocked(_spokenCommand);
@@ -1252,6 +1274,7 @@ public sealed partial class JarvisOrchestrator : IDisposable
         // An answer to the first part that is on its way is not used any more.
         Volatile.Read(ref _incoming)?.Drop();
         _heardAfter = heardAfter;
+        if (first is not null) _state.Drop.Add(first);
         HandleUserCommand(whole, fromOpenSession);
         _heardAfter = null;
         lock (_lock) return _hasRunningTask ? _activeTaskId : null;
@@ -1603,6 +1626,7 @@ public sealed partial class JarvisOrchestrator : IDisposable
         _state.DismissErrorPill();
         _safety.ResolveConfirmation(false, p => _state.PendingConfirmation = p, _tts.Stop);
         _guide.Stop(completed: false);
+        Images?.Stop();
         _input.ReleaseAllModifiers();
         _state.HideAgentCursor();
         _state.Phase = JarvisPhase.Sleeping;
@@ -1671,6 +1695,7 @@ public sealed partial class JarvisOrchestrator : IDisposable
             _numbers.Clear();
             _allowedWebHosts.Clear();
             _searchResultUrls.Clear();
+            _searchResultPages.Clear();
             _steeringQueue.Clear();
             _unsent.Clear();
             _allowedTerminalText = null;
@@ -1685,6 +1710,7 @@ public sealed partial class JarvisOrchestrator : IDisposable
             _openingPage = null;
         }
         Conversation?.Forget();
+        _state.Drop.Forget();
         Skills?.Recorder.Clear();
         Skills?.StopTalking();
         _journal.Clear();
@@ -2049,6 +2075,7 @@ public sealed partial class JarvisOrchestrator : IDisposable
     private void CancelActiveWork(bool andItsCommands = false)
     {
         _questions.End();
+        _state.Drop.Answered();
         CancellationTokenSource? cts, waitCts;
         Guid? stopped = null;
         lock (_lock)
@@ -2088,7 +2115,8 @@ public sealed partial class JarvisOrchestrator : IDisposable
             matchingDraft?.Bridge.Cancel();
             await RunShortcutAsync(shortcut, taskId, fromOpenSession, run, ct).ConfigureAwait(false);
         }
-        if (isOwnWords)
+        // What was dropped on the bar is for the AI.
+        if (isOwnWords && run.Dropped.Count == 0)
         {
             // An instant command acts at once, so nothing is joined to it any more.
             lock (_lock) { if (_activeTaskId == taskId) _taskActed = true; }
@@ -2287,7 +2315,7 @@ public sealed partial class JarvisOrchestrator : IDisposable
         // What the model may miss: that the word can be a part of the page in front.
         string? extraTrustedNoteForNextTurn = isOwnWords && SpokenPlaces.PartOfPage(command) is { } place &&
             (SafetyGate.IsBrowserApp(front.AppName) || SafetyGate.IsBrowserApp(front.ProcessName))
-            ? SpokenPlaces.PartOfPageNote(place) : null;
+            ? SpokenPlaces.PartOfPageNote(place, AppsByPart.Match(place, NameCatalog.Apps(_tools.InstalledAppNames(), _state.ExcludedAppNameSet(), _state.EnablePrivacyShield), isTheirs: true).Verdict.One?.Name) : null;
         extraTrustedNoteForNextTurn = Notes(windowsNote, extraTrustedNoteForNextTurn);
         int? turnLimitOverride = TurnLimitOverride;
         int turnLimit = TurnBudgetPolicy.InitialLimit(turnLimitOverride);
@@ -2882,6 +2910,8 @@ public sealed partial class JarvisOrchestrator : IDisposable
                         if (!string.IsNullOrWhiteSpace(audioText)) extraCtx.Add($"RECENT SYSTEM AUDIO ({secs}s):\n{audioText}");
                     }
                 }
+                var dropped = turn == 1 && isOwnWords ? await ToldOfDroppedAsync(run, ct).ConfigureAwait(false) : null;
+                if (dropped is { List.Length: > 0 }) extraCtx.Add(dropped.List);
                 // Reading those again would take longer than the change is worth.
                 bool mayGoStale = extraCtx.Count == 0 && activeFilmstrip is null && !desktop.IsPrivacyBlocked && asksForThisLook < MaxAsksPerLook;
 
@@ -2939,12 +2969,14 @@ public sealed partial class JarvisOrchestrator : IDisposable
                     isNewSession: turn == 1 && IsNewSession,
                     previousApp: previousApp,
                     drawings: onScreen,
-                    scheduledNote: turn == 1 ? Besides() : null,
+                    scheduledNote: turn == 1 ? Besides(isOwnWords ? command : null) : null,
                     openingNote: _openingPage is { } openingPage ? OpeningPagePolicy.Note(openingPage.Label) : null,
                     pauseNote: SpokenPause.Note(isSpoken: run.LastWordAt is not null, saidAll, run.HeardAfter),
                     skillNote: !isOwnWords || (turn == 1 ? command : newSteering.LastOrDefault()) is not { } newest ? null
                         : Notes(Notes(SkillNote(newest), EffortNote(newest)), turn == 1 ? _memory.LearningNote() : null));
-                string turnText = Compose(extraTrustedNoteForTurn);
+                byte[]? attachedJpeg = activeFilmstrip?.JpegData ?? activeFrame?.JpegData;
+                SizeD? attachedSize = activeFilmstrip?.EncodedSize ?? activeFrame?.EncodedSize;
+                string turnText = Compose(Notes(dropped?.NoteWith(attachedJpeg is not null), extraTrustedNoteForTurn));
                 if (turn == 1) screenBefore = EndCheck.ScreenIn(turnText);
 
                 // When something went wrong, the next reply is thought about whatever the setting is. A quick answer repeats
@@ -2970,8 +3002,12 @@ public sealed partial class JarvisOrchestrator : IDisposable
                         turnModelId, currentEffortToken, forcedAuto: false, serverWebSearch: enableWebSearch, actsAtOnce);
                 }
 
-                byte[]? attachedJpeg = activeFilmstrip?.JpegData ?? activeFrame?.JpegData;
-                SizeD? attachedSize = activeFilmstrip?.EncodedSize ?? activeFrame?.EncodedSize;
+                string? secondBase64 = closeUp is null ? null : Convert.ToBase64String(closeUp.JpegData);
+                if (dropped?.Picture is { } droppedPicture)
+                {
+                    if (attachedJpeg is null) (attachedJpeg, attachedSize) = (droppedPicture.Jpeg, new SizeD(droppedPicture.Width, droppedPicture.Height));
+                    else secondBase64 ??= Convert.ToBase64String(droppedPicture.Jpeg);
+                }
                 string? imageBase64 = attachedJpeg is not null ? Convert.ToBase64String(attachedJpeg) : null;
                 if (isLastLook)
                 {
@@ -3009,7 +3045,7 @@ public sealed partial class JarvisOrchestrator : IDisposable
                 lock (_lock)
                 {
                     if (_activeTaskId != taskId) throw new OperationCanceledException();
-                    var asked = new ConversationMessage(ConversationRole.User, turnText, imageBase64: imageBase64, imageWidth: (int?)attachedSize?.Width, imageHeight: (int?)attachedSize?.Height) { CloseUpBase64 = closeUp is null ? null : Convert.ToBase64String(closeUp.JpegData) };
+                    var asked = new ConversationMessage(ConversationRole.User, turnText, imageBase64: imageBase64, imageWidth: (int?)attachedSize?.Width, imageHeight: (int?)attachedSize?.Height) { CloseUpBase64 = secondBase64 };
                     _sessionMessages.Add(asked);
                     if (isLastLook) _endCheckMessage = asked;
                     if (route.PrimaryClient is AnthropicClient &&
@@ -3396,7 +3432,7 @@ public sealed partial class JarvisOrchestrator : IDisposable
                 if (ownWords.Length > 0 || say.Length > 0 && OrchestratorHelpers.ShouldDisplayReply(say, actionsRan, drawings.Count > 0, taskChangedSomething, taskRanInfoTool, activeUserCommand))
                 {
                     PointD? anchor = drawings.Count > 0 ? new PointD(drawings[0].X, drawings[0].Y) : null;
-                    double hideAfter = OrchestratorHelpers.LooksLikeClarificationOrWait(say) ? 20.0 : ReadingTime.Shortest;
+                    double hideAfter = OrchestratorHelpers.SecondsForAnAnswer(say);
                     NoteReplyShown(say);
                     lastUnsentSay = null;
                     _state.AppendLog($"Jarvis: {say}");
@@ -3864,6 +3900,7 @@ public sealed partial class JarvisOrchestrator : IDisposable
         var excluded = _state.ExcludedAppNameSet();
         bool bg = _state.BackgroundModeEnabled;
         int? cdpPort = _state.EnableBrowserCdp ? _state.CdpPort : null;
+        if (step.Op != "image") DidOther();
 
         if (step.Op is "open_url" or "open_app" && _openingPage is { } page)
         {
@@ -3878,8 +3915,15 @@ public sealed partial class JarvisOrchestrator : IDisposable
             {
                 var q = step.Query ?? step.Text ?? step.Target ?? string.Empty;
                 if (q.Length == 0) return new(false, "Missing query");
-                lock (_lock) _sessionWebTainted = true;
-                var res = await WebSearchEngine.Shared.SearchAsync(q, 6, ct).ConfigureAwait(false);
+                var found = await WebSearchEngine.Shared.SearchAsync(q, 6, ct).ConfigureAwait(false);
+                // Nothing of anybody else's was read then.
+                if (!found.Ok) return new(false, found.Text);
+                var res = found.Text;
+                lock (_lock)
+                {
+                    _sessionWebTainted = true;
+                    _searchResultPages.UnionWith(WebSearchEngine.Addresses(res));
+                }
                 RecordSearchResultUrls(res);
                 res = RedactIfEnabled(res);
                 res = await ApplyInjectionGuardAsync(res, ct).ConfigureAwait(false);
@@ -4072,7 +4116,7 @@ public sealed partial class JarvisOrchestrator : IDisposable
                     }
                     return new(shown.Ok, $"No app is called {app}, so its website: {shown.Detail}", Instead: shown.ReusedTab ? Expected.Change : null);
                 }
-                if (!r.Ok) return new(false, r.Output);
+                if (!r.Ok) return new(false, r.IsMissing ? r.Output + InstalledLike(app) : r.Output);
                 lock (_lock) _unsent.OpenedApp();
                 if (!OrchestratorHelpers.BrowserAppNames.Contains(app) &&
                     !OrchestratorHelpers.BrowserAppNames.Contains(PrivacyAppPolicy.NormalizeProcessName(app)))
@@ -4404,6 +4448,8 @@ public sealed partial class JarvisOrchestrator : IDisposable
                 return MiniApp(step);
             case "background":
                 return Background(step);
+            case "image":
+                return Image(step);
             case "annotate":
             case "draw":
             {
@@ -4529,7 +4575,7 @@ public sealed partial class JarvisOrchestrator : IDisposable
         "open_app" or "close_app" or "open_url" or "arrange_window" or "focus_window" or "open_system_settings" or "shell" or "applescript" or "cdp_eval" or "show_in_folder";
 
     /// <summary>What came of it is told when it has happened.</summary>
-    private static bool AnswersLater(StepOutcome s) => s is { Ok: true, Step.Op: "background" or "schedule" };
+    private static bool AnswersLater(StepOutcome s) => s is { Ok: true, Step.Op: "background" or "schedule" or "image" };
 
     /// <summary>A step that was taken to find something out. A command that worked and wrote nothing leaves nothing to read.</summary>
     private static bool HasToBeRead(StepOutcome s) =>
@@ -4636,7 +4682,9 @@ public sealed partial class JarvisOrchestrator : IDisposable
             ranShortcut = true;
             await runShortcut!(shortcut).ConfigureAwait(false);
         }
+        long began = Environment.TickCount64;
         if (!await TryLocalFastPathAsync(command, fromOpenSession, runShortcut is null ? null : RunShortcut, ct).ConfigureAwait(false)) return false;
+        if (Images is not { } images || images.DealtWithAt < began) DidOther();
         // "Make it full screen" was done with a key. A window that moved for the same words after it would undo that.
         Arranger.WasDoneOtherwise();
         string? reply = _state.RepliesShown == shown ? null : _state.LastReplyText;
@@ -4841,6 +4889,22 @@ public sealed partial class JarvisOrchestrator : IDisposable
                 break;
             case var said when IntoFullScreen(said) is not null || said == "toggle full screen":
             {
+                if (Images is { IsShowing: true } images)
+                {
+                    // An image over the whole screen is all there is to see.
+                    if (images.Form == ImageForm.Full)
+                    {
+                        if (IntoFullScreen(said) != true) images.Shrink();
+                        return true;
+                    }
+                    if (IntoFullScreen(said) == true)
+                    {
+                        // One that came a while ago may be meant or not, and the model can tell.
+                        if (!IsItTheImage()) break;
+                        images.Show(ImageForm.Full);
+                        return true;
+                    }
+                }
                 if (InjectBlocked()) return true;
                 bool isInto = IntoFullScreen(said) ?? _ax.PlacementOf(_ax.GetFrontmostApp().MainWindowHandle) is not { IsFullScreen: true };
                 if (await FullScreenAsync(isInto, ct).ConfigureAwait(false) is { Length: > 0 } reply) _state.ShowReply(reply, 4.0);
@@ -4989,16 +5053,20 @@ public sealed partial class JarvisOrchestrator : IDisposable
             }
         }
 
+        if (await OpenedSeveralAsync(raw, stripped, excluded, ct).ConfigureAwait(false)) return true;
+
         // Open / close single-step
         if (VoiceCommandParsers.IsSingleStepCommand(raw))
         {
             // "My messages" with a website in front may be that site's: the model looks.
             bool mayBePartOfPage = SpokenPlaces.PartOfPage(raw) is not null && IsBrowserFrontmost();
+            // "Notes" is an app on a Mac. Here another one may be for that.
+            bool isKnownButMissing = false;
             foreach (var p in OpenPhrases.Prefixes)
             {
                 if (!low.StartsWith(p, StringComparison.Ordinal)) continue;
                 if (mayBePartOfPage) break;
-                var target = CleanOpenCloseTarget(low[p.Length..], isClose: false);
+                var target = OpenPhrases.Target(low) ?? string.Empty;
                 if (target.Length > 0 && target.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length <= 3 &&
                     VoiceCommandParsers.ResolveSiteOrAppTarget(target) is { } resolved)
                 {
@@ -5060,14 +5128,15 @@ public sealed partial class JarvisOrchestrator : IDisposable
                         }
                         var r = await _tools.OpenAppAsync(canonical, excluded, ct).ConfigureAwait(false);
                         if (r.Ok) { RecordTier0(raw, $"opened {canonical}", new() { Op = "open_app", Target = canonical }); return true; }
+                        isKnownButMissing = r.IsMissing;
                     }
                 }
                 break;
             }
 
             // Nothing has that exact name: what sounds like it, on screen first, then apps and sites.
-            if (!mayBePartOfPage && OpenPhrases.Name(stripped) is { } heard && VoiceCommandParsers.ResolveSiteOrAppTarget(heard) is null &&
-                await OpenedClosestNameAsync(heard, raw, stripped, excluded, ct).ConfigureAwait(false)) return true;
+            if (!mayBePartOfPage && OpenPhrases.Name(stripped) is { } heard && (isKnownButMissing || VoiceCommandParsers.ResolveSiteOrAppTarget(heard) is null) &&
+                await OpenedClosestNameAsync(heard, raw, stripped, isKnownButMissing, excluded, ct).ConfigureAwait(false)) return true;
 
             string[] closePrefixes = ["close out of ", "close out ", "close ", "quit ", "exit ", "shut down ", "shut ", "kill ", "get rid of ", "leave "];
             foreach (var p in closePrefixes)
@@ -5683,7 +5752,7 @@ public sealed partial class JarvisOrchestrator : IDisposable
         bool went;
         bool askedToSend;
         bool mayPassOn;
-        HashSet<string> urls;
+        HashSet<string> urls, pages;
         lock (_lock)
         {
             // A skill's texts and sends were not said just now, so the card asks about each of them, every time.
@@ -5698,6 +5767,7 @@ public sealed partial class JarvisOrchestrator : IDisposable
             spoken = isTheirs ? _spokenCommand : string.Empty;
             words = !isTheirs ? string.Empty : string.Join('\n', WordsThatCountLocked(UserWordsLifetime));
             urls = new HashSet<string>(_searchResultUrls, StringComparer.OrdinalIgnoreCase);
+            pages = new HashSet<string>(_searchResultPages, StringComparer.Ordinal);
         }
         return new SafetyOutboundContext(
             RecentTypedText: typed,
@@ -5712,7 +5782,8 @@ public sealed partial class JarvisOrchestrator : IDisposable
             TypedTextAllowed: isAllowed,
             TypedTextWent: went,
             AskedToSend: askedToSend,
-            MayPassOn: mayPassOn);
+            MayPassOn: mayPassOn)
+        { HandedOver = _state.Drop.HandedOver, HeldBack = _state.Drop.HeldBack, SearchResultPages = pages };
     }
 
     /// <summary>

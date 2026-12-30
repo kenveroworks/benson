@@ -120,6 +120,20 @@ public enum FileTools {
         return nil
     }
 
+    private static let privateNames = [
+        "password", "passwd", "passcode", "passphrase", "credential", "private key", "api key", "seed phrase", "recovery phrase", "recovery code", "recovery key",
+        "backup code", "passwort", "passwört", "wachtwoord", "contraseña", "mot de passe", "mots de passe"
+    ]
+
+    /// Whether a file is called after what it keeps safe: "Passwords.txt", "my-api-keys.csv". Told by its name alone.
+    static func soundsPrivate(_ path: String) -> Bool {
+        let name = ((path as NSString).lastPathComponent as NSString).deletingPathExtension.precomposedStringWithCanonicalMapping
+            .replacingOccurrences(of: "(?<=[a-z])(?=[A-Z])", with: " ", options: .regularExpression).lowercased()
+            .components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
+        let words = name.joined(separator: " ")
+        return privateNames.contains { words.contains($0) } || name.contains { ["secret", "secrets", "logins", "senhas"].contains($0) }
+    }
+
     // MARK: - Safe Finder Operations (SafetyGate-checked before invocation)
 
     /// Reveals an existing file or folder in Finder without launching or mutating it.
@@ -305,8 +319,8 @@ public enum FileTools {
             return ReadOutcome(ok: false, text: "That file is \(sizeMB) MB, too large to read (limit is \(limitMB) MB).")
         }
 
-        // For a question all of it is read, because the answer may be on the last page.
-        let question = about?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "", most = question.isEmpty ? maxChars : mostSearchedChars
+        // All of it is read, because the answer may be on the last page. Of a PDF only for a question: that takes long.
+        let question = about?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "", most = question.isEmpty && ext == "pdf" ? maxChars : mostSearchedChars
         let words: String, source: String
         if ext == "pdf" {
             guard let pdf = WindowTextReader.readPDFText(at: url, maxChars: most + 1) else { return ReadOutcome(ok: false, text: "Could not open that PDF.") }
@@ -340,12 +354,27 @@ public enum FileTools {
 
         guard words.count > maxChars else { return ReadOutcome(ok: true, text: "FILE \(path) (\(source)):\n\(words)") }
         guard !question.isEmpty else {
-            return ReadOutcome(ok: true, text: "FILE \(path) (\(source), cut off at \(maxChars) characters):\n\(words.prefix(maxChars))\n[It goes on. `read_file` with `query` finds the places about something.]")
+            let atEnd = maxChars / 4
+            let end = ext == "pdf" ? WindowTextReader.endOfPDF(at: url, maxChars: atEnd) : words.count < mostSearchedChars || source == "text" ? String(words.suffix(atEnd)) : nil
+            guard let end, !end.isEmpty else {
+                return ReadOutcome(ok: true, text: "FILE \(path) (\(source), cut off at \(maxChars) characters):\n\(words.prefix(maxChars))\n[It goes on. `read_file` with `query` finds the places about something.]")
+            }
+            let length = ext == "pdf" ? "" : " of \(words.count)"
+            return ReadOutcome(ok: true, text: "FILE \(path) (\(source), cut off at \(maxChars) characters\(length), its beginning and its end):\n\(words.prefix(maxChars - atEnd))\n\(leftOut)\n\(fromALine(end))\n[That is its end. `read_file` with `query` finds the places about something in all of it.]")
         }
         guard let places = TextSearch.around(words, about: question, most: maxChars) else {
             return ReadOutcome(ok: false, text: "None of the words \"\(question)\" is in that file. Try other words, or read it without `query`.")
         }
         return ReadOutcome(ok: true, text: "FILE \(path) (\(source), only the places about \"\(question)\"):\n\(places)")
+    }
+
+    static let leftOut = "[The middle is left out here.]"
+
+    /// Begins where a line or a word begins, so no number is shown by half.
+    private static func fromALine(_ end: String) -> Substring {
+        let start = end.prefix(end.count / 2)
+        guard let cut = start.firstIndex(where: \.isNewline) ?? start.firstIndex(where: \.isWhitespace) else { return end[...] }
+        return end[end.index(after: cut)...]
     }
 
     // MARK: - Finding (Spotlight)

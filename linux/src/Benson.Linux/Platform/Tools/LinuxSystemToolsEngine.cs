@@ -568,6 +568,12 @@ internal sealed class LinuxSystemToolsEngine : ISystemToolsEngine, IDisposable
             {
                 await bus.CallVoidAsync(FileManager, "/org/freedesktop/FileManager1", FileManager, "ShowItems", "ass",
                     (ref MessageWriter w) => { w.WriteArray(new[] { address }); w.WriteString(string.Empty); }, TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+                // The desktop leaves a window behind the app in front when it was not opened from there.
+                if (Path.GetFileName(Path.GetDirectoryName(path)) is { Length: > 0 } title)
+                {
+                    int pid = await bus.GetConnectionPidAsync(FileManager).ConfigureAwait(false);
+                    for (int i = 0; i < 15 && pid > 0 && !_ax.BringForward(pid, title); i++) await Task.Delay(100, ct).ConfigureAwait(false);
+                }
                 return true;
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)

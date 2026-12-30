@@ -6,6 +6,7 @@ using System.Reflection;
 using Benson.Core.Abstractions;
 using Benson.Core.Audio;
 using Benson.Core.Brain;
+using Benson.Core.Images;
 using Benson.Core.MCP;
 using Benson.Core.Models;
 using Benson.Core.Networking;
@@ -169,6 +170,7 @@ public sealed partial class SettingsWindow : Wpf.Window, IDisposable
     private Wpf.FrameworkElement? _spentRow, _providerRow;
     private WpfControls.TextBlock? _spentText, _providerText;
     private WpfControls.ComboBox? _keepListeningCombo;
+    private readonly List<(WpfControls.ComboBox Combo, Func<object> Now)> _imageCombos = [];
     private WpfControls.ComboBox? _personaCombo;
     private WpfControls.TextBox? _callMeBox;
     private readonly WpfControls.CheckBox _memoryToggle;
@@ -325,6 +327,8 @@ public sealed partial class SettingsWindow : Wpf.Window, IDisposable
         apiCard.Margin = new Wpf.Thickness(0, 0, 0, 10);
         contentStack.Children.Add(apiCard);
 
+        contentStack.Children.Add(BuildImagesCard());
+
         // 4. Listening card (speech recognition picks itself)
         var listeningCard = BuildListeningCard(
             out _wakeWordBox, out _micIcon, out _micBar, out _lastHeardText,
@@ -430,8 +434,11 @@ public sealed partial class SettingsWindow : Wpf.Window, IDisposable
         Deactivated += (_, _) =>
         {
             _recorder.Stop();
-            if (!_suppressDeactivateHide && IsVisible)
-                HideWindow();
+            if (_suppressDeactivateHide || !IsVisible) return;
+            // The menu of the tray icon hands the keyboard back to the window before it, a moment after this one came.
+            if (Environment.TickCount64 - _shownAt < JustShownMs)
+                Dispatcher.BeginInvoke(WpfThreading.DispatcherPriority.ApplicationIdle, new Action(() => { if (!_disposed && IsVisible) Activate(); }));
+            else HideWindow();
         };
         Closing += (_, e) =>
         {
@@ -463,6 +470,9 @@ public sealed partial class SettingsWindow : Wpf.Window, IDisposable
             SyncMicFailureBanner();
         });
     }
+
+    private const int JustShownMs = 700;
+    private long _shownAt;
 
     public void ToggleWindow()
     {
@@ -497,6 +507,7 @@ public sealed partial class SettingsWindow : Wpf.Window, IDisposable
             }
 
             _suppressDeactivateHide = true;
+            if (!IsVisible) _shownAt = Environment.TickCount64;
             try
             {
                 Show();
@@ -812,6 +823,7 @@ public sealed partial class SettingsWindow : Wpf.Window, IDisposable
             // More settings
             _chimesToggle.IsChecked = _appState.EnableChimes;
             if (_keepListeningCombo is { } keepCombo) SelectComboByTag(keepCombo, _appState.OpenMicMinutes);
+            foreach (var (combo, now) in _imageCombos) SelectComboByTag(combo, now());
             if (_personaCombo is { } personaCombo) SelectComboByTag(personaCombo, _appState.Persona);
             if (_callMeBox is { IsKeyboardFocusWithin: false } nameBox) nameBox.Text = _appState.CallMe;
             SelectComboByTag(_pttTriggerCombo, _appState.PushToTalkTrigger);
@@ -1504,6 +1516,41 @@ public sealed partial class SettingsWindow : Wpf.Window, IDisposable
         return WpfHelpers.MakeSectionCard("Model & API Key (Credential Manager)", stack);
     }
 
+    private WpfControls.Border BuildImagesCard()
+    {
+        var stack = new WpfControls.StackPanel();
+        Add(ImageSettingsText.Model, ImageSettingsText.ModelDetail, ImageSettingsText.Models, () => _appState.ImageModel, v => _appState.ImageModel = v);
+        Add(ImageSettingsText.Quality, ImageSettingsText.QualityDetail, ImageSettingsText.Qualities, () => ImageQuality.Of(_appState.ImageQuality).Id, v => _appState.ImageQuality = v);
+        Add(ImageSettingsText.Keep, ImageSettingsText.KeepDetail, ImageKeeping.Choices, () => _appState.ImagesKeptMinutes, v => _appState.ImagesKeptMinutes = v);
+        var card = WpfHelpers.MakeSectionCard(ImageSettingsText.Section, stack);
+        card.Margin = new Wpf.Thickness(0, 0, 0, 10);
+        return card;
+
+        void Add<T>(string name, string detail, IReadOnlyList<(T Id, string Name)> choices, Func<T> now, Action<T> pick) where T : notnull
+        {
+            var row = new WpfControls.Grid { Margin = new Wpf.Thickness(0, stack.Children.Count == 0 ? 0 : 7, 0, 0) };
+            row.ColumnDefinitions.Add(new WpfControls.ColumnDefinition { Width = new Wpf.GridLength(1, Wpf.GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new WpfControls.ColumnDefinition { Width = Wpf.GridLength.Auto });
+            var words = new WpfControls.StackPanel { VerticalAlignment = Wpf.VerticalAlignment.Center, Margin = new Wpf.Thickness(0, 0, 10, 0) };
+            words.Children.Add(new WpfControls.TextBlock { Text = name, FontSize = 12, Foreground = WpfHelpers.TextPrimaryBrush });
+            words.Children.Add(new WpfControls.TextBlock { Text = detail, FontSize = 10, Foreground = WpfHelpers.TextMutedBrush, TextWrapping = Wpf.TextWrapping.Wrap });
+            row.Children.Add(words);
+            var combo = WpfHelpers.MakeDarkComboBox();
+            combo.Width = 150;
+            System.Windows.Automation.AutomationProperties.SetName(combo, name);
+            foreach (var (id, label) in choices) combo.Items.Add(new WpfControls.ComboBoxItem { Content = label, Tag = id });
+            SelectComboByTag(combo, now());
+            combo.SelectionChanged += (_, _) =>
+            {
+                if (!_isSyncing && combo.SelectedItem is WpfControls.ComboBoxItem { Tag: T picked }) pick(picked);
+            };
+            _imageCombos.Add((combo, () => now()));
+            WpfControls.Grid.SetColumn(combo, 1);
+            row.Children.Add(combo);
+            stack.Children.Add(row);
+        }
+    }
+
     private WpfControls.Border BuildListeningCard(
         out WpfControls.TextBox wakeWordBox,
         out WpfControls.TextBlock micIcon,
@@ -1562,6 +1609,21 @@ public sealed partial class SettingsWindow : Wpf.Window, IDisposable
         keepRow.Children.Add(keepCombo);
         keepRow.ToolTip = $"Counted from the last time you used {AssistantName.Current}. After that, say its name again. \"Sleep\" ends it at once.";
         stack.Children.Add(keepRow);
+
+        var ownNames = new OwnWords(() => _appState.OwnWords, words => _appState.OwnWords = words);
+        var ownRow = new WpfControls.Grid { Margin = new Wpf.Thickness(0, 0, 0, 7), ToolTip = OwnWords.SettingDetail };
+        ownRow.ColumnDefinitions.Add(new WpfControls.ColumnDefinition { Width = new Wpf.GridLength(1, Wpf.GridUnitType.Star) });
+        ownRow.ColumnDefinitions.Add(new WpfControls.ColumnDefinition { Width = Wpf.GridLength.Auto });
+        ownRow.Children.Add(new WpfControls.TextBlock { Text = OwnWords.SettingTitle, FontSize = 12, VerticalAlignment = Wpf.VerticalAlignment.Center });
+        var (ownContainer, ownBox, _) = WpfHelpers.MakeDarkTextBox("Kanvero, Xylo", ownNames.Text, width: 190);
+        System.Windows.Automation.AutomationProperties.SetName(ownBox, OwnWords.SettingTitle);
+        // One may have been learned since the window was opened.
+        ownBox.GotKeyboardFocus += (_, _) => ownBox.Text = ownNames.Text;
+        ownBox.LostKeyboardFocus += (_, _) => { ownNames.Keep(ownBox.Text); ownBox.Text = ownNames.Text; };
+        ownBox.KeyDown += (_, e) => { if (e.Key == WpfInput.Key.Enter) { ownNames.Keep(ownBox.Text); e.Handled = true; } };
+        WpfControls.Grid.SetColumn(ownContainer, 1);
+        ownRow.Children.Add(ownContainer);
+        stack.Children.Add(ownRow);
 
         // Live mic meter + last heard
         var micRow = new WpfControls.Grid { Margin = new Wpf.Thickness(0, 0, 0, 8) };

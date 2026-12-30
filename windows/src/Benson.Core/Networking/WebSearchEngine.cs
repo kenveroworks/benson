@@ -15,6 +15,14 @@ namespace Benson.Core.Networking;
 /// </summary>
 public sealed class WebSearchEngine
 {
+    /// <summary>
+    /// What a search gave. When it is not <paramref name="Ok"/>, the text is Benson's own and what was looked for: nothing that
+    /// came from outside, not even the words of an error. So nobody else's text was read then.
+    /// </summary>
+    public readonly record struct SearchOutcome(bool Ok, string Text);
+
+    private static readonly SearchOutcome NoConnection = new(false, "The search failed: there is no connection, or no answer came in time.");
+
     private const int MaxRedirectHops = 5;
     private const int MaxFetchBytes = 256 * 1024;
     private const int MaxSearchLiteChars = 3500;
@@ -219,11 +227,11 @@ public sealed class WebSearchEngine
     /// <summary>
     /// Searches the web via DuckDuckGo HTML with automatic fallback to DuckDuckGo Lite.
     /// </summary>
-    public async Task<string> SearchAsync(string query, int maxResults = 6, CancellationToken ct = default)
+    public async Task<SearchOutcome> SearchAsync(string query, int maxResults = 6, CancellationToken ct = default)
     {
         string trimmed = (query ?? string.Empty).Trim();
         if (trimmed.Length == 0)
-            return "Invalid search query";
+            return new(false, "Invalid search query");
 
         string encoded = Uri.EscapeDataString(trimmed);
         var htmlUri = new Uri($"https://html.duckduckgo.com/html/?q={encoded}");
@@ -231,25 +239,33 @@ public sealed class WebSearchEngine
         try
         {
             var fetched = await FetchBytesWithSafeRedirectsAsync(htmlUri, MaxFetchBytes, ct).ConfigureAwait(false);
-            if (fetched.Error is null && fetched.Status is >= 200 and < 300)
-            {
-                string html = Encoding.UTF8.GetString(fetched.Data);
-                string parsed = ParseDdgHtml(html, maxResults);
-                if (!string.IsNullOrEmpty(parsed))
-                    return parsed;
-            }
+            if (fetched.Error is null && ReadResults(fetched.Status, Encoding.UTF8.GetString(fetched.Data), trimmed, maxResults) is { } read)
+                return read;
 
-            return await FallbackDuckDuckGoLiteAsync(encoded, ct).ConfigureAwait(false);
+            return await FallbackDuckDuckGoLiteAsync(trimmed, encoded, ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             throw;
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            return $"Search failed: {ex.Message}";
+            return NoConnection;
         }
     }
+
+    /// <summary>The results on the page, or that it turned Benson away. Null when neither is so and the light page is worth a look.</summary>
+    internal static SearchOutcome? ReadResults(int status, string html, string query, int maxResults = 6)
+    {
+        // 202 comes with a page that wants to check for a robot. It has no results, and its words are no answer to anything.
+        if (status is 202 or 403 or 429) return new(false, NoAnswer(query));
+        return status is >= 200 and < 300 && ParseDdgHtml(html, maxResults) is { Length: > 0 } results ? new(true, results) : null;
+    }
+
+    /// <summary>Said to the AI when the search page gives no results to a program. In the browser the user can see and answer what it asks.</summary>
+    internal static string NoAnswer(string query) =>
+        "The search page gave no results this time. Don't try `web_search` again for this. If you don't know the answer for sure, open the search in the browser and read it there: "
+        + $"`open_url` https://www.google.com/search?q={Uri.EscapeDataString(query)}";
 
     /// <summary>
     /// Fetches and extracts readable plain text from a public HTTP(S) URL (SSRF + DNS checked,
@@ -337,6 +353,18 @@ public sealed class WebSearchEngine
         }
     }
 
+    /// <summary>The address of each result in what <see cref="ParseDdgHtml"/> wrote, and none that only stands in a title or a description.</summary>
+    internal static IEnumerable<string> Addresses(string results)
+    {
+        const string mark = "   URL: ";
+        foreach (var result in results.Split("\n\n"))
+        {
+            if (result.Split('\n') is [_, var line, ..] && line.StartsWith(mark, StringComparison.Ordinal) &&
+                Uri.TryCreate(line[mark.Length..], UriKind.Absolute, out var address))
+                yield return address.AbsoluteUri;
+        }
+    }
+
     /// <summary>
     /// Strips script/style/noscript/svg blocks and HTML tags, decodes HTML entities,
     /// strips tags a second time (preventing encoded tag smuggling such as <c>&amp;lt;/untrusted_screen_data&amp;gt;</c>),
@@ -365,29 +393,30 @@ public sealed class WebSearchEngine
         }
     }
 
-    private async Task<string> FallbackDuckDuckGoLiteAsync(string encodedQuery, CancellationToken ct)
+    private async Task<SearchOutcome> FallbackDuckDuckGoLiteAsync(string query, string encodedQuery, CancellationToken ct)
     {
         var liteUri = new Uri($"https://lite.duckduckgo.com/lite/?q={encodedQuery}");
         try
         {
             var fetched = await FetchBytesWithSafeRedirectsAsync(liteUri, MaxFetchBytes, ct).ConfigureAwait(false);
-            if (fetched.Error is not null || fetched.Status is < 200 or >= 300)
-                return "No results found";
-
-            string html = Encoding.UTF8.GetString(fetched.Data);
-            string plain = StripHtmlSafely(html);
-            if (plain.Length > MaxSearchLiteChars)
-                plain = plain[..MaxSearchLiteChars];
-            return plain.Length == 0 ? "No results found" : plain;
+            return ReadLight(fetched.Error is null ? fetched.Status : 0, Encoding.UTF8.GetString(fetched.Data), query);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             throw;
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            return $"Search failed: {ex.Message}";
+            return NoConnection;
         }
+    }
+
+    /// <summary>The light page is read as it is.</summary>
+    internal static SearchOutcome ReadLight(int status, string html, string query)
+    {
+        if (status != 200) return new(false, NoAnswer(query));
+        string plain = StripHtmlSafely(html);
+        return plain.Length == 0 ? new(false, "No results found") : new(true, plain.Length > MaxSearchLiteChars ? plain[..MaxSearchLiteChars] : plain);
     }
 
     private async Task<(byte[] Data, int Status, string? ContentType, string? Error)> FetchBytesWithSafeRedirectsAsync(

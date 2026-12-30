@@ -11,9 +11,8 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/benson-icons.XXXXXX")"
 trap 'rm -rf "${WORK}"' EXIT
 iconutil -c iconset "${SOURCE}" -o "${WORK}/app.iconset"
 
-# The app icon has its own drawing for the small sizes.
-for size in 16 32 128; do
-  cp "${WORK}/app.iconset/icon_${size}x${size}.png" "${OUT}/icon${size}.png"
-done
+cp "${WORK}/app.iconset/icon_128x128.png" "${OUT}/icon128.png"
 sips -z 48 48 "${WORK}/app.iconset/icon_256x256.png" --out "${OUT}/icon48.png" > /dev/null
+cp "${WORK}/app.iconset/icon_16x16@2x.png" "${OUT}/icon32.png"
+sips -z 16 16 "${OUT}/icon32.png" --out "${OUT}/icon16.png" > /dev/null
 echo "Icons written to ${OUT}"

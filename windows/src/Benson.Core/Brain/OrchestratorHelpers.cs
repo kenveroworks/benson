@@ -4,6 +4,7 @@ using System.Text.RegularExpressions;
 using Benson.Core.Accessibility;
 using Benson.Core.Models;
 using Benson.Core.Security;
+using Benson.Core.State;
 using Benson.Core.Vision;
 
 namespace Benson.Core.Brain;
@@ -317,6 +318,17 @@ public static class OrchestratorHelpers
         return cues.Any(c => low.Contains(c, StringComparison.Ordinal));
     }
 
+    /// <summary>
+    /// How long a reply stays at least. A question at its end waits for the answer. One in the middle of an answer
+    /// ("Is it safe? Yes, ...") is mostly none, and gets half the time.
+    /// </summary>
+    public static double SecondsForAnAnswer(string say)
+    {
+        if (!LooksLikeClarificationOrWait(say)) return ReadingTime.Shortest;
+        string end = say.TrimEnd().TrimEnd('*', '_', '`', '"', '\'', '”', '’', ')', ']');
+        return say.Contains('?') && !end.EndsWith('?') ? 10 : 20;
+    }
+
     public static RectD? ResolveReplyAvoidRect(RectD? focusedLive, PointD? lastPoint, double screenW, double screenH)
     {
         double sw = Math.Max(1.0, screenW);
@@ -510,7 +522,7 @@ public static class OrchestratorHelpers
 
     /// <summary>Reads, asks, looks closer or runs a command. That nothing on screen changed after it says nothing about it.</summary>
     public static bool LeavesScreenAlone(string op) => InfoGatheringOps.Contains(op) || op is "zoom" or "say" or "pause" or "clipboard_set" or "copy_text" or "schedule" or "cancel_scheduled" or "remember" or "forget" or "new_session" or "reply_voice" or "mute_self" or "mini_app" or "background" or
-        "annotate" or "draw" or "animate" or "clear_drawings" or "move_drawings";
+        "annotate" or "draw" or "animate" or "image" or "clear_drawings" or "move_drawings";
 
     /// <param name="most">How many times in a row the same thing may be done. More for scrolling on, see <see cref="ScrollAim.IsScrollingOn"/>.</param>
     public static string? DetectRepetition(IReadOnlyList<string> recentSignatures, int most = 3)
@@ -904,7 +916,7 @@ public static class OrchestratorHelpers
         "web_search" => "Searching",
         "fetch_url" or "cdp_eval" or "zoom" or "screen_history" or "read_text" or "find_files" or "read_file" or "clipboard_get" or "copy_text" or "list_windows" => "Reading",
         "wait_ms" or "pause" or "wait_for" => "Waiting",
-        "annotate" or "draw" or "animate" => "Drawing",
+        "annotate" or "draw" or "animate" or "image" => "Drawing",
         _ => "Working"
     };
 

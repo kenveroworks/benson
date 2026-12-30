@@ -15,10 +15,16 @@ import SwiftUI
 
 struct InkDragged: ViewModifier {
     @ObservedObject var drag: InkDrag
+    @ObservedObject private var follower = MarkFollower.shared
     let item: UUID
 
+    init(drag: InkDrag, item: UUID) { (self.drag, self.item) = (drag, item) }
+
     func body(content: Content) -> some View {
-        content.offset(drag.items.contains(item) ? CGSize(width: drag.offset.dx, height: drag.offset.dy) : .zero)
+        let scrolled = follower.shifts[item] ?? .zero, isHeld = drag.items.contains(item)
+        content
+            .offset(x: scrolled.dx + (isHeld ? drag.offset.dx : 0), y: scrolled.dy + (isHeld ? drag.offset.dy : 0))
+            .opacity(follower.away.contains(item) ? 0 : 1)
     }
 }
 

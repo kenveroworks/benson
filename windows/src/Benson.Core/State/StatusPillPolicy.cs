@@ -206,9 +206,12 @@ public static class StatusPillPolicy
 
     private static bool WaitsForWords(JarvisPhase phase, bool isHoldingForVoice) => isHoldingForVoice && phase is (JarvisPhase.Thinking or JarvisPhase.Acting);
 
-    /// <summary>While the user is speaking, the working bar shows their words in place of its status.</summary>
-    public static bool ShowsHeardWords(AppState state) =>
-        state is { IsScreenRecording: false, ErrorPillLabel: null } && (state.Phase == JarvisPhase.Listening || WaitsForWords(state.Phase, state.IsHoldingForVoice));
+    /// <summary>The bar never writes it: the wave stands in its place, and a screen reader reads it.</summary>
+    public const string ListeningLabel = "Listening";
+
+    /// <summary>The working bar shows the wave in place of its status from the moment Benson listens.</summary>
+    public static bool ShowsWave(AppState state) =>
+        state is { IsScreenRecording: false, ScreenRecordingCountdown: not > 0, ErrorPillLabel: null } && (state.Phase == JarvisPhase.Listening || WaitsForWords(state.Phase, state.IsHoldingForVoice));
 
     /// <summary>
     /// Resolves the floating status pill title strictly within the fixed vocabulary.
@@ -243,14 +246,14 @@ public static class StatusPillPolicy
         }
 
         // The user is speaking during a task: Benson waits for them.
-        if (WaitsForWords(phase, isHoldingForVoice)) return "Listening";
+        if (WaitsForWords(phase, isHoldingForVoice)) return ListeningLabel;
         // The user has just changed it, and the task goes on.
         if (phase is JarvisPhase.Thinking or JarvisPhase.Acting && IsEffortLabel(liveStatusText)) return liveStatusText!;
 
         switch (phase)
         {
             case JarvisPhase.Listening:
-                return "Listening";
+                return ListeningLabel;
             case JarvisPhase.Thinking:
                 return liveStatusText == ThinkingHarderLabel ? ThinkingHarderLabel : "Thinking";
             case JarvisPhase.Acting:

@@ -226,7 +226,7 @@ internal sealed class TopBarWindow : Window
         OnClick(_readyBar, EnterTypingMode);
 
         // Typing bar
-        _input = new TextBox
+        _input = UiKit.Bare(new TextBox
         {
             Background = Brushes.Transparent,
             BorderThickness = new Thickness(0),
@@ -237,7 +237,7 @@ internal sealed class TopBarWindow : Window
             Watermark = ThingsToTry.Placeholder(0, AssistantName.Current),
             AcceptsReturn = false,
             MaxLength = 4000
-        };
+        });
         _input.KeyDown += OnInputKeyDown;
         _input.TextChanged += (_, _) => UpdateSend();
         _send = UiKit.Button("Send", SubmitCurrentInput, primary: true);
@@ -518,10 +518,10 @@ internal sealed class TopBarWindow : Window
     private void RefreshHeardWords()
     {
         if (_disposed) return;
-        bool isHearing = _readyLine.Refresh(_readyBar.IsVisible && CurrentMode() == UnifiedBarDisplayMode.ReadyOpenMic, _state.KeepsStill);
+        bool isHearing = _readyLine.Refresh(_readyBar.IsVisible && CurrentMode() == UnifiedBarDisplayMode.ReadyOpenMic && _state.LiveCaption.HasText, _state.KeepsStill);
         // While the user speaks there is only the wave, and what the bar has to say needs the room.
         _hotkeyChip.IsVisible = !isHearing && !string.IsNullOrEmpty(_hotkeyText.Text) && _state.BarLine is null;
-        _statusLine.Refresh(StatusPillPolicy.ShowsHeardWords(_state), _state.KeepsStill);
+        _statusLine.Refresh(StatusPillPolicy.ShowsWave(_state), _state.KeepsStill);
         RefreshCardWords();
     }
 

@@ -170,7 +170,8 @@ public sealed class VoiceMeterState : INotifyPropertyChanged
 
     private readonly object _lock = new();
     private float _level;
-    private float[] _recent = [0, 0, 0];
+    private static readonly float[] Silence = new float[7];
+    private float[] _recent = Silence;
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -192,7 +193,7 @@ public sealed class VoiceMeterState : INotifyPropertyChanged
         bool changed;
         lock (_lock)
         {
-            _recent = clean == 0f ? [0, 0, 0] : [clean, _recent[0], _recent[1]];
+            _recent = clean == 0f ? Silence : [clean, .. _recent[..^1]];
             changed = MathF.Abs(_level - clean) > MinDelta || (clean == 0f && _level != 0f);
             if (changed) _level = clean;
         }
@@ -208,8 +209,12 @@ public static class VoiceWaveShape
 {
     public const double Height = 14, BarWidth = 2.4, Gap = 2;
     /// <summary>How far each bar is behind the voice, and how much of it it shows: the middle one moves first and most.</summary>
-    public static readonly IReadOnlyList<(int Behind, double Share)> Bars = [(2, 0.55), (1, 0.8), (0, 1), (1, 0.75), (2, 0.5)];
-    public static double Width => Bars.Count * (BarWidth + Gap) - Gap;
+    public static readonly IReadOnlyList<(int Behind, double Share)> Small = [(2, 0.55), (1, 0.8), (0, 1), (1, 0.75), (2, 0.5)];
+    /// <summary>In the bar it stands alone, so it is longer.</summary>
+    public static readonly IReadOnlyList<(int Behind, double Share)> Wide =
+    [
+        (6, 0.3), (5, 0.45), (4, 0.4), (3, 0.65), (2, 0.55), (1, 0.85), (0, 1), (1, 0.8), (2, 0.6), (3, 0.7), (4, 0.4), (5, 0.45), (6, 0.3)
+    ];
 
     /// <summary>Speech at a desk is a quiet signal, so its square root is drawn.</summary>
     public static double BarHeight(double share, float level) => 3 + (Height - 3) * Math.Min(1, Math.Sqrt(level) * 1.35) * share;
@@ -253,6 +258,8 @@ public sealed partial class AppState : INotifyPropertyChanged
     /// <summary>What the user is saying, for the bar.</summary>
     public LiveCaption LiveCaption { get; } = new();
     public CursorOverlayState CursorOverlay { get; } = new();
+    /// <summary>What lies on the bar and waits for a question.</summary>
+    public BarDrop Drop { get; } = new();
     public VoiceMeterState VoiceMeter { get; } = new();
     public Func<RectD, double?>? RegionLuminanceSampler { get; set; }
     /// <summary>The displays, without the bars of the system.</summary>
@@ -947,6 +954,8 @@ public sealed partial class AppState : INotifyPropertyChanged
     /// <summary>How Benson words its replies, and what it calls the person. Nothing unless chosen.</summary>
     public Persona Persona { get => Personas.Parse(_settings.Persona); set { if (Persona != value) { _settings.Persona = value.ToString(); Persist(); OnPropertyChanged(); } } }
     public string CallMe { get => _settings.CallMe ?? ""; set { var v = Personas.CleanName(value); if (CallMe != v) { _settings.CallMe = v; Persist(); OnPropertyChanged(); } } }
+    /// <summary>Names Benson should hear right: see <c>OwnWords</c>.</summary>
+    public IReadOnlyList<OwnWord> OwnWords { get => _settings.OwnWords ?? []; set { _settings.OwnWords = [.. value]; Persist(); OnPropertyChanged(); } }
     public bool UsesMemory { get => _settings.UsesMemory; set { if (_settings.UsesMemory != value) { _settings.UsesMemory = value; Persist(); OnPropertyChanged(); } } }
     public bool LearnsFacts { get => _settings.LearnsFacts; set { if (_settings.LearnsFacts != value) { _settings.LearnsFacts = value; Persist(); OnPropertyChanged(); } } }
     public bool EnableChimes { get => _settings.EnableChimes; set { if (_settings.EnableChimes != value) { _settings.EnableChimes = value; Persist(); OnPropertyChanged(); } } }
@@ -1218,6 +1227,9 @@ public sealed partial class AppState : INotifyPropertyChanged
     public bool AlwaysShowCommandBar { get => _settings.AlwaysShowCommandBar; set { if (_settings.AlwaysShowCommandBar != value) { _settings.AlwaysShowCommandBar = value; Persist(); OnPropertyChanged(); } } }
     /// <summary>The mascot in Benson's mark. Off shows the pointer.</summary>
     public bool ShowsMascot { get => _settings.ShowsMascot; set { if (_settings.ShowsMascot != value) { _settings.ShowsMascot = value; Persist(); OnPropertyChanged(); } } }
+    public string ImageModel { get => _settings.ImageModel; set { if (_settings.ImageModel != value) { _settings.ImageModel = value; Persist(); OnPropertyChanged(); } } }
+    public string ImageQuality { get => _settings.ImageQuality; set { if (_settings.ImageQuality != value) { _settings.ImageQuality = value; Persist(); OnPropertyChanged(); } } }
+    public int ImagesKeptMinutes { get => _settings.ImagesKeptMinutes; set { if (_settings.ImagesKeptMinutes != value) { _settings.ImagesKeptMinutes = value; Persist(); OnPropertyChanged(); } } }
     public BensonMark.Figure MarkFigure => ShowsMascot ? BensonMark.Figure.Mascot : BensonMark.Figure.Pointer;
 
     // MARK: - Automatic behaviour
@@ -1451,6 +1463,7 @@ public sealed partial class AppState : INotifyPropertyChanged
         ReplyAction = null;
         IsReplyStreaming = true;
         ReplyAnchorPoint = anchor;
+        Drop.Answered();
         ReplyText = clean;
         if (VoiceReplyChoice != DarianVoiceChoice.Off) ReplySpeakRequested?.Invoke(clean, false);
     }
@@ -1550,6 +1563,7 @@ public sealed partial class AppState : INotifyPropertyChanged
         ReplyAnchorPoint = anchor;
         ReplyAvoidRect = avoidRect;
         IsReplyOnlySpoken = speak && (IsReplyOnlySpoken || !continues) && IsEnoughToHear(clean, hasAction, isError);
+        Drop.Answered();
         ReplyText = display;
         LastReplyText = display;
 
@@ -1755,6 +1769,13 @@ public sealed partial class AppState : INotifyPropertyChanged
         Drawings = [.. Drawings.Select(d => d.MovedBy(dx, dy))];
         KeepDrawings();
     }
+
+    /// <summary>The app that the marks are for. Zero when that is not known.</summary>
+    public int DrawingsOwnerPid => _drawingsOwnerPid;
+
+    /// <summary>What they mark was scrolled, or its window moved.</summary>
+    public void MoveMarks(IReadOnlyDictionary<Guid, Ink.MarkMove> moves) =>
+        Drawings = [.. Drawings.Select(item => moves.TryGetValue(item.Id, out var by) ? item.DraggedBy(by.Dx, by.Dy) with { IsAway = by.IsAway } : item)];
 
     /// <summary>The user has dragged some of them.</summary>
     /// <param name="display">Another one than they were on. They are laid out anew for it.</param>

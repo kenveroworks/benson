@@ -280,7 +280,8 @@ public sealed partial class LoopTests
 
         string harder = says ? "Thinking harder" : "Thinking";
         Assert.That(shown, Is.EqualTo(new[] { "Thinking", "Thinking", "Thinking", harder, harder }), desk.Told());
-        Assert.That(desk.State.LiveStatusText, Is.Not.EqualTo("Thinking harder"), "back to normal when the task is over");
+        // The task is reported as over a moment before the bar is reset.
+        await desk.Until(() => desk.State.LiveStatusText != "Thinking harder");
     }
 
     /// <summary>Settings were in front, and "Blocked" ended the task. The step is left out, and the model brings the right app forward.</summary>

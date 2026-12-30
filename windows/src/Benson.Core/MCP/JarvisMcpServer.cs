@@ -750,7 +750,7 @@ public sealed class JarvisMcpServer
                 try
                 {
                     var res = await WebSearchEngine.Shared.SearchAsync(q, 6, ct).ConfigureAwait(false);
-                    return TextContent(prefs.Enabled ? PrivacyRedactor.RedactText(res) : res);
+                    return TextContent(prefs.Enabled ? PrivacyRedactor.RedactText(res.Text) : res.Text, isError: !res.Ok);
                 }
                 catch (OperationCanceledException)
                 {

@@ -137,7 +137,7 @@ public sealed partial class UiTests
             Avalonia.Threading.Dispatcher.UIThread.RunJobs();
             Assert.That(bar.GetLogicalDescendants().OfType<Button>().Any(b => b.IsEffectivelyVisible), Is.False);
 
-            // While something is being said there is only the wave, and only while Benson listens for a command.
+            // Awake, the first word brings the wave. While Benson listens for a command it is there from the start.
             VoiceWave Wave() => bar.GetLogicalDescendants().OfType<VoiceWave>().Single(w => w.IsEffectivelyVisible);
             bool IsWaving() => bar.GetLogicalDescendants().OfType<VoiceWave>().Any(w => w.IsEffectivelyVisible);
             state.LiveCaption.Update("Open my calendar and", "find");
@@ -164,11 +164,21 @@ public sealed partial class UiTests
             Avalonia.Threading.Dispatcher.UIThread.RunJobs();
             Assert.That(IsWaving(), Is.True);
             Assert.That(Texts(), Does.Not.Contain("Listening"));
+            string? Read() => Avalonia.Automation.AutomationProperties.GetName(Wave());
+            Assert.That(Read(), Is.EqualTo("Hearing: Open my calendar and find"));
             state.LiveCaption.Clear();
             Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            Assert.That(IsWaving(), Is.True, "nothing was said yet");
+            Assert.That(Texts(), Does.Not.Contain("Listening"));
+            Assert.That(Read(), Is.EqualTo("Listening"), "a screen reader still says it");
+            state.Phase = JarvisPhase.Thinking;
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
             Assert.That(IsWaving(), Is.False);
-            Assert.That(Texts(), Does.Contain("Listening"));
-            (state.Phase, state.IsSessionAwake) = (JarvisPhase.Sleeping, false);
+            Assert.That(Texts(), Does.Contain("Thinking"));
+            state.Phase = JarvisPhase.Sleeping;
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            Assert.That(IsWaving(), Is.False, "the open bar says its own line until somebody speaks");
+            state.IsSessionAwake = false;
             Avalonia.Threading.Dispatcher.UIThread.RunJobs();
             bar.EnterTypingMode();
             Avalonia.Threading.Dispatcher.UIThread.RunJobs();

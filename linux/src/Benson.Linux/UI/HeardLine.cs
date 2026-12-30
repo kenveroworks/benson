@@ -14,12 +14,14 @@ internal sealed class VoiceWave : StackPanel
 {
     private static readonly Transitions Moves = [new DoubleTransition { Property = HeightProperty, Duration = TimeSpan.FromSeconds(0.1), Easing = new QuadraticEaseOut() }];
 
+    private readonly IReadOnlyList<(int Behind, double Share)> _shape;
     private readonly Border[] _bars;
 
-    public VoiceWave()
+    public VoiceWave(bool isWide = false)
     {
+        _shape = isWide ? VoiceWaveShape.Wide : VoiceWaveShape.Small;
         (Orientation, Spacing, Height, Opacity, VerticalAlignment) = (Orientation.Horizontal, VoiceWaveShape.Gap, VoiceWaveShape.Height, 0.6, VerticalAlignment.Center);
-        _bars = [.. VoiceWaveShape.Bars.Select(bar => new Border
+        _bars = [.. _shape.Select(bar => new Border
         {
             Width = VoiceWaveShape.BarWidth, Height = VoiceWaveShape.BarHeight(bar.Share, 0), CornerRadius = new CornerRadius(VoiceWaveShape.BarWidth / 2),
             Background = UiKit.Hex("#FF3B9CFF"), VerticalAlignment = VerticalAlignment.Center
@@ -33,20 +35,20 @@ internal sealed class VoiceWave : StackPanel
         Opacity = voice.Level > 0 ? 1 : 0.6;
         for (int i = 0; i < _bars.Length; i++)
         {
-            var (behind, share) = VoiceWaveShape.Bars[i];
+            var (behind, share) = _shape[i];
             _bars[i].Transitions = isStill ? null : Moves;
             _bars[i].Height = VoiceWaveShape.BarHeight(share, isStill ? 0 : recent[behind]);
         }
     }
 }
 
-/// <summary>A line of the bar: its own text or, while the user speaks, only the wave.</summary>
+/// <summary>A line of the bar: its own text or, while Benson listens, only the wave.</summary>
 internal sealed class HearingLine : Grid
 {
     private readonly TextBlock _usual;
     private readonly LiveCaption _caption;
     private readonly VoiceMeterState _voice;
-    private readonly VoiceWave _wave = new() { IsVisible = false, HorizontalAlignment = HorizontalAlignment.Left };
+    private readonly VoiceWave _wave = new(isWide: true) { IsVisible = false, HorizontalAlignment = HorizontalAlignment.Left };
 
     public HearingLine(TextBlock usual, LiveCaption caption, VoiceMeterState voice)
     {
@@ -56,12 +58,10 @@ internal sealed class HearingLine : Grid
         Children.AddRange([usual, _wave]);
     }
 
-    /// <summary>The wave shows only while Benson listens for a command, and has heard a word of it.</summary>
-    public bool Refresh(bool isListening, bool isStill)
+    public bool Refresh(bool shows, bool isStill)
     {
-        bool shows = isListening && _caption.HasText;
         (_usual.IsVisible, _wave.IsVisible) = (!shows, shows);
-        if (shows) AutomationProperties.SetName(_wave, _caption.Spoken);
+        if (shows) AutomationProperties.SetName(_wave, _caption.HasText ? _caption.Spoken : StatusPillPolicy.ListeningLabel);
         ShowVoice(isStill);
         return shows;
     }

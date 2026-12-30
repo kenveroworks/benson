@@ -49,6 +49,33 @@ public sealed class AgentCoreFileTests
         Assert.That(capped.Text, Does.Contain("cut off at 14 characters"));
     }
 
+    /// <summary>"What was decided at the end?" needs no command, and no question about one.</summary>
+    [Test]
+    public void ALongFileShowsItsBeginningAndItsEnd()
+    {
+        string path = Path.Combine(_tempDir, "talk.txt");
+        File.WriteAllLines(path, ["First line", .. Enumerable.Range(0, 900).Select(i => $"Line {i} of the talk"), "Decided: we go in May"]);
+        var read = FileTools.ReadFile(path);
+        Assert.That(read.Text, Does.Contain("First line").And.Contain("Decided: we go in May").And.Contain("its beginning and its end"));
+        Assert.That(read.Text.Split(FileTools.LeftOut + "\n")[1], Does.StartWith("Line "), "it begins with a whole line");
+        Assert.That(read.Text, Has.Length.LessThan(8_500));
+    }
+
+    [TestCase("Passwords.txt", true)]
+    [TestCase("my-api-keys.csv", true)]
+    [TestCase("MySecrets.md", true)]
+    [TestCase("Passwo\u0308rter.txt", true)]
+    [TestCase("logins 2026.xlsx", true)]
+    [TestCase("Mots de passe.pdf", true)]
+    [TestCase("secretary letter.docx", false)]
+    [TestCase("passport photo.txt", false)]
+    [TestCase("login page.html", false)]
+    public void AFileNamedAfterWhatItKeepsSafe(string name, bool isPrivate)
+    {
+        Assert.That(FileTools.SoundsPrivate("/passwords/" + name), Is.EqualTo(isPrivate));
+        Assert.That(FileTools.SoundsPrivate(@"C:\passwords\" + name), Is.EqualTo(isPrivate));
+    }
+
     [Test]
     public void ReadFile_ExtractsRtfAndRejectsDisguisedNonRtfAndWebarchive()
     {

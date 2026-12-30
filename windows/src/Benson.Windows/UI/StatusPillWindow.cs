@@ -149,6 +149,7 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
 
     private readonly WpfControls.Border _confirmCard;
     private readonly UpdateCardView _updateCard;
+    private readonly DropTrayView _dropTray;
     /// <summary>Below the card: what Benson answers to a question about it.</summary>
     private readonly WpfControls.Border _cardReply;
     private readonly WpfControls.TextBlock _cardReplyText;
@@ -305,9 +306,12 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
         _rootStack.Children.Add(_pipCardButton);
         _updateCard = new UpdateCardView(yes => News?.Answer(yes), () => News?.OpenPage());
         _rootStack.Children.Add(_updateCard);
+        _dropTray = new DropTrayView(_appState.Drop);
+        _rootStack.Children.Add(_dropTray);
 
         Content = _rootStack;
         AddDragging();
+        TakeDrops();
 
         _followTimer = new WpfThreading.DispatcherTimer(WpfThreading.DispatcherPriority.Background, Dispatcher)
         {
@@ -352,6 +356,8 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
         _appState.VoiceMeter.PropertyChanged += OnVoiceMeterPropertyChanged;
         _appState.LiveCaption.Changed += OnHeardWordsChanged;
         _guide.StateChanged += OnGuideStateChanged;
+        _appState.Drop.ReadPicture = DropTrayView.ForTheModel;
+        _appState.Drop.Changed += SyncNow;
 
         // Pre-warm HWND for 0 ms reveal and sync initial visibility (Ready bar shows immediately if AlwaysShowCommandBar)
         WpfHelpers.EnsureWindowHandle(this);
@@ -401,7 +407,7 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
             bool steering = _hasRunningTask();
             _typingNormalIcon.Visibility = steering ? Wpf.Visibility.Collapsed : Wpf.Visibility.Visible;
             _typingSteerIcon.Visibility = steering ? Wpf.Visibility.Visible : Wpf.Visibility.Collapsed;
-            _inputPlaceholder.Text = steering ? $"Steer {AssistantName.Current}\u2026" : ThingsToTry.Placeholder(_placeholderIndex++, AssistantName.Current);
+            _inputPlaceholder.Text = steering ? $"Steer {AssistantName.Current}\u2026" : _appState.Drop.Items.Count > 0 ? BarDrop.Ask : ThingsToTry.Placeholder(_placeholderIndex++, AssistantName.Current);
 
             _inputBox.Text = string.Empty;
             _historyIndex = null;
@@ -750,10 +756,10 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
     private void RefreshHeardWords()
     {
         if (_disposed) return;
-        bool isHearing = _readyLine?.Refresh(_isOpenMicVisual, _appState.KeepsStill) == true;
+        bool isHearing = _readyLine?.Refresh(_isOpenMicVisual && _appState.LiveCaption.HasText, _appState.KeepsStill) == true;
         // While the user speaks there is only the wave, and what the bar has to say needs the room.
         _readyHotkeyHintBorder.Visibility = isHearing || _readyHotkeyHintText.Text.Length == 0 || _appState.BarLine is not null ? Wpf.Visibility.Collapsed : Wpf.Visibility.Visible;
-        _statusLine?.Refresh(StatusPillPolicy.ShowsHeardWords(_appState), _appState.KeepsStill);
+        _statusLine?.Refresh(StatusPillPolicy.ShowsWave(_appState), _appState.KeepsStill);
         RefreshCardWords();
     }
 
@@ -786,7 +792,29 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
             pausedByUserTakeover: _appState.PausedByUserTakeover,
             isGuideActive: _guide.IsActive,
             isMuted: _appState.IsMuted,
-            note: _appState.BarLine);
+            note: _appState.Drop.Line ?? _appState.BarLine);
+
+    /// <summary>A file, a picture or some text can be dropped on the bar, to ask about it.</summary>
+    private void TakeDrops()
+    {
+        AllowDrop = true;
+        void Over(object sender, Wpf.DragEventArgs e)
+        {
+            bool takes = DropTrayView.Takes(e.Data);
+            e.Effects = takes ? Wpf.DragDropEffects.Copy : Wpf.DragDropEffects.None;
+            e.Handled = true;
+            _appState.Drop.IsOver = takes;
+        }
+        PreviewDragEnter += Over;
+        PreviewDragOver += Over;
+        PreviewDragLeave += (_, _) => _appState.Drop.IsOver = false;
+        PreviewDrop += (_, e) =>
+        {
+            e.Handled = true;
+            _appState.Drop.IsOver = false;
+            _appState.Drop.Add(DropTrayView.Things(e.Data));
+        };
+    }
 
     private bool IsActiveState() => ResolveCurrentMode() != UnifiedBarDisplayMode.Hidden;
 
@@ -869,7 +897,8 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
                 _typingNormalIcon.Visibility = steering ? Wpf.Visibility.Collapsed : Wpf.Visibility.Visible;
                 _typingSteerIcon.Visibility = steering ? Wpf.Visibility.Visible : Wpf.Visibility.Collapsed;
                 if (steering) _inputPlaceholder.Text = $"Steer {AssistantName.Current}\u2026";
-                else if (_inputPlaceholder.Text.StartsWith("Steer ", StringComparison.Ordinal)) _inputPlaceholder.Text = ThingsToTry.Placeholder(_placeholderIndex, AssistantName.Current);
+                else if (_appState.Drop.Items.Count > 0) _inputPlaceholder.Text = BarDrop.Ask;
+                else if (_inputPlaceholder.Text == BarDrop.Ask || _inputPlaceholder.Text.StartsWith("Steer ", StringComparison.Ordinal)) _inputPlaceholder.Text = ThingsToTry.Placeholder(_placeholderIndex, AssistantName.Current);
                 break;
             }
 
@@ -887,7 +916,7 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
                 _pipCardButton.Visibility = Wpf.Visibility.Collapsed;
 
                 _readyBar.BorderBrush = openMic ? ReadyBorderOpenMicBrush : ReadyBorderDormantBrush;
-                _readyPromptText.Text = StatusPillPolicy.ReadyText(AssistantName.Current, _appState.IsMuted, _appState.BarLine);
+                _readyPromptText.Text = StatusPillPolicy.ReadyText(AssistantName.Current, _appState.IsMuted, _appState.Drop.Line ?? _appState.BarLine);
                 _readyBar.ToolTip = _appState.ActiveWatcherSummary;
                 _stopWatchingButton.Visibility = _appState.ActiveWatcherSummary is null ? Wpf.Visibility.Collapsed : Wpf.Visibility.Visible;
                 WpfAutomation.AutomationProperties.SetName(_readyBar, $"Ask {AssistantName.Current}");
@@ -1022,7 +1051,9 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
         }
 
         _updateCard.Figure = _appState.MarkFigure;
-        _updateCard.Show(_isTypingMode || question is not null ? null : _appState.UpdateCard);
+        var (dropped, isInUse) = question is null ? _appState.Drop.Shown : ([], false);
+        _dropTray.Show(dropped, isInUse);
+        _updateCard.Show(_isTypingMode || question is not null || dropped.Count > 0 ? null : _appState.UpdateCard);
         PlaceBar();
 
         if (!IsVisible && _dodgeDepth == 0)
@@ -1241,6 +1272,7 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
         double content = _isTypingMode ? TypingBarWidth : ReadyBarWidth;
         if (_confirmCard.Visibility == Wpf.Visibility.Visible) content = Math.Max(content, _confirmCard.Width);
         if (_updateCard.Visibility == Wpf.Visibility.Visible) content = Math.Max(content, _updateCard.Width);
+        if (_dropTray.Visibility == Wpf.Visibility.Visible) content = Math.Max(content, _dropTray.ActualWidth);
         WpfHelpers.MoveWindow(this, TopBarGeometry.WindowOrigin(place, new SizeD(width, ActualHeight), content, AboveBar, BelowBar));
         _followTimer.IsEnabled = displays.Count > 1;
     }
@@ -1251,7 +1283,7 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
         if (_opensAbove == above) return;
         _opensAbove = above;
         _rootStack.Margin = new Wpf.Thickness(18, above ? 18 : AboveBar, 18, BelowBar);
-        foreach (var card in new Wpf.FrameworkElement[] { _confirmArea, _pipCardButton, _updateCard })
+        foreach (var card in new Wpf.FrameworkElement[] { _confirmArea, _pipCardButton, _updateCard, _dropTray })
         {
             _rootStack.Children.Remove(card);
             _rootStack.Children.Insert(above ? 0 : _rootStack.Children.Count, card);
@@ -1273,7 +1305,7 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
     {
         PreviewMouseLeftButtonDown += (_, _) =>
         {
-            if (!_isTypingMode && !_confirmArea.IsMouseOver && !_pipCardButton.IsMouseOver && !_updateCard.IsMouseOver) _placer.Press(WpfHelpers.PointerPosition());
+            if (!_isTypingMode && !_confirmArea.IsMouseOver && !_pipCardButton.IsMouseOver && !_updateCard.IsMouseOver && !_dropTray.IsMouseOver) _placer.Press(WpfHelpers.PointerPosition());
         };
         PreviewMouseMove += (_, e) =>
         {
@@ -2374,6 +2406,7 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
         _appState.VoiceMeter.PropertyChanged -= OnVoiceMeterPropertyChanged;
         _appState.LiveCaption.Changed -= OnHeardWordsChanged;
         _guide.StateChanged -= OnGuideStateChanged;
+        _appState.Drop.Changed -= SyncNow;
         if (!Dispatcher.HasShutdownStarted && !Dispatcher.HasShutdownFinished)
         {
             void Cleanup()

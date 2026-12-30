@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using System.Text.RegularExpressions;
 using Benson.Core.Security;
 
 namespace Benson.Core.Brain;
@@ -129,6 +130,9 @@ public static class FileTools
         "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9",
         "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9"
     };
+
+    /// <summary>A name that no file can have on Windows, whatever its ending.</summary>
+    internal static bool IsReservedName(string name) => WindowsReservedDeviceNames.Contains(name);
 
     private static readonly HashSet<string> PlainTextExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -415,6 +419,22 @@ public static class FileTools
         return null;
     }
 
+    /// <summary>
+    /// Whether a file was downloaded, or nobody can tell: Windows marks what came from the internet. Only a clear "there is
+    /// no mark" counts as none.
+    /// </summary>
+    public static bool IsFromTheWeb(string path)
+    {
+        if (!OperatingSystem.IsWindows()) return true;
+        try
+        {
+            using var mark = new FileStream(path + ":Zone.Identifier", FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            return true;
+        }
+        catch (FileNotFoundException) { return false; }
+        catch { return true; }
+    }
+
     private const string GiveFullPath = "Give an absolute path (or one starting with ~).";
 
     /// <summary>Makes a folder, with the ones it is in.</summary>
@@ -647,8 +667,8 @@ public static class FileTools
             return new FileReadOutcome(false, "Could not read that file (permission may be needed for this folder).");
         }
 
-        // For a question all of it is read, because the answer may be on the last page.
-        int most = string.IsNullOrWhiteSpace(about) ? maxChars : MostSearchedChars;
+        // All of it is read, because the answer may be on the last page. Of a PDF only for a question: that takes long.
+        int most = string.IsNullOrWhiteSpace(about) && ext == "pdf" ? maxChars : MostSearchedChars;
         bool isDocument = ext is "rtf" or "pdf" || OfficeText.IsKnown(ext);
         if (!isDocument && !PlainTextExtensions.Contains(ext) && data.AsSpan(0, Math.Min(4096, data.Length)).IndexOf((byte)0) >= 0)
             return new FileReadOutcome(false, $"That file is not text ({(string.IsNullOrEmpty(ext) ? "no extension" : ext)}).");
@@ -668,13 +688,45 @@ public static class FileTools
         if (words.Length <= maxChars || string.IsNullOrWhiteSpace(about))
         {
             string shown = redactSecrets ? PrivacyRedactor.RedactText(words) : words;
-            return shown.Length <= maxChars
-                ? new FileReadOutcome(true, $"FILE {resolved} ({source}):\n{shown}")
-                : new FileReadOutcome(true, $"FILE {resolved} ({source}, cut off at {maxChars} characters):\n{shown[..maxChars]}\n[It goes on. `read_file` with `query` finds the places about something.]");
+            if (shown.Length <= maxChars) return new FileReadOutcome(true, $"FILE {resolved} ({source}):\n{shown}");
+            int atEnd = maxChars / 4;
+            string? end = ext == "pdf" ? PdfText.End(data, atEnd, ct) : !isDocument || words.Length < MostSearchedChars ? shown[^atEnd..] : null;
+            if (string.IsNullOrWhiteSpace(end))
+                return new FileReadOutcome(true, $"FILE {resolved} ({source}, cut off at {maxChars} characters):\n{shown[..maxChars]}\n[It goes on. `read_file` with `query` finds the places about something.]");
+            if (ext == "pdf" && redactSecrets) end = PrivacyRedactor.RedactText(end);
+            string length = ext == "pdf" ? string.Empty : $" of {words.Length}";
+            return new FileReadOutcome(true, $"FILE {resolved} ({source}, cut off at {maxChars} characters{length}, its beginning and its end):\n{shown[..(maxChars - atEnd)]}\n{LeftOut}\n{FromALine(end)}\n[That is its end. `read_file` with `query` finds the places about something in all of it.]");
         }
         if (TextSearch.Around(words, about, maxChars) is not { } places)
             return new FileReadOutcome(false, $"None of the words \"{about.Trim()}\" is in that file. Try other words, or read it without `query`.");
         return new FileReadOutcome(true, $"FILE {resolved} ({source}, only the places about \"{about.Trim()}\"):\n{(redactSecrets ? PrivacyRedactor.RedactText(places) : places)}");
+    }
+
+    internal const string LeftOut = "[The middle is left out here.]";
+
+    /// <summary>Begins where a line or a word begins, so no number is shown by half.</summary>
+    private static string FromALine(string end)
+    {
+        string start = end[..(end.Length / 2)];
+        int cut = start.IndexOf('\n');
+        if (cut < 0) cut = start.IndexOf(' ');
+        return end[(cut + 1)..];
+    }
+
+    private static readonly string[] PrivateNames =
+    [
+        "password", "passwd", "passcode", "passphrase", "credential", "private key", "api key", "seed phrase", "recovery phrase", "recovery code", "recovery key",
+        "backup code", "passwort", "passwört", "wachtwoord", "contraseña", "mot de passe", "mots de passe"
+    ];
+
+    /// <summary>Whether a file is called after what it keeps safe: "Passwords.txt", "my-api-keys.csv". Told by its name alone.</summary>
+    internal static bool SoundsPrivate(string path)
+    {
+        string name = Path.GetFileNameWithoutExtension(path.Replace('\\', '/').Split('/')[^1]).Normalize(NormalizationForm.FormC);
+        name = Regex.Replace(name, "(?<=[a-z])(?=[A-Z])", " ").ToLowerInvariant();
+        string[] words = Regex.Split(name, @"[^\p{L}\p{Nd}]+");
+        string all = string.Join(' ', words);
+        return PrivateNames.Any(all.Contains) || words.Any(word => word is "secret" or "secrets" or "logins" or "senhas");
     }
 
     private static string DecodeUtf8StripBom(byte[] data)

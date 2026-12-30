@@ -31,6 +31,7 @@ internal sealed class ReplyCardWindow : Window
     private readonly Button _close;
     private readonly ScrollViewer _scroll;
     private readonly ReadingScroll _reading = new();
+    private readonly ReplyHold _hold = new();
     private readonly DispatcherTimer _readingTimer;
     private long _lastStep;
     private string _shown = string.Empty;
@@ -90,8 +91,13 @@ internal sealed class ReplyCardWindow : Window
                 }
             }
         };
-        _card.PointerEntered += (_, _) => _state.SetReplyHoverPaused(true);
-        _card.PointerExited += (_, _) => _state.SetReplyHoverPaused(false);
+        _card.PointerEntered += (_, e) => { var at = this.PointToScreen(e.GetPosition(this)); _hold.Entered(at.X, at.Y); };
+        _card.PointerMoved += (_, e) =>
+        {
+            var at = this.PointToScreen(e.GetPosition(this));
+            if (_hold.Moved(at.X, at.Y)) _state.SetReplyHoverPaused(true);
+        };
+        _card.PointerExited += (_, _) => { _hold.Left(); _state.SetReplyHoverPaused(false); };
         _readingTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
         _readingTimer.Tick += (_, _) => MoveOn();
         Content = _card;
@@ -129,7 +135,7 @@ internal sealed class ReplyCardWindow : Window
         {
             _readingTimer.Stop();
             _shown = string.Empty;
-            if (IsVisible) Hide();
+            if (IsVisible) { _hold.Left(); Hide(); }
             _state.SetReplyHoverPaused(false);
             return;
         }

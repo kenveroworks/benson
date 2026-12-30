@@ -694,6 +694,16 @@ public final class AccessibilityEngine: @unchecked Sendable {
         "AXSheet", "AXDialog", "AXPopover", "AXMenu", "AXSystemDialog", "AXFloatingWindow", "AXApplicationDialog", "AXApplicationAlertDialog", "AXWebDialog"
     ]
 
+    /// An ordinary window calls itself a dialog while it is in the Dock or its app is hidden. Then "minimize" looked as if it
+    /// had opened a question.
+    private static func isPutAway(_ window: AXUIElement, role: String, subrole: String) -> Bool {
+        guard role == kAXWindowRole as String, subrole == kAXDialogSubrole as String else { return false }
+        var isMinimized: CFTypeRef?
+        if AXUIElementCopyAttributeValue(window, kAXMinimizedAttribute as CFString, &isMinimized) == .success, (isMinimized as? NSNumber)?.boolValue == true { return true }
+        var pid: pid_t = 0
+        return AXUIElementGetPid(window, &pid) == .success && NSRunningApplication(processIdentifier: pid)?.isHidden == true
+    }
+
     private static let rowOrCellRoles: Set<String> = [
         "AXRow", "AXCell", "AXOutlineRow"
     ]
@@ -1155,7 +1165,7 @@ public final class AccessibilityEngine: @unchecked Sendable {
                     let rs = multiAttrs(w, staticAttrs.roleAndSubroleAttrs, count: staticAttrs.roleAndSubroleCount)
                     let r = rs[0] as? String ?? ""
                     let sr = rs[1] as? String ?? ""
-                    if Self.overlayRolesOrSubroles.contains(r) || Self.overlayRolesOrSubroles.contains(sr) {
+                    if Self.overlayRolesOrSubroles.contains(r) || Self.overlayRolesOrSubroles.contains(sr), !Self.isPutAway(w, role: r, subrole: sr) {
                         appendUnique(w, role: r.isEmpty ? nil : r)
                     }
                 }
@@ -1357,7 +1367,8 @@ public final class AccessibilityEngine: @unchecked Sendable {
                     continue
                 }
 
-                let nowInOverlay = item.inOverlay || Self.overlayRolesOrSubroles.contains(role) || Self.overlayRolesOrSubroles.contains(subrole)
+                let isOverlayItself = (Self.overlayRolesOrSubroles.contains(role) || Self.overlayRolesOrSubroles.contains(subrole)) && !Self.isPutAway(el, role: role, subrole: subrole)
+                let nowInOverlay = item.inOverlay || isOverlayItself
                 let nowInWebArea = item.inWebArea || (role == "AXWebArea")
                 if role == "AXWebArea" { got.sawWebArea = true }
                 let nowInChrome = !nowInWebArea && !nowInOverlay && (item.inChrome || Self.chromeContainerRoles.contains(role))
@@ -1386,7 +1397,6 @@ public final class AccessibilityEngine: @unchecked Sendable {
                 }
 
                 let frame = Self.extractFrame(posRaw: attrs[base + 5], sizeRaw: attrs[base + 6])
-                let isOverlayItself = Self.overlayRolesOrSubroles.contains(role) || Self.overlayRolesOrSubroles.contains(subrole)
                 if isOverlayItself, let frame, frame.width >= 4, frame.height >= 4 {
                     got.popups.append(OpenPopup(name: title, frame: frame))
                     if role == (kAXMenuRole as String), !nowInWebArea, got.openMenu == nil { got.openMenu = el }

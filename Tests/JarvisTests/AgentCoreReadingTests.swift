@@ -74,6 +74,14 @@ final class AgentCoreReadingTests: XCTestCase {
         XCTAssertLessThanOrEqual(capped.text.count, 31)
     }
 
+    /// A contract is decided on its last page.
+    func testALongPDFShowsItsLastPageToo() throws {
+        let url = try makePDF(pages: (1...40).map { "This is what page \($0) says about the garden" })
+        defer { try? FileManager.default.removeItem(at: url) }
+        let read = FileTools.readFile(atPath: url.path, maxChars: 400)
+        XCTAssertTrue(read.ok && read.text.contains("what page 1 says") && read.text.contains("what page 40 says") && !read.text.contains("what page 20 says"), read.text)
+    }
+
     func testNonPDFAndMissingFilesAreNotRead() {
         XCTAssertNil(WindowTextReader.readPDFText(at: URL(fileURLWithPath: "/tmp/notes.txt")))
         XCTAssertNil(WindowTextReader.readPDFText(at: URL(fileURLWithPath: "/nonexistent/\(UUID().uuidString).pdf")))

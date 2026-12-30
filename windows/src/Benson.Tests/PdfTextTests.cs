@@ -38,6 +38,20 @@ public class PdfTextTests
     public void ReadingStops_WhenThereIsEnough() =>
         Assert.That(PdfText.Read(Pdf([.. Enumerable.Range(1, 30).Select(i => new[] { ($"This is what page {i} says", 50.0, 700.0) })]), 100), Does.Contain("page 3").And.Not.Contain("page 9"));
 
+    /// <summary>A contract is decided on its last page.</summary>
+    [Test]
+    public async Task ALongPdf_ShowsItsLastPageToo()
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"benson-{Guid.NewGuid():N}.pdf");
+        try
+        {
+            await File.WriteAllBytesAsync(path, Pdf([.. Enumerable.Range(1, 40).Select(i => new[] { ($"This is what page {i} says about the garden", 50.0, 700.0) })]));
+            var read = await FileTools.ReadFileAsync(path, maxChars: 400);
+            Assert.That(read.Text, Does.Contain("what page 1 says").And.Contain("what page 40 says").And.Not.Contain("what page 20 says"));
+        }
+        finally { File.Delete(path); }
+    }
+
     [Test]
     public async Task APdf_SaysWhatIsWrongWithIt()
     {

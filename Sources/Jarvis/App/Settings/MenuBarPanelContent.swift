@@ -88,7 +88,7 @@ enum MenuBarPanelAlert: Hashable {
         case .pausedForLock:
             return "While the Mac is locked or the display sleeps."
         case .mediaHoldsOpenMic:
-            return "Media is playing through the speakers."
+            return "Something is playing, or you\u{2019}re in a call."
         case .permissionsStale(let kinds):
             return "macOS stopped applying \(kinds.count == 1 ? "it" : "them") after an update."
         case .update(let tag):
@@ -564,8 +564,9 @@ struct MenuBarPanelContent: Equatable {
         var words: [String] = []
         for token in tokens {
             let isNumber = token.allSatisfy { $0.isNumber || $0 == "." } && token.first?.isNumber == true
-            // Dated snapshots ("20250929") say nothing to a person.
+            // Dated snapshots ("20250929", "1214" for 14 December) say nothing to a person.
             if token.count >= 6 && token.allSatisfy(\.isNumber) { continue }
+            if token.count == 4, words.count > 1, let day = Int(token), (1...12).contains(day / 100), (1...31).contains(day % 100) { continue }
             if let last = words.last, last == "GPT", token.first?.isNumber == true {
                 words[words.count - 1] = "GPT-\(token)"
                 continue
@@ -584,7 +585,7 @@ struct MenuBarPanelContent: Equatable {
             } else if token.first?.isNumber == true {
                 words.append(token)
             } else {
-                words.append(token.prefix(1).uppercased() + token.dropFirst())
+                words.append(token.lowercased() == "deepseek" ? "DeepSeek" : token.prefix(1).uppercased() + token.dropFirst())
             }
         }
         return words.isEmpty ? raw : words.joined(separator: " ")

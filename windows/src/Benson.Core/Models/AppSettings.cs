@@ -28,6 +28,8 @@ public sealed class AppSettings
     public string Persona { get; set; } = "None";
     /// <summary>What Benson calls the person; empty for nothing.</summary>
     public string CallMe { get; set; } = "";
+    /// <summary>Names Benson should hear right: see <c>OwnWords</c>.</summary>
+    public List<Benson.Core.Audio.OwnWord> OwnWords { get; set; } = [];
     /// <summary>Off: nothing is added to memory.md, and it goes to no model.</summary>
     public bool UsesMemory { get; set; } = true;
     /// <summary>"Remember things by itself". Off until someone turns it on.</summary>
@@ -123,6 +125,12 @@ public sealed class AppSettings
     public Dictionary<string, string> TopBarSpots { get; set; } = new();
     public bool AlwaysShowCommandBar { get; set; } = true;
     public bool ShowsMascot { get; set; } = true;
+    /// <summary>The AI that makes images, by its id. Empty: see <c>ImageModels.InUse</c>.</summary>
+    public string ImageModel { get; set; } = "";
+    /// <summary>How much work goes into an image, by the id in <c>ImageQuality</c>. Empty: automatic.</summary>
+    public string ImageQuality { get; set; } = "";
+    /// <summary>How long images stay. 0: until the user deletes them.</summary>
+    public int ImagesKeptMinutes { get; set; } = Benson.Core.Images.ImageKeeping.DefaultMinutes;
 
     public List<DailyUsageBucket> MonthlyUsageBuckets { get; set; } = [];
     /// <summary>Benson stops before the next paid model call once today's spend reaches this (see <c>SpendingGuard</c>).</summary>
@@ -209,6 +217,8 @@ public static class BensonPaths
     /// <summary>Everything of the background browser: its cookies, and where the user signed in.</summary>
     public static string BrowserDirectory => Path.Combine(DataDirectory, "Browser");
     public static string MiniAppsDirectory => Path.Combine(DataDirectory, "Mini Apps");
+    public static string ImagesDirectory => Path.Combine(DataDirectory, "Images");
+    public static string WallpapersDirectory => Path.Combine(DataDirectory, "Wallpapers");
     /// <summary>What the web view makes of the rules that seal off the mini apps. Made anew when it is gone.</summary>
     public static string WebFiltersDirectory => Path.Combine(DataDirectory, "Web Filters");
     public static string LogsDirectory => Path.Combine(DataDirectory, "Logs");

@@ -7,30 +7,28 @@ import ImageIO
 //
 //     swift scripts/generate_icon.swift
 //
-// The icon is flat rings spreading from the tip of a white pointer. At 32 px and below it has fewer
-// rings and a bigger pointer, so it stays clear. Mac files keep the usual margin and shadow around the
-// icon; Windows and Linux files fill the whole square.
+// The icon is Benson's face from the bar (`BensonFace` and `BensonMark`): the same rings, head and eyes, in a square instead
+// of a circle. Mac files keep the usual margin and shadow around the icon; Windows and Linux files fill the whole square.
 
-/// Everything is drawn on a 1024-point square with (0, 0) at the top left.
-struct Artwork {
-    let tip: CGFloat
-    /// From the outside in, each circle around the tip.
-    let rings: [(radius: CGFloat, color: UInt32)]
-    let pointer: [CGPoint]
-    let pointerOutline: CGFloat
-
-    static let regular = Artwork(
-        tip: 384,
-        rings: [(880, 0x0552D6), (690, 0x0F74F5), (515, 0x3A9BFF), (355, 0x7CC2FF), (205, 0xCBE8FF)],
-        pointer: [CGPoint(x: 384, y: 384), CGPoint(x: 824, y: 542.4), CGPoint(x: 628.2, y: 628.2), CGPoint(x: 542.4, y: 824)],
-        pointerOutline: 50
-    )
-    static let small = Artwork(
-        tip: 330,
-        rings: [(840, 0x0A60E6), (590, 0x2A90FF), (345, 0x70BBFF)],
-        pointer: [CGPoint(x: 330, y: 330), CGPoint(x: 870, y: 524.4), CGPoint(x: 629.7, y: 629.7), CGPoint(x: 524.4, y: 870)],
-        pointerOutline: 64
-    )
+/// The face, on the 26-point square it has in the bar.
+enum Face {
+    static let side: CGFloat = 26
+    static let ground: UInt32 = 0x0552D6
+    /// From the outside in, each circle around the same point.
+    static let tip: CGFloat = 8.6
+    static let rings: [(radius: CGFloat, color: UInt32)] = [(17.5, 0x0F74F5), (12, 0x3A9BFF), (7, 0x7CC2FF)]
+    static let ink: UInt32 = 0x0A2A6B
+    static let eyes = [9.2, 16.8].map { CGRect(x: $0 - 1.6, y: 14.6 - 3.6, width: 3.2, height: 7.2) }
+    static let head: CGPath = {
+        let path = CGMutablePath()
+        path.move(to: CGPoint(x: 2.2, y: 30))
+        path.addLine(to: CGPoint(x: 2.2, y: 16.2))
+        path.addCurve(to: CGPoint(x: 13, y: 5), control1: CGPoint(x: 2.2, y: 9), control2: CGPoint(x: 7, y: 5))
+        path.addCurve(to: CGPoint(x: 23.8, y: 16.2), control1: CGPoint(x: 19, y: 5), control2: CGPoint(x: 23.8, y: 9))
+        path.addLine(to: CGPoint(x: 23.8, y: 30))
+        path.closeSubpath()
+        return path
+    }()
 }
 
 let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
@@ -39,7 +37,7 @@ func color(_ hex: UInt32, alpha: CGFloat = 1) -> CGColor {
     CGColor(srgbRed: CGFloat(hex >> 16 & 0xFF) / 255, green: CGFloat(hex >> 8 & 0xFF) / 255, blue: CGFloat(hex & 0xFF) / 255, alpha: alpha)
 }
 
-/// A square with continuous corners, like the system's own icons.
+/// A square with continuous corners, like the system's own icons, 1024 points wide with (0, 0) at the top left.
 let tile: CGPath = {
     let path = CGMutablePath()
     path.move(to: CGPoint(x: 671.8, y: 0))
@@ -64,65 +62,54 @@ let tile: CGPath = {
     return path
 }()
 
-func draw(_ art: Artwork, in context: CGContext, pixelsPerPoint: CGFloat) {
+func draw(in context: CGContext) {
     context.saveGState()
     context.addPath(tile)
     context.clip()
-    context.setFillColor(color(0x033FB0))
-    context.fill(CGRect(x: 0, y: 0, width: 1024, height: 1024))
-    for ring in art.rings {
-        context.setFillColor(color(ring.color))
-        context.fillEllipse(in: CGRect(x: art.tip - ring.radius, y: art.tip - ring.radius, width: ring.radius * 2, height: ring.radius * 2))
-    }
-
     context.saveGState()
-    // Shadows are measured in pixels and never flipped.
-    context.setShadow(offset: CGSize(width: 0, height: -14 * pixelsPerPoint), blur: 36 * pixelsPerPoint, color: color(0x003A9E, alpha: 0.38))
-    // One layer, so the outline casts no shadow on the pointer itself.
-    context.beginTransparencyLayer(auxiliaryInfo: nil)
-    context.addLines(between: art.pointer)
-    context.closePath()
+    context.scaleBy(x: 1024 / Face.side, y: 1024 / Face.side)
+    context.setFillColor(color(Face.ground))
+    context.fill(CGRect(x: 0, y: 0, width: Face.side, height: Face.side))
+    for ring in Face.rings {
+        context.setFillColor(color(ring.color))
+        context.fillEllipse(in: CGRect(x: Face.tip - ring.radius, y: Face.tip - ring.radius, width: ring.radius * 2, height: ring.radius * 2))
+    }
     context.setFillColor(color(0xFFFFFF))
-    context.setStrokeColor(color(0xFFFFFF))
-    context.setLineWidth(art.pointerOutline)
-    context.setLineJoin(.round)
-    context.drawPath(using: .fillStroke)
-    context.endTransparencyLayer()
+    context.addPath(Face.head)
+    context.fillPath()
+    context.setFillColor(color(Face.ink))
+    for eye in Face.eyes { context.addPath(CGPath(roundedRect: eye, cornerWidth: 1.6, cornerHeight: 1.6, transform: nil)) }
+    context.fillPath()
     context.restoreGState()
 
-    // A fine light edge, brightest at the top.
+    // A fine blue edge, so the white of the head ends somewhere on a white page.
     context.addPath(tile)
-    context.setLineWidth(10)
-    context.replacePathWithStrokedPath()
-    context.clip()
-    let edge = CGGradient(
-        colorsSpace: sRGB,
-        colors: [color(0xFFFFFF, alpha: 0.6), color(0xFFFFFF, alpha: 0.1), color(0xFFFFFF, alpha: 0.16)] as CFArray,
-        locations: [0, 0.45, 1]
-    )!
-    context.drawLinearGradient(edge, start: .zero, end: CGPoint(x: 0, y: 1024), options: [])
+    context.setLineWidth(rim.width)
+    context.setStrokeColor(color(Face.ground, alpha: rim.alpha))
+    context.strokePath()
     context.restoreGState()
 }
+
+/// Half of it lies outside the square and is cut off.
+let rim: (width: CGFloat, alpha: CGFloat) = (28, 0.45)
 
 func png(size: Int, macMargin: Bool) -> Data {
     let context = CGContext(
         data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: 0,
         space: sRGB, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
     )!
-    var scale = CGFloat(size) / 1024
+    let scale = CGFloat(size) / 1024
     context.translateBy(x: 0, y: CGFloat(size))
     context.scaleBy(x: scale, y: -scale)
-    let art = size <= 32 ? Artwork.small : Artwork.regular
     if macMargin {
         context.setShadow(offset: CGSize(width: 0, height: -12 * scale), blur: 28 * scale, color: color(0x000000, alpha: 0.3))
         context.beginTransparencyLayer(auxiliaryInfo: nil)
         context.translateBy(x: 100, y: 100)
         context.scaleBy(x: 0.8047, y: 0.8047)
-        scale *= 0.8047
-        draw(art, in: context, pixelsPerPoint: scale)
+        draw(in: context)
         context.endTransparencyLayer()
     } else {
-        draw(art, in: context, pixelsPerPoint: scale)
+        draw(in: context)
     }
 
     let data = NSMutableData()
@@ -172,7 +159,41 @@ func ico() -> Data {
     return header + body
 }
 
+/// The same picture as a drawing for web pages. The website's own script looks for the names `c` and `rim`.
+func svg() -> Data {
+    func n(_ value: CGFloat) -> String { String(format: "%g", (Double(value) * 100).rounded() / 100) }
+    func hex(_ value: UInt32) -> String { String(format: "#%06X", value) }
+    func outline(_ path: CGPath) -> String {
+        var text = ""
+        path.applyWithBlock { step in
+            let at = step.pointee.points
+            func p(_ i: Int) -> String { "\(n(at[i].x)) \(n(at[i].y))" }
+            switch step.pointee.type {
+            case .moveToPoint: text += "M\(p(0))"
+            case .addLineToPoint: text += "L\(p(0))"
+            case .addCurveToPoint: text += "C\(p(0)) \(p(1)) \(p(2))"
+            case .addQuadCurveToPoint: text += "Q\(p(0)) \(p(1))"
+            case .closeSubpath: text += "Z"
+            @unknown default: break
+            }
+        }
+        return text
+    }
+    let rings = Face.rings.map { "<circle cx=\"\(n(Face.tip))\" cy=\"\(n(Face.tip))\" r=\"\(n($0.radius))\" fill=\"\(hex($0.color))\"/>" }
+    let eyes = Face.eyes.map {
+        "<rect x=\"\(n($0.minX))\" y=\"\(n($0.minY))\" width=\"\(n($0.width))\" height=\"\(n($0.height))\" rx=\"1.6\"/>"
+    }
+    return Data("""
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024"><defs><clipPath id="c"><path d="\(outline(tile))"/></clipPath></defs>
+    <g clip-path="url(#c)"><g transform="scale(\(1024 / Double(Face.side)))"><rect width="26" height="26" fill="\(hex(Face.ground))"/>\(rings.joined())
+    <path d="\(outline(Face.head))" fill="#fff"/><g fill="\(hex(Face.ink))">\(eyes.joined())</g></g>
+    <path id="rim" d="\(outline(tile))" fill="none" stroke="\(hex(Face.ground))" stroke-opacity="\(n(rim.alpha))" stroke-width="\(n(rim.width))"/></g></svg>
+
+    """.utf8)
+}
+
 let files: [(path: String, data: Data)] = [
+    ("docs/logo.svg", svg()),
     ("Resources/AppIcon.icns", try icns()),
     ("docs/icon.png", png(size: 512, macMargin: true)),
     ("windows/resources/AppIcon.ico", ico()),

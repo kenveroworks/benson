@@ -223,6 +223,7 @@ struct VoiceSettingsPage: View {
                 appleLanguageRow
             }
             transcriptionRow
+            OwnWordsRows()
         } header: {
             Text("Speech recognition")
         } footer: {
@@ -510,5 +511,46 @@ struct VoiceSettingsPage: View {
                 entry: SettingsIndex.rememberMacAudio
             )
         }
+    }
+}
+
+/// The names Benson should get right, with a field to add one.
+private struct OwnWordsRows: View {
+    @ObservedObject private var own = OwnWords.shared
+    @State private var draft = ""
+
+    var body: some View {
+        SettingsRow(
+            title: "Your names",
+            detail: "Names \(AssistantName.current) should hear right. It also learns one when you type or spell what it misheard.",
+            entry: SettingsIndex.ownWords
+        ) {
+            HStack(spacing: 6) {
+                TextField("Name", text: $draft, prompt: Text("Add a name"))
+                    .textFieldStyle(.roundedBorder)
+                    .labelsHidden()
+                    .frame(width: 150)
+                    .onSubmit(add)
+                    .accessibilityLabel("Add a name")
+                Button("Add", action: add).disabled(draft.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+        }
+        ForEach(own.words.reversed()) { word in
+            HStack {
+                Text(word.word)
+                if !word.heard.isEmpty {
+                    Text("heard as \(word.heard.map { "\u{201C}\($0)\u{201D}" }.joined(separator: ", "))").foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer()
+                Button { own.remove(word.word) } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Remove \(word.word)")
+            }
+        }
+    }
+
+    private func add() {
+        own.add(draft)
+        draft = ""
     }
 }

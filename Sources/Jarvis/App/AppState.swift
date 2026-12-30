@@ -1657,6 +1657,8 @@ public final class AppState: ObservableObject {
             )
         }
         if isNew {
+            mouseWhenReplyCame = NSEvent.mouseLocation
+            isReplyHoverPaused = false
             if let rect = Self.replySamplingRect(for: anchor),
                let luma = ScreenVisionEngine.shared.regionLuminance(in: rect) {
                 self.replyUseLightSurface = Self.shouldUseLightReplyCard(backgroundLuminance: luma)
@@ -1673,6 +1675,7 @@ public final class AppState: ObservableObject {
         self.replyActionLabel = nil
         self.replyAction = nil
         self.isReplyStreaming = true
+        BarDrop.shared.answered()
         if self.replyText != trimmed {
             self.replyText = trimmed
         }
@@ -1683,6 +1686,11 @@ public final class AppState: ObservableObject {
     }
 
     private var isReplyHoverPaused: Bool = false
+    /// Where the mouse was when the reply came up. A mouse that has not moved since does not hold it.
+    private var mouseWhenReplyCame = CGPoint.zero
+    nonisolated static func holdsReply(mouse: CGPoint, whenReplyCame: CGPoint) -> Bool {
+        hypot(mouse.x - whenReplyCame.x, mouse.y - whenReplyCame.y) > 4
+    }
     /// Until when somebody may still be reading the reply.
     private var replyReadUntil: Date?
     private var demoTourTask: Task<Void, Never>?
@@ -1702,7 +1710,8 @@ public final class AppState: ObservableObject {
 
     /// Pause or resume the reply card's auto-hide timer while the user hovers over it to read, scroll, or copy.
     public func setReplyHoverPaused(_ paused: Bool) {
-        guard isReplyHoverPaused != paused else { return }
+        guard isReplyHoverPaused != paused,
+              !paused || Self.holdsReply(mouse: NSEvent.mouseLocation, whenReplyCame: mouseWhenReplyCame) else { return }
         isReplyHoverPaused = paused
         if paused {
             replyHideTask?.cancel()
@@ -1908,6 +1917,8 @@ public final class AppState: ObservableObject {
         let isStreamContinuation = isReplyStreaming
             || (replyText.map { !$0.isEmpty && (trimmed.hasPrefix($0) || $0.hasPrefix(trimmed)) } ?? false)
         if !isStreamContinuation {
+            mouseWhenReplyCame = NSEvent.mouseLocation
+            isReplyHoverPaused = false
             if let rect = Self.replySamplingRect(for: anchor),
                let luma = ScreenVisionEngine.shared.regionLuminance(in: rect) {
                 self.replyUseLightSurface = Self.shouldUseLightReplyCard(backgroundLuminance: luma)
@@ -1927,6 +1938,7 @@ public final class AppState: ObservableObject {
                 trimmed, hasButton: hasValidAction, isError: isErrorReply, isMacSilent: AudioOutputProbe.isMacSilent()
             )
         self.isReplyStreaming = false
+        BarDrop.shared.answered()
         self.replyText = trimmed
         self.lastReplyText = trimmed
         if speak && voiceReplyChoice != .off {
@@ -2044,6 +2056,12 @@ public final class AppState: ObservableObject {
         if items.contains(where: { !$0.persist }) {
             scheduleEphemeralDrawingFade(after: seconds ?? DrawingsOnScreen.secondsToLook(at: drawings))
         }
+        MarkFollower.shared.follow(items, in: drawingsOwnerPID)
+    }
+
+    /// What they mark has moved, so they have too. Nobody has touched them: their time goes on.
+    func shiftMarks(_ shifts: [UUID: CGVector]) {
+        drawings = drawings.map { item in shifts[item.id].map(item.dragged) ?? item }
     }
 
     /// Only ever later than it was: a short reply beside a mark does not take it away sooner.

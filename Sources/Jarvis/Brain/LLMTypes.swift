@@ -1986,7 +1986,7 @@ public enum JarvisPrompts {
             ],
             "more_steps": ["type": "boolean", "description": "True when the request needs further steps after these, which you cannot write yet. Only wanting to see whether these worked is no reason: Benson looks at the screen after the last step and asks you again if something went wrong or is still open."],
             "tells_how": ["type": "boolean", "description": "Goes with every `say`: true when it speaks of doing something on this computer (how it is done, or that you will do it) and `actions` does not do it. False otherwise."],
-            "say": ["type": "string", "description": "Leave empty after completing actions, and never summarize or narrate a page unless asked. Fill it only to answer a question, explain a drawing, ask what only the user can decide or say what makes the request impossible, in the fewest words that say it: often a few words, at most 2 short sentences unless asked for detail. No greeting, no name, no filler."]
+            "say": ["type": "string", "description": "Leave empty after completing actions, and never summarize or narrate a page unless asked. Fill it only to answer a question, explain a drawing, ask what only the user can decide or say what makes the request impossible, under 15 words for a fact, yes or no, 40 to explain, 80 if less omits what matters, 200 if asked for detail. Keep dangers, deadlines, costs. No side facts, greeting, name or filler."]
         ],
         "required": ["plan", "actions", "more_steps"],
         "additionalProperties": false

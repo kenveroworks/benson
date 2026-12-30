@@ -39,8 +39,9 @@ internal static partial class SpokenPlaces
         return GoingVerbs.Contains(verb) || rest.StartsWith("my ", StringComparison.Ordinal) || rest.StartsWith("the ", StringComparison.Ordinal) ? target : null;
     }
 
-    public static string PartOfPageNote(string word) =>
-        $"\"{word.ToUpperInvariant()}\": a website is in front. If this site has its own {word}, perhaps under another name, that is what is meant: go there. Otherwise open the app or site called that.";
+    /// <param name="app">The installed app that it can mean.</param>
+    public static string PartOfPageNote(string word, string? app = null) =>
+        $"\"{word.ToUpperInvariant()}\": a website is in front. If this site has its own {word}, perhaps under another name, that is what is meant: go there. Otherwise open the app or site called that{(app is null ? "" : $", here the app \"{NameCatalog.Short(app)}\"")}.";
 
     /// <summary>
     /// What a sentence begins with, when it can be opened while the user is still talking. Null while a window or a part of

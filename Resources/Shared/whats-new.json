@@ -1,35 +1,30 @@
 {
   "comment": "What the next release brings, for the people who use Benson: one to seven short lines for each system, in plain words and the most important first, and then \"And more\" when something new was left out. The app shows them once after the update, and the release signs them into benson-update.json for copies that ask before they update. `important` is one sentence about what this update mends when it should not wait, and empty for every other release. `version` has to be the version that is released.",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "important": "",
   "mac": [
-    "Has a face now: in the bar it listens, thinks and works along with you",
-    "Makes images: ask for “a red boat at sea” and it comes out under the bar. Say what should be different, and it changes",
-    "Ask “show me how a pendulum works” and a small moving picture appears on your screen",
-    "Ask “where do I click?” and it draws an arrow to the right spot",
-    "Can remember things and suggest skills by itself, if you turn that on in Settings",
-    "Runs on your own DeepSeek or OpenCode key too",
-    "Shows you messages to people before they go out, in any app, and tells you when a page asks “Leave site?”",
+    "Drag a file or a picture onto the bar and ask about it",
+    "Learns names it mishears: type the command again with the right one, or spell it",
+    "Stays quiet while you are in a call, until you say its name",
+    "Boxes and arrows move along when you scroll",
+    "Sees the end of long files too, not only the beginning",
     "And more"
   ],
   "windows": [
-    "Learns skills: do a task once, say “save that as a skill called morning setup”, then just say its name",
-    "Works in the corner while you carry on: “in the background, find the cheapest flight to Lisbon on Friday”",
-    "Runs on your ChatGPT Plus or Pro plan, without an API key (beta)",
-    "Has a face now, and draws an arrow when you ask “where do I click?”",
-    "Ask “show me how a pendulum works” and a small moving picture appears on your screen",
-    "Runs on your own DeepSeek or OpenCode key too",
-    "Shows you messages to people before they go out, in any app, and tells you when a page asks “Leave site?”",
+    "Drag a file or a picture onto the bar and ask about it",
+    "Makes images: ask for “a red boat at sea”, then say what should be different",
+    "Opens any app in your Start menu right away, also several at once",
+    "Learns names it mishears: type the command again with the right one, or spell it",
+    "Stays quiet while you are in a call, until you say its name",
+    "Boxes and arrows move along when you scroll",
     "And more"
   ],
   "linux": [
-    "Learns skills: do a task once, say “save that as a skill called morning setup”, then just say its name",
-    "Works in the corner while you carry on: “in the background, find the cheapest flight to Lisbon on Friday”",
-    "Runs on your ChatGPT Plus or Pro plan, without an API key (beta)",
-    "Has a face now, and draws an arrow when you ask “where do I click?”",
-    "Ask “show me how a pendulum works” and a small moving picture appears on your screen",
-    "Runs on your own DeepSeek or OpenCode key too",
-    "Shows you messages to people before they go out, in any app, and tells you when a page asks “Leave site?”",
+    "Makes images: ask for “a red boat at sea”, then say what should be different",
+    "Opens apps by a part of their name, also several at once",
+    "Learns names it mishears: type the command again with the right one, or spell it",
+    "Stays quiet while you are in a call, until you say its name",
+    "Boxes and arrows move along when you scroll (X11)",
     "And more"
   ]
 }

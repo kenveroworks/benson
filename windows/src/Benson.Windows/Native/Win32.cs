@@ -166,6 +166,7 @@ internal static class Win32
     internal const int GWL_EXSTYLE = -20;
     internal const int GWL_STYLE = -16;
     internal const uint WS_EX_TOOLWINDOW = 0x00000080;
+    internal const uint WS_EX_TOPMOST = 0x00000008;
     internal const uint WS_EX_APPWINDOW = 0x00040000;
     internal const uint WS_EX_NOACTIVATE = 0x08000000;
     internal const uint WS_EX_TRANSPARENT = 0x00000020;
@@ -916,6 +917,26 @@ internal static class Win32
     }
 
     /// <summary>Whether a window or one of its dialogs has the keyboard.</summary>
+    /// <summary>One of Benson's own windows.</summary>
+    internal static bool IsOurs(IntPtr window)
+    {
+        _ = GetWindowThreadProcessId(window, out uint pid);
+        return pid == (uint)Environment.ProcessId;
+    }
+
+    /// <summary>Benson's other windows that stay over every app come before this one, in the order they had.</summary>
+    internal static void KeepBelowOurs(IntPtr window)
+    {
+        if (window == IntPtr.Zero) return;
+        var others = new List<IntPtr>();
+        _ = EnumWindows((other, _) =>
+        {
+            if (other != window && IsWindowVisible(other) && ((uint)GetWindowLongW(other, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0 && IsOurs(other)) others.Add(other);
+            return true;
+        }, IntPtr.Zero);
+        for (int i = others.Count - 1; i >= 0; i--) _ = SetWindowPos(others[i], new IntPtr(-1), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+
     internal static bool IsInFront(IntPtr window)
     {
         IntPtr front = GetForegroundWindow();

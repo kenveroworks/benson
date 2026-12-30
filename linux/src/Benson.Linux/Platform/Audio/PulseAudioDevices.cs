@@ -60,6 +60,15 @@ internal sealed class PulseAudioDevices : IAudioInputDeviceProvider
         return Running(streams, "Sink Input").Any(pid => pid != ownPid.ToString(CultureInfo.InvariantCulture) && !inCall.Contains(pid));
     }
 
+    public static bool IsAnotherAppInCall() =>
+        PactlBinary is { } pactl && Run(pactl, ["list", "source-outputs"]) is { } listening && Running(listening, "Source Output").Any() &&
+        Run(pactl, ["list", "sink-inputs"]) is { } streams && HasCall(streams, listening, Environment.ProcessId);
+
+    /// <summary>Whether an app plays sound and listens too. One that only listens records, and is in no call.</summary>
+    public static bool HasCall(string streams, string listening, int ownPid) =>
+        Running(listening, "Source Output").Where(pid => pid.Length > 0 && pid != ownPid.ToString(CultureInfo.InvariantCulture))
+            .Intersect(Running(streams, "Sink Input")).Any();
+
     /// <summary>The process of every stream that runs. Empty for one that doesn't say.</summary>
     private static IEnumerable<string> Running(string streams, string kind) =>
         Regex.Split(streams, $@"^{kind} #\d+", RegexOptions.Multiline).Skip(1)

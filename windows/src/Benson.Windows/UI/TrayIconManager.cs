@@ -37,6 +37,7 @@ public sealed class TrayIconManager : IDisposable
     public TrayIconManager(
         AppState appState,
         Action onToggleSettings,
+        Action onShowSettings,
         Action onShowCommandBar,
         Action onEmergencyStop,
         Action onNewSession,
@@ -64,7 +65,7 @@ public sealed class TrayIconManager : IDisposable
         _stopItem = new Forms.ToolStripMenuItem(string.Empty, null, (_, _) => onEmergencyStop());
         var newSessionItem = new Forms.ToolStripMenuItem("New Session", null, (_, _) => onNewSession());
         _stopWatchingItem = new Forms.ToolStripMenuItem("Stop Watching", null, (_, _) => onStopWatching());
-        var settingsItem = new Forms.ToolStripMenuItem("Settings", null, (_, _) => onToggleSettings());
+        var settingsItem = new Forms.ToolStripMenuItem("Settings", null, (_, _) => onShowSettings());
         _quitItem = new Forms.ToolStripMenuItem(string.Empty, null, (_, _) => onQuit());
 
         _updateItem = new Forms.ToolStripMenuItem(string.Empty, null, (_, _) => { if (_appState.AvailableUpdateTag is { } tag) onShowUpdate(tag); });

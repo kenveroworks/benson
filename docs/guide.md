@@ -93,11 +93,19 @@ Once you have said it, Benson keeps listening, so you do not have to repeat the 
 - you are clearly talking with someone else: after three things in a row that were not for Benson, and a minute without using it. Talking to other people never keeps it on;
 - you say "sleep", or click the face or the green phone.
 
-Then say its name again.
+Then say its name again. You also need its name while you are in a call or a meeting: when another app uses your microphone and plays sound, Benson reacts to nothing else.
+
+### Files and pictures (Mac and Windows)
+
+Drag a file, a picture or some marked text onto the bar. It shows below the bar as a small attachment, up to five at a time, and you ask about it: "what's this?", "make this shorter". The ✕ on it takes it away again. Nothing of it goes to your AI model until you ask, and it stays there until the answer comes. A file with a name like "Passwords" or "API keys" is only read after you say yes.
+
+### Names it gets wrong
+
+When Benson mishears a name, type the command again with the right one, or spell it: "it's K E N V E R O". From then on it writes the name your way. You can also add names yourself, and delete them, under **Your names** in **Settings > Voice**. The list is kept on your computer.
 
 ## What the bar shows
 
-The small face in the bar shows what Benson is doing: it listens, thinks, works, and sleeps while it is muted. While you talk, a small wave moves beside it. On a Mac there is a phone at the other end, as in a call: green while Benson hears you, and a click hangs up. White means that it waits for its name, and a click starts talking. A crossed-out microphone means that it is muted, and the key that ends it stands beside the word. While Benson works, the button that stops it is there instead. Turn off **Show the mascot** in Settings to see the pointer instead. The whole bar turns amber when Benson needs an answer from you, and red when something went wrong.
+The small face in the bar shows what Benson is doing: it listens, thinks, works, and sleeps while it is muted. While it listens, a small wave beside it moves with your voice. On a Mac there is a phone at the other end, as in a call: green while Benson hears you, and a click hangs up. White means that it waits for its name, and a click starts talking. A crossed-out microphone means that it is muted, and the key that ends it stands beside the word. While Benson works, the button that stops it is there instead. Turn off **Show the mascot** in Settings to see the pointer instead. The whole bar turns amber when Benson needs an answer from you, and red when something went wrong.
 
 ## How Benson talks
 
@@ -117,20 +125,21 @@ Turn on **Remember things by itself** in Settings, below **Personal memory**, an
 
 ### Drawings
 
-Ask "where do I change the paper size?" and Benson points at it with a box and an arrow, or say "draw how a heat pump works" or "animate how a four-stroke engine works". It draws on top of your screen, in black or white, whichever can be seen better there. Drag a drawing to move it out of the way. Dragging or clicking it shows a small X that removes it. It stays there while you use other apps, until you take it away or say "clear the drawings". What only points at something goes by itself.
+Ask "where do I change the paper size?" and Benson points at it with a box and an arrow, or say "draw how a heat pump works" or "animate how a four-stroke engine works". It draws on top of your screen, in black or white, whichever can be seen better there. Drag a drawing to move it out of the way. Dragging or clicking it shows a small X that removes it. It stays there while you use other apps, until you take it away or say "clear the drawings". What only points at something goes by itself, and it moves along when you scroll the page (on Linux with X11).
 
 ### Step by step
 
 Say "guide me through changing my wallpaper" and Benson marks one place after the other. Say "next", "back" or "done", or press Next and Done in the bar.
 
-### Images (Mac)
+### Images
 
-Say "make an image of a red boat at sea" and it comes out under the bar. Click it to make it larger, and once more to fill the screen. Then say or type what should be different: "make the sky pink". The arrow at the top right saves it to Downloads, or drag it into another app. "Make that my wallpaper" puts it on your desktop, and "make my wallpaper the same, but at night" starts from the one you have.
+Say "make an image of a red boat at sea" and it comes out under the bar. Click it to make it larger, and once more to fill the screen. Then say or type what should be different: "make the sky pink". The arrow at the top right saves it to Downloads. On a Mac or Windows you can also drag it into another app. "Make that my wallpaper" puts it on your desktop, and "make my wallpaper the same, but at night" starts from the one you have.
 
 - It needs an OpenRouter or OpenAI key. A ChatGPT plan does not cover it. With OpenRouter one image costs about 6 cents, and each one counts toward your daily limit.
 - What you ask for and the image you want changed go to the image model, never your screen. Through OpenRouter, Benson allows only companies that are listed there as zero data retention.
-- Images you have not saved are deleted after 4 hours. Under **Images** in Settings > Model & Keys you can choose another time.
-- The image model and the quality are on Automatic. You can change both in the menu bar or in Settings > Model & Keys.
+- Images you have not saved are deleted after 4 hours. Under **Images** in Settings you can choose another time.
+- The image model and the quality are on Automatic. You can change both under **Images** in Settings, and on a Mac in the menu bar too.
+- On Linux it can set the wallpaper on GNOME, KDE Plasma, Cinnamon, MATE and Xfce.
 
 ### Skills
 

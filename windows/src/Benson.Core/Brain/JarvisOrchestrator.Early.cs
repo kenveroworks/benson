@@ -119,6 +119,8 @@ public sealed partial class JarvisOrchestrator
         }).Meant(words);
         // "Put this in full screen" is about the video there, which the window plan knows nothing of.
         if (plan.Places.Any(static p => p.Layout == WindowTileLayout.FullScreen) && HasVideoPageInFront()) return null;
+        // Nor does it know of an image that has just come, which "make it bigger" is about.
+        if (plan.Places.Any(p => !IsNamed(p.App, words)) && IsItTheImage()) return null;
         if (plan.Places.Count > 0)
             _state.AppendLog($"Windows asked for{(isFinished ? "" : " so far")}: {string.Join(", ", plan.Places.Select(static p => $"{p.App} {WindowArranger.Key(p.Layout)}"))}" +
                 $"{(plan.IsAll ? ", nothing else" : "")}, {Stopwatch.GetElapsedTime(began).TotalMilliseconds:0} ms");

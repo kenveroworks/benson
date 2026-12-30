@@ -63,6 +63,9 @@ public enum ScreenEntitySnapper {
         "test", "more", "less", "most", "very", "much", "many", "again", "still", "already", "numbers"
     ]
 
+    static func isCommandWord(_ low: String) -> Bool { protectedCommandWords.contains(low) }
+    static func distance(_ a: String, _ b: String) -> Int { levenshtein(a, b, limit: max(a.count, b.count)) }
+
     /// Extracts clean, deduplicated entity phrases (1–3 words) from live visible screen sources + memory.
     public static func extractEntities(
         axTitles: [String],
@@ -296,10 +299,12 @@ public enum ScreenEntitySnapper {
     /// Snaps misheard tokens/spans in `transcript` against live `entities` deterministically in <2 ms.
     ///
     /// Only what is not plain English is put right. Ordinary words that sound a little like an ordinary label ("full"
-    /// next to a Follow button) are what was said; `isWord` tells which words those are.
+    /// next to a Follow button) are what was said; `isWord` tells which words those are. `keepsWords`: they are never
+    /// taken for a name either, for names that are not in front of the user.
     public static func snap(
         _ transcript: String,
         entities: [String],
+        keepsWords: Bool = false,
         isWord: (String) -> Bool = EnglishWords.contains
     ) -> SnapResult {
         let trimmed = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -443,7 +448,7 @@ public enum ScreenEntitySnapper {
                 if let top = topForSpan, top.score >= 0.78, (top.score - secondScore) >= 0.04 || secondScore == 0 {
                     // The same letters, split differently ("note book"), are the same words.
                     if spanJoined != top.entity.joined, cores.allSatisfy(isWord),
-                       top.entity.display.split(whereSeparator: { !$0.isLetter && $0 != "'" }).allSatisfy({ isWord(String($0)) }) {
+                       keepsWords || top.entity.display.split(whereSeparator: { !$0.isLetter && $0 != "'" }).allSatisfy({ isWord(String($0)) }) {
                         continue
                     }
                     if bestMatch == nil || top.score > bestMatch!.score + 0.03 {

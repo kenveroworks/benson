@@ -23,6 +23,9 @@ public sealed record HUDDrawing(
     /// <summary>It marks something that was found on the screen, so it stays exactly there.</summary>
     public bool IsOnTarget { get; init; }
 
+    /// <summary>What it marks is scrolled out of sight. It comes back with that.</summary>
+    public bool IsAway { get; init; }
+
     /// <summary>The words of a label fill its width and height, instead of having the usual size.</summary>
     public bool FillsItsSize { get; init; }
 

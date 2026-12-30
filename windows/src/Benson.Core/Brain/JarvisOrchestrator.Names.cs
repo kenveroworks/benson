@@ -134,12 +134,95 @@ public sealed partial class JarvisOrchestrator
         return string.Join('\n', found.Select(static f => SpokenPlaces.MisheardNote(f.Name, f.Closest)));
     }
 
+    /// <summary>Tells a name from an ordinary word where only a part of an app's name was said. Null: then every word can be an ordinary one.</summary>
+    public IEverydayWords? EverydayWords { get; set; }
+
+    /// <summary>The installed app that a part of its name means, in a command that opens one: "open notes" is Sticky Notes. See <see cref="AppsByPart"/>.</summary>
+    /// <param name="words">What was said of it, with its article.</param>
+    private AppsByPart.Found AppByPart(string heard, string words, OpenedKind kind, List<NamedThing> known)
+    {
+        var none = new AppsByPart.Found(NameVerdict.None, AppsByPart.Fit.None);
+        // Which browser that is has been settled by the user.
+        if (NameMatcher.Joined(heard) is "browser" or "webbrowser" && kind != OpenedKind.Page && _tools.DefaultBrowserName() is { Length: > 0 } browser)
+        {
+            var usual = new NamedThing(browser, NamePlace.Mine, new(NamedTargetKind.App, browser));
+            return new(new(usual, [usual]), AppsByPart.Fit.Name);
+        }
+        bool Starts(params string[] articles) => articles.Any(a => words.StartsWith(a, StringComparison.OrdinalIgnoreCase));
+        bool isTheirs = kind != OpenedKind.App && Starts("my ");
+        // "Open the menu", "open a tab": no name. With a page in front, "my cart" is there.
+        if (kind == OpenedKind.Page || kind != OpenedKind.App && Starts("the ", "a ", "an ") || isTheirs && IsBrowserFrontmost()) return none;
+        return AppsByPart.Match(heard, known, EverydayWords, isTheirs, saysApp: kind == OpenedKind.App);
+    }
+
+    /// <summary>What to tell the model besides that no app is called <paramref name="name"/>.</summary>
+    private string InstalledLike(string name)
+    {
+        var like = AppsByPart.Match(name, NameCatalog.Apps(_tools.InstalledAppNames(), _state.ExcludedAppNameSet(), _state.EnablePrivacyShield), saysApp: true).Verdict.Closest;
+        return like.Count == 0 ? string.Empty : $". Installed: {NameCatalog.List(like)}";
+    }
+
+    /// <summary>
+    /// "Open Notepad, Paint and Brave": all of them, without the model, when each is clearly an app that is here and none needs a
+    /// question. A word without "open" before it has to be the whole name of one, as it can be something to do: "open Word and print".
+    /// </summary>
+    private async Task<bool> OpenedSeveralAsync(string command, string request, IReadOnlySet<string> excluded, CancellationToken ct)
+    {
+        if (OpenPhrases.Several(request) is not { } parts) return false;
+        long began = Stopwatch.GetTimestamp();
+        var known = NameCatalog.Apps(_tools.InstalledAppNames(), excluded, _state.EnablePrivacyShield);
+        var apps = new List<string>();
+        foreach (var part in parts)
+        {
+            string? app = part.Kind == OpenedKind.Page || SpokenPlaces.PartOfPage($"open {part.Words}") is not null && IsBrowserFrontmost() ? null :
+                known.FirstOrDefault(k => NameMatcher.Joined(k.Name) == NameMatcher.Joined(part.Name))?.Name;
+            if (app is null && part.Kind != OpenedKind.Page)
+            {
+                var site = VoiceCommandParsers.ResolveSiteOrAppTarget(part.Name);
+                if (site is { Kind: SpeculativeTargetKind.App }) app = _tools.InstalledApp(BrowserUrlHelpers.CanonicalAppName(site.Value)) is null ? null : BrowserUrlHelpers.CanonicalAppName(site.Value);
+                if (app is null && site is not { Kind: SpeculativeTargetKind.Url } && AppByPart(part.Name, part.Words, part.Kind, known) is { Verdict.One: { } one } found &&
+                    (part.HasVerb || found.Fit == AppsByPart.Fit.Name)) app = one.Target.Value;
+            }
+            if (app is null || !MayOpenApp(BrowserUrlHelpers.CanonicalAppName(app), excluded)) return false;
+            if (!apps.Contains(app, StringComparer.OrdinalIgnoreCase)) apps.Add(app);
+        }
+        // One may have opened while the user was still talking. Its window may not be there yet, and a second one would be one too many.
+        string? there = TakeMatchingPreOpen(command) is { Target.Kind: SpeculativeTargetKind.App } early && await PreOpenedLabelAsync(early.Task).ConfigureAwait(false) is not null
+            ? BrowserUrlHelpers.CanonicalAppName(early.Target.Value) : null;
+        foreach (string app in apps)
+        {
+            if (BrowserUrlHelpers.CanonicalAppName(app).Equals(there, StringComparison.OrdinalIgnoreCase)) continue;
+            if ((await _tools.OpenAppAsync(app, excluded, ct).ConfigureAwait(false)).Ok) continue;
+            _state.AppendLog($"{app} did not open, the model goes on");
+            return false;
+        }
+        lock (_lock) _unsent.OpenedApp();
+        _vision.InvalidateBuffer();
+        _state.AppendLog($"Opened {apps.Count} apps by their names ({Stopwatch.GetElapsedTime(began).TotalMilliseconds:0} ms)");
+        RecordTier0(command, $"opened {string.Join(", ", apps)}");
+        if (!SkillIsRunning) _instantSteps.AddRange(apps.Select(static a => new ActionStep { Op = "open_app", Target = BrowserUrlHelpers.CanonicalAppName(a) }));
+        return true;
+    }
+
+    /// <summary>No rule asks for a confirmation first.</summary>
+    private bool MayOpenApp(string app, IReadOnlySet<string> excluded) =>
+        !IsAppProtectedOrPrivacyBlocked(app, app, 0, excluded) && IsAllowed(new ActionStep { Op = "open_app", Target = app }, excluded);
+
+    private bool IsAllowed(ActionStep step, IReadOnlySet<string> excluded)
+    {
+        var front = _ax.GetFrontmostApp();
+        var (tainted, allowed) = SnapshotWebTaint();
+        return SafetyGate.EvaluateRisk(step, front.AppName, front.ProcessName, excludedAppNames: excluded, webTainted: tainted, allowedWebHosts: allowed,
+            frontmostPid: front.Pid, privacyShieldEnabled: _state.EnablePrivacyShield) is null;
+    }
+
     /// <summary>
     /// "Open critter" with Krita installed, "go to Canvero Works" with a link to github.com/kenveroworks on screen: opens the
     /// one real thing that clearly sounds like it. With no clear winner the closest ones go to the model.
     /// </summary>
     /// <param name="request">The command without what only leads into it.</param>
-    private async Task<bool> OpenedClosestNameAsync(string heard, string command, string request, IReadOnlySet<string> excluded, CancellationToken ct)
+    /// <param name="isKnown">It is an app that Benson knows and that is not here. So it was heard right, and nothing else sounds like it.</param>
+    private async Task<bool> OpenedClosestNameAsync(string heard, string command, string request, bool isKnown, IReadOnlySet<string> excluded, CancellationToken ct)
     {
         long began = Stopwatch.GetTimestamp();
         bool withArticle = new[] { " the ", " my ", " a ", " an " }.Any(a => request.Contains(a + heard, StringComparison.OrdinalIgnoreCase));
@@ -151,7 +234,15 @@ public sealed partial class JarvisOrchestrator
             var (open, front) = WindowsNow();
             windows = [.. open.Where(w => w.App.Pid != front.Pid && !NameCatalog.IsBrowser(w))];
         }
-        var verdict = NameMatcher.Match(heard, [.. NameCatalog.OnScreen(snapshot.Nodes), .. NameCatalog.Windows(windows), .. KnownNames(excluded)], withArticle);
+        var known = KnownNames(excluded);
+        var verdict = NameMatcher.Match(heard, [.. NameCatalog.OnScreen(snapshot.Nodes), .. NameCatalog.Windows(windows), .. known], withArticle);
+        if (verdict.One is not { } whole || NameMatcher.Joined(whole.Name) != NameMatcher.Joined(heard))
+        {
+            if (isKnown) verdict = NameVerdict.None;
+            // The very word in the name of an app says more than another name that sounds like it.
+            if (OpenPhrases.App(request) is { } app && AppByPart(heard, app.Words, app.Kind, known) is { Verdict.Closest.Count: > 0 } part &&
+                (part.Fit > AppsByPart.Fit.Beginning || verdict.One is null)) verdict = part.Verdict;
+        }
         double ms = Stopwatch.GetElapsedTime(began).TotalMilliseconds;
         if (verdict.One is not { } thing)
         {
@@ -182,13 +273,6 @@ public sealed partial class JarvisOrchestrator
     /// <summary>Opens one matched thing if no rule asks for a confirmation first. Otherwise, and when it did not work, the model takes over.</summary>
     private async Task<bool> OpenedAsync(NamedThing thing, AccessibilitySnapshot snapshot, IReadOnlySet<string> excluded, CancellationToken ct)
     {
-        var front = _ax.GetFrontmostApp();
-        bool IsAllowed(ActionStep step)
-        {
-            var (tainted, allowed) = SnapshotWebTaint();
-            return SafetyGate.EvaluateRisk(step, front.AppName, front.ProcessName, excludedAppNames: excluded, webTainted: tainted, allowedWebHosts: allowed,
-                frontmostPid: front.Pid, privacyShieldEnabled: _state.EnablePrivacyShield) is null;
-        }
         switch (thing.Target.Kind)
         {
             case NamedTargetKind.Element when snapshot.Nodes.FirstOrDefault(n => n.Id == thing.Target.Id) is { } node:
@@ -202,13 +286,12 @@ public sealed partial class JarvisOrchestrator
                 MiniApps.Show(own);
                 return true;
             case NamedTargetKind.App:
-                string app = BrowserUrlHelpers.CanonicalAppName(thing.Target.Value);
-                if (IsAppProtectedOrPrivacyBlocked(app, app, 0, excluded) || !IsAllowed(new ActionStep { Op = "open_app", Target = app })) return false;
+                if (!MayOpenApp(BrowserUrlHelpers.CanonicalAppName(thing.Target.Value), excluded)) return false;
                 return (await _tools.OpenAppAsync(thing.Target.Value, excluded, ct).ConfigureAwait(false)).Ok;
             case NamedTargetKind.Site:
                 // Named by the user, as with "open YouTube": asked for before the guard looks.
                 lock (_lock) _allowedWebHosts.Add(NameCatalog.HostOf(thing.Target.Value));
-                if (!IsAllowed(new ActionStep { Op = "open_url", Url = thing.Target.Value })) return false;
+                if (!IsAllowed(new ActionStep { Op = "open_url", Url = thing.Target.Value }, excluded)) return false;
                 lock (_lock) _sessionWebTainted = true;
                 WillOpenPage();
                 return (await OpenPageAsync(thing.Target.Value, ct).ConfigureAwait(false)).Ok;

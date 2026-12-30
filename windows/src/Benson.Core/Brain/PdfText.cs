@@ -41,6 +41,27 @@ public static class PdfText
         }
     }
 
+    /// <summary>What the last pages say. Null when that is not to be had.</summary>
+    public static string? End(byte[] file, int most, CancellationToken ct = default)
+    {
+        try
+        {
+            using var pdf = PdfDocument.Open(file, new ParsingOptions { UseLenientParsing = true, SkipMissingFonts = true });
+            string text = string.Empty;
+            long end = Environment.TickCount64 + (long)Longest.TotalMilliseconds;
+            for (int number = pdf.NumberOfPages; number >= 1 && text.Length < most && Environment.TickCount64 < end; number--)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (TextOf(pdf.GetPage(number)) is { Length: > 0 } page) text = $"[Page {number}]\n{page}\n\n{text}";
+            }
+            return text.Length > most ? text[^most..] : text;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return null;
+        }
+    }
+
     private readonly record struct Placed(string Text, int Order, double Left, double Right, double Line, double Size);
 
     private static string TextOf(Page page)

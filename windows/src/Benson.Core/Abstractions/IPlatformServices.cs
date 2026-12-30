@@ -17,6 +17,8 @@ public interface IAccessibilityEngine
     AccessibilitySnapshot CaptureFrontmostSnapshot(int maxElements = 90, int maxDepth = 9, IReadOnlySet<string>? excludedAppNames = null);
     AXNodeSnapshot? CachedNode(int id);
     HitTestResult? HitTestElement(PointD globalPoint);
+    /// <summary>The control or piece of a page at a point, to see where it goes. Null when it is not one of that app, or the app does not tell.</summary>
+    Ink.IMarkedThing? MarkedThingAt(PointD globalPoint, int pid) => null;
     string? ReadSelectedTextIfSafe();
     bool IsFocusedElementTextInput();
     /// <summary>The commands in the menus of an app, in their order. Can take a moment the first time. Empty when it has none, or does not tell.</summary>

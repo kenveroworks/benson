@@ -64,6 +64,28 @@ internal static class WindowApp
         }
     }
 
+    /// <summary>The program that an app in the Start menu starts, and what it is given with it. Null when no program stands behind it, as with a store app.</summary>
+    internal static (string Program, string Arguments)? StartOf(string id)
+    {
+        IShellItem2? app = null;
+        try
+        {
+            var wanted = typeof(IShellItem2).GUID;
+            if (SHCreateItemInKnownFolder(in AllApps, 0, id, in wanted, out app) != 0 || app is null) return null;
+            string Told(PropertyKey key) => app.GetString(in key, out IntPtr text) == 0 ? Taken(text).Trim() : string.Empty;
+            string program = Told(new(new Guid("B9B4B3FC-2B51-4A42-B5D8-324146AFCF25"), 2));
+            return program.Length == 0 ? null : (program, Told(new(new Guid("436F2667-14E2-4FEB-B30A-146C53B5B674"), 100)));
+        }
+        catch
+        {
+            return null;
+        }
+        finally
+        {
+            if (app is not null) Marshal.ReleaseComObject(app);
+        }
+    }
+
     private static string Taken(IntPtr text)
     {
         string taken = Marshal.PtrToStringUni(text) ?? string.Empty;
@@ -145,6 +167,13 @@ internal static class WindowApp
         [PreserveSig] int GetDisplayName(uint form, out IntPtr text);
     }
 
+    [ComImport, Guid("7E9FB0D3-919F-4307-AB2E-9B1860310C93"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IShellItem2
+    {
+        void _VtblGap0_14();
+        [PreserveSig] int GetString(in PropertyKey key, out IntPtr text);
+    }
+
     [ComImport, Guid("70629033-E363-4A28-A567-0DB78006E6D7"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     private interface IEnumShellItems
     {
@@ -156,6 +185,9 @@ internal static class WindowApp
 
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
     private static extern int SHCreateItemInKnownFolder(in Guid folder, uint flags, string item, in Guid wanted, out IShellItem? found);
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    private static extern int SHCreateItemInKnownFolder(in Guid folder, uint flags, string item, in Guid wanted, out IShellItem2? found);
 
     [DllImport("shell32.dll")]
     private static extern int SHGetPropertyStoreForWindow(IntPtr window, in Guid wanted, out IPropertyStore? store);

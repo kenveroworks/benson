@@ -157,6 +157,10 @@ public struct SafetyOutboundContext: Sendable, Equatable {
     public var laterRunsOwnWords: Bool = false
     /// The names of the mini apps this step would delete, when the user kept one of them.
     public var miniAppsToDelete: [String] = []
+    /// The files the user dropped on the bar and asked about, each as the path it is read at.
+    public var handedOver: Set<String> = []
+    /// Those of them that sound private, until the user agrees.
+    public var heldBack: Set<String> = []
 
     public init(
         recentTypedText: String = "",
@@ -1161,7 +1165,7 @@ public final class SafetyGate {
             }
 
         case "read_file":
-            // A file the user spoke of is simply read. One they did not, after web content, may be what a page is after.
+            // A file the user spoke of or dropped on the bar is simply read. Any other, after web content, may be what a page is after.
             // Credential stores are never readable.
             let raw = (action.path ?? action.target ?? action.url ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard let resolved = FileTools.normalizedPath(raw) else {
@@ -1181,9 +1185,10 @@ public final class SafetyGate {
                     hardBlocked: true
                 )
             }
-            if webTainted, !speaksOf(file: resolved, in: outbound.userCommand) {
+            let isHeldBack = outbound.heldBack.contains(resolved)
+            if isHeldBack || webTainted && !outbound.handedOver.contains(resolved) && !speaksOf(file: resolved, in: outbound.userCommand) {
                 return SafetyRisk(
-                    reason: "Reading a file you did not mention, after web or message content",
+                    reason: isHeldBack ? "Reading a file that sounds private" : "Reading a file you did not mention, after web or message content",
                     summary: "Read \((resolved as NSString).lastPathComponent.prefix(48))",
                     preview: String(resolved.prefix(160)),
                     canAlwaysAllow: false,

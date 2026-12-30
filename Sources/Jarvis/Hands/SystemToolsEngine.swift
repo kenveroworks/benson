@@ -151,8 +151,10 @@ final class BrowserControlGate: @unchecked Sendable {
     /// once, alongside). A script sent then only sits out its whole timeout.
     func mayControl(_ bundleID: String) -> Bool {
         let question = "\(bundleID) \(runningProcess(bundleID))"
-        if lock.withLock({ allowed.contains(question) }) { return true }
-        guard lock.withLock({ open.insert(question).inserted }) else { return false }
+        // In one go: an answer that came in between would be asked for again.
+        let (isAllowed, isNew) = lock.withLock { allowed.contains(question) ? (true, false) : (false, open.insert(question).inserted) }
+        if isAllowed { return true }
+        guard isNew else { return false }
         let answered = DispatchSemaphore(value: 0)
         let answer = StatusBox()
         DispatchQueue.global(qos: .userInitiated).async {

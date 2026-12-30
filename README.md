@@ -59,7 +59,7 @@ https://github.com/user-attachments/assets/1f53ce51-f56d-4c77-91b6-7e19a24fa7ea
 - **Works in your apps:** clicks, types and scrolls in your browser, email, documents and settings
 - **Answers about your screen:** point at something and ask "what is this?"
 - **Shows you how:** draws on your screen, explains with small moving pictures and guides you step by step
-- **Makes images:** say "make an image of a red boat at sea", then what should be different (Mac)
+- **Makes images:** say "make an image of a red boat at sea", then what should be different
 - **Watches a window for you:** "tell me when the download is done", or "when it's done, close the window" (on Linux, X11 only)
 - **Learns skills:** tell Benson what a skill should do, or do the task once and say "save that as a skill called morning setup". After that, just say "Benson, morning setup"
 - **Works in the background:** "find the cheapest flight in the background" runs in a small second browser in the corner while you carry on

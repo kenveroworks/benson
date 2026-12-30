@@ -228,11 +228,13 @@ public actor WebSearchEngine {
         return true
     }
 
-    /// Search the web via DuckDuckGo HTML endpoint (fast, free, works without API keys).
+    /// Search the web via DuckDuckGo HTML endpoint (fast, free, works without API keys). When it is not `ok`, the output is
+    /// Benson's own and what was looked for: nothing that came from outside, not even the words of an error. So nobody
+    /// else's text was read then.
     public func search(_ query: String, maxResults: Int = 6) async -> ToolExecResult {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
-              let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+              let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: Self.unreserved),
               let url = URL(string: "https://html.duckduckgo.com/html/?q=\(encoded)") else {
             return ToolExecResult(ok: false, output: "Invalid search query")
         }
@@ -248,20 +250,34 @@ public actor WebSearchEngine {
         do {
             let (data, response) = try await session.data(for: req)
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-            guard (200..<300).contains(status), let html = String(data: data, encoding: .utf8) else {
-                return await fallbackDuckDuckGoLite(encodedQuery: encoded, maxResults: maxResults)
-            }
-            let results = Self.parseDDGHTML(html, limit: maxResults)
-            if !results.isEmpty {
-                return ToolExecResult(ok: true, output: results.joined(separator: "\n\n"))
-            }
-            return await fallbackDuckDuckGoLite(encodedQuery: encoded, maxResults: maxResults)
+            if let read = Self.readResults(status: status, html: String(data: data, encoding: .utf8) ?? "", query: trimmed, limit: maxResults) { return read }
+            return await fallbackDuckDuckGoLite(query: trimmed, encodedQuery: encoded, maxResults: maxResults)
         } catch {
-            return ToolExecResult(ok: false, output: "Search failed: \(error.localizedDescription)")
+            return Self.noConnection
         }
     }
 
-    private func fallbackDuckDuckGoLite(encodedQuery: String, maxResults: Int) async -> ToolExecResult {
+    private nonisolated static let noConnection = ToolExecResult(ok: false, output: "The search failed: there is no connection, or no answer came in time.")
+
+    /// "&" and "+" in what is looked for are part of it, not of the address.
+    private nonisolated static let unreserved = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+
+    /// The results on the page, or that it turned Benson away. Nil when neither is so and the light page is worth a look.
+    nonisolated static func readResults(status: Int, html: String, query: String, limit: Int = 6) -> ToolExecResult? {
+        // 202 comes with a page that wants to check for a robot. It has no results, and its words are no answer to anything.
+        if [202, 403, 429].contains(status) { return ToolExecResult(ok: false, output: noAnswer(query)) }
+        guard (200..<300).contains(status) else { return nil }
+        let results = parseDDGHTML(html, limit: limit)
+        return results.isEmpty ? nil : ToolExecResult(ok: true, output: results.joined(separator: "\n\n"))
+    }
+
+    /// Said to the AI when the search page gives no results to a program. In the browser the user can see and answer what it asks.
+    nonisolated static func noAnswer(_ query: String) -> String {
+        "The search page gave no results this time. Don't try `web_search` again for this. If you don't know the answer for sure, open the search in the browser and read it there: "
+            + "`open_url` https://www.google.com/search?q=\(query.addingPercentEncoding(withAllowedCharacters: unreserved) ?? "")"
+    }
+
+    private func fallbackDuckDuckGoLite(query: String, encodedQuery: String, maxResults: Int) async -> ToolExecResult {
         guard let url = URL(string: "https://lite.duckduckgo.com/lite/?q=\(encodedQuery)") else {
             return ToolExecResult(ok: false, output: "Search unavailable")
         }
@@ -269,14 +285,18 @@ public actor WebSearchEngine {
         req.assumesHTTP3Capable = true
         req.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 14_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15", forHTTPHeaderField: "User-Agent")
         do {
-            let (data, _) = try await session.data(for: req)
-            let html = String(data: data, encoding: .utf8) ?? ""
-            let plain = Self.stripHTMLToText(html)
-            let snippet = String(plain.prefix(3500))
-            return ToolExecResult(ok: !snippet.isEmpty, output: snippet.isEmpty ? "No results found" : snippet)
+            let (data, response) = try await session.data(for: req)
+            return Self.readLight(status: (response as? HTTPURLResponse)?.statusCode ?? 0, html: String(data: data, encoding: .utf8) ?? "", query: query)
         } catch {
-            return ToolExecResult(ok: false, output: "Search failed: \(error.localizedDescription)")
+            return Self.noConnection
         }
+    }
+
+    /// The light page is read as it is.
+    nonisolated static func readLight(status: Int, html: String, query: String) -> ToolExecResult {
+        guard status == 200 else { return ToolExecResult(ok: false, output: noAnswer(query)) }
+        let plain = String(stripHTMLToText(html).prefix(3500))
+        return ToolExecResult(ok: !plain.isEmpty, output: plain.isEmpty ? "No results found" : plain)
     }
 
     /// Fetch and extract clean readable text from a public HTTP(S) URL (SSRF + DNS-checked, proxy-disabled,

@@ -90,14 +90,18 @@ final class ImageDesk: ObservableObject {
         var now: () -> Date = { Date() }
     }
 
-    @Published private(set) var isShowing = false
-    @Published private(set) var picture: Shown?
+    @Published private(set) var isShowing = false { didSet { touch() } }
+    @Published private(set) var picture: Shown? { didSet { touch() } }
     /// What is being made, the first one first.
     @Published private(set) var making: [Order] = []
     @Published private(set) var problem: String?
-    @Published private(set) var form = Form.small
+    @Published private(set) var form = Form.small { didSet { touch() } }
     /// The ones before this one.
     @Published private(set) var earlier: [Shown] = []
+
+    /// When an image last came, was changed or was looked at in another size, and the app that was in front then.
+    private(set) var dealtWith: (at: Date, inFront: pid_t)?
+    private func touch() { dealtWith = (Date(), NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0) }
 
     let means: Means
     private var last: Order?
@@ -273,18 +277,19 @@ final class ImageDesk: ObservableObject {
     }
 
     /// For the model, so that it knows what "make the sky pink" is about.
-    func note() -> String? {
+    /// - Parameter isLast: nothing else was done since, so that they mean this one with "it".
+    func note(isLast: Bool = false) -> String? {
         guard isShowing else { return nil }
-        if let order = making.last { return "IMAGE: the one you were asked for (\"\(order.words.prefix(160))\") is still being made and shows by itself when it is ready. `kind` `wallpaper` makes it their wallpaper then." }
+        if let order = making.last { return "IMAGE: the one you were asked for (\"\(order.words.prefix(160))\") is still being made and shows by itself when it is ready. `kind` `wallpaper` makes it their wallpaper, and can be said now: there is nothing to wait for." }
         guard let picture else { return nil }
-        return "IMAGE: the user sees the image you made (\"\(picture.asked.prefix(160))\"). What they say about it (how it should be, its size, saving or closing it) is an `image` step with its `kind`; `wallpaper` makes it their wallpaper."
+        return "IMAGE: the user sees the image you made (\"\(picture.asked.prefix(160))\") in a card under Benson's bar, which your pictures of the screen leave out. What they say about it (how it should be, its size, full screen, saving or closing it) is an `image` step with its `kind`, never `arrange_window`; `wallpaper` makes it their wallpaper.\(isLast ? " It is what you two did last: \"it\" is this image, unless they name something else." : "")"
     }
 
     /// Only while they talk about it, and also while no image shows.
     func wallpaperNote(for said: String) -> String? {
         let low = said.lowercased()
         guard low.contains("wallpaper") || low.contains("desktop"), means.model() != nil else { return nil }
-        return "WALLPAPER: for one like the wallpaper they have now, `image` with `path` `wallpaper` starts from the real picture, and its `text` says only what should be different. `kind` `wallpaper` afterwards puts the new one on the desktop, if they asked for that."
+        return "WALLPAPER: `image` with `kind` `new_wallpaper` makes one from its `text`, which becomes their wallpaper by itself when it is ready. For one like the wallpaper they have now, add `path` `wallpaper`: that starts from the real picture, and `text` says only what should be different. `kind` `wallpaper` takes the image that shows."
     }
 
     // MARK: - Files

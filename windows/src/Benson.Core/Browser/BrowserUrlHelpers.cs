@@ -518,6 +518,41 @@ public static class BrowserUrlHelpers
     }
 
     /// <summary>
+    /// The entry of the Start menu that is called <paramref name="raw"/> or <paramref name="canonical"/>, with or without the
+    /// maker's name. Otherwise the only one whose name begins with it: "Zoom" is "Zoom Workplace" there. Pages and documents
+    /// that came with an app are none.
+    /// </summary>
+    /// <param name="inFull">Only one that is called that and nothing more.</param>
+    public static (string Name, string Id)? SelectStartMenuApp(IEnumerable<(string Name, string Id)> entries, string raw, string canonical, bool inFull = false)
+    {
+        raw = (raw ?? string.Empty).Trim();
+        canonical = (canonical ?? string.Empty).Trim();
+        if (raw.Length == 0 || entries is null) return null;
+        var apps = entries.Select(static e => (Name: e.Name.Trim(), Id: e.Id.Trim())).Where(static e => IsStartMenuApp(e.Name, e.Id)).ToList();
+        static string Bare(string name) => new[] { "Microsoft ", "Windows " }.FirstOrDefault(m => name.StartsWith(m, StringComparison.OrdinalIgnoreCase)) is { } maker ? name[maker.Length..] : name;
+        Func<string, bool>[] ways =
+        [
+            name => name.Equals(raw, StringComparison.OrdinalIgnoreCase),
+            name => name.Equals(canonical, StringComparison.OrdinalIgnoreCase),
+            name => CanonicalAppName(name).Equals(canonical, StringComparison.OrdinalIgnoreCase) || Bare(name).Equals(Bare(canonical), StringComparison.OrdinalIgnoreCase)
+        ];
+        foreach (var way in ways)
+            if (apps.FindIndex(a => way(a.Name)) is >= 0 and var at) return apps[at];
+        if (inFull || raw.Length < 3) return null;
+        var longer = apps.Where(a => a.Name.StartsWith(raw + " ", StringComparison.OrdinalIgnoreCase) || a.Name.StartsWith(canonical + " ", StringComparison.OrdinalIgnoreCase)).DistinctBy(static a => a.Name, StringComparer.OrdinalIgnoreCase).ToList();
+        return longer.Count == 1 ? longer[0] : null;
+    }
+
+    /// <summary>Whether an entry of the Start menu is an app: not the page, the manual or the way to remove one.</summary>
+    /// <param name="id">What the Start menu knows it by: the path of what it opens, its address, or an id.</param>
+    public static bool IsStartMenuApp(string name, string id)
+    {
+        if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(id) || id.Any(char.IsControl) || name.Contains("uninstall", StringComparison.OrdinalIgnoreCase)) return false;
+        if (id.Contains("://", StringComparison.Ordinal)) return false;
+        return !id.Contains('\\') || Path.GetExtension(id[(id.LastIndexOf('\\') + 1)..]).ToLowerInvariant() is ".exe" or ".msc" or ".com" or ".bat" or ".cmd" or ".cpl" or "";
+    }
+
+    /// <summary>
     /// Selects the best matching Microsoft Store / MSIX app from enumerated <c>shell:AppsFolder</c> items.
     /// Prefers exact display-name match, then clean prefix match (e.g. "Outlook (new)"), then package-family fallback.
     /// </summary>

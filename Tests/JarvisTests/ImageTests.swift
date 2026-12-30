@@ -145,6 +145,11 @@ final class ImageTests: XCTestCase {
 
     // MARK: - The desk
 
+    func testAnAppIsNamedByAPartOfItsName() {
+        XCTAssertTrue(JarvisOrchestrator.isNamed("Google Chrome", in: "make chrome bigger"))
+        XCTAssertFalse(JarvisOrchestrator.isNamed("Calculator", in: "make it bigger"))
+    }
+
     func testAnImageShowsAsSoonAsItIsThere() async throws {
         let sent = Sent(), desk = desk(sent)
         desk.make("a small red boat, at sea", isChange: false)
@@ -156,6 +161,9 @@ final class ImageTests: XCTestCase {
         XCTAssertEqual(picture.file.lastPathComponent, "A small red boat at sea.jpg")
         XCTAssertEqual(files("Images"), ["A small red boat at sea.jpg"])
         XCTAssertTrue(try XCTUnwrap(desk.note()).contains("a small red boat, at sea"))
+        XCTAssertFalse(try XCTUnwrap(desk.note()).contains("you two did last"))
+        XCTAssertTrue(try XCTUnwrap(desk.note(isLast: true)).contains("you two did last"))
+        XCTAssertNotNil(desk.dealtWith)
         let rights = try FileManager.default.attributesOfItem(atPath: picture.file.path)[.posixPermissions] as? Int
         XCTAssertEqual(rights, 0o600)
     }

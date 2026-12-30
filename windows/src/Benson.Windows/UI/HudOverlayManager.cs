@@ -55,6 +55,7 @@ public sealed class HudOverlayManager : IDisposable
     private bool _lastStatusWidgetActive;
     private TopBarPlace? _lastBarPlace;
     private bool _lastHasPip;
+    private double _lastDropRoom;
     private PendingConfirmation? _lastPending;
     private Guid? _lastGuideStepId;
     private string _lastGuideProgress = string.Empty;
@@ -113,11 +114,23 @@ public sealed class HudOverlayManager : IDisposable
 
         _appState.PropertyChanged += OnAppStatePropertyChanged;
         _appState.DrawingsChanged += OnDrawingsChanged;
+        _appState.Drop.Changed += RefreshDrawingsAndReply;
         _appState.CursorOverlay.PropertyChanged += OnCursorPropertyChanged;
         _guide.StateChanged += OnGuideStateChanged;
 
         RebuildOverlays();
     }
+
+    /// <summary>Where an image shows, in pixels, and where it does so right under the bar.</summary>
+    public Func<RectD?> ImageRect { get; set; } = static () => null;
+    public Func<RectD?> ImageUnderBar { get; set; } = static () => null;
+
+    /// <summary>The image came, went or moved: a reply that shows is placed anew.</summary>
+    public void KeepOffImage() => RunOnUi(() =>
+    {
+        _lastBarPlace = null;
+        RefreshDrawingsAndReplyCore();
+    });
 
     public void RebuildOverlays()
     {
@@ -213,7 +226,7 @@ public sealed class HudOverlayManager : IDisposable
     {
         if (_disposed || _overlays.Count == 0) return;
 
-        var drawings = _appState.Drawings;
+        var drawings = _appState.Drawings is var all && all.Any(item => item.IsAway) ? [.. all.Where(item => !item.IsAway)] : all;
         var pending = _appState.PendingConfirmation;
         var replyText = _appState.QuestionOnScreen is null ? _appState.ReplyCardText : null;
         var replyAnchor = _appState.ReplyAnchorPoint;
@@ -226,6 +239,9 @@ public sealed class HudOverlayManager : IDisposable
         var guideProgress = _guide.StepProgressLabel;
         var statusActive = IsStatusWidgetActive();
         var hasPip = _appState.BackgroundPipThumbnail is { Length: > 0 };
+        var dropRoom = BarDrop.Rows(_appState.Drop.Shown.Items).Count * (BarDrop.Tile + BarDrop.Gap);
+        // Room between the card and the top bar, and for the preview of the background tab and what was dropped on the bar, which are there too.
+        var barGap = (hasPip ? 190.0 : 10.0) + dropRoom;
 
         bool drawingsDirty = !ReferenceEquals(drawings, _lastDrawings);
         bool guideDirty = guideStep?.Id != _lastGuideStepId || !string.Equals(guideProgress, _lastGuideProgress, StringComparison.Ordinal);
@@ -240,7 +256,8 @@ public sealed class HudOverlayManager : IDisposable
                           || !string.Equals(replyTip, _lastReplyTip, StringComparison.Ordinal)
                           || statusActive != _lastStatusWidgetActive
                           || _appState.TopBarPlace != _lastBarPlace
-                          || hasPip != _lastHasPip;
+                          || hasPip != _lastHasPip
+                          || dropRoom != _lastDropRoom;
 
         _lastDrawings = drawings;
         _lastGuideStepId = guideStep?.Id;
@@ -256,6 +273,7 @@ public sealed class HudOverlayManager : IDisposable
         _lastStatusWidgetActive = statusActive;
         _lastBarPlace = _appState.TopBarPlace;
         _lastHasPip = hasPip;
+        _lastDropRoom = dropRoom;
 
         foreach (var ov in _overlays)
         {
@@ -269,7 +287,7 @@ public sealed class HudOverlayManager : IDisposable
         if (drawingsDirty) ShowChosen();
 
         if (replyDirty)
-            UpdateReplyWindow(replyText, replyAnchor, replyAvoidRect, replyLight, replyStreaming, replyActionLabel, [.. drawings.Select(item => item.Placed)], statusActive, hasPip);
+            UpdateReplyWindow(replyText, replyAnchor, replyAvoidRect, replyLight, replyStreaming, replyActionLabel, [.. drawings.Select(item => item.Placed)], statusActive, barGap);
     }
 
     /// <summary>The outline and the X of the drawing that the user has clicked on.</summary>
@@ -281,7 +299,7 @@ public sealed class HudOverlayManager : IDisposable
     /// <summary>The ink on the display at a point, unless the bar or a reply is there.</summary>
     private InkSheet? InkSheetAt(PointD p)
     {
-        if (_appState.TopBarPlace is { } place && place.Bar.Contains(p)) return null;
+        if (_appState.TopBarPlace is { } place && place.Bar.Contains(p) || ImageRect()?.Contains(p) == true) return null;
         if (_overlays.FirstOrDefault(overlay => overlay.Screen.PhysicalBounds.Contains(p)) is not { } here) return null;
         double pad = ReplyShadowPad * here.Screen.DpiScale;
         if (_replyWindow.IsVisible && WpfHelpers.GetWindowPhysicalBounds(_replyWindow).InsetBy(pad, pad).Contains(p)) return null;
@@ -297,7 +315,7 @@ public sealed class HudOverlayManager : IDisposable
         string? actionLabel,
         IReadOnlyList<HUDDrawing> drawings,
         bool statusActive,
-        bool hasPip)
+        double barGap)
     {
         if (string.IsNullOrWhiteSpace(replyText) || _overlays.Count == 0)
         {
@@ -362,9 +380,10 @@ public sealed class HudOverlayManager : IDisposable
         double cardH = Math.Clamp(_replyCard.Root.DesiredSize.Height, 36.0, MaxReplyCardHeight);
 
         RectD? bar = statusActive && barPlace is { } place && place.Screen.Key == screen.Key ? screen.ToLocalDipRect(place.Bar) : null;
-        var (localLeft, localTop) = ClampedReplyTopLeft(screen, drawings, anchor, avoidRect, cardW, cardH, bar, barPlace?.OpensAbove == true, hasPip);
-        // It is where people look for it, unless there is ink.
+        var (localLeft, localTop) = ClampedReplyTopLeft(screen, drawings, anchor, avoidRect, cardW, cardH, bar, barPlace?.OpensAbove == true, barGap);
+        // It is where people look for it, unless there is ink or an image.
         var ink = _overlays.FirstOrDefault(o => o.Screen.Key == screen.Key)?.InkAreas ?? [];
+        if (ImageUnderBar() is { } image && screen.PhysicalBounds.Contains(image.Center)) ink = [.. ink, screen.ToLocalDipRect(image)];
         var card = new RectD(localLeft, localTop, cardW, cardH);
         if (ink.Count > 0)
         {
@@ -455,7 +474,7 @@ public sealed class HudOverlayManager : IDisposable
         double cardH,
         RectD? bar,
         bool opensAbove,
-        bool hasPip)
+        double barGap)
     {
         double waLeft = screen.DipWorkArea.X - screen.DipBounds.X;
         double waTop = screen.DipWorkArea.Y - screen.DipBounds.Y;
@@ -466,8 +485,6 @@ public sealed class HudOverlayManager : IDisposable
         double minX = waLeft + sidePad;
         double maxX = Math.Max(minX, waRight - sidePad - cardW);
         double maxY = Math.Max(waTop + 16.0, waBottom - 16.0 - cardH);
-        // Room between the card and the top bar, and for the preview of the background tab that opens there too.
-        double barGap = hasPip ? 190.0 : 10.0;
         double pillSafeTop = Math.Min(maxY, bar is { } under && !opensAbove ? under.Bottom + barGap : waTop + 16.0);
 
         double uMinX = double.MaxValue, uMinY = double.MaxValue, uMaxX = double.MinValue, uMaxY = double.MinValue;
@@ -593,6 +610,7 @@ public sealed class HudOverlayManager : IDisposable
         _disposed = true;
         _appState.PropertyChanged -= OnAppStatePropertyChanged;
         _appState.DrawingsChanged -= OnDrawingsChanged;
+        _appState.Drop.Changed -= RefreshDrawingsAndReply;
         _appState.CursorOverlay.PropertyChanged -= OnCursorPropertyChanged;
         _guide.StateChanged -= OnGuideStateChanged;
 
@@ -1092,6 +1110,7 @@ public sealed class HudOverlayManager : IDisposable
         private string? _tip;
         private int _revealed;
         private bool _isHovered;
+        private readonly ReplyHold _hold = new();
 
         public TypewriterReplyCard(WpfThreading.Dispatcher dispatcher, Action<bool> onHoverChanged, Action onDismiss, Action onAction)
         {
@@ -1242,15 +1261,22 @@ public sealed class HudOverlayManager : IDisposable
                 effect: WpfHelpers.MakeShadow(blurRadius: 16, shadowDepth: 6, opacity: 0.34));
             Root.Width = MaxReplyCardWidth;
             Root.MaxHeight = MaxReplyCardHeight;
-            Root.MouseEnter += (_, _) =>
+            Root.MouseEnter += (_, e) =>
             {
                 _isHovered = true;
                 _actionsPill.Visibility = Wpf.Visibility.Visible;
-                onHoverChanged(true);
+                var at = Root.PointToScreen(e.GetPosition(Root));
+                _hold.Entered(at.X, at.Y);
+            };
+            Root.MouseMove += (_, e) =>
+            {
+                var at = Root.PointToScreen(e.GetPosition(Root));
+                if (_hold.Moved(at.X, at.Y)) onHoverChanged(true);
             };
             Root.MouseLeave += (_, _) =>
             {
                 _isHovered = false;
+                _hold.Left();
                 _actionsPill.Visibility = Wpf.Visibility.Collapsed;
                 onHoverChanged(false);
             };

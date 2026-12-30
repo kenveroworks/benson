@@ -10,6 +10,7 @@ using Benson.Core;
 using Benson.Core.Abstractions;
 using Benson.Core.Audio;
 using Benson.Core.Brain;
+using Benson.Core.Images;
 using Benson.Core.Models;
 using Benson.Core.Networking;
 using Benson.Core.Security;
@@ -127,6 +128,8 @@ internal sealed partial class LinuxBensonApplication : IOverlayHost, IOwnWindows
     private TopBarWindow _topBar = null!;
     private ReplyCardWindow _reply = null!;
     private OverlayManager _overlays = null!;
+    private ImageDesk _images = null!;
+    private ImageWindow _image = null!;
     private SettingsWindow _settings = null!;
     private TrayController? _tray;
 
@@ -175,9 +178,11 @@ internal sealed partial class LinuxBensonApplication : IOverlayHost, IOwnWindows
         _wakeStt = new WakeAndSttController(_state, _capture, _earlybird, _parakeet, _silero, _systemSpeech, _cues,
             hasRunningTask: () => _orchestrator is { HasRunningTask: true });
         _wakeStt.ConfigureInputDevice(_state.SelectedAudioInputDeviceId, _state.PreferBuiltInMicOverBluetooth);
-        _wakeStt.IsOpenMicHeldForMedia = () => false;
+        _wakeStt.IsOpenMicHeldForMedia = new CallWatch(PulseAudioDevices.IsAnotherAppInCall).IsInCall;
         _wakeStt.PlainYesNeedsName = true;
         _wakeStt.VoiceModel = _voiceModel;
+        var everyday = new LinuxEverydayWords();
+        _wakeStt.OwnWords = new OwnWords(() => _state.OwnWords, words => _state.OwnWords = words, everyday, _state.AppendLog);
 
         OpenRouterPrivacyStore.Begin();
         if (_state.ProviderChoice == LLMProviderChoice.OpenRouter) _ = OpenRouterPrivacyStore.Shared.RefreshIfStale();
@@ -193,6 +198,7 @@ internal sealed partial class LinuxBensonApplication : IOverlayHost, IOwnWindows
             OpenedSites = new OpenedSites(BensonPaths.OpenedSitesFilePath),
             Conversation = new ConversationMemory(BensonPaths.ConversationFilePath, () => _state.RemembersConversation),
             Shortcuts = new VoiceShortcutStore(),
+            EverydayWords = everyday,
             Skills = new(new SkillStore(BensonPaths.SkillsFilePath, () => _state.UsesSkills), new SkillRecorder(() => _state.UsesSkills)) { Habits = new SkillHabits(BensonPaths.SkillHabitsFilePath, () => _state.SuggestsSkills) },
             CurrentAddress = _wakeStt.CurrentAddress,
             ConsumeLatestAddress = _wakeStt.ConsumeLatestAddress,
@@ -303,6 +309,7 @@ internal sealed partial class LinuxBensonApplication : IOverlayHost, IOwnWindows
             onSubmit: cmd =>
             {
                 _wakeStt.CancelPendingCaptureForExternalCommand();
+                _wakeStt.OwnWords?.Typed(cmd);
                 _orchestrator.HandleUserCommand(cmd, fromOpenSession: false);
             },
             onSteer: note => _orchestrator.InjectSteeringNote(note, fromOpenSession: false),
@@ -317,9 +324,12 @@ internal sealed partial class LinuxBensonApplication : IOverlayHost, IOwnWindows
             isPointerKnown: !_platform.Session.IsWayland) { News = _news };
         _reply = new ReplyCardWindow(_state, () => _topBar.ScreenRect(), text => _platform.Tools.SetClipboard(text));
         _overlays = new OverlayManager(_state, _guide, () => _topBar);
-        _reply.InkAreas = () => _overlays.InkAreas;
+        _orchestrator.Images = _images = new ImageDesk(_state, _secrets, DownloadsFolder.Find(), new LinuxWallpaper(LinuxSession.Current().Desktop));
+        _image = new ImageWindow(_state, _images, file => _ = _platform.Tools.ShowInFolderAsync(file)) { Moved = _reply.KeepOffInk, Before = () => [_errandCards, _reply, _topBar] };
+        // The reply card keeps clear of drawings, and of an image under the bar.
+        _reply.InkAreas = () => _image.SmallRect() is { } image ? [.. _overlays.InkAreas, image] : _overlays.InkAreas;
         _overlays.IsActing = () => _platform.Input.IsCurrentlyActing;
-        _overlays.IsCovered = p => _topBar.ScreenRect()?.Contains(p) == true || _reply.ScreenRect()?.InsetBy(12, 12).Contains(p) == true;
+        _overlays.IsCovered = p => _topBar.ScreenRect()?.Contains(p) == true || _reply.ScreenRect()?.InsetBy(12, 12).Contains(p) == true || _image.ScreenRect()?.Contains(p) == true;
         _overlays.Click = _platform.Input.PassOnClick;
         _overlays.Scroll = _platform.Input.PassOnScroll;
         _overlays.InkChanged += _reply.KeepOffInk;
@@ -344,6 +354,7 @@ internal sealed partial class LinuxBensonApplication : IOverlayHost, IOwnWindows
         _state.VoiceReplyDisabled += _tts.Stop;
         _state.PropertyChanged += OnStateChanged;
         _state.DrawingsChanged += OnDrawingsChanged;
+        _ = new Benson.Core.Ink.MarkFollower(_state, _platform.Accessibility, RunOnUiThread);
 
         _wakeStt.IsTtsSpeaking = () => _tts.IsSpeaking;
         _wakeStt.FollowReplies(_tts);
@@ -962,7 +973,7 @@ internal sealed partial class LinuxBensonApplication : IOverlayHost, IOwnWindows
     });
     public void RecordCommandHistory(string command) => _topBar.RecordCommandHistory(command);
     public Task<T> WithStatusPillDodgeAsync<T>(PointD globalPoint, Func<Task<T>> action) =>
-        _topBar.WithTemporaryDodgeAsync(globalPoint, _errandCards is { } cards ? () => cards.WithDodgeAsync(globalPoint, action) : action);
+        _topBar.WithTemporaryDodgeAsync(globalPoint, () => _image.WithDodgeAsync(globalPoint, _errandCards is { } cards ? () => cards.WithDodgeAsync(globalPoint, action) : action));
     public void SyncStatusPillNow() => _topBar?.SyncNow();
     public Task LeaveTypingAsync() => _topBar.LeaveTypingAsync();
     public bool IsTyping => _topBar is { IsTypingMode: true };
@@ -1015,6 +1026,7 @@ internal sealed partial class LinuxBensonApplication : IOverlayHost, IOwnWindows
                 if (_topBar.ScreenRect() is { } t) list.Add(t);
                 if (_reply.ScreenRect() is { } r) list.Add(r);
                 if (_errandCards?.ScreenRect() is { } c) list.Add(c);
+                if (_image.ScreenRect() is { } i) list.Add(i);
                 list.AddRange(GtkFrame.Frames);
                 if (_settings.IsVisible)
                 {
@@ -1032,17 +1044,25 @@ internal sealed partial class LinuxBensonApplication : IOverlayHost, IOwnWindows
 
     public async Task<IAsyncDisposable?> HideForCaptureAsync(CancellationToken ct)
     {
-        if (!_overlays.IsEnabled) return null; // no compositor: the screenshot masks Benson's windows instead
+        if (!_overlays.IsEnabled)
+        {
+            // No compositor: the screenshot masks Benson's windows instead, so none may lie over everything.
+            await Dispatcher.UIThread.InvokeAsync(_image.MakeRoom);
+            return null;
+        }
         var hidden = await Dispatcher.UIThread.InvokeAsync(() =>
         {
-            var list = new Window?[] { _topBar, _reply, _errandCards }.Concat(_overlays.Windows).Where(static w => w is { IsVisible: true })
+            var list = new Window?[] { _topBar, _reply, _errandCards, _image }.Concat(_overlays.Windows).Where(static w => w is { IsVisible: true })
                 .Select(static w => WindowHints.Xid(w!)).Concat(GtkFrame.Numbers).ToList();
             foreach (nuint window in list) WindowHints.SetOpacity(window, 0);
             return list;
         });
         if (hidden.Count == 0) return null;
-        await Task.Delay(45, ct).ConfigureAwait(false);
-        return new RestoreOpacity(hidden);
+        var restore = new RestoreOpacity(hidden);
+        // A capture that is called off here must not leave the windows see-through until the next one.
+        try { await Task.Delay(45, ct).ConfigureAwait(false); }
+        catch { await restore.DisposeAsync().ConfigureAwait(false); throw; }
+        return restore;
     }
 
     private sealed class RestoreOpacity(List<nuint> windows) : IAsyncDisposable
@@ -1078,6 +1098,8 @@ internal sealed partial class LinuxBensonApplication : IOverlayHost, IOwnWindows
         try { _tray?.Dispose(); } catch { }
         try { _topBar.DisposeBar(); } catch { }
         try { _reply.DisposeCard(); } catch { }
+        try { _image.DisposeWindow(); } catch { }
+        try { _images.Dispose(); } catch { }
         try { _overlays.Dispose(); } catch { }
         try { _settings.DisposeWindow(); } catch { }
         try { _orchestrator.Dispose(); } catch { }

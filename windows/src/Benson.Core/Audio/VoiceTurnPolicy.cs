@@ -1416,6 +1416,8 @@ public static class OpenMicAddressee
         "cursor", "desktop", "browser", "screenshot", "downloads", "settings", "page"
     };
 
+    internal static bool IsOnAScreen(string word) => ScreenThings.Contains(word);
+
     /// <summary>What speech that is still being heard reads as so far.</summary>
     public enum Opening
     {

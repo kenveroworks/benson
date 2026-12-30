@@ -17,6 +17,27 @@ using NUnit.Framework;
 namespace Benson.Linux.Tests;
 
 [TestFixture]
+public sealed class LinuxEverydayWordsTests
+{
+    /// <summary>A spelling dictionary holds one form of a word and its names with a capital.</summary>
+    [Test]
+    public void EverydayWordsAreToldFromNames()
+    {
+        string file = Path.Combine(TestContext.CurrentContext.WorkDirectory, $"words-{Guid.NewGuid():N}.dic");
+        string filler = string.Concat(Enumerable.Range(0, 1_200).Select(i => $"q{(char)('a' + i % 26)}{(char)('a' + i / 26 % 26)}{(char)('a' + i / 676)}zz\n"));
+        File.WriteAllText(file, "1300\n" + filler + "meet/SGDJ\nmake/GS\nrun/S\ncarry/DS\nPeter/M\n");
+        try
+        {
+            var words = new LinuxEverydayWords(["/nowhere/en.dic", file]);
+            foreach (string word in new[] { "meet", "Meetings", "making", "running", "carried", "runs" }) Assert.That(words.Contains(word), Is.True, word);
+            foreach (string word in new[] { "Peter", "Kanvero", "peppar" }) Assert.That(words.Contains(word), Is.False, word);
+            Assert.That(new LinuxEverydayWords(["/nowhere/en.dic"]).Contains("meet"), Is.Null, "no list, no answer");
+        }
+        finally { File.Delete(file); }
+    }
+}
+
+[TestFixture]
 public sealed class DesktopEntryTests
 {
     private const string Firefox = """
@@ -555,6 +576,11 @@ public sealed class AudioAndOcrTests
         Assert.That(PulseAudioDevices.PlaysSomething(Stream(1, "no", 42), 7, Listens("no", 42)), Is.False, "a call: it listens too");
         Assert.That(PulseAudioDevices.PlaysSomething(Stream(1, "no", 42) + Stream(2, "no", 43), 7, Listens("no", 42)), Is.True, "and a film beside it");
         Assert.That(PulseAudioDevices.PlaysSomething(Stream(1, "no", 42), 7, Listens("yes", 42) + Listens("no", 7)), Is.True, "only Benson listens");
+
+        Assert.That(PulseAudioDevices.HasCall(Stream(1, "no", 42), Listens("no", 42), 7), Is.True);
+        Assert.That(PulseAudioDevices.HasCall(Stream(1, "no", 43), Listens("no", 42), 7), Is.False, "one records, another plays");
+        Assert.That(PulseAudioDevices.HasCall(Stream(1, "no", 7), Listens("no", 7), 7), Is.False, "Benson itself");
+        Assert.That(PulseAudioDevices.HasCall(Stream(1, "no", 42), Listens("yes", 42), 7), Is.False, "its microphone is off");
     }
 
     [Test]

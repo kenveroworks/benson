@@ -174,7 +174,7 @@ final class OfficeTextTests: XCTestCase {
         let read = FileTools.readFile(atPath: path, maxChars: 500)
         XCTAssertTrue(read.ok && read.text.contains("cut off at 500 characters") && read.text.contains("Line 3"), read.text)
         XCTAssertFalse(PrivacyRedactor.redactText(read.text).contains("0366"))
-        XCTAssertTrue(read.text.hasSuffix("[It goes on. `read_file` with `query` finds the places about something.]"))
+        XCTAssertTrue(read.text.contains("Line 399\n[That is its end. `read_file` with `query` finds the places about something in all of it.]"), read.text)
         let place = FileTools.readFile(atPath: path, maxChars: 500, about: "line 377").text
         XCTAssertTrue(place.contains("only the places about \"line 377\"") && place.contains("Line 375\nLine 376\nLine 377\nLine 378") && !place.contains("Line 12\n"), place)
         XCTAssertTrue(FileTools.readFile(atPath: path, maxChars: 500, about: "helicopter").text.contains("None of the words \"helicopter\" is in that file"))

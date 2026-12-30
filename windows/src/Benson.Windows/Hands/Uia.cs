@@ -14,7 +14,7 @@ internal static partial class Uia
         SelectionItemPattern = 10010, TextPattern = 10014, TogglePattern = 10015, ScrollItemPattern = 10017, LegacyPattern = 10018, ItemContainerPattern = 10019,
         VirtualizedItemPattern = 10020;
 
-    private const int RuntimeId = 30000, ProcessId = 30002, ControlType = 30003, TypeWord = 30004, Name = 30005, HasFocus = 30008, CanFocus = 30009, IsEnabled = 30010,
+    private const int CanScroll = 30034, RuntimeId = 30000, ProcessId = 30002, ControlType = 30003, TypeWord = 30004, Name = 30005, HasFocus = 30008, CanFocus = 30009, IsEnabled = 30010,
         AutomationId = 30011, ClassName = 30012, HelpText = 30013, IsPassword = 30019, WindowHandle = 30020, IsOffscreen = 30022, FrameworkId = 30024, AriaProperties = 30102, ProviderDescription = 30107,
         Box = 30001, CanInvoke = 30031, HasText = 30040, Value = 30045, ValueIsReadOnly = 30046, Number = 30047, Smallest = 30049, Largest = 30050, ExpandState = 30070, IsWindowModal = 30077,
         IsSelected = 30079, ToggleState = 30086, OlderState = 30096, ControllerFor = 30104, IsDialog = 30174;
@@ -178,6 +178,13 @@ internal static partial class Uia
     {
         try { return Element(n).CachedProcessId; }
         catch (Exception) when (n is { IsEntry: true, Parent: not null }) { return PidOf(n.Parent); }
+    }
+
+    /// <summary>Something in it can be scrolled.</summary>
+    public static bool Scrolls(ControlNode n)
+    {
+        try { return Element(n).GetCurrentPropertyValue(CanScroll) as bool? == true; }
+        catch (COMException) { return false; }
     }
 
     /// <summary>The control as it is now, without what is in it. Null when it is gone.</summary>

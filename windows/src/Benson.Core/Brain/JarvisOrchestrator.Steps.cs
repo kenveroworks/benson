@@ -568,6 +568,12 @@ public sealed partial class JarvisOrchestrator
                 return Refuse(run, step, $"not done: {hidden} are switched off for the rest of this task. {OtherWay}");
             if (verdict.Risk is not { HardBlocked: true } && (CannotWait(step) ?? DirectStepFirst.CannotRun(step, _state.AllowShellCommands, _state.EnableBrowserCdp)) is { } never)
                 return Refuse(run, step, never);
+            if (!isSaved && step.Op == "shell" && verdict.Risk is not { HardBlocked: true }
+                && _state.Drop.StepInstead(step.Command, wouldAsk: verdict.Risk is not null && !run.Tracker.SentToReadFile) is { } instead)
+            {
+                (run.Tracker.SentToReadFile, run.Tracker.TurnedScriptDown) = (true, true);
+                return Refuse(run, step, instead);
+            }
             if (verdict.Risk is not { } risk) break;
             if (!risk.HardBlocked && (!SafetyGate.ShouldAsk(risk, _state.RequireVoiceConfirmation) || SafetyGate.RiskKey(risk) == agreed)) break;
             // Nothing was done, and the model can say it better.
@@ -602,6 +608,7 @@ public sealed partial class JarvisOrchestrator
             var answer = await AskAsync(run, step, risk.WithTargetRect(verdict.Place), ct).ConfigureAwait(false);
             if (answer != StepEnd.Next) return answer;
             agreed = SafetyGate.RiskKey(risk);
+            if (step.Op == "read_file") _state.Drop.Allow(step.Path ?? step.Target ?? step.Url);
             // Answering takes a moment, and the screen may be another by now.
             target = await FindTargetAsync(run, step, ct).ConfigureAwait(false);
         }

@@ -186,7 +186,7 @@ public static class JarvisPrompts
             },
             "say": {
               "type": "string",
-              "description": "Leave empty after completing actions, and never summarize or narrate a page unless asked. Fill it only to answer a question, explain a drawing, ask what only the user can decide or say what makes the request impossible, in the fewest words that say it: often a few words, at most 2 short sentences unless asked for detail. No greeting, no name, no filler."
+              "description": "Leave empty after completing actions, and never summarize or narrate a page unless asked. Fill it only to answer a question, explain a drawing, ask what only the user can decide or say what makes the request impossible, under 15 words for a fact, yes or no, 40 to explain, 80 if less omits what matters, 200 if asked for detail. Keep dangers, deadlines, costs. No side facts, greeting, name or filler."
             }
           },
           "required": ["plan", "actions", "more_steps"],

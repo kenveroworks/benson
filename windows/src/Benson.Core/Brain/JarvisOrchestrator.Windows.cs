@@ -162,6 +162,7 @@ public sealed partial class JarvisOrchestrator
         {
             var before = key.Length > 0 ? _windowMoves.GetValueOrDefault(key) : null;
             if (!isAgain && before is not null && before.Layout == layout && (before.EndedAt is not { } ended || Stopwatch.GetElapsedTime(ended).TotalSeconds < 1)) return before.Move;
+            DidOther();
             _vision.InvalidateBuffer();
             // The newest place counts: a move from before that is still on its way must not end after this one.
             before?.Move.Stop();

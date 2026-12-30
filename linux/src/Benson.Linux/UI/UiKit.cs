@@ -32,6 +32,15 @@ internal static class UiKit
     public static readonly IBrush CardBg = Hex("#FF1E2026");
     public static readonly IBrush FieldBg = Hex("#FF262931");
 
+    /// <summary>A field that lies in a round box of its own: the theme draws no second one around it while it is typed into, and does not darken its hint.</summary>
+    public static TextBox Bare(TextBox field)
+    {
+        // The theme shows the hint at half its strength.
+        foreach (string state in new[] { "", "PointerOver", "Focused" }) (field.Resources[$"TextControlBackground{state}"], field.Resources[$"TextControlPlaceholderForeground{state}"]) = (Brushes.Transparent, White);
+        field.Resources["TextControlBorderThemeThicknessFocused"] = field.Resources["TextControlBorderThemeThickness"] = new Thickness(0);
+        return field;
+    }
+
     public static TextBlock Text(string text, double size = 12.5, IBrush? fg = null, FontWeight weight = FontWeight.Normal, bool wrap = false) => new()
     {
         Text = text,
@@ -281,6 +290,15 @@ internal static unsafe class WindowHints
         var c = Conn.Value;
         return c?.GetWindowCardinal(c.Root, "_NET_ACTIVE_WINDOW", Xlib.XA_WINDOW) ?? 0;
     }
+
+    /// <summary>Before every other window that stays over the apps.</summary>
+    public static void Raise(Window? w)
+    {
+        if (w is { IsVisible: true } && Xid(w) is var xid and not 0) Conn.Value?.SendClientMessage(xid, "_NET_RESTACK_WINDOW", 2);
+    }
+
+    /// <summary>One of Benson's own windows.</summary>
+    public static bool IsOurs(nuint xid) => Conn.Value?.GetWindowCardinal(xid, "_NET_WM_PID", Xlib.XA_CARDINAL) == (nuint)Environment.ProcessId;
 
     /// <summary>Focuses a window through the window manager (pager source, which focus-stealing prevention allows).</summary>
     public static void Activate(nuint xid)

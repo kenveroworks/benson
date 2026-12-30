@@ -21,23 +21,11 @@ internal static class OwnFilesCommand
     {
         public static readonly Disk Real = new(
             path => Directory.Exists(path) ? true : File.Exists(path) ? !IsHidden(path) ? false : null : null,
-            path => !OperatingSystem.IsWindows() || HasMarkOfTheWeb(path));
+            FileTools.IsFromTheWeb);
 
         private static bool IsHidden(string path)
         {
             try { return OperatingSystem.IsWindows() && (File.GetAttributes(path) & (FileAttributes.Hidden | FileAttributes.System)) != 0; }
-            catch { return true; }
-        }
-
-        /// <summary>Windows marks what came from the internet. Only a clear "there is no mark" counts as none.</summary>
-        private static bool HasMarkOfTheWeb(string path)
-        {
-            try
-            {
-                using var mark = new FileStream(path + ":Zone.Identifier", FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-                return true;
-            }
-            catch (FileNotFoundException) { return false; }
             catch { return true; }
         }
     }

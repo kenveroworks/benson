@@ -1366,6 +1366,23 @@ internal sealed partial class LinuxAccessibilityEngine : IAccessibilityEngine, I
         }
     }
 
+    /// <summary>Brings the foremost window of a process forward that has <paramref name="title"/> in its title. False when it has none.</summary>
+    internal bool BringForward(int pid, string title)
+    {
+        if (_desktop is null || pid <= 0) return false;
+        try
+        {
+            if (_desktop.WindowsTopDown().Find(w => w.Pid == pid && w.Title.Contains(title, StringComparison.OrdinalIgnoreCase)) is not { } window) return false;
+            if (_desktop.ActiveWindow() != window.Id) _desktop.Activate(window.Id);
+            return true;
+        }
+        catch
+        {
+            // The list of windows can change while it is read.
+            return false;
+        }
+    }
+
     /// <summary>
     /// The windows of an installed app, or with no app those that have the title <paramref name="title"/>, from front to
     /// back and the minimized ones last.

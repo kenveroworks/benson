@@ -237,6 +237,8 @@ public sealed partial class WakeAndSttController : IReplyListener, IDisposable
     }
 
     public event Action<string, bool>? CommandCommitted;
+    /// <summary>Puts the user's own names right in what was heard, and learns them.</summary>
+    public OwnWords? OwnWords { get; set; }
     public event Action<string, bool>? SteeringNoteReceived;
     public event Action? EmergencyStopRequested;
     public event Action? SleepRequested;
@@ -3628,6 +3630,7 @@ public sealed partial class WakeAndSttController : IReplyListener, IDisposable
     /// <param name="isTheCaller">The voice is known to be the one that called.</param>
     private void DeliverSteeringNote(string note, bool fromOpenSession, SpokenAddress? address, double beganAt, bool isTheCaller)
     {
+        note = OwnWords?.Corrected(note) ?? note;
         double? sinceOwnCommand;
         bool isRest;
         lock (_stateLock)
@@ -3661,6 +3664,7 @@ public sealed partial class WakeAndSttController : IReplyListener, IDisposable
         if (fromOpenSession) OpenMicUsed();
         else OpenMicStillInUse();
         _appState.AppendLog($"STT (steer): {note}");
+        OwnWords?.Heard(note);
         SteeringNoteReceived?.Invoke(note, fromOpenSession);
         // It belongs to these words only, whether or not anything asked for it.
         ConsumeLatestAddress();
@@ -3691,6 +3695,7 @@ public sealed partial class WakeAndSttController : IReplyListener, IDisposable
         }
         else
         {
+            text = OwnWords?.Corrected(text) ?? text;
             if (openSession &&
                 VoiceTurnPolicy.ShouldDropOpenMicCommand(text, filterEnabled: _appState.UseLocalAddresseeFilter, answerWindowOpen: isAnswer))
             {
@@ -3711,6 +3716,7 @@ public sealed partial class WakeAndSttController : IReplyListener, IDisposable
                 _othersHeard = null;
             }
             var taskBefore = Joining?.RunningTask();
+            OwnWords?.Heard(text);
             CommandCommitted?.Invoke(text, openSession);
             RememberCommitted(text, taskBefore);
             ConsumeLatestAddress();

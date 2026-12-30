@@ -121,6 +121,7 @@ final class MenuBarPanelTests: XCTestCase {
         XCTAssertEqual(MenuBarPanelContent.displayName(forModelID: "openai/gpt-4o"), "GPT-4o")
         XCTAssertEqual(MenuBarPanelContent.displayName(forModelID: "google/gemini-3-flash"), "Gemini 3 Flash")
         XCTAssertEqual(MenuBarPanelContent.displayName(forModelID: "qwen/qwen3.5-72b:free"), "Qwen3.5 72B")
+        XCTAssertEqual(MenuBarPanelContent.displayName(forModelID: OpenRouterCatalog.defaultModel), "DeepSeek V4.1 Flash")
         XCTAssertEqual(MenuBarPanelContent.displayName(forModelID: "claude-sonnet-4-5-20250929"), "Claude Sonnet 4.5")
     }
 

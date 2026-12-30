@@ -296,6 +296,10 @@ internal sealed class ScriptedApp(ITestClock clock) : IAccessibilityEngine
     /// <summary>What the app says is on top at a point.</summary>
     public Func<PointD, HitTestResult?>? OnTop { get; set; }
     public HitTestResult? HitTestElement(PointD globalPoint) => OnTop?.Invoke(globalPoint);
+    /// <summary>What lies under every mark.</summary>
+    public Benson.Core.Ink.IMarkedThing? Marked { get; set; }
+    public int LookedFor;
+    public Benson.Core.Ink.IMarkedThing? MarkedThingAt(PointD globalPoint, int pid) { LookedFor++; return Marked; }
     public string? ReadSelectedTextIfSafe() => null;
     public bool IsFocusedElementTextInput() => KeyboardTakes == true;
     public IReadOnlyList<MenuCommand> MenuCommands(int pid) => pid == Pid ? Menus : [];

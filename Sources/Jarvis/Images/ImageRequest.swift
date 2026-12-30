@@ -2,13 +2,15 @@ import Foundation
 
 /// An AI that makes images, and whose key it runs on.
 struct ImageModel: Identifiable, Equatable, Sendable {
-    enum Provider: String, Sendable { case openRouter = "OpenRouter", openAI = "OpenAI" }
+    enum Provider: String, Sendable { case openRouter = "OpenRouter", openAI = "OpenAI", local = "On this Mac" }
 
     let id: String
     let name: String
     let provider: Provider
     /// Whether it can be told how much work goes into an image.
     var hasQualities = true
+    /// For `Provider.local`: the registry entry that runs on this Mac. Nil for cloud models.
+    var localID: String? = nil
 }
 
 /// How much work goes into an image.
@@ -27,17 +29,25 @@ enum ImageModels {
         ImageModel(id: "google/gemini-nano-banana-3", name: "Nano Banana 3", provider: .openRouter),
         ImageModel(id: "google/gemini-3.1-flash-lite-image", name: "Nano Banana 2 Lite", provider: .openRouter, hasQualities: false),
         ImageModel(id: "gpt-image-2.6-flare", name: "GPT Image 2.6 Flare", provider: .openAI),
-        ImageModel(id: "gpt-image-2.6-sunburst", name: "GPT Image 2.6 Sunburst", provider: .openAI)
+        ImageModel(id: "gpt-image-2.6-sunburst", name: "GPT Image 2.6 Sunburst", provider: .openAI),
+        // Local goes last: unless the user picks it, the picker's fallback stays a cloud model.
+        ImageModel(id: "local/flux2-klein-4b", name: LocalImageModel.klein4B.name, provider: .local, localID: LocalImageModel.klein4B.id)
     ]
 
-    /// The ones whose key is there.
-    static func there(hasOpenRouterKey: Bool, hasOpenAIKey: Bool) -> [ImageModel] {
-        all.filter { $0.provider == .openRouter ? hasOpenRouterKey : hasOpenAIKey }
+    /// The ones that can run: a key is there for cloud models, the weights are on this Mac for local ones.
+    static func there(hasOpenRouterKey: Bool, hasOpenAIKey: Bool, hasLocalImage: Bool = false) -> [ImageModel] {
+        all.filter { model in
+            switch model.provider {
+            case .openRouter: return hasOpenRouterKey
+            case .openAI: return hasOpenAIKey
+            case .local: return hasLocalImage
+            }
+        }
     }
 
-    /// The one the user picked, when its key is there. Else the first of the provider in use, else of whichever key there is.
-    static func inUse(picked: String?, prefersOpenAI: Bool, hasOpenRouterKey: Bool, hasOpenAIKey: Bool) -> ImageModel? {
-        let there = there(hasOpenRouterKey: hasOpenRouterKey, hasOpenAIKey: hasOpenAIKey)
+    /// The one the user picked, when it can run. Else the first of the provider in use, else of whichever key there is.
+    static func inUse(picked: String?, prefersOpenAI: Bool, hasOpenRouterKey: Bool, hasOpenAIKey: Bool, hasLocalImage: Bool = false) -> ImageModel? {
+        let there = there(hasOpenRouterKey: hasOpenRouterKey, hasOpenAIKey: hasOpenAIKey, hasLocalImage: hasLocalImage)
         return there.first { $0.id == picked } ?? there.first { ($0.provider == .openAI) == prefersOpenAI } ?? there.first
     }
 }
@@ -73,7 +83,19 @@ struct ImageRequest: Sendable {
         let usage: LLMTokenUsage
     }
 
-    enum Problem: Error { case noKey, dailyLimit, noPicture, notKept, noWallpaper }
+    enum Problem: Error {
+        case noKey, dailyLimit, noPicture, notKept, noWallpaper
+        /// A local model was picked, but its weights are not on this Mac.
+        case modelNotDownloaded
+        /// This Mac does not have the memory the chosen quantization needs.
+        case needsMemory(neededGB: Int, availableGB: Int)
+        /// A generation ran out of memory.
+        case outOfMemory
+        /// The wall-clock guard stopped a generation.
+        case tookTooLong
+        /// A local model reached the HTTP path; local models run in-process.
+        case localNotRemote
+    }
 
     let model: ImageModel
     let key: String
@@ -83,6 +105,7 @@ struct ImageRequest: Sendable {
     var quality = ImageQuality.automatic
 
     func send() async throws -> Reply {
+        guard model.provider != .local else { throw Problem.localNotRemote }
         let (data, response) = try await Self.session.data(for: request())
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {
@@ -98,6 +121,10 @@ struct ImageRequest: Sendable {
         switch model.provider {
         case .openRouter: return URL(string: "https://openrouter.ai/api/v1/images")!
         case .openAI: return URL(string: "https://api.openai.com/v1/images/\(before == nil ? "generations" : "edits")")!
+        case .local:
+            // Never reached: send() guards first, and local models run in-process (LocalImageSend).
+            // 0.0.0.0 fails fast if that ever changes.
+            return URL(string: "http://0.0.0.0")!
         }
     }
 
@@ -121,6 +148,8 @@ struct ImageRequest: Sendable {
                 body["store"] = false
                 if let memory = before.memory { body["encrypted_edit_state"] = String(decoding: memory, as: UTF8.self) }
             }
+        case .local:
+            break // Never reached; local models never build HTTP bodies.
         }
         return body
     }
@@ -169,6 +198,8 @@ struct ImageRequest: Sendable {
                     estimatedUSD: (Double(told - seen) * 5 + Double(seen) * 8 + Double(made) * 30) / 1_000_000
                 )
             )
+        case .local:
+            return nil // Never reached; local models do not parse HTTP replies.
         }
     }
 
@@ -180,6 +211,10 @@ struct ImageRequest: Sendable {
         case Problem.noPicture: return "No image came back. Try again, or say it in other words."
         case Problem.notKept: return "The image could not be saved on this Mac."
         case Problem.noWallpaper: return "macOS did not give me your wallpaper. Say what it should show instead."
+        case Problem.modelNotDownloaded: return "FLUX.2 Klein isn't on this Mac yet. Download it (about 17 GB) in Settings > On this Mac, or pick a cloud model."
+        case Problem.needsMemory(let neededGB, let availableGB): return "This model needs about \(neededGB) GB of memory; this Mac has \(availableGB) GB. Try a lower quality setting, or a cloud model."
+        case Problem.outOfMemory: return "It ran out of memory on this Mac. Try a smaller size, or close other memory-heavy apps."
+        case Problem.tookTooLong: return "The image took too long on this Mac. Try a smaller size, or fewer steps."
         case LLMClientError.httpError(let status, let body):
             let said = body.lowercased()
             if said.contains("moderation") || said.contains("content_policy") || said.contains("content policy") || said.contains("safety") {

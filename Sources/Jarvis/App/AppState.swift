@@ -832,6 +832,13 @@ public final class AppState: ObservableObject {
     @Published public var isParakeetDownloading: Bool = false
     @Published public var isParakeetLoadedInRAM: Bool = false
     @Published public var parakeetStatusNote: String = ""
+    /// Local image model (FLUX.2 Klein) — mirrors LocalImageEngine for the "On this Mac" page.
+    @Published public var isLocalImageInstalled: Bool = false
+    @Published public var isLocalImageDownloading: Bool = false
+    /// 0...1 while local image weights are being fetched; nil otherwise.
+    @Published public var localImageDownloadFraction: Double? = nil
+    @Published public var localImageStatusNote: String = ""
+    @Published public var isLocalImageLoadedInRAM: Bool = false
     @Published public var isEarlybirdAvailable: Bool = false
     @Published public var isEarlybirdLoadedInRAM: Bool = false
     @Published public var isSileroVADInstalled: Bool = false
@@ -1324,6 +1331,7 @@ public final class AppState: ObservableObject {
         self.isSpeakerModelInstalled = SpeakerVerifierController.isModelCachedOnDisk()
         self.isSpeakerEnrolled = SpeakerVerifierController.shared.isEnrolled
         self.isEnhancerModelInstalled = SpeechEnhancerController.isModelCachedOnDisk()
+        self.isLocalImageInstalled = LocalImageEngine.isModelDownloaded()
         if let raw = defaults.data(forKey: Self.monthlyUsageKey),
            let decoded = try? JSONDecoder().decode([DailyUsageBucket].self, from: raw) {
             let pruned = RollingUsageLedger.pruned(decoded)

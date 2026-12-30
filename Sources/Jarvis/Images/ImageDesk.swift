@@ -5,6 +5,7 @@ import ImageIO
 enum ImageSettings {
     static let modelKey = "jarvis.imageModel"
     static let qualityKey = "jarvis.imageQuality"
+    static let localPrecisionKey = "jarvis.localImagePrecision"
     static let keptKey = "jarvis.imagesKeptMinutes"
     /// Four hours: long enough to come back to one, and nothing piles up.
     static let keptDefault = 240
@@ -12,6 +13,9 @@ enum ImageSettings {
     static let kept: [(minutes: Int, name: String)] = [(5, "5 minutes"), (240, "4 hours"), (1_440, "1 day"), (0, "Until you delete them")]
 
     static func quality(_ defaults: UserDefaults = .standard) -> ImageQuality { defaults.string(forKey: qualityKey).flatMap(ImageQuality.init) ?? .automatic }
+
+    /// "int8" (the default; fits 16 GB Macs) or "bf16" (full precision; offered on 24 GB+ Macs).
+    static func localPrecision(_ defaults: UserDefaults = .standard) -> String { defaults.string(forKey: localPrecisionKey) == "bf16" ? "bf16" : "int8" }
 
     static func keptMinutes(_ defaults: UserDefaults = .standard) -> Int { defaults.object(forKey: keptKey) as? Int ?? keptDefault }
 
@@ -59,10 +63,16 @@ final class ImageDesk: ObservableObject {
             let state = AppState.shared
             return ImageModels.inUse(
                 picked: UserDefaults.standard.string(forKey: ImageSettings.modelKey), prefersOpenAI: state.providerChoice == .openAI,
-                hasOpenRouterKey: state.hasOpenRouterKey, hasOpenAIKey: state.hasOpenAIKey
+                hasOpenRouterKey: state.hasOpenRouterKey, hasOpenAIKey: state.hasOpenAIKey,
+                hasLocalImage: LocalImageEngine.isModelReady()
             )
         }
         var send: @MainActor (_ prompt: String, _ before: ImageRequest.Picture?, _ model: ImageModel) async throws -> ImageRequest.Picture = { prompt, before, model in
+            // Local models run in-process on this Mac: no key, no spending guard, no redaction —
+            // nothing leaves the Mac (docs/DESIGN-local-images.md §5.6).
+            if model.provider == .local {
+                return try await LocalImageSend.send(prompt: prompt, before: before, model: model)
+            }
             let state = AppState.shared
             guard let key = KeychainStore.load(model.provider == .openRouter ? .openRouter : .openAI), !key.isEmpty else { throw ImageRequest.Problem.noKey }
             guard !SpendingGuard.isOverDailyLimit(todaySpendUSD: state.todaySpendUSD, dailyLimitUSD: state.spendLimitTodayUSD) else { throw ImageRequest.Problem.dailyLimit }

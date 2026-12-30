@@ -212,7 +212,7 @@ struct ImageRequest: Sendable {
         case Problem.notKept: return "The image could not be saved on this Mac."
         case Problem.noWallpaper: return "macOS did not give me your wallpaper. Say what it should show instead."
         case Problem.modelNotDownloaded: return "FLUX.2 Klein isn't on this Mac yet. Download it (about 17 GB) in Settings > On this Mac, or pick a cloud model."
-        case Problem.needsMemory(let neededGB, let availableGB): return "This model needs about \(neededGB) GB of memory; this Mac has \(availableGB) GB. Try a lower quality setting, or a cloud model."
+        case Problem.needsMemory(let neededGB, let availableGB): return "This model needs about \(neededGB) GB of memory; this Mac has \(availableGB) GB to give it. Try a lower quality setting, or a cloud model."
         case Problem.outOfMemory: return "It ran out of memory on this Mac. Try a smaller size, or close other memory-heavy apps."
         case Problem.tookTooLong: return "The image took too long on this Mac. Try a smaller size, or fewer steps."
         case LLMClientError.httpError(let status, let body):

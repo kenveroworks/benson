@@ -182,6 +182,7 @@ public enum SettingsIndex {
     public static let browserCDP = entry("privacy.browserCDP", "Background browser control", .privacy, ["cdp", "chrome", "brave", "arc", "debug port", "devtools"], advanced: true)
 
     // MARK: Local Models
+    public static let localImageModel = entry("models.localImage", "Local image model", .localModels, ["local image", "flux", "on my mac", "offline image", "mlx image", "generate image"])
     public static let localVoicePack = entry("models.voicePack", "Voice pack", .localModels, ["parakeet", "speech detection", "silero", "smart turn", "download", "delete", "disk", "storage", "speech model"])
     public static let localVoiceID = entry("models.voiceID", "Voice ID model", .localModels, ["speaker", "wespeaker", "delete", "disk"])
     public static let localEchoCancellation = entry("models.echoCancellation", "Echo cancellation model", .localModels, ["localvqe", "delete", "disk"])
@@ -217,7 +218,7 @@ public enum SettingsIndex {
 
         hiddenApps, stealthOnScreenShare, remembersConversation, ownBrowser, confirmRiskyActions, terminalCommands, backgroundMode, browserCDP,
 
-        localVoicePack, localVoiceID, localEchoCancellation,
+        localVoicePack, localVoiceID, localEchoCancellation, localImageModel,
 
         spending, dailySpendingLimit, activityLog, diagnostics,
 

@@ -242,6 +242,19 @@ final class MenuBarPanelTests: XCTestCase {
         XCTAssertEqual(onDefault.choices.map(\.isCurrent), [true, false])
     }
 
+    func testLocalImageChoiceRequiresReadinessButNoCloudImageKey() throws {
+        let id = "local/flux2-klein-4b"
+        XCTAssertNil(content { $0.imageModelID = id }.controls?.images)
+        let panel = content {
+            $0.imageModelID = id
+            $0.hasLocalImageModel = true
+        }
+        let images = try XCTUnwrap(panel.controls?.images)
+        XCTAssertEqual(images.models.map(\.id), ["", id])
+        XCTAssertEqual(images.models.filter(\.isCurrent).map(\.id), [id])
+        XCTAssertTrue(panel.interactiveRows.contains(.images))
+    }
+
     func testImagesRowShowsWhoMakesThem() throws {
         XCTAssertNil(content().controls?.images, "an Anthropic key makes none")
         XCTAssertFalse(content().interactiveRows.contains(.images))

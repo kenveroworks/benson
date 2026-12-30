@@ -442,15 +442,34 @@ struct ModelKeysSettingsPage: View {
 
     // MARK: - Images
 
+    private var localImageUnavailableReason: String? {
+        let minimum = LocalImageModel.klein4B.minimumRAMGB
+        if LocalImageDisk.physicalMemoryGB() < minimum { return "Needs a \(minimum) GB Mac." }
+        if appState.isLocalImageDownloading { return "Downloading…" }
+        return LocalImageEngine.isModelReady() ? nil : "Download in Settings > On this Mac."
+    }
+
     private var imageSection: some View {
         Section {
             Picker(selection: $imageModel) {
                 Text("Automatic").tag("")
-                ForEach(ImageModels.all) { model in Text("\(model.name) (\(model.provider.rawValue))").tag(model.id) }
+                ForEach(ImageModels.all.filter { $0.provider != .local }) { model in
+                    Text("\(model.name) (\(model.provider.rawValue))").tag(model.id)
+                }
+                Section("On this Mac") {
+                    ForEach(ImageModels.all.filter { $0.provider == .local }) { model in
+                        if let reason = localImageUnavailableReason {
+                            Text("\(model.name) — \(reason)").tag(model.id).disabled(true)
+                        } else {
+                            Text("\(model.name) (\(model.provider.rawValue))").tag(model.id)
+                        }
+                    }
+                }
             } label: {
-                SettingLabel(title: "Image model", detail: "Say \u{201C}make an image of\u{2026}\u{201D} and it appears under the bar. Needs an OpenRouter or OpenAI key.")
+                SettingLabel(title: "Image model", detail: "Say \u{201C}make an image of\u{2026}\u{201D} and it appears under the bar. Cloud models need an OpenRouter or OpenAI key.")
             }
             .settingAnchor(SettingsIndex.imageModel)
+            SettingsNote(text: "Local models run on this Mac — nothing leaves it, no key, no cost.", systemImage: "desktopcomputer", tint: .secondary)
             Picker(selection: $imageQuality) {
                 ForEach(ImageQuality.allCases, id: \.rawValue) { Text($0.name).tag($0.rawValue) }
             } label: {

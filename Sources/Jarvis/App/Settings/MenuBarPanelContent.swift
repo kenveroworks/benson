@@ -193,6 +193,7 @@ struct MenuBarPanelInputs: Equatable {
     var deepSeekModelID = DeepSeekCatalog.defaultModel
     var customBaseURL = ""
     var customModelID = ""
+    var hasLocalImageModel = false
     var imageModelID = ""
     var imageQuality = ImageQuality.automatic
     var now = Date()
@@ -280,7 +281,7 @@ struct MenuBarPanelContent: Equatable {
     struct Controls: Equatable {
         var effort: SimpleEffortLevel
         var model: Model
-        /// Nil without a key that makes images.
+        /// Nil when no image model can run.
         var images: Images?
     }
 
@@ -519,9 +520,10 @@ struct MenuBarPanelContent: Equatable {
     }
 
     static func images(_ input: MenuBarPanelInputs) -> Images? {
-        let there = ImageModels.there(hasOpenRouterKey: input.hasOpenRouterKey, hasOpenAIKey: input.hasOpenAIKey)
+        let there = ImageModels.there(hasOpenRouterKey: input.hasOpenRouterKey, hasOpenAIKey: input.hasOpenAIKey, hasLocalImage: input.hasLocalImageModel)
         guard let used = ImageModels.inUse(
-            picked: input.imageModelID, prefersOpenAI: input.providerChoice == .openAI, hasOpenRouterKey: input.hasOpenRouterKey, hasOpenAIKey: input.hasOpenAIKey
+            picked: input.imageModelID, prefersOpenAI: input.providerChoice == .openAI, hasOpenRouterKey: input.hasOpenRouterKey, hasOpenAIKey: input.hasOpenAIKey,
+            hasLocalImage: input.hasLocalImageModel
         ) else { return nil }
         let isPicked = used.id == input.imageModelID, quality = used.hasQualities ? input.imageQuality : .automatic
         let chosen = [isPicked ? used.name : nil, quality == .automatic ? nil : quality.name].compactMap { $0 }

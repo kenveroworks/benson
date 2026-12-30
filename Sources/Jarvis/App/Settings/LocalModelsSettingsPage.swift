@@ -1,11 +1,16 @@
 import SwiftUI
 
 /// The models Benson downloads to this Mac, with their size on disk and a download or delete button: the voice
-/// pack (speech recognition and speech detection, one row), Voice ID and echo cancellation. Earlybird and smart
+/// pack (speech recognition and speech detection, one row), Voice ID echo cancellation and image generation. Earlybird and smart
 /// turn detection are built in.
 struct LocalModelsSettingsPage: View {
     @ObservedObject var appState: AppState
 
+    private let image = LocalImageModel.klein4B
+    private let memoryGB = LocalImageDisk.physicalMemoryGB()
+    @AppStorage(ImageSettings.modelKey) private var imageModel = ""
+    @AppStorage(ImageSettings.localPrecisionKey) private var imagePrecision = "int8"
+    @State private var imageSize: Int64 = 0
     @State private var sizes: [LocalModelKind: Int64] = [:]
     @State private var pendingDelete: PendingDelete?
     @State private var refreshToken = 0
@@ -13,10 +18,12 @@ struct LocalModelsSettingsPage: View {
     /// What the delete confirmation is for.
     private enum PendingDelete: Identifiable, Equatable {
         case voicePack
+        case image
         case model(LocalModelKind)
 
         var id: String {
             switch self {
+            case .image: return LocalImageModel.klein4B.id
             case .voicePack: return "voicePack"
             case .model(let kind): return kind.rawValue
             }
@@ -24,6 +31,7 @@ struct LocalModelsSettingsPage: View {
 
         var name: String {
             switch self {
+            case .image: return LocalImageModel.klein4B.name
             case .voicePack: return "the voice pack"
             case .model(let kind): return kind.name
             }
@@ -40,6 +48,17 @@ struct LocalModelsSettingsPage: View {
                 modelRow(.echoCancellation)
             } header: {
                 Text("On this Mac")
+            }
+            Section {
+                imageRow
+                Picker("Quality", selection: $imagePrecision) {
+                    Text("Int8").tag("int8")
+                    if memoryGB >= image.fullPrecisionRAMGB {
+                        Text("Full precision").tag("bf16")
+                    }
+                }
+            } header: {
+                Text("Images")
             } footer: {
                 Text("Downloaded models use \(LocalModelDisk.formatted(totalDownloaded)). They run offline and cost nothing to use.")
                     .foregroundStyle(.secondary)
@@ -223,10 +242,74 @@ struct LocalModelsSettingsPage: View {
         .settingAnchor(kind.searchEntry)
     }
 
+    // MARK: - Images
+
+    private var imageStatus: String {
+        if appState.isLocalImageDownloading {
+            guard let fraction = appState.localImageDownloadFraction else { return "Downloading…" }
+            return "Downloading, \(Int((fraction * 100).rounded()))%…"
+        }
+        if appState.isLocalImageInstalled {
+            return imageSize > 0 ? "On this Mac, \(LocalModelDisk.formatted(imageSize))." : "On this Mac."
+        }
+        return "Not downloaded (\(image.approximateDownload))."
+    }
+
+    private var imageRow: some View {
+        let installed = appState.isLocalImageInstalled
+        let supported = memoryGB >= image.minimumRAMGB
+        return VStack(alignment: .leading, spacing: 6) {
+            LabeledContent {
+                HStack(spacing: 8) {
+                    if appState.isLocalImageDownloading {
+                        if appState.localImageDownloadFraction == nil {
+                            ProgressView().controlSize(.small)
+                                .accessibilityLabel("Downloading \(image.name)")
+                        }
+                    } else {
+                        if imageModel == "local/\(image.id)" && LocalImageEngine.isModelReady() {
+                            SettingsStatusBadge(text: "In use", tint: .green)
+                        }
+                        if !installed && supported {
+                            Button("Download") {
+                                Task { await LocalImageEngine.shared.downloadModelIfNeeded() }
+                            }
+                            .accessibilityLabel("Download \(image.name)")
+                        }
+                        if appState.isLocalImageLoadedInRAM {
+                            Button("Unload") { LocalImageEngine.shared.unload() }
+                                .accessibilityLabel("Unload \(image.name)")
+                        }
+                        if installed || imageSize > 0 {
+                            Button("Delete…", role: .destructive) { pendingDelete = .image }
+                                .accessibilityLabel("Delete \(image.name)")
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 10) {
+                    SettingsRowIcon(symbol: image.symbol, tint: installed ? .accentColor : .secondary)
+                    SettingLabel(title: image.name, detail: "\(image.purpose) \(image.licenseNote). \(imageStatus)")
+                }
+            }
+            if appState.isLocalImageDownloading, let fraction = appState.localImageDownloadFraction {
+                ProgressView(value: fraction).controlSize(.small)
+                    .accessibilityLabel("Downloading \(image.name)")
+            }
+            if !supported {
+                SettingsNote(text: "Needs a \(image.minimumRAMGB) GB Mac.", systemImage: "exclamationmark.triangle.fill", tint: .orange)
+            } else if !installed && !appState.isLocalImageDownloading && !appState.localImageStatusNote.isEmpty {
+                SettingsNote(text: appState.localImageStatusNote, systemImage: "exclamationmark.triangle.fill", tint: .orange)
+            }
+        }
+        .settingAnchor(SettingsIndex.localImageModel)
+    }
+
     // MARK: - Delete
 
     private func size(of item: PendingDelete) -> Int64 {
         switch item {
+        case .image: return imageSize
         case .voicePack: return voicePackSize
         case .model(let kind): return sizes[kind] ?? 0
         }
@@ -235,6 +318,8 @@ struct LocalModelsSettingsPage: View {
     private func delete(_ item: PendingDelete) {
         pendingDelete = nil
         switch item {
+        case .image:
+            LocalImageEngine.shared.removeCachedModel()
         case .voicePack:
             for choice in ParakeetModelChoice.allCases where ParakeetLocalSTT.isModelDownloaded(choice) {
                 ParakeetLocalSTT.shared.removeModel(choice)
@@ -259,6 +344,7 @@ struct LocalModelsSettingsPage: View {
     /// Changes whenever a model may have appeared or disappeared on disk.
     private var sizeKey: String {
         [
+            appState.isLocalImageInstalled, appState.isLocalImageDownloading,
             appState.isParakeetInstalled, appState.isParakeetDownloading,
             appState.isSileroVADInstalled, appState.isSileroVADDownloading,
             appState.isSpeakerModelInstalled, appState.isEnhancerModelInstalled
@@ -266,18 +352,20 @@ struct LocalModelsSettingsPage: View {
     }
 
     private var totalDownloaded: Int64 {
-        sizes.values.reduce(0, +)
+        sizes.values.reduce(imageSize, +)
     }
 
     private func refreshSizes() async {
         let locations = LocalModelKind.allCases.map { ($0, $0.location) }
-        let measured = await Task.detached(priority: .utility) { () -> [LocalModelKind: Int64] in
+        let imageLocation = image.location
+        let measured = await Task.detached(priority: .utility) {
             var result: [LocalModelKind: Int64] = [:]
             for (kind, url) in locations {
                 result[kind] = LocalModelDisk.sizeOnDisk(at: url)
             }
-            return result
+            return (result, LocalModelDisk.sizeOnDisk(at: imageLocation))
         }.value
-        sizes = measured
+        guard !Task.isCancelled else { return }
+        (sizes, imageSize) = measured
     }
 }

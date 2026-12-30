@@ -92,6 +92,25 @@ final class LocalImageTests: XCTestCase {
         XCTAssertEqual(selected(), older.lastPathComponent)
     }
 
+    func testNestedSnapshotDiscoveryFindsCommitUnderDownloadLayout() throws {
+        // HubApi nests its downloads as <base>/models/<repo-id>/snapshots/<commit> and keeps its
+        // own scratch under a .cache directory inside the repo; discovery must find the commit
+        // folder and never mistake the scratch for a broken snapshot (spec §5.3).
+        let repo = folder.appendingPathComponent("models/black-forest-labs--FLUX.2-klein-4B")
+        let snapshots = repo.appendingPathComponent("snapshots")
+        let complete = snapshots.appendingPathComponent("e7b7dc27")
+        try makeSnapshot(at: complete)
+        let partial = snapshots.appendingPathComponent("5e67da95")
+        try makeSnapshot(at: partial)
+        try FileManager.default.removeItem(at: partial.appendingPathComponent("vae"))
+        let scratch = repo.appendingPathComponent(".cache/huggingface/download")
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        try Data().write(to: scratch.appendingPathComponent("blob.abc123.incomplete"))
+
+        // Compared by name: the enumerator resolves /var to /private/var and adds a trailing slash.
+        XCTAssertEqual(LocalImageDisk.newestCompleteSnapshot(in: folder)?.lastPathComponent, complete.lastPathComponent)
+    }
+
     func testLocalModelRegistrationAndProviderGating() throws {
         let model = try XCTUnwrap(ImageModels.all.first { $0.localID == "flux2-klein-4b" })
         XCTAssertEqual(model.provider, .local)

@@ -1331,7 +1331,7 @@ public final class AppState: ObservableObject {
         self.isSpeakerModelInstalled = SpeakerVerifierController.isModelCachedOnDisk()
         self.isSpeakerEnrolled = SpeakerVerifierController.shared.isEnrolled
         self.isEnhancerModelInstalled = SpeechEnhancerController.isModelCachedOnDisk()
-        self.isLocalImageInstalled = LocalImageEngine.isModelDownloaded()
+        self.isLocalImageInstalled = LocalImageEngine.isModelAvailable()
         if let raw = defaults.data(forKey: Self.monthlyUsageKey),
            let decoded = try? JSONDecoder().decode([DailyUsageBucket].self, from: raw) {
             let pruned = RollingUsageLedger.pruned(decoded)

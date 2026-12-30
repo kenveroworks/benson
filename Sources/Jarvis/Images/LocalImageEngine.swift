@@ -2,14 +2,16 @@ import AppKit
 import CoreGraphics
 import Flux2Kit
 import Foundation
+import Hub
 import ImageIO
 import UniformTypeIdentifiers
 
 /// Runs local image models in-process — Flux2Kit on MLX, no Python, no server subprocess.
 /// Follows the voice-pack lifecycle (`ParakeetLocalSTT`, `SpeakerVerifierController`):
-/// user-initiated download into Benson's own cache, lazy load, generation off the main thread,
-/// unload when idle or asleep. State mirrors onto `AppState` so the "On this Mac" page binds
-/// the same way as every other local model.
+/// user-initiated download, lazy load, generation off the main thread, unload when idle or
+/// asleep. Weights already in the user's Hugging Face cache (HF_HOME/HF_HUB_CACHE honored) are
+/// used in place — Benson copies nothing. State mirrors onto `AppState` so the "On this Mac"
+/// page binds the same way as every other local model.
 @MainActor
 final class LocalImageEngine: ObservableObject {
     static let shared = LocalImageEngine()
@@ -46,27 +48,47 @@ final class LocalImageEngine: ObservableObject {
 
     // MARK: - On disk
 
-    /// Whether the weights are in Benson's cache (the settings row and the picker ask this).
+    /// Whether Benson downloaded the weights itself — what the Delete button offers. A model
+    /// that only sits in the user's Hugging Face cache is never deleted by Benson: Benson does
+    /// not own that copy.
     nonisolated static func isModelDownloaded(_ model: LocalImageModel = .klein4B) -> Bool {
-        LocalImageDisk.isCompleteSnapshot(at: LocalImageDisk.cacheDirectory(for: model))
+        LocalImageDisk.bensonSnapshot(for: model) != nil
     }
 
-    /// Downloaded and this Mac has the memory for the default quantization — what the image
+    /// Whether the weights are on this Mac at all — in Benson's folder or, used in place, the
+    /// standard Hugging Face cache honoring HF_HOME/HF_HUB_CACHE (spec §5.3, as amended
+    /// 2026-12-30).
+    nonisolated static func isModelAvailable(_ model: LocalImageModel = .klein4B) -> Bool {
+        snapshotURL(for: model) != nil
+    }
+
+    /// The snapshot to run from: Benson's own copy first, else the user's Hugging Face cache.
+    nonisolated static func snapshotURL(for model: LocalImageModel = .klein4B) -> URL? {
+        LocalImageDisk.bensonSnapshot(for: model) ?? LocalImageDisk.huggingFaceSnapshot(for: model)
+    }
+
+    /// Available and this Mac has the memory for the default quantization — what the image
     /// picker offers.
     nonisolated static func isModelReady(_ model: LocalImageModel = .klein4B) -> Bool {
-        isModelDownloaded(model) && LocalImageDisk.physicalMemoryGB() >= model.minimumRAMGB
+        isModelAvailable(model) && LocalImageDisk.physicalMemoryGB() >= model.minimumRAMGB
     }
 
     // MARK: - Download
 
-    /// Fetches weights into Benson's cache. A complete snapshot already in the standard
-    /// Hugging Face cache is copied from there (offline, no bandwidth); otherwise it downloads
-    /// from the Hub. Never runs unless the user asks — the voice pack's rule. Returns whether
-    /// the model is on disk when it finishes.
+    /// Fetches weights. A complete snapshot already in the standard Hugging Face cache
+    /// (HF_HOME/HF_HUB_CACHE honored) is used in place — offline, no bandwidth, no copy;
+    /// otherwise it downloads straight into Benson's folder. Never runs unless the user asks —
+    /// the voice pack's rule. Returns whether the model is on disk when it finishes.
     @discardableResult
     func downloadModelIfNeeded(progress: (@MainActor (String) -> Void)? = nil) async -> Bool {
         guard !isDownloading else { return await downloadTask?.value ?? false }
         let model = LocalImageModel.klein4B
+        // Already on this Mac — in Benson's folder or in the user's Hugging Face cache, used
+        // in place. Nothing to fetch; this is the safety net for double-clicks and stale state.
+        if Self.isModelAvailable(model) {
+            AppState.shared.isLocalImageInstalled = true
+            return true
+        }
         isDownloading = true
         AppState.shared.isLocalImageDownloading = true
         setStatusNote("Downloading \(model.name) (\(model.approximateDownload))…")
@@ -108,98 +130,61 @@ final class LocalImageEngine: ObservableObject {
         init(_ description: String) { self.description = description }
     }
 
-    /// Downloads or copies, off the main thread. `report` fires at most a few times per second
-    /// (throttled like the voice pack's), with the overall fraction 0...1 and a plain label.
+    /// Fetches weights, off the main thread. A complete snapshot in the standard Hugging Face
+    /// cache (HF_HOME/HF_HUB_CACHE honored) is used in place and nothing happens — no network,
+    /// no copy. Otherwise the download goes straight into Benson's folder via HubApi's explicit
+    /// `downloadBase`: Flux2Kit's `downloadFluxSnapshot` wrapper cannot target that place (its
+    /// default is `~/Documents/huggingface` and it ignores HF_HOME). `report` fires at most a
+    /// few times per second (throttled like the voice pack's), with the overall fraction 0...1
+    /// and a plain label.
     private nonisolated static func fetch(model: LocalImageModel, report: @escaping @Sendable (Double, String) -> Void) async throws {
         let files = FileManager.default
-        let cache = LocalImageDisk.cacheDirectory(for: model)
-        // Already there.
-        if LocalImageDisk.isCompleteSnapshot(at: cache) { return }
+        // Already on this Mac — Benson's folder, or the user's Hugging Face cache in place.
+        if LocalImageDisk.bensonSnapshot(for: model, fileManager: files) != nil
+            || LocalImageDisk.huggingFaceSnapshot(for: model, fileManager: files) != nil { return }
 
-        // A complete snapshot in the Hugging Face cache becomes a local copy first: fast,
-        // offline, no bandwidth. Benson still owns one canonical location (spec §5.3).
-        var fromCache = LocalImageDisk.huggingFaceSnapshot(for: model, fileManager: files)
-        let needsDownload = fromCache == nil
-        if needsDownload {
-            let throttle = DownloadProgressThrottle()
-            fromCache = try await Task.detached(priority: .userInitiated) {
-                try await downloadFluxSnapshot(repoId: model.repo) { fraction in
-                    let label = "Downloading \(model.name) — \(Int(fraction * 100))%"
-                    guard throttle.shouldEmit(fraction: fraction, label: "Downloading") else { return }
-                    // The last tenth belongs to the copy into Benson's cache.
-                    report(fraction * 0.9, label)
-                }
-            }.value
-        }
-        guard let snapshot = fromCache else {
-            throw FetchProblem("The Hugging Face cache holds no complete snapshot of \(model.repo).")
-        }
-        try Task.checkCancellation()
-        let label = "Copying into Benson's cache"
-        // A snapshot copied from the Hugging Face cache owns the whole 0...1; a download leaves
-        // the last tenth for the copy.
-        let copyBase = needsDownload ? 0.9 : 0.0
-        report(copyBase, "\(label)…")
+        let api = HubApi(downloadBase: LocalImageDisk.cacheDirectory(for: model))
+        let throttle = DownloadProgressThrottle()
         try await Task.detached(priority: .userInitiated) {
-            try Self.copy(snapshot: snapshot, into: cache) { done in
-                report(copyBase + (1 - copyBase) * done, "\(label) — \(Int(done * 100))%")
+            _ = try await api.snapshot(from: Hub.Repo(id: model.repo)) { progress in
+                let fraction = progress.fractionCompleted
+                guard throttle.shouldEmit(fraction: fraction, label: "Downloading") else { return }
+                report(fraction, "Downloading \(model.name) — \(Int((fraction * 100).rounded()))%")
             }
         }.value
-        // Validate what landed; a half-copied cache must not look installed (the Voice ID rule).
-        guard LocalImageDisk.isCompleteSnapshot(at: cache) else {
-            try? files.removeItem(at: cache)
-            throw FetchProblem("The copy into Benson's cache did not complete.")
+        // snapshot() hands back its destination even when the task was cancelled mid-download,
+        // so only a complete snapshot may look installed (the Voice ID rule). Benson's folder
+        // holds only this model's files, so the scan below finds what really landed.
+        guard LocalImageDisk.bensonSnapshot(for: model, fileManager: files) != nil else {
+            try? files.removeItem(at: LocalImageDisk.cacheDirectory(for: model))
+            throw FetchProblem("The download of \(model.repo) did not complete.")
         }
     }
 
-    /// Copies a snapshot — whose files may be symlinks into the Hugging Face blob store — into
-    /// Benson's cache as real files, reporting 0...1 as files finish.
-    private nonisolated static func copy(snapshot: URL, into destination: URL, report: @Sendable (Double) -> Void) throws {
-        let files = FileManager.default
-        var isDirectory: ObjCBool = false
-        guard files.fileExists(atPath: snapshot.path, isDirectory: &isDirectory), isDirectory.boolValue else {
-            throw FetchProblem("The snapshot at \(snapshot.path) is not a folder.")
-        }
-        guard let enumerator = files.enumerator(at: snapshot, includingPropertiesForKeys: [.isRegularFileKey]) else {
-            throw FetchProblem("Could not read the snapshot at \(snapshot.path).")
-        }
-        var sources: [URL] = []
-        for case let entry as URL in enumerator where (try? entry.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true {
-            sources.append(entry)
-        }
-        guard !sources.isEmpty else { throw FetchProblem("The snapshot at \(snapshot.path) holds no files.") }
-        try files.createDirectory(at: destination, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        for (done, source) in sources.enumerated() {
-            try Task.checkCancellation()
-            let relative = source.path.dropFirst(snapshot.path.count).drop(while: { $0 == "/" })
-            let target = destination.appendingPathComponent(String(relative))
-            try files.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-            // Resolving turns blob symlinks into the real files and fails loudly on a broken link.
-            try files.copyItem(at: source.resolvingSymlinksInPath(), to: target)
-            report(Double(done + 1) / Double(sources.count))
-        }
-    }
-
-    /// Deletes the weights from this Mac (Settings > On this Mac). Keeps the model selection,
-    /// like the voice pack's delete; logs the space freed.
+    /// Deletes the weights Benson downloaded from this Mac (Settings > On this Mac). Never
+    /// touches the user's Hugging Face cache — Benson does not own that copy. Keeps the model
+    /// selection, like the voice pack's delete; logs the space freed.
     func removeCachedModel(_ model: LocalImageModel = .klein4B) {
         // Release first: deleting weights from under a resident pipeline is never kind.
         unload()
         let cache = LocalImageDisk.cacheDirectory(for: model)
         let freed = LocalModelDisk.sizeOnDisk(at: cache)
         try? FileManager.default.removeItem(at: cache)
-        AppState.shared.isLocalImageInstalled = false
+        // If the model also sits in the user's Hugging Face cache it stays available, used
+        // in place — deleting Benson's copy is not "not downloaded" in that case.
+        AppState.shared.isLocalImageInstalled = Self.isModelAvailable(model)
         setStatusNote("")
-        AppState.shared.appendLog("Local image: \(model.name) removed from disk (\(LocalModelDisk.formatted(freed)) freed)")
+        AppState.shared.appendLog("Local image: \(model.name) removed from Benson's folder (\(LocalModelDisk.formatted(freed)) freed)")
     }
 
     // MARK: - Load
 
-    /// Brings the pipeline up — lazily (the spike measured 0.4 s), from Benson's cache only.
-    /// Reloads when the quantization setting changed since the resident pipeline.
+    /// Brings the pipeline up — lazily (the spike measured 0.4 s), from Benson's folder or,
+    /// used in place, the user's Hugging Face cache. Reloads when the quantization setting
+    /// changed since the resident pipeline.
     func ensureLoaded() async throws -> Flux2Pipeline {
         let model = LocalImageModel.klein4B
-        guard Self.isModelDownloaded(model) else { throw ImageRequest.Problem.modelNotDownloaded }
+        guard let repoPath = Self.snapshotURL(for: model) else { throw ImageRequest.Problem.modelNotDownloaded }
         let quantization = Self.resolvedQuantization(model)
         let memory = LocalImageDisk.physicalMemoryGB()
         let needed = LocalImageDisk.neededMemoryGB(for: model, quantization: quantization)
@@ -216,7 +201,7 @@ final class LocalImageEngine: ObservableObject {
             try await Flux2Pipeline(
                 configuration: PipelineConfiguration(
                     repoId: model.repo,
-                    repoPath: LocalImageDisk.cacheDirectory(for: model),
+                    repoPath: repoPath,
                     // bf16 is full precision; int8 is the default that fits 16 GB Macs (spec §5.4).
                     quantize: quantization == "bf16" ? nil : "int8",
                     residency: .keepResident))
@@ -235,10 +220,37 @@ final class LocalImageEngine: ObservableObject {
             return made
         } catch {
             loadTask = nil
-            setStatusNote("")
+            if Self.isDamagedWeights(error), LocalImageDisk.bensonSnapshot(for: model) != nil {
+                // Benson's own copy failed on its weights: remove it so the next Download
+                // re-fetches (the Voice ID corrupt-cache rule). A snapshot in the user's
+                // Hugging Face cache is never removed — Benson does not own that copy.
+                try? FileManager.default.removeItem(at: LocalImageDisk.cacheDirectory(for: model))
+                let stillThere = Self.isModelAvailable(model)
+                AppState.shared.isLocalImageInstalled = stillThere
+                setStatusNote(stillThere
+                    ? ""
+                    : "\(model.name)'s weights were damaged and removed. Press Download to fetch them again.")
+                AppState.shared.appendLog(stillThere
+                    ? "Local image: removed Benson's damaged copy of \(model.name); the Hugging Face cache will be used instead"
+                    : "Local image: removed Benson's damaged copy of \(model.name)")
+            } else {
+                setStatusNote("")
+            }
             AppState.shared.appendLog("Local image: \(model.name) could not load — \(error)")
             throw error
         }
+    }
+
+    /// Errors that mean the weights on disk are damaged — truncated safetensors, missing
+    /// tensors — rather than a missing snapshot or a usage mistake. Flux2Kit signals truncation
+    /// as `missingWeights` and shard/safetensors problems as `loadFailed` (WeightLoading.swift).
+    private nonisolated static func isDamagedWeights(_ error: any Error) -> Bool {
+        if case Flux2Error.missingWeights = error { return true }
+        if case Flux2Error.loadFailed(let message) = error {
+            let said = message.lowercased()
+            return said.contains("safetensors") || said.contains("weights") || said.contains("corrupt")
+        }
+        return false
     }
 
     /// The quantization to run at: the user's setting, clamped to what this Mac's memory offers.

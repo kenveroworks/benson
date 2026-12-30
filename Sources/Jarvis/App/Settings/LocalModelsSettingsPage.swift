@@ -11,6 +11,9 @@ struct LocalModelsSettingsPage: View {
     @AppStorage(ImageSettings.modelKey) private var imageModel = ""
     @AppStorage(ImageSettings.localPrecisionKey) private var imagePrecision = "int8"
     @State private var imageSize: Int64 = 0
+    /// Whether Benson downloaded the weights itself — the Delete button's precondition. A model
+    /// that only sits in the user's Hugging Face cache is used in place and never deleted here.
+    @State private var imageOwnedByBenson = false
     @State private var sizes: [LocalModelKind: Int64] = [:]
     @State private var pendingDelete: PendingDelete?
     @State private var refreshToken = 0
@@ -250,7 +253,12 @@ struct LocalModelsSettingsPage: View {
             return "Downloading, \(Int((fraction * 100).rounded()))%…"
         }
         if appState.isLocalImageInstalled {
-            return imageSize > 0 ? "On this Mac, \(LocalModelDisk.formatted(imageSize))." : "On this Mac."
+            if imageOwnedByBenson {
+                return imageSize > 0 ? "On this Mac, \(LocalModelDisk.formatted(imageSize))." : "On this Mac."
+            }
+            // Used in place from the user's Hugging Face cache — Benson copied nothing, so it
+            // shows no size and offers no Delete (spec §5.3, as amended).
+            return "On this Mac, in your Hugging Face cache."
         }
         return "Not downloaded (\(image.approximateDownload))."
     }
@@ -280,7 +288,7 @@ struct LocalModelsSettingsPage: View {
                             Button("Unload") { LocalImageEngine.shared.unload() }
                                 .accessibilityLabel("Unload \(image.name)")
                         }
-                        if installed || imageSize > 0 {
+                        if imageOwnedByBenson {
                             Button("Delete…", role: .destructive) { pendingDelete = .image }
                                 .accessibilityLabel("Delete \(image.name)")
                         }
@@ -363,9 +371,9 @@ struct LocalModelsSettingsPage: View {
             for (kind, url) in locations {
                 result[kind] = LocalModelDisk.sizeOnDisk(at: url)
             }
-            return (result, LocalModelDisk.sizeOnDisk(at: imageLocation))
+            return (result, LocalModelDisk.sizeOnDisk(at: imageLocation), LocalImageEngine.isModelDownloaded())
         }.value
         guard !Task.isCancelled else { return }
-        (sizes, imageSize) = measured
+        (sizes, imageSize, imageOwnedByBenson) = measured
     }
 }

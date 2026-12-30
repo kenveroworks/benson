@@ -204,8 +204,8 @@ tens of MB to the app binary and release zip. Model weights are **never** bundle
 | Voice-pack precedent (today's code) | Local image equivalent |
 | --- | --- |
 | `LocalModelKind` enum: `name`, `purpose`, `approximateDownload`, `symbol`, `location`, `searchEntry` (`LocalModelCatalog.swift`) | `LocalImageModel` registry: same fields + `repo` (HF id), `minimumRAMGB`, `licenseNote`, `pipeline` builder |
-| `ParakeetLocalSTT.cacheDirectory(for:)` / `SpeakerVerifierController.cachedModelURL()` | `~/Library/Application Support/Benson/ImageModels/FLUX.2-klein-4B/` (diffusers snapshot layout: `model_index.json`, `tokenizer/`, `scheduler/`, `transformer/`, `text_encoder/`, `vae/`) |
-| `isModelDownloaded` / `isModelCachedOnDisk` (Voice ID validates `coremldata.bin`, rejects `.partial` files) | `isModelDownloaded`: `model_index.json` + safetensors index present, no `.partial` files; corrupt → remove and re-fetch (Voice ID's exact pattern) |
+| `ParakeetLocalSTT.cacheDirectory(for:)` / `SpeakerVerifierController.cachedModelURL()` | `~/Library/Application Support/Benson/ImageModels/flux2-klein-4b/` — Benson's own downloads only (diffusers snapshot layout under HubApi's repo folder: `model_index.json`, `tokenizer/`, `scheduler/`, `transformer/`, `text_encoder/`, `vae/`) |
+| `isModelDownloaded` / `isModelCachedOnDisk` (Voice ID validates `coremldata.bin`, rejects `.partial` files) | `isModelDownloaded` (Benson's copy) and `isModelAvailable` (Benson's copy or the user's HF cache, used in place): `model_index.json` + safetensors index present, no `.partial`/`.incomplete` files; Benson's copy corrupt → remove and re-fetch (Voice ID's exact pattern; the user's HF cache is never removed) |
 | `downloadModel()` — user-initiated, "never downloads ~600 MB silently on launch" | Download button per row; "about 17 GB" estimate shown before; never auto-download |
 | `DownloadProgressThrottle` + `fraction` + `statusNote` + `appendLog` | Same: at-most-a-few-updates-per-second, `LocalImageDownloadFraction`, status note, log lines |
 | Single-flight `activeDownloadTask` (Voice ID) | Same |
@@ -216,10 +216,18 @@ tens of MB to the app binary and release zip. Model weights are **never** bundle
 | `downloadModelIfNeeded(progress:) async -> Bool` | Same signature on `LocalImageEngine` |
 | Row chrome in `LocalModelsSettingsPage` (size, badges, delete confirmation) | New **Images** section on the same "On this Mac" page |
 
-**Already-downloaded models** (the original ask): before a network download, the Download action checks the standard
-HF cache (`~/.cache/huggingface/hub/models--black-forest-labs--FLUX.2-klein-4B`, honoring `HF_HOME`/`HF_HUB_CACHE`).
-A valid snapshot there means a **local copy into Benson's cache** (fast, offline, no bandwidth) — Benson still owns
-one canonical location, so Delete works uniformly. Benson never reads weights from outside its own cache at runtime.
+**Already-downloaded models** (the original ask), as amended 2026-12-30: the Download action checks Benson's folder
+first, then the standard HF cache (`models--black-forest-labs--FLUX.2-klein-4B`, honoring `HF_HOME`/`HF_HUB_CACHE`).
+A complete snapshot there is **used in place** — zero copies, zero internal disk, offline. Only when the model is
+absent from both does Benson download, and then **straight into its own folder** via HubApi's explicit `downloadBase`
+(Flux2Kit's `downloadFluxSnapshot` wrapper cannot target that place — its default is `~/Documents/huggingface` and it
+ignores HF_HOME). Delete removes only Benson's copy; the user's Hugging Face cache is never touched. A load failure
+pointing at damaged weights removes Benson's copy so the next Download re-fetches (Voice ID's pattern); a snapshot
+from the user's cache is never removed.
+
+**License** (verified against the on-disk `LICENSE.md`): FLUX.2 [klein] **4B** is full Apache-2.0 — commercial use
+allowed. The 9B sibling is non-commercial and must never be added to the registry. FLUX.1 [schnell] is not an option
+here either: Flux2Kit is FLUX.2-only (Qwen3 text encoder); schnell is a 2024-era T5/CLIP architecture.
 
 ### 5.4 `LocalImageEngine` — in-process native runtime
 

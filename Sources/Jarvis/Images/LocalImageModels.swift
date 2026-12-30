@@ -1,8 +1,9 @@
 import Foundation
 
 /// An image model Benson can run on this Mac — the image-side counterpart of `LocalModelKind`.
-/// Same methodology (docs/DESIGN-local-images.md §5.3): the user starts the download, Benson owns
-/// one canonical cache location, and nothing is ever fetched on its own.
+/// Same methodology (docs/DESIGN-local-images.md §5.3): the user starts the download, weights
+/// either already sit on this Mac (the user's Hugging Face cache, used in place) or land in
+/// Benson's own folder, and nothing is ever fetched on its own.
 struct LocalImageModel: Identifiable, Equatable, Sendable {
     let id: String
     let name: String
@@ -18,11 +19,14 @@ struct LocalImageModel: Identifiable, Equatable, Sendable {
     let fullPrecisionRAMGB: Int
 
     var symbol: String { "photo" }
-    /// The folder holding the weights — the same one the delete action removes.
+    /// Benson's folder for these weights — the one the delete action removes. The user's
+    /// Hugging Face cache, when it holds the model too, is a separate copy Benson never touches.
     var location: URL? { LocalImageDisk.cacheDirectory(for: self) }
 
     /// FLUX.2 [klein] 4B — the P1 model: step-distilled (4 steps is its designed operating
     /// point), good quality at int8 on 16 GB Macs (docs/DESIGN-local-images.md §3.2, §6.1).
+    /// Apache-2.0, commercial use allowed — the 4B checkpoint specifically. The 9B sibling is
+    /// under a NON-commercial license and must never be added (model card, release decision 4).
     static let klein4B = LocalImageModel(
         id: "flux2-klein-4b",
         name: "FLUX.2 [klein] 4B",
@@ -45,8 +49,9 @@ struct LocalImageModel: Identifiable, Equatable, Sendable {
 /// Where local image weights live, and whether what is there is complete. Pure helpers, so they
 /// can be tested with a temporary folder (like `LocalModelDisk`).
 enum LocalImageDisk {
-    /// Benson's canonical cache: one folder per model, so delete works uniformly and runtime
-    /// never reads weights from outside it (spec §5.3).
+    /// Benson's own download folder — one per model, so delete works uniformly. Weights Benson
+    /// downloaded live here and only here; the user's Hugging Face cache is read in place but
+    /// never written or deleted by Benson (spec §5.3, as amended 2026-12-30).
     static func cacheDirectory(for model: LocalImageModel) -> URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Benson/ImageModels", isDirectory: true)
@@ -84,13 +89,26 @@ enum LocalImageDisk {
         guard let enumerator = fileManager.enumerator(at: url, includingPropertiesForKeys: nil) else { return false }
         for case let entry as URL in enumerator {
             let name = entry.lastPathComponent
+            // HubApi keeps its own download scratch under a .cache directory inside the repo;
+            // its .incomplete staging files there are not signs of a broken snapshot.
+            if entry.path.contains("/.cache/") { continue }
             if name.hasSuffix(".partial") || name.hasSuffix(".incomplete") { return false }
         }
         return true
     }
 
+    /// The newest complete snapshot Benson downloaded itself, or nil. Benson's download directory
+    /// holds only this model's files, so everything complete found inside belongs to it.
+    static func bensonSnapshot(
+        for model: LocalImageModel,
+        fileManager: FileManager = .default
+    ) -> URL? {
+        newestCompleteSnapshot(in: cacheDirectory(for: model), fileManager: fileManager)
+    }
+
     /// The newest complete snapshot of `model` in the standard Hugging Face cache, or nil —
-    /// what the Download action checks before it goes to the network (spec §5.3).
+    /// weights Benson uses in place when the user already has them (spec §5.3, as amended
+    /// 2026-12-30: honor HF_HOME/HF_HUB_CACHE, copy nothing).
     static func huggingFaceSnapshot(
         for model: LocalImageModel,
         fileManager: FileManager = .default
@@ -99,12 +117,35 @@ enum LocalImageDisk {
             .appendingPathComponent(model.hfCacheFolder, isDirectory: true)
             .appendingPathComponent("snapshots", isDirectory: true)
         guard let entries = try? fileManager.contentsOfDirectory(at: snapshots, includingPropertiesForKeys: [.contentModificationDateKey]) else { return nil }
-        func changed(_ url: URL) -> Date {
-            (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+        return newest(of: entries.filter { isCompleteSnapshot(at: $0, fileManager: fileManager) })
+    }
+
+    /// Finds the newest complete snapshot at any depth under `root` (Benson's download directory
+    /// nests it under the repo id, whose shape is HubApi's to choose). Internal so the nested
+    /// layout HubApi produces can be tested with a temporary folder.
+    static func newestCompleteSnapshot(in root: URL, fileManager: FileManager = .default) -> URL? {
+        guard let enumerator = fileManager.enumerator(
+            at: root, includingPropertiesForKeys: [.isDirectoryKey, .contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else { return nil }
+        var candidates: [URL] = []
+        for case let entry as URL in enumerator {
+            guard (try? entry.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true else { continue }
+            if fileManager.fileExists(atPath: entry.appendingPathComponent("model_index.json").path) {
+                // A snapshot root: do not descend into it looking for nested ones.
+                enumerator.skipDescendants()
+                if isCompleteSnapshot(at: entry, fileManager: fileManager) { candidates.append(entry) }
+            }
         }
-        return entries
-            .filter { isCompleteSnapshot(at: $0, fileManager: fileManager) }
-            .max(by: { changed($0) < changed($1) })
+        return newest(of: candidates)
+    }
+
+    private static func newest(of urls: [URL]) -> URL? {
+        urls.max { changed($0) < changed($1) }
+    }
+
+    private static func changed(_ url: URL) -> Date {
+        (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
     }
 
     /// Memory the model needs at this quantization, in GB — what the picker and the engine

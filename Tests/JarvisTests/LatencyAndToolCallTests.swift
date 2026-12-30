@@ -209,8 +209,9 @@ final class LatencyAndToolCallTests: XCTestCase {
         // (`keep_listening`), by 350 for the voice of its replies and for deleting what it keeps, and by 300 for remembering something and for
         // sites with short names. The provider caches it, so this costs a request nothing it can feel. It went down by 1,650
         // when drawing became a step, and up by 350 for animations and for images, and up by 433 for the four setup kinds of
-        // images: a local model brought a choice and a fetch (spec §5.9 of DESIGN-local-images).
-        XCTAssertLessThan(promptChars + schemaChars, 19_250)
+        // images: a local model brought a choice and a fetch (spec §5.9 of DESIGN-local-images), and up by 140 for the
+        // download's live state — asking how a download is going must not become a watch or a shell (spec §5.11).
+        XCTAssertLessThan(promptChars + schemaChars, 19_400)
     }
 
     // MARK: - Request trace and latency log

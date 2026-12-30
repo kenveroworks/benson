@@ -133,6 +133,9 @@ final class LocalImageEngine: ObservableObject {
             setStatusNote("Ready")
             AppState.shared.isLocalImageInstalled = true
             AppState.shared.appendLog("Local image: \(model.name) is on this Mac")
+            // Benson knows when the download finishes and says so — the user never has to ask,
+            // and nothing has to watch the screen for it (spec §5.11).
+            AppState.shared.announceLocalImageReady(model.name)
         }
         return downloaded
     }
@@ -147,9 +150,10 @@ final class LocalImageEngine: ObservableObject {
     /// cache (HF_HOME/HF_HUB_CACHE honored) is used in place and nothing happens — no network,
     /// no copy. Otherwise the download goes straight into Benson's folder via HubApi's explicit
     /// `downloadBase`: Flux2Kit's `downloadFluxSnapshot` wrapper cannot target that place (its
-    /// default is `~/Documents/huggingface` and it ignores HF_HOME). `report` fires at most a
-    /// few times per second (throttled like the voice pack's), with the overall fraction 0...1
-    /// and a plain label.
+    /// default is `~/Documents/huggingface` and it ignores HF_HOME). Only the diffusers layout is
+    /// fetched (`model.downloadGlobs`) — the repo's single-file checkpoint duplicate is not.
+    /// `report` fires at most a few times per second (throttled like the voice pack's), with the
+    /// overall fraction 0...1 and a plain label.
     private nonisolated static func fetch(model: LocalImageModel, report: @escaping @Sendable (Double, String) -> Void) async throws {
         let files = FileManager.default
         // Already on this Mac — Benson's folder, or the user's Hugging Face cache in place.
@@ -159,7 +163,7 @@ final class LocalImageEngine: ObservableObject {
         let api = HubApi(downloadBase: LocalImageDisk.cacheDirectory(for: model))
         let throttle = DownloadProgressThrottle()
         try await Task.detached(priority: .userInitiated) {
-            _ = try await api.snapshot(from: Hub.Repo(id: model.repo)) { progress in
+            _ = try await api.snapshot(from: Hub.Repo(id: model.repo), matching: model.downloadGlobs) { progress in
                 let fraction = progress.fractionCompleted
                 guard throttle.shouldEmit(fraction: fraction, label: "Downloading") else { return }
                 report(fraction, "Downloading \(model.name) — \(Int((fraction * 100).rounded()))%")

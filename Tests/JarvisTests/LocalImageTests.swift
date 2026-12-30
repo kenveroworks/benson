@@ -139,6 +139,37 @@ final class LocalImageTests: XCTestCase {
             "Today\u{2019}s spending limit is reached — finishing it on this Mac instead.")
     }
 
+    // Download status (spec §5.11): asking how a download is going answers with the live truth —
+    // never a watch of the screen, never a stale plan, and a finished download is announced, so
+    // the user never has to ask again.
+    func testDownloadNoteAnswersTheLiveTruth() throws {
+        let model = LocalImageModel.klein4B
+        let running = try XCTUnwrap(ImageSetup.downloadNote(isDownloading: true, fraction: 0.62, available: false, model: model))
+        XCTAssertTrue(running.contains("62% done"), running)
+        XCTAssertTrue(running.contains("no watching needed"), "the answer retires the watch")
+        let starting = try XCTUnwrap(ImageSetup.downloadNote(isDownloading: true, fraction: nil, available: false, model: model))
+        XCTAssertTrue(starting.contains("0% done"), "no fraction yet is still honest")
+        let ready = try XCTUnwrap(ImageSetup.downloadNote(isDownloading: false, fraction: nil, available: true, model: model))
+        XCTAssertEqual(ready, "\(model.name) is already on this Mac. That is all: tell the user it is ready to use")
+        XCTAssertNil(ImageSetup.downloadNote(isDownloading: false, fraction: nil, available: false, model: model), "neither: the gates run and the fetch starts")
+    }
+
+    // The download takes the diffusers layout the pipeline loads and leaves the repo's
+    // single-file checkpoint duplicate (~7 GB) behind — the copy says "about 17 GB" because the
+    // layout measures 16.0, and the disk gate reserves for 17.
+    func testDownloadGlobsTakeTheLayoutAndLeaveTheDuplicate() {
+        let globs = LocalImageModel.klein4B.downloadGlobs
+        func matches(_ file: String) -> Bool { globs.contains { fnmatch($0, file, 0) == 0 } }
+        XCTAssertTrue(matches("model_index.json"))
+        for component in ["tokenizer", "scheduler", "transformer", "text_encoder", "vae"] {
+            XCTAssertTrue(matches("\(component)/config.json"), component)
+            XCTAssertTrue(matches("\(component)/nested/deep/file.safetensors"), "\(component)/* spans / without FNM_PATHNAME")
+        }
+        XCTAssertFalse(matches("flux-2-klein-4b.safetensors"), "the single-file duplicate is not fetched")
+        XCTAssertFalse(matches("editing.jpg"))
+        XCTAssertFalse(matches("README.md"))
+    }
+
     // The disk gate (spec §5.4): 17 GB of weights must still leave 20 GB free afterwards.
     func testDownloadRoomGate() {
         let model = LocalImageModel.klein4B

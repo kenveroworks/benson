@@ -277,6 +277,10 @@ here either: Flux2Kit is FLUX.2-only (Qwen3 text encoder); schnell is a 2024-era
   the download and counts as reclaimable credit. The check runs at download start — the settings button, a voice
   "download it", and the self-heal path all pass through `downloadModelIfNeeded` — and the row warns at rest with the
   same words. The HF-cache in-place path needs no disk and skips the gate.
+- **Download contents** (2026-12-30, dogfood): only the diffusers layout the pipeline loads is fetched —
+  `model_index.json` and the five component folders (`downloadGlobs`, fnmatch over the repo's file list). The repo
+  also carries a single-file checkpoint duplicate (~7 GB) the pipeline never reads; fetching it made the download
+  23 GB when the copy says "about 17 GB" (the layout measures 16.0) and the disk gate reserves for 17.
 
 ### 5.5 Server complement — `LocalImageServerController` (detect + Start)
 
@@ -397,6 +401,30 @@ finish:
   missing model, a rejected key, the network) retry once on the local model when the weights are here. A moderation
   refusal is respected, not routed around; `notKept` is the same disk, so it stops both.
 - One retry per order, never chained; a second failure surfaces as it is. A cancellation is never retried around.
+
+### 5.11 Asking about a download (added 2026-12-30, dogfood)
+
+The first dogfood round exposed the gap: the engine completed the download and logged "is on this
+Mac" one second after the last byte landed, yet the user asked five more times over the next
+fifteen minutes and Benson kept answering "still downloading" from its own stale plan — because no
+voice kind existed to ask about a download's state. The brain improvised: `watch_screen` for a
+condition the screen never shows, Settings opened and misread, a shell `du` that errored. The fix
+makes the live truth a first-class answer, and completion announce itself:
+
+- **The `download` kind answers status** (alias `status`): while a download runs it reports the
+  fraction ("62% done, about 10.5 GB of about 17 GB"); when the weights are on disk it answers
+  "already on this Mac … ready to use"; only when neither holds do the RAM/disk gates run and the
+  fetch start (`ImageSetup.downloadNote`, pure and tested).
+- **Completion is announced, not waited for**: when a fresh download finishes, Benson plays the
+  completion cue and — when nothing else is going on — says it ("FLUX.2 [klein] 4B is downloaded
+  and ready for images"), the way a background task's news is told. The settings row and the log
+  carry the same news. The user never has to ask, and nothing watches the screen.
+- **The brain is told not to improvise**: the prompt's `download` sentence carries the status
+  behavior and an explicit "never watch the screen or run shell for that".
+
+The download always lands in Benson's own `~/Library/Application Support/Benson/ImageModels`
+folder — the app's own, which no TCC permission can gate — and an existing Hugging Face cache is
+used in place, so "no download needed" answers instantly with no completion checking at all.
 
 ---
 

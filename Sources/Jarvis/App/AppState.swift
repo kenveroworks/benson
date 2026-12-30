@@ -1576,6 +1576,16 @@ public final class AppState: ObservableObject {
         }
     }
 
+    /// The local image download finished — Benson tells the user, the way a background task's
+    /// news is told: a completion cue, and the words when nothing else is going on (spec §5.11).
+    /// The settings row and the log carry the same news; the user never has to ask, and nothing
+    /// has to watch the screen for it.
+    func announceLocalImageReady(_ name: String) {
+        SoundCuePlayer.shared.play(.done, isAwaited: true)
+        guard voiceReplyChoice != .off, phase == .sleeping, pendingConfirmation == nil else { return }
+        DarianTTSPlayer.shared.speak("\(name) is downloaded and ready for images.", voice: voiceReplyChoice)
+    }
+
     private func flushLogsAsync() {
         logFlushTask = nil
         guard hasPendingLogFlush else { return }

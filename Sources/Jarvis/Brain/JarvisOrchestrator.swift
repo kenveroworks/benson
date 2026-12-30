@@ -12282,7 +12282,7 @@ public final class JarvisOrchestrator {
         case "close":
             return SingleExecResult("it was closed already")
         default:
-            return SingleExecResult("kind is change, large, full, small, back, save, wallpaper, close, setup, model, download or settings", failed: true)
+            return SingleExecResult("kind is change, large, full, small, back, save, wallpaper, close, setup, model, download, status or settings", failed: true)
         }
     }
 
@@ -12310,13 +12310,18 @@ public final class JarvisOrchestrator {
             UserDefaults.standard.set(id, forKey: ImageSettings.modelKey)
             let name = id.isEmpty ? "Automatic" : (ImageModels.all.first { $0.id == id }?.name ?? id)
             return SingleExecResult("The image model is now \(name). That is all: confirm it in a few words")
-        case "download":
+        case "download", "status":
             let model = LocalImageModel.klein4B
             guard LocalImageDisk.physicalMemoryGB() >= model.minimumRAMGB else {
                 return SingleExecResult("This Mac cannot run \(model.name) locally — it needs \(model.minimumRAMGB) GB of memory. A cloud model with an OpenRouter or OpenAI key is the way", failed: true)
             }
-            if LocalImageEngine.isModelAvailable(model) {
-                return SingleExecResult("\(model.name) is already on this Mac. That is all: tell the user it is ready to use")
+            // The live truth first: a download under way answers with its fraction, one that
+            // finished answers "ready" — asking is never a watch of the screen (spec §5.11).
+            if let note = ImageSetup.downloadNote(
+                isDownloading: LocalImageEngine.shared.isDownloading,
+                fraction: LocalImageEngine.shared.downloadFraction,
+                available: LocalImageEngine.isModelAvailable(model), model: model) {
+                return SingleExecResult(note)
             }
             // The disk gate answers here in the same words the Download button would (§5.4).
             let credit = Int(LocalModelDisk.sizeOnDisk(at: LocalImageDisk.cacheDirectory(for: model)))
@@ -12326,7 +12331,7 @@ public final class JarvisOrchestrator {
                 return SingleExecResult("Not enough disk space: \(note) Free up space and ask again, or use a cloud model with an OpenRouter or OpenAI key", failed: true)
             }
             Task { @MainActor in _ = await LocalImageEngine.shared.downloadModelIfNeeded() }
-            return SingleExecResult("The download of \(model.name) has started (\(model.approximateDownload)). That is all: tell the user it is on its way")
+            return SingleExecResult("The download of \(model.name) has started (\(model.approximateDownload)). That is all: tell the user it is on its way, and that they will be told when it finishes — no watching needed")
         case "settings":
             let askedLower = asked.lowercased()
             let page: SettingsPage = ["cache", "download", "disk", "folder", "space"].contains(where: { askedLower.contains($0) }) ? .localModels : .modelAndKeys

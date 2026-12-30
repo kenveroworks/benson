@@ -49,6 +49,15 @@ struct LocalImageModel: Identifiable, Equatable, Sendable {
 
     static let all: [LocalImageModel] = [klein4B]
 
+    /// What a download fetches: the diffusers layout the pipeline loads — the index and the five
+    /// component folders — and nothing else. The repo also carries a single-file checkpoint
+    /// duplicate (~7 GB) the pipeline never reads; fetching it would make the download 23 GB when
+    /// the copy says "about 17 GB" and the disk gate reserves for 17. fnmatch patterns without
+    /// FNM_PATHNAME (HubApi's matcher), so `transformer/*` takes the whole folder, nested too.
+    var downloadGlobs: [String] {
+        ["model_index.json"] + ["tokenizer", "scheduler", "transformer", "text_encoder", "vae"].map { "\($0)/*" }
+    }
+
     static func withID(_ id: String) -> LocalImageModel? { all.first { $0.id == id } }
 
     /// The folder name in the Hugging Face cache (`models--black-forest-labs--FLUX.2-klein-4B`).

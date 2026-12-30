@@ -54,4 +54,24 @@ enum ImageSetup {
         if ["openai", "gpt", "chatgpt"].contains(where: { said.contains($0) }) { return first(of: .openAI) }
         return nil
     }
+
+    /// The live truth about the local model's download, for `image {kind: download}` (and its
+    /// `status` alias) when the user asks how it is going (spec §5.11): a download under way
+    /// answers with its fraction, one that finished answers "ready" — the asking is never a watch
+    /// of the screen, and a finished download never makes them ask again, because finishing is
+    /// announced. Nil when nothing is under way and nothing is on disk: then the gates run and
+    /// the fetch starts.
+    static func downloadNote(
+        isDownloading: Bool, fraction: Double?, available: Bool, model: LocalImageModel = .klein4B
+    ) -> String? {
+        if isDownloading {
+            let done = Int(((fraction ?? 0) * 100).rounded())
+            let soFar = LocalModelDisk.formatted(Int64((fraction ?? 0) * Double(model.downloadBytes)))
+            return "The download of \(model.name) is running — \(done)% done, about \(soFar) of \(model.approximateDownload). That is all: tell the user it is on its way, and that they will be told when it finishes — no watching needed"
+        }
+        if available {
+            return "\(model.name) is already on this Mac. That is all: tell the user it is ready to use"
+        }
+        return nil
+    }
 }

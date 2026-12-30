@@ -67,6 +67,23 @@ mkdir -p "${MACOS_DIR}" "${CONTENTS_DIR}/Resources"
 cp "${BIN_PATH}" "${MACOS_DIR}/${APP_NAME}"
 chmod +x "${MACOS_DIR}/${APP_NAME}"
 
+# Search only the active SwiftPM products, following the configuration symlink.
+# MLX looks beside the executable first, under the name mlx.metallib.
+PRODUCTS_DIR="${BUILD_SCRATCH}/${CONFIGURATION}"
+MLX_LIBRARY="$(find -H "${PRODUCTS_DIR}" -type f -path '*/mlx-swift_Cmlx.bundle/*/default.metallib' -print -quit)"
+if [[ -n "${MLX_LIBRARY}" ]]; then
+  cp "${MLX_LIBRARY}" "${MACOS_DIR}/mlx.metallib"
+else
+  echo "warning: MLX default.metallib missing from ${PRODUCTS_DIR} so local image generation may fail." >&2
+fi
+
+MLX_BUNDLES=(swift-transformers_Hub.bundle swift-crypto_Crypto.bundle)
+for bundle in "${MLX_BUNDLES[@]}"; do
+  if [[ -d "${PRODUCTS_DIR}/${bundle}" ]]; then
+    cp -R "${PRODUCTS_DIR}/${bundle}" "${MACOS_DIR}/"
+  fi
+done
+
 # Copy macOS AppIcon.icns so Jarvis has a crisp native icon in Accessibility, Dock & Finder
 if [[ -f "${ROOT_DIR}/Resources/AppIcon.icns" ]]; then
   cp "${ROOT_DIR}/Resources/AppIcon.icns" "${CONTENTS_DIR}/Resources/AppIcon.icns"
@@ -331,6 +348,13 @@ codesign "${HELPER_SIGN_ARGS[@]}" --identifier com.kenveroworks.benson.browser-h
 codesign "${HELPER_SIGN_ARGS[@]}" "${SPARKLE_DIR}/Versions/B/Autoupdate"
 codesign "${HELPER_SIGN_ARGS[@]}" "${SPARKLE_DIR}/Versions/B/Updater.app"
 codesign "${HELPER_SIGN_ARGS[@]}" "${SPARKLE_DIR}"
+
+# Strict verification treats even the bare metallib in MacOS as nested code.
+for resource in mlx.metallib "${MLX_BUNDLES[@]}"; do
+  if [[ -e "${MACOS_DIR}/${resource}" ]]; then
+    codesign "${HELPER_SIGN_ARGS[@]}" "${MACOS_DIR}/${resource}"
+  fi
+done
 
 codesign "${SIGN_ARGS[@]}" "${APP_DIR}"
 rm -f "${LOCAL_ENTITLEMENTS:-}"

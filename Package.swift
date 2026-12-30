@@ -21,7 +21,11 @@ let package = Package(
         .package(url: "https://github.com/FluidInference/FluidAudio.git", from: "0.18.7", traits: ["TTS"]),
         // Signed automatic updates (App/AppUpdater.swift, docs/auto-updates.md). 2.11 is the first version that can
         // refuse every update without a valid EdDSA signature, with no code-signing fallback.
-        .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.11.0")
+        .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.11.0"),
+        // Native Swift diffusion runtime for local image models (Images/LocalImageEngine.swift): FLUX.2 [klein] on
+        // MLX, no Python. The repo has no tags, so pin the revision the spike validated (docs/DESIGN-local-images.md
+        // §6.1); bump deliberately, with the generation matrix re-run. macOS 14 floor matches Benson's.
+        .package(url: "https://github.com/icakinser/mlx-flux2-swift.git", revision: "ea8d6802eed9d8b98e4bc6ba885b76434c7b5111")
     ],
     targets: [
         // Foundation only: the browser protocol, framing and local socket, shared by the app and the host.
@@ -44,6 +48,7 @@ let package = Package(
             dependencies: [
                 .product(name: "FluidAudio", package: "FluidAudio"),
                 .product(name: "Sparkle", package: "Sparkle"),
+                .product(name: "Flux2Kit", package: "mlx-flux2-swift"),
                 "BrowserBridgeKit",
                 "EarlybirdKernels"
             ],

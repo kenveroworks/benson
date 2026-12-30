@@ -80,7 +80,12 @@ final class MenuBarPanelTests: XCTestCase {
             $0.updateTag = "v0.6.0"
         }
         XCTAssertEqual(both.alerts, [.permissionsStale([.accessibility, .screenRecording]), .update(tag: "v0.6.0")])
-        XCTAssertEqual(MenuBarPanelAlert.permissionsStale([.accessibility, .screenRecording]).title, "Allow Accessibility and Screen Recording again")
+        // macOS 27.3 renamed the Accessibility list, and the alert takes its name from
+        // ControlPermission for the OS it runs on — so the expectation derives from the same
+        // source. ControlPermissionTests pins both names across the version boundary.
+        XCTAssertEqual(
+            MenuBarPanelAlert.permissionsStale([.accessibility, .screenRecording]).title,
+            "Allow \(ControlPermission.thisMac.systemName) and Screen Recording again")
         XCTAssertEqual(MenuBarPanelAlert.update(tag: "v0.6.0").subtitle, "Download Benson v0.6.0")
         // Before onboarding finishes these are the setup checklist, not a stale-permission alert.
         XCTAssertEqual(content { $0.hasAccessibility = false; $0.hasCompletedOnboarding = false }.alerts, [])

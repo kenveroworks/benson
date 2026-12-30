@@ -202,8 +202,9 @@ final class LocalImageEngine: ObservableObject {
                 configuration: PipelineConfiguration(
                     repoId: model.repo,
                     repoPath: repoPath,
-                    // bf16 is full precision; int8 is the default that fits 16 GB Macs (spec §5.4).
-                    quantize: quantization == "bf16" ? nil : "int8",
+                    // bf16 is full precision; "int8"/"int4" are quantized on the fly by Flux2Kit
+                    // (spec §5.4 — int4 is the 16–24 GB Macs tier, measured in the spike).
+                    quantize: quantization == "bf16" ? nil : quantization,
                     residency: .keepResident))
         }
         loadTask = task
@@ -253,10 +254,11 @@ final class LocalImageEngine: ObservableObject {
         return false
     }
 
-    /// The quantization to run at: the user's setting, clamped to what this Mac's memory offers.
-    /// bf16 is the advanced option on 24 GB+ Macs; everyone else gets int8 (spec §5.4).
+    /// The quantization to run at: the user's setting, clamped to what this Mac's memory offers —
+    /// int4 on 16–24 GB Macs, int8 the default on 24 GB+, bf16 the advanced option (spec §5.4).
+    /// The ladder lives in `LocalImageDisk` so tests can exercise it hermetically.
     private static func resolvedQuantization(_ model: LocalImageModel) -> String {
-        ImageSettings.localPrecision() == "bf16" && LocalImageDisk.physicalMemoryGB() >= model.fullPrecisionRAMGB ? "bf16" : "int8"
+        LocalImageDisk.quantization(wanted: ImageSettings.localPrecision(), memoryGB: LocalImageDisk.physicalMemoryGB(), for: model)
     }
 
     // MARK: - Unload
@@ -294,8 +296,11 @@ final class LocalImageEngine: ObservableObject {
     ) async throws -> ImageRequest.Picture {
         let pipeline = try await ensureLoaded()
         // Quality presets (spec §5.4): Klein is step-distilled, so fast and automatic share its
-        // designed 4-step / 1024² operating point; best doubles both.
-        let size = quality == .best ? 2048 : 1024
+        // designed 4-step / 1024² operating point. "best" doubles both — but 2048² measured a
+        // 16.1 GB peak at int4 (spike, results/kit-int4-2048-best), too much for the 16 GB Macs
+        // the int4 tier exists for: there "best" is 1024² at 8 steps instead.
+        let best = quality == .best && LocalImageDisk.physicalMemoryGB() >= model.int8RAMGB
+        let size = best ? 2048 : 1024
         let steps = quality == .best ? 8 : 4
         let cancellation = GenerationCancellation()
         let timedOut = TimeoutFlag()
@@ -319,10 +324,15 @@ final class LocalImageEngine: ObservableObject {
                 try await Task.detached(priority: .userInitiated) {
                     if let beforeData, let source = Self.cgImage(from: beforeData) {
                         // An edit: the prior picture is the reference; 0.6 kept identity in the spike.
+                        // The reference is downscaled first: the edit path's transient memory scales
+                        // with the reference's resolution — a 1024² reference peaked the allocator at
+                        // 17.9 GB, a 512² one at 10.0 GB (both int4, spike results/kit-int4-i2i*) —
+                        // and 512² kept identity while generating 2.5× faster.
                         let options = ImageToImageOptions(
                             prompt: prompt, strength: 0.6, width: size, height: size,
                             denoise: DenoiseOptions(numSteps: steps, progress: onProgress, cancellation: cancellation))
-                        return try pipeline.generateImg2Img(options, source: source)
+                        return try pipeline.generateImg2Img(
+                            options, source: Self.referenceScaled(source, maxEdge: Self.referenceMaxEdge))
                     }
                     let options = GenerationOptions(
                         prompt: prompt, width: size, height: size, numSteps: steps,
@@ -358,6 +368,26 @@ final class LocalImageEngine: ObservableObject {
             if said.contains("memory") || said.contains("alloc") { return ImageRequest.Problem.outOfMemory }
         }
         return error
+    }
+
+    /// The longest edge an edit reference is given to the pipeline. Measured (spike, int4,
+    /// 1024² output): a 1024² reference drove the edit's transient peak to 17.9 GB; 512² peaked
+    /// at 10.0 GB, generated 2.5× faster and kept identity (results/kit-int4-i2i*).
+    nonisolated static let referenceMaxEdge = 512
+
+    /// Downscales an edit reference so its longest edge fits `maxEdge` (high quality, sRGB).
+    private nonisolated static func referenceScaled(_ image: CGImage, maxEdge: Int) -> CGImage {
+        let longEdge = max(image.width, image.height)
+        guard longEdge > maxEdge, let space = CGColorSpace(name: CGColorSpace.sRGB) else { return image }
+        let scale = Double(maxEdge) / Double(longEdge)
+        let width = max(1, Int(Double(image.width) * scale))
+        let height = max(1, Int(Double(image.height) * scale))
+        guard let context = CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+            space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return image }
+        context.interpolationQuality = .high
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return context.makeImage() ?? image
     }
 
     private nonisolated static func cgImage(from data: Data) -> CGImage? {

@@ -211,7 +211,7 @@ tens of MB to the app binary and release zip. Model weights are **never** bundle
 | Single-flight `activeDownloadTask` (Voice ID) | Same |
 | HF **host allowlist** enforcement (Voice ID: "enforcing the HTTPS HuggingFace host allowlist") | Same allowlist for downloads (`huggingface.co`, `cdn-lfs.huggingface.co`); note: downloads need a redirect-allowing session — **separate from** `makeHardenedSession`'s strict no-redirect (download session only, allowlist-scoped) |
 | `removeCachedModel()` — keeps preferences/enrollment, logs "model removed from disk" | Delete button — keeps the model *selection* preference, logs the freed size (`LocalModelDisk.formatted`) |
-| OS gating: `#available(macOS 15.0, *)` + "Speaker verification requires macOS 15 or later." | **RAM/OS gating**: Apple Silicon required; rows disabled with "Needs a 32 GB Mac" / "Needs a 16 GB Mac" notes (Klein 4B: 16 GB min at int8, 24 GB at bf16) |
+| OS gating: `#available(macOS 15.0, *)` + "Speaker verification requires macOS 15 or later." | **RAM/OS gating**: Apple Silicon required; rows disabled with "Needs a 16 GB Mac" notes. Klein 4B's ladder (measured, §6.1): under 16 GB no image generation at all; 16–24 GB Macs run int4; 24 GB+ run int8 (default) and bf16 |
 | Warm load on wake, full unload on sleep (`~45 MB` idle), `isParakeetLoadedInRAM`, `refreshMemoryUsage()` | Load on first generation; **resident while in use** (Klein 4B ≈ 4–8 GB); auto-unload after an idle window + on system sleep; manual **Unload** button; `isLocalImageLoadedInRAM` + memory-usage line |
 | `downloadModelIfNeeded(progress:) async -> Bool` | Same signature on `LocalImageEngine` |
 | Row chrome in `LocalModelsSettingsPage` (size, badges, delete confirmation) | New **Images** section on the same "On this Mac" page |
@@ -240,23 +240,27 @@ here either: Flux2Kit is FLUX.2-only (Qwen3 text encoder); schnell is a 2024-era
   picture as the edit reference (Klein supports single/multi-reference). `GenerationProgress` → AppState fraction +
   status note; `GenerationCancellation` wired to `Task` cancellation (card "stop"/supersede — better than cloud,
   which cannot cancel mid-request).
-- **Quantization**: **settled — int8 default** (16 GB-Mac friendly, "excellent" quality per reference benchmarks),
-  **bf16 as an advanced option on 24 GB+ Macs**. Single snapshot either way; the spike confirms whether the chosen
-  package quantizes on-the-fly from the bf16 snapshot or ships separate quantized weights.
+- **Quantization**: **settled — a measured RAM ladder** (amended 2026-12-30, §6.1): under 16 GB image generation
+  does not run at all; 16–24 GB Macs run **int4** (MLX peak 7.9 GB at 1024²); 24 GB+ Macs default to **int8**
+  (10.5 GB) with **bf16** as the advanced option (15.9 GB). Flux2Kit quantizes on the fly from the single bf16
+  snapshot (`quantize: "int4" | "int8" | nil`), so one download serves every tier — the pre-quantized GGUF,
+  bitsandbytes and fp8/nvfp4 repos on the Hub target other runtimes and cannot load here.
 - **Quality presets** (map `jarvis.imageQuality`, same keys as today):
 
   | Quality | Steps | Resolution |
   | --- | --- | --- |
   | fast | 4 | 1024² |
   | automatic | 4 | 1024² |
-  | best | 8 | 2048² |
+  | best | 8 | 2048² on 24 GB+ Macs; 1024² below (2048² at int4 peaked 16.1 GB) |
 
   (Klein is step-distilled: 4 steps is its designed operating point; `hasQualities` already supports "no qualities"
   if a future model rejects the mapping.)
 - **Timeouts**: the existing 240 s request budget fits Klein 4B (≈26 s at 1024²; ≈60–90 s at 2048²); keep it, add a
   per-generation wall-clock guard with the plain-words timeout message (§5.8).
-- **RAM gate**: estimate resident ≈ weights × quantization + VAE + activations (table above); compare against
-  `hw.memsize` (usable ≈ 75 %); below gate → row disabled with the reason, `explain()`-style message if selected.
+- **RAM gate**: the measured MLX peaks (§6.1) drive the ladder — int4 needs 16 GB, int8 and bf16 24 GB; below the
+  floor the row is disabled with the reason and an `explain()`-style message if selected. Edits downscale the
+  reference to ≤512 first: the edit's transient scales with the reference's resolution (17.9 GB at a 1024²
+  reference vs 10.0 GB at 512², int4), and 512² kept identity.
 
 ### 5.5 Server complement — `LocalImageServerController` (detect + Start)
 
@@ -399,12 +403,19 @@ wrapper DEVELOPER_DIR); Metal kernels compile once the toolchain component is pr
 | Flux2Kit bf16 1024² | — | 9.9 s | |
 | Flux2Kit int8 2048² | — | 30.0 s | MLX peak 19.2 GB |
 | Flux2Kit i2i edit ("sunglasses on the cat") | — | 27.6 s | identity preserved — Benson's change-flow |
+| Flux2Kit int4 1024² (cold / warm) | 0.4 s | 15.3 s / 5.8 s | MLX peak 7.9 GB; the cold number is the one-time int4 kernel JIT |
+| Flux2Kit int4 2048², 8 steps ("best") | 0.4 s | 53.0 s | MLX peak 16.1 GB — too much for the 16 GB Macs the int4 tier exists for |
+| Flux2Kit int4 i2i, 1024² reference | 0.5 s | 21.9 s | MLX peak 17.9 GB — the edit's transient scales with the reference's resolution |
+| Flux2Kit int4 i2i, 512² reference | 0.4 s | 8.8 s | MLX peak 10.0 GB, identity preserved — Benson downscales the reference to ≤512 |
 | Flux2Core balanced (qint8) 1024² (cold) | 21.7 s | 45.2 s | first run downloads Qwen3-4B-MLX-8bit (4 GB) to `~/Library/Caches/models` |
 | Flux2Core balanced 1024² (warm, inside signed .app) | — | 12.7 s | the 45 s was first-run cost, not steady state |
 | Flux2Core bf16 1024² | 24.1 s | 9.1 s | |
 
 Quality at int8/qint8 and at bf16 is good from both (the studio-photo prompt is followed exactly; the edit keeps the
-cat's identity). Steady-state speed is a wash; **cold start is not**: Flux2Kit loads lazily in 0.4 s and generates in
+cat's identity). **int4 is visually indistinguishable from int8 and bf16 at 1024²** (same prompt/seed:
+`results/kit-int4-1024.png` vs `kit-int8-1024.png` vs `kit-bf16-1024.png`), and the 512²-reference edit keeps
+identity (`kit-int4-i2i-ref512.png`) — quantization quality is not the gate; memory is. Steady-state speed is a
+wash; **cold start is not**: Flux2Kit loads lazily in 0.4 s and generates in
 15 s from an on-disk HF-cache snapshot, while Flux2Core eagerly loads (21–24 s), keeps its own weight cache
 (`~/Library/Caches/models`, ~15 GB), and its first balanced run took 67 s end to end.
 

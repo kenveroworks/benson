@@ -13,8 +13,11 @@ struct LocalImageModel: Identifiable, Equatable, Sendable {
     let licenseNote: String
     /// Shown before the model is on disk.
     let approximateDownload: String
-    /// Physical memory (GB) the model needs at the default int8 quantization.
+    /// Physical memory (GB) below which image generation does not run at all. At or above it,
+    /// int4 is the tier — the 16–24 GB band (docs/DESIGN-local-images.md §5.4, measured).
     let minimumRAMGB: Int
+    /// int8 needs this much: the default on 24 GB+ Macs.
+    let int8RAMGB: Int
     /// Full precision (bf16) needs more; offered only on Macs that have it.
     let fullPrecisionRAMGB: Int
 
@@ -24,7 +27,7 @@ struct LocalImageModel: Identifiable, Equatable, Sendable {
     var location: URL? { LocalImageDisk.cacheDirectory(for: self) }
 
     /// FLUX.2 [klein] 4B — the P1 model: step-distilled (4 steps is its designed operating
-    /// point), good quality at int8 on 16 GB Macs (docs/DESIGN-local-images.md §3.2, §6.1).
+    /// point), good quality at int4 even on 16 GB Macs (docs/DESIGN-local-images.md §3.2, §6.1).
     /// Apache-2.0, commercial use allowed — the 4B checkpoint specifically. The 9B sibling is
     /// under a NON-commercial license and must never be added (model card, release decision 4).
     static let klein4B = LocalImageModel(
@@ -35,6 +38,7 @@ struct LocalImageModel: Identifiable, Equatable, Sendable {
         licenseNote: "Apache-2.0",
         approximateDownload: "about 17 GB",
         minimumRAMGB: 16,
+        int8RAMGB: 24,
         fullPrecisionRAMGB: 24
     )
 
@@ -149,9 +153,26 @@ enum LocalImageDisk {
     }
 
     /// Memory the model needs at this quantization, in GB — what the picker and the engine
-    /// compare against `hw.memsize` (spec §5.4).
+    /// compare against `hw.memsize` (spec §5.4). Unknown values fall back to the floor.
     static func neededMemoryGB(for model: LocalImageModel, quantization: String) -> Int {
-        quantization == "bf16" ? model.fullPrecisionRAMGB : model.minimumRAMGB
+        switch quantization {
+        case "bf16": return model.fullPrecisionRAMGB
+        case "int8": return model.int8RAMGB
+        default: return model.minimumRAMGB // int4
+        }
+    }
+
+    /// The quantization to run at: the user's preference, clamped to what this Mac's memory
+    /// offers (spec §5.4). Below `minimumRAMGB` nothing runs — the engine's needs-memory check
+    /// throws first, so int4 is the fallback returned here. 16–24 GB: int4. 24 GB+: int8 is the
+    /// default, bf16 is offered as the advanced option, int4 stays selectable.
+    static func quantization(wanted: String, memoryGB: Int, for model: LocalImageModel) -> String {
+        if wanted == "bf16", memoryGB >= model.fullPrecisionRAMGB { return "bf16" }
+        if wanted == "int8", memoryGB >= model.int8RAMGB { return "int8" }
+        if wanted == "int4", memoryGB >= model.minimumRAMGB { return "int4" }
+        // The preference belongs to a richer Mac (or is unrecognized): fall to the best tier
+        // this Mac offers.
+        return memoryGB >= model.int8RAMGB ? "int8" : "int4"
     }
 
     /// Physical memory in GB.

@@ -54,10 +54,9 @@ struct LocalModelsSettingsPage: View {
             }
             Section {
                 imageRow
-                Picker("Quality", selection: $imagePrecision) {
-                    Text("Int8").tag("int8")
-                    if memoryGB >= image.fullPrecisionRAMGB {
-                        Text("Full precision").tag("bf16")
+                Picker("Quality", selection: precisionSelection) {
+                    ForEach(availablePrecisions, id: \.self) { precision in
+                        Text(precision == "bf16" ? "Full precision" : precision.capitalized).tag(precision)
                     }
                 }
             } header: {
@@ -246,6 +245,22 @@ struct LocalModelsSettingsPage: View {
     }
 
     // MARK: - Images
+
+    /// The precision tiers this Mac's memory unlocks: int4 from 16 GB, int8 and bf16 from 24 GB.
+    private var availablePrecisions: [String] {
+        var precisions = ["int4"]
+        if memoryGB >= image.int8RAMGB { precisions.append("int8") }
+        if memoryGB >= image.fullPrecisionRAMGB { precisions.append("bf16") }
+        return precisions
+    }
+
+    /// The picker's selection: the saved preference, or the best tier on offer when that
+    /// preference belongs to a richer Mac — the engine clamps the same way.
+    private var precisionSelection: Binding<String> {
+        Binding(
+            get: { availablePrecisions.contains(imagePrecision) ? imagePrecision : availablePrecisions[0] },
+            set: { imagePrecision = $0 })
+    }
 
     private var imageStatus: String {
         if appState.isLocalImageDownloading {

@@ -154,16 +154,42 @@ final class LocalImageTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         XCTAssertEqual(ImageSettings.localPrecision(defaults), "int8")
-        defaults.set("bf16", forKey: ImageSettings.localPrecisionKey)
-        XCTAssertEqual(ImageSettings.localPrecision(defaults), "bf16")
-        for value in ["BF16", "int8", "unknown", ""] {
+        for value in ["int4", "int8", "bf16"] {
+            defaults.set(value, forKey: ImageSettings.localPrecisionKey)
+            XCTAssertEqual(ImageSettings.localPrecision(defaults), value)
+        }
+        for value in ["BF16", "INT4", "unknown", ""] {
             defaults.set(value, forKey: ImageSettings.localPrecisionKey)
             XCTAssertEqual(ImageSettings.localPrecision(defaults), "int8", value)
         }
     }
 
     func testKleinMemoryRequirements() {
-        XCTAssertEqual(LocalImageDisk.neededMemoryGB(for: .klein4B, quantization: "int8"), 16)
+        // Under 16 GB image generation does not run at all; 16–24 GB is the int4 tier;
+        // 24 GB+ offers int8 (the default there) and bf16.
+        XCTAssertEqual(LocalImageDisk.neededMemoryGB(for: .klein4B, quantization: "int4"), 16)
+        XCTAssertEqual(LocalImageDisk.neededMemoryGB(for: .klein4B, quantization: "int8"), 24)
         XCTAssertEqual(LocalImageDisk.neededMemoryGB(for: .klein4B, quantization: "bf16"), 24)
+        XCTAssertEqual(LocalImageDisk.neededMemoryGB(for: .klein4B, quantization: "nonsense"), 16, "unknown falls back to the floor")
+    }
+
+    func testQuantizationClampsToTheMacsMemory() {
+        let model = LocalImageModel.klein4B
+        func q(_ wanted: String, _ memory: Int) -> String {
+            LocalImageDisk.quantization(wanted: wanted, memoryGB: memory, for: model)
+        }
+        // Under the floor nothing runs — the engine's needs-memory check throws first; the
+        // ladder still names the fallback tier.
+        XCTAssertEqual(q("int8", 8), "int4")
+        // 16–24 GB: int4, and a preference for a richer Mac clamps down to it.
+        XCTAssertEqual(q("int4", 16), "int4")
+        XCTAssertEqual(q("int8", 20), "int4")
+        XCTAssertEqual(q("bf16", 20), "int4")
+        // 24 GB+: int8 is the default, bf16 is offered, int4 stays selectable.
+        XCTAssertEqual(q("int8", 24), "int8")
+        XCTAssertEqual(q("bf16", 24), "bf16")
+        XCTAssertEqual(q("int4", 64), "int4")
+        XCTAssertEqual(q("nonsense", 24), "int8")
+        XCTAssertEqual(q("nonsense", 16), "int4")
     }
 }

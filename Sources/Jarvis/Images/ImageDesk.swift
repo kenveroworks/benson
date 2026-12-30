@@ -14,8 +14,13 @@ enum ImageSettings {
 
     static func quality(_ defaults: UserDefaults = .standard) -> ImageQuality { defaults.string(forKey: qualityKey).flatMap(ImageQuality.init) ?? .automatic }
 
-    /// "int8" (the default; fits 16 GB Macs) or "bf16" (full precision; offered on 24 GB+ Macs).
-    static func localPrecision(_ defaults: UserDefaults = .standard) -> String { defaults.string(forKey: localPrecisionKey) == "bf16" ? "bf16" : "int8" }
+    /// "int4" (the 16 GB Macs tier), "int8" (the default; 24 GB+ Macs) or "bf16" (full precision;
+    /// offered on 24 GB+ Macs). Anything else becomes "int8"; the engine clamps to what the Mac's
+    /// memory offers (docs/DESIGN-local-images.md §5.4).
+    static func localPrecision(_ defaults: UserDefaults = .standard) -> String {
+        let saved = defaults.string(forKey: localPrecisionKey)
+        return ["int4", "int8", "bf16"].contains(saved) ? saved! : "int8"
+    }
 
     static func keptMinutes(_ defaults: UserDefaults = .standard) -> Int { defaults.object(forKey: keptKey) as? Int ?? keptDefault }
 

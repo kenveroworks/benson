@@ -495,7 +495,7 @@ wrapper DEVELOPER_DIR); Metal kernels compile once the toolchain component is pr
 | --- | --- | --- | --- |
 | Flux2Kit int8 1024² (cold) | 0.4 s | 15.0 s | MLX peak 10.5 GB; lazy load |
 | Flux2Kit int8 1024² (warm, inside signed .app) | — | 13.4 s | P0 bundle gate passed |
-| Flux2Kit bf16 1024² | — | 9.9 s | |
+| Flux2Kit bf16 1024² | — | 9.9 s | MLX peak 15.9 GB |
 | Flux2Kit int8 2048² | — | 30.0 s | MLX peak 19.2 GB |
 | Flux2Kit i2i edit ("sunglasses on the cat") | — | 27.6 s | identity preserved — Benson's change-flow |
 | Flux2Kit int4 1024² (cold / warm) | 0.4 s | 15.3 s / 5.8 s | MLX peak 7.9 GB; the cold number is the one-time int4 kernel JIT |

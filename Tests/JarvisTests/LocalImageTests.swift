@@ -58,6 +58,36 @@ final class LocalImageTests: XCTestCase {
                        home.appendingPathComponent("weights").path, "tilde expands")
     }
 
+    // The disk gate (spec §5.4): 17 GB of weights must still leave 20 GB free afterwards.
+    func testDownloadRoomGate() {
+        let model = LocalImageModel.klein4B
+        XCTAssertEqual(model.downloadBytes, 17_000_000_000)
+        XCTAssertEqual(LocalImageDisk.requiredDownloadBytes(for: model), 37_000_000_000, "the weights plus 20 GB left over")
+        XCTAssertTrue(LocalImageDisk.downloadFits(freeBytes: 37_000_000_000, for: model))
+        XCTAssertFalse(LocalImageDisk.downloadFits(freeBytes: 36_999_999_999, for: model), "one byte short is short")
+        XCTAssertTrue(
+            LocalImageDisk.downloadFits(freeBytes: 25_000_000_000, creditBytes: 12_000_000_000, for: model),
+            "a damaged copy the download replaces counts as reclaimable")
+        XCTAssertTrue(LocalImageDisk.downloadFits(freeBytes: 40_000_000_000, creditBytes: -5, for: model), "negative credit is no credit")
+    }
+
+    func testDownloadRoomNoteSaysWhatIsNeededAndWhatThereIs() {
+        XCTAssertNil(LocalImageDisk.downloadRoomNote(freeBytes: 40_000_000_000, for: .klein4B))
+        let note = LocalImageDisk.downloadRoomNote(freeBytes: 24_000_000_000, for: .klein4B)
+        let text = try? XCTUnwrap(note)
+        XCTAssertTrue(text?.contains("37 GB") == true, "the need is stated: \(text ?? "nil")")
+        XCTAssertTrue(text?.contains("24 GB") == true, "what there is, is stated: \(text ?? "nil")")
+    }
+
+    func testFreeBytesOnVolumeAnswersBeforeTheFolderExists() throws {
+        let free = try XCTUnwrap(LocalImageDisk.freeBytes(onVolumeOf: folder), "the temp volume is reachable")
+        XCTAssertGreaterThan(free, 0)
+        // Benson's download directory does not exist on a first run: the probe walks up to a
+        // path that does and reads that volume (spec §5.4).
+        let nested = folder.appendingPathComponent("Benson/ImageModels/flux2-klein-4b", isDirectory: true)
+        XCTAssertGreaterThan(try XCTUnwrap(LocalImageDisk.freeBytes(onVolumeOf: nested)), 0)
+    }
+
     func testChosenCacheFolderFindsTheSnapshotWithoutTheEnvironment() throws {
         // The point of the choice: a cache on another drive is found with no HF_HOME in sight
         // (spec §5.3, as amended 2026-12-30).

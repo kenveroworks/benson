@@ -89,6 +89,19 @@ final class LocalImageEngine: ObservableObject {
             AppState.shared.isLocalImageInstalled = true
             return true
         }
+        // The disk gate (spec §5.4): the download must leave `downloadHeadroomGB` free after it
+        // finishes — one image model must never fill a Mac's disk. Benson's own copy, when it is
+        // there but not a valid snapshot, is replaced by the download, so its bytes count as
+        // reclaimable. An unreadable volume does not block: the fetch fails loudly and cleans up.
+        let credit = Int(LocalModelDisk.sizeOnDisk(at: LocalImageDisk.cacheDirectory(for: model)))
+        if let free = LocalImageDisk.freeBytes(onVolumeOf: LocalImageDisk.cacheDirectory(for: model)),
+           !LocalImageDisk.downloadFits(freeBytes: free, creditBytes: credit, for: model) {
+            let note = LocalImageDisk.downloadRoomNote(freeBytes: free, creditBytes: credit, for: model)
+                ?? "This Mac does not have enough disk space for the download."
+            setStatusNote(note)
+            AppState.shared.appendLog("Local image: \(model.name) not downloaded — \(note)")
+            return false
+        }
         isDownloading = true
         AppState.shared.isLocalImageDownloading = true
         setStatusNote("Downloading \(model.name) (\(model.approximateDownload))…")

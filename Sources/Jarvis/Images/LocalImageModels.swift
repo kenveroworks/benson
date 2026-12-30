@@ -13,6 +13,10 @@ struct LocalImageModel: Identifiable, Equatable, Sendable {
     let licenseNote: String
     /// Shown before the model is on disk.
     let approximateDownload: String
+    /// The download's footprint in bytes — what the disk gate reserves before fetching (plus
+    /// `LocalImageDisk.downloadHeadroomGB` left over after; spec §5.4). Conservative against the
+    /// displayed estimate: the bf16 snapshot measures 16.0 GB, the copy says "about 17 GB".
+    let downloadBytes: Int
     /// Physical memory (GB) below which image generation does not run at all. At or above it,
     /// int4 is the tier — the 16–24 GB band (docs/DESIGN-local-images.md §5.4, measured).
     let minimumRAMGB: Int
@@ -37,6 +41,7 @@ struct LocalImageModel: Identifiable, Equatable, Sendable {
         repo: "black-forest-labs/FLUX.2-klein-4B",
         licenseNote: "Apache-2.0",
         approximateDownload: "about 17 GB",
+        downloadBytes: 17_000_000_000,
         minimumRAMGB: 16,
         int8RAMGB: 24,
         fullPrecisionRAMGB: 24
@@ -185,5 +190,50 @@ enum LocalImageDisk {
     /// Physical memory in GB.
     static func physicalMemoryGB() -> Int {
         Int(ProcessInfo.processInfo.physicalMemory / (1024 * 1024 * 1024))
+    }
+
+    // MARK: - The download's disk gate (spec §5.4, 2026-12-30)
+
+    /// The free space that must remain *after* the download finishes: one image model must never
+    /// fill a Mac's disk (the user's rule, 2026-12-30).
+    static let downloadHeadroomGB = 20
+
+    /// What a download must have room for: the weights themselves plus the headroom left over.
+    static func requiredDownloadBytes(for model: LocalImageModel) -> Int {
+        model.downloadBytes + downloadHeadroomGB * 1_000_000_000
+    }
+
+    /// Whether the download fits: free bytes plus reclaimable ones — Benson's own copy, when it
+    /// is there but not a valid snapshot, is replaced by the download, so its bytes come back.
+    static func downloadFits(freeBytes: Int, creditBytes: Int = 0, for model: LocalImageModel) -> Bool {
+        freeBytes + max(creditBytes, 0) >= requiredDownloadBytes(for: model)
+    }
+
+    /// Plain words when the download does not fit, nil when it does.
+    static func downloadRoomNote(freeBytes: Int, creditBytes: Int = 0, for model: LocalImageModel) -> String? {
+        let needed = Int64(requiredDownloadBytes(for: model))
+        let have = Int64(freeBytes + max(creditBytes, 0))
+        guard have < needed else { return nil }
+        return "The download needs about \(LocalModelDisk.formatted(needed)) free; this Mac has \(LocalModelDisk.formatted(have))."
+    }
+
+    /// Free bytes on the volume that would hold `url`, counting APFS purgeable space as available.
+    /// Walks up from `url` to the nearest path that exists, so it answers before Benson's download
+    /// directory has ever been created. Nil only when no volume can be reached.
+    static func freeBytes(onVolumeOf url: URL, fileManager: FileManager = .default) -> Int? {
+        var probe = url
+        while !fileManager.fileExists(atPath: probe.path) {
+            let parent = probe.deletingLastPathComponent()
+            guard parent.path != probe.path else { return nil }
+            probe = parent
+        }
+        if let capacity = (try? probe.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage {
+            return Int(capacity)
+        }
+        if let attributes = try? fileManager.attributesOfFileSystem(forPath: probe.path),
+           let free = attributes[.systemFreeSize] as? Int {
+            return free
+        }
+        return nil
     }
 }

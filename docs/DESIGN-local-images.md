@@ -270,6 +270,13 @@ here either: Flux2Kit is FLUX.2-only (Qwen3 text encoder); schnell is a 2024-era
   floor the row is disabled with the reason and an `explain()`-style message if selected. Edits downscale the
   reference to ≤512 first: the edit's transient scales with the reference's resolution (17.9 GB at a 1024²
   reference vs 10.0 GB at 512², int4), and 512² kept identity.
+- **Disk gate** (2026-12-30): a download must leave **20 GB free after it finishes** —
+  `freeBytes ≥ downloadBytes (17 GB) + 20 GB`, measured on the volume holding Benson's folder with APFS purgeable
+  space counted (`volumeAvailableCapacityForImportantUsage`, walking up to an existing path since the download
+  directory does not exist on a first run). Benson's own copy, when present but not a valid snapshot, is replaced by
+  the download and counts as reclaimable credit. The check runs at download start — the settings button, a voice
+  "download it", and the self-heal path all pass through `downloadModelIfNeeded` — and the row warns at rest with the
+  same words. The HF-cache in-place path needs no disk and skips the gate.
 
 ### 5.5 Server complement — `LocalImageServerController` (detect + Start)
 
@@ -329,6 +336,7 @@ here either: Flux2Kit is FLUX.2-only (Qwen3 text encoder); schnell is a 2024-era
 | --- | --- |
 | Weights not downloaded | "FLUX.2 Klein isn't on this Mac yet. Download it (~17 GB) in Settings > On this Mac, or use a cloud model." |
 | RAM gate | "This model needs about N GB of memory; this Mac has M GB. Try the smaller quality setting, or a cloud model." |
+| Disk gate (§5.4) | "The download needs about 37 GB free; this Mac has 24 GB." — the row warns at rest and the Download refuses at click time |
 | Generation failed/OOM | "It ran out of memory on this Mac. Try a smaller size, or close other memory-heavy apps." |
 | Timeout | "The image took too long on this Mac. Try a smaller size, or fewer steps." |
 | Server selected, server down | "The local image server isn't running. Start it from Settings > On this Mac, or pick a cloud model." |

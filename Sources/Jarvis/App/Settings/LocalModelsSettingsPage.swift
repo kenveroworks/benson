@@ -264,6 +264,15 @@ struct LocalModelsSettingsPage: View {
             set: { imagePrecision = $0 })
     }
 
+    /// The at-rest disk warning: the volume holding Benson's download folder must keep
+    /// `downloadHeadroomGB` free after the download finishes (spec §5.4). The click-time check in
+    /// `downloadModelIfNeeded` stays authoritative — free space changes under everyone.
+    private var diskRoomNote: String? {
+        guard memoryGB >= image.minimumRAMGB, !appState.isLocalImageInstalled else { return nil }
+        guard let free = LocalImageDisk.freeBytes(onVolumeOf: LocalImageDisk.cacheDirectory(for: image)) else { return nil }
+        return LocalImageDisk.downloadRoomNote(freeBytes: free, for: image)
+    }
+
     private var imageStatus: String {
         if appState.isLocalImageDownloading {
             guard let fraction = appState.localImageDownloadFraction else { return "Downloading…" }
@@ -325,6 +334,8 @@ struct LocalModelsSettingsPage: View {
                 SettingsNote(text: "Needs a \(image.minimumRAMGB) GB Mac.", systemImage: "exclamationmark.triangle.fill", tint: .orange)
             } else if !installed && !appState.isLocalImageDownloading && !appState.localImageStatusNote.isEmpty {
                 SettingsNote(text: appState.localImageStatusNote, systemImage: "exclamationmark.triangle.fill", tint: .orange)
+            } else if !installed && !appState.isLocalImageDownloading, let room = diskRoomNote {
+                SettingsNote(text: room, systemImage: "exclamationmark.triangle.fill", tint: .orange)
             }
         }
         .settingAnchor(SettingsIndex.localImageModel)

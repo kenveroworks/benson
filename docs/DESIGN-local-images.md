@@ -358,6 +358,32 @@ here either: Flux2Kit is FLUX.2-only (Qwen3 text encoder); schnell is a 2024-era
 - **Path allowlist**: Benson writes only inside its own Application Support folders + the server's model dir when the
   user starts a server; scans are read-only.
 
+### 5.10 First run, the choice, and failover (added 2026-12-30)
+
+**First run** — when the user asks for an image and nothing can make one, Benson offers options suited to *their*
+machine, not a generic complaint:
+
+- *Incapable Mac (< 16 GB)*: the current message stands unchanged — "Images need an OpenRouter or OpenAI key. Add one
+  in Settings > Model & Keys." (Decision 2026-12-30: a key is the only way there; the picker row already says
+  "Needs a 16 GB Mac".)
+- *Capable Mac*: `ImageSetup.guidance` (pure, fully tested) names the local option — a one-time ~17 GB download,
+  free and private, nothing leaves the Mac — and the cloud option (an OpenRouter or OpenAI key in Settings), says
+  both can be set up, and instructs the LLM on the voice paths below. When the disk gate (§5.4) says there is no
+  room, the guidance says the need and the free space instead of offering the download.
+
+**Voice and action paths** — four `image` action kinds (`JarvisOrchestrator.imageSetup`, answers with the machine's
+truth, never a guess):
+
+| Kind | Does |
+| --- | --- |
+| `setup` | the guidance on demand — what this Mac can do, and the way to set it up |
+| `model` (`text`: local / OpenRouter / OpenAI / automatic) | validates the one named can run (local: `isModelReady`; cloud: key there), then sets `jarvis.imageModel`; says why not and what to do next when it cannot |
+| `download` | RAM gate → already-on-this-Mac → disk gate (the same words the button uses) → starts `downloadModelIfNeeded` |
+| `settings` | opens Model & Keys — or On this Mac for cache/download/disk/folder/space words |
+
+**Menu bar** — the Images row no longer vanishes when nothing can run: it reads "Images: not set up" and its menu
+opens Settings, the way in.
+
 ---
 
 ## 6. Spike plan (P0 — on this Mac, before committing to the dependency)

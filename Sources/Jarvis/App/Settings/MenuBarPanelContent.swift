@@ -281,7 +281,7 @@ struct MenuBarPanelContent: Equatable {
     struct Controls: Equatable {
         var effort: SimpleEffortLevel
         var model: Model
-        /// Nil when no image model can run.
+        /// Who makes images; "Images: not set up" when none can yet — the row offers the way in.
         var images: Images?
     }
 
@@ -524,7 +524,11 @@ struct MenuBarPanelContent: Equatable {
         guard let used = ImageModels.inUse(
             picked: input.imageModelID, prefersOpenAI: input.providerChoice == .openAI, hasOpenRouterKey: input.hasOpenRouterKey, hasOpenAIKey: input.hasOpenAIKey,
             hasLocalImage: input.hasLocalImageModel
-        ) else { return nil }
+        ) else {
+            // Nothing can make one yet: the row stays and says so — its menu opens Settings,
+            // which is the way to set one up (spec §5.9).
+            return Images(title: "Images: not set up", models: [], qualities: [])
+        }
         let isPicked = used.id == input.imageModelID, quality = used.hasQualities ? input.imageQuality : .automatic
         let chosen = [isPicked ? used.name : nil, quality == .automatic ? nil : quality.name].compactMap { $0 }
         return Images(

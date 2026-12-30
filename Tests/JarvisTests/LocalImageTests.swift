@@ -58,6 +58,42 @@ final class LocalImageTests: XCTestCase {
                        home.appendingPathComponent("weights").path, "tilde expands")
     }
 
+    // The first-run guidance (spec §5.9): an incapable Mac keeps the current key message; a
+    // capable one is told its options, local and cloud together.
+    func testGuidanceIsNothingForAnIncapableMac() {
+        XCTAssertNil(ImageSetup.guidance(.init(canRunLocal: false, downloaded: false, roomForDownload: true, hasOpenRouterKey: false, hasOpenAIKey: false)))
+    }
+
+    func testGuidanceOffersLocalAndCloudOnACapableMac() throws {
+        let guidance = ImageSetup.guidance(.init(canRunLocal: true, downloaded: false, roomForDownload: true, hasOpenRouterKey: false, hasOpenAIKey: false))
+        let text = try XCTUnwrap(guidance)
+        XCTAssertTrue(text.contains("FLUX.2 [klein] 4B"), "the local model is named")
+        XCTAssertTrue(text.contains("about 17 GB"), "what it costs in disk is said")
+        XCTAssertTrue(text.contains("kind download"), "the voice path to fetch it is named")
+        XCTAssertTrue(text.contains("kind model"), "the voice path to choose is named")
+        XCTAssertTrue(text.contains("kind settings"), "the voice path to Settings is named")
+        XCTAssertTrue(text.contains("OpenRouter or OpenAI"), "the cloud way is offered too")
+    }
+
+    func testGuidanceSaysWhenThereIsNoRoomToDownload() throws {
+        let text = try XCTUnwrap(ImageSetup.guidance(.init(canRunLocal: true, downloaded: false, roomForDownload: false, hasOpenRouterKey: true, hasOpenAIKey: false)))
+        XCTAssertTrue(text.contains("37 GB"), "the disk gate's words carry over: \(text)")
+        XCTAssertTrue(text.contains("free up disk space"), "what to do about it is said: \(text)")
+    }
+
+    func testModelIDMapping() {
+        XCTAssertEqual(ImageSetup.modelID(named: "use the local one"), "local/flux2-klein-4b")
+        XCTAssertEqual(ImageSetup.modelID(named: "flux"), "local/flux2-klein-4b")
+        XCTAssertEqual(ImageSetup.modelID(named: "on this mac"), "local/flux2-klein-4b")
+        XCTAssertEqual(ImageSetup.modelID(named: "OpenRouter"), "google/gemini-nano-banana-3")
+        XCTAssertEqual(ImageSetup.modelID(named: "gpt image"), "gpt-image-2.6-flare")
+        XCTAssertEqual(ImageSetup.modelID(named: "chatgpt"), "gpt-image-2.6-flare")
+        XCTAssertEqual(ImageSetup.modelID(named: "automatic"), "")
+        XCTAssertEqual(ImageSetup.modelID(named: "  Auto  "), "")
+        XCTAssertEqual(ImageSetup.modelID(named: ""), "", "no words means automatic")
+        XCTAssertNil(ImageSetup.modelID(named: "banana phone"), "what it did not catch, the handler says so")
+    }
+
     // The disk gate (spec §5.4): 17 GB of weights must still leave 20 GB free afterwards.
     func testDownloadRoomGate() {
         let model = LocalImageModel.klein4B

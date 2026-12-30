@@ -350,6 +350,10 @@ final class LocalImageEngine: ObservableObject {
         let timedOut = TimeoutFlag()
         let stepClock = StepClock()
         let generateStart = CFAbsoluteTimeGetCurrent()
+        // Free memory at the start of the run, for the completion line: a slow generation is
+        // only diagnosable after the fact if the log says what the Mac had to give (dogfood
+        // 2026-12-30: the 37 GB-resident brain squeezed an edit into 19 s steps).
+        let freeAtStart = LocalImageDisk.availableMemoryGB()
         // The wall-clock guard (spec §5.4): a runaway generation ends in plain words, not ever.
         let watchdog = Task.detached { [cancellation, timedOut] in
             try? await Task.sleep(for: Self.generationTimeout)
@@ -399,7 +403,7 @@ final class LocalImageEngine: ObservableObject {
         let seconds = CFAbsoluteTimeGetCurrent() - generateStart
         let stepTimes = stepClock.snapshot
         let slowest = stepTimes.max().map { String(format: "%.1f", $0 / 1000) } ?? "—"
-        AppState.shared.appendLog("Local image: \(model.name) \(before == nil ? "generated" : "edited") in \(String(format: "%.0f", seconds)) s (\(stepTimes.count) steps, slowest \(slowest) s)")
+        AppState.shared.appendLog("Local image: \(model.name) \(before == nil ? "generated" : "edited") in \(String(format: "%.0f", seconds)) s (\(stepTimes.count) steps, slowest \(slowest) s\(freeAtStart.map { ", \($0) GB free at start" } ?? ""))")
         return ImageRequest.Picture(data: data, kind: .png)
     }
 

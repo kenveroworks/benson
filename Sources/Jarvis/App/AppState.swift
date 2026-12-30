@@ -832,6 +832,13 @@ public final class AppState: ObservableObject {
     @Published public var isParakeetDownloading: Bool = false
     @Published public var isParakeetLoadedInRAM: Bool = false
     @Published public var parakeetStatusNote: String = ""
+    /// Local image model (FLUX.2 Klein) — mirrors LocalImageEngine for the "On this Mac" page.
+    @Published public var isLocalImageInstalled: Bool = false
+    @Published public var isLocalImageDownloading: Bool = false
+    /// 0...1 while local image weights are being fetched; nil otherwise.
+    @Published public var localImageDownloadFraction: Double? = nil
+    @Published public var localImageStatusNote: String = ""
+    @Published public var isLocalImageLoadedInRAM: Bool = false
     @Published public var isEarlybirdAvailable: Bool = false
     @Published public var isEarlybirdLoadedInRAM: Bool = false
     @Published public var isSileroVADInstalled: Bool = false
@@ -1324,6 +1331,7 @@ public final class AppState: ObservableObject {
         self.isSpeakerModelInstalled = SpeakerVerifierController.isModelCachedOnDisk()
         self.isSpeakerEnrolled = SpeakerVerifierController.shared.isEnrolled
         self.isEnhancerModelInstalled = SpeechEnhancerController.isModelCachedOnDisk()
+        self.isLocalImageInstalled = LocalImageEngine.isModelAvailable()
         if let raw = defaults.data(forKey: Self.monthlyUsageKey),
            let decoded = try? JSONDecoder().decode([DailyUsageBucket].self, from: raw) {
             let pruned = RollingUsageLedger.pruned(decoded)
@@ -1566,6 +1574,16 @@ public final class AppState: ObservableObject {
                 self.flushLogsAsync()
             }
         }
+    }
+
+    /// The local image download finished — Benson tells the user, the way a background task's
+    /// news is told: a completion cue, and the words when nothing else is going on (spec §5.11).
+    /// The settings row and the log carry the same news; the user never has to ask, and nothing
+    /// has to watch the screen for it.
+    func announceLocalImageReady(_ name: String) {
+        SoundCuePlayer.shared.play(.done, isAwaited: true)
+        guard voiceReplyChoice != .off, phase == .sleeping, pendingConfirmation == nil else { return }
+        DarianTTSPlayer.shared.speak("\(name) is downloaded and ready for images.", voice: voiceReplyChoice)
     }
 
     private func flushLogsAsync() {

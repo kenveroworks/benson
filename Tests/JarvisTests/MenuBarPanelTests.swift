@@ -242,9 +242,26 @@ final class MenuBarPanelTests: XCTestCase {
         XCTAssertEqual(onDefault.choices.map(\.isCurrent), [true, false])
     }
 
+    func testLocalImageChoiceRequiresReadinessButNoCloudImageKey() throws {
+        let id = "local/flux2-klein-4b"
+        // Not ready: the row stays and says so — its menu opens Settings, the way to set one up.
+        let notSetUp = try XCTUnwrap(content { $0.imageModelID = id }.controls?.images)
+        XCTAssertEqual(notSetUp.title, "Images: not set up")
+        XCTAssertEqual(notSetUp.models, [])
+        let panel = content {
+            $0.imageModelID = id
+            $0.hasLocalImageModel = true
+        }
+        let images = try XCTUnwrap(panel.controls?.images)
+        XCTAssertEqual(images.models.map(\.id), ["", id])
+        XCTAssertEqual(images.models.filter(\.isCurrent).map(\.id), [id])
+        XCTAssertTrue(panel.interactiveRows.contains(.images))
+    }
+
     func testImagesRowShowsWhoMakesThem() throws {
-        XCTAssertNil(content().controls?.images, "an Anthropic key makes none")
-        XCTAssertFalse(content().interactiveRows.contains(.images))
+        let none = try XCTUnwrap(content().controls?.images, "an Anthropic key makes none — the row offers the way in")
+        XCTAssertEqual(none.title, "Images: not set up")
+        XCTAssertTrue(content().interactiveRows.contains(.images))
         func images(_ change: (inout MenuBarPanelInputs) -> Void = { _ in }) throws -> MenuBarPanelContent.Images {
             try XCTUnwrap(content { $0.providerChoice = .openRouter; $0.hasOpenRouterKey = true; change(&$0) }.controls?.images)
         }
@@ -324,7 +341,8 @@ final class MenuBarPanelTests: XCTestCase {
 
     func testRowsInDisplayOrder() {
         let idle = content()
-        XCTAssertEqual(idle.interactiveRows, [.newSession, .effort, .model, .commandBar, .activity, .settings, .quit])
+        // The images row is always there: "not set up" when nothing can make one yet (§5.10).
+        XCTAssertEqual(idle.interactiveRows, [.newSession, .effort, .model, .images, .commandBar, .activity, .settings, .quit])
 
         let busy = content {
             $0.phase = .acting
@@ -335,7 +353,7 @@ final class MenuBarPanelTests: XCTestCase {
         }
         XCTAssertEqual(busy.interactiveRows, [
             .alert(.update(tag: "v1")), .stop, .newSession, .clearDrawings, .cancelWatcher,
-            .effort, .model, .commandBar, .activity, .settings, .quit
+            .effort, .model, .images, .commandBar, .activity, .settings, .quit
         ])
         XCTAssertEqual(content { $0.hasCommandBar = false }.interactiveRows.first, .newSession)
         XCTAssertFalse(content { $0.hasCommandBar = false }.interactiveRows.contains(.commandBar))

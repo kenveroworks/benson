@@ -225,7 +225,7 @@ struct ImageCard: View {
         if desk.visible != nil {
             Text(desk.goneNote).font(.system(size: 11)).foregroundStyle(Self.grey)
         } else {
-            Text(desk.isMaking ? "This can take half a minute" : " ").font(.system(size: 11)).foregroundStyle(Self.grey)
+            Text(desk.isMaking ? (desk.makingNote ?? "This can take half a minute") : " ").font(.system(size: 11)).foregroundStyle(Self.grey)
         }
     }
 

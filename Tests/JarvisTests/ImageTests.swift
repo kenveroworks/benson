@@ -26,8 +26,12 @@ final class ImageTests: XCTestCase {
         var prompts: [String] = []
         var before: [ImageRequest.Picture?] = []
         var fails: (any Error)?
+        /// Fails the first send only — the failover path (spec §5.10).
+        var firstFailure: (any Error)?
         var size = (64, 36)
         var takes: Duration?
+        /// What the desk logged, for the failover's announcement.
+        var logs: [String] = []
         /// What was put on the desktop, and whether macOS turns it down.
         var desktops: [String] = []
         var turnsDown = false
@@ -35,17 +39,23 @@ final class ImageTests: XCTestCase {
         var wallpaper: ImageRequest.Picture?
     }
 
-    private func desk(_ sent: Sent = Sent(), minutes: Int = 240, now: @escaping () -> Date = { Date() }) -> ImageDesk {
+    private func desk(
+        _ sent: Sent = Sent(), minutes: Int = 240, now: @escaping () -> Date = { Date() },
+        failover: (@MainActor (ImageModel, any Error) -> ImageModel?)? = nil
+    ) -> ImageDesk {
         var means = ImageDesk.Means()
         means.model = { ImageModels.all[0] }
         means.send = { prompt, before, _ in
             sent.prompts.append(prompt)
             sent.before.append(before)
             if let takes = sent.takes { try? await Task.sleep(for: takes) }
+            if sent.prompts.count == 1, let first = sent.firstFailure { throw first }
             if let error = sent.fails { throw error }
             return ImageRequest.Picture(data: Self.jpeg(sent.size.0, sent.size.1), kind: .jpeg, memory: Data("{\"data\":\"\(sent.prompts.count)\"}".utf8))
         }
-        means.log = { _ in }
+        // Hermetic by default: the failover stand-in is the test's, never the machine's truth.
+        means.failoverTarget = failover ?? { _, _ in nil }
+        means.log = { sent.logs.append($0) }
         means.keptMinutes = { minutes }
         means.folder = folder.appendingPathComponent("Images")
         means.downloads = folder.appendingPathComponent("Downloads")
@@ -190,6 +200,49 @@ final class ImageTests: XCTestCase {
         await settle(desk)
         XCTAssertNil(desk.problem)
         XCTAssertEqual(desk.picture?.asked, "a boat. add a dog")
+    }
+
+    // MARK: - Failover (spec §5.10)
+
+    func testAFailoverRetriesWithTheOtherMaker() async throws {
+        let sent = Sent()
+        sent.firstFailure = ImageRequest.Problem.outOfMemory
+        // The desk's model fails; the stand-in sends it to a different one.
+        let desk = desk(sent, failover: { _, _ in ImageModels.all[2] })
+        desk.make("a red boat", isChange: false)
+        await settle(desk)
+        XCTAssertNotNil(desk.picture, "the retry made it")
+        XCTAssertEqual(sent.prompts, ["a red boat", "a red boat"], "the same words, once more")
+        XCTAssertTrue(
+            sent.logs.contains { $0.contains("ran out of memory") && $0.contains("GPT Image 2.6 Flare") },
+            "the announcement is logged: \(sent.logs)")
+        XCTAssertEqual(desk.picture?.maker, "gpt-image-2.6-flare", "the attribution follows the maker that finished")
+        XCTAssertNil(desk.makingNote, "the note goes with the making")
+        XCTAssertNil(desk.problem)
+    }
+
+    func testWithNoFailoverTargetTheFailureStands() async {
+        let sent = Sent()
+        sent.fails = ImageRequest.Problem.outOfMemory
+        let desk = desk(sent, failover: { _, _ in nil })
+        desk.make("a red boat", isChange: false)
+        await settle(desk)
+        XCTAssertNil(desk.picture)
+        XCTAssertNotNil(desk.problem)
+        XCTAssertEqual(sent.prompts.count, 1, "one attempt, no silent retry")
+    }
+
+    func testAFailoverThatFailsTooSaysSo() async {
+        let sent = Sent()
+        sent.firstFailure = ImageRequest.Problem.outOfMemory
+        sent.fails = ImageRequest.Problem.noPicture
+        let desk = desk(sent, failover: { _, _ in ImageModels.all[0] })
+        desk.make("a red boat", isChange: false)
+        await settle(desk)
+        XCTAssertNil(desk.picture)
+        XCTAssertEqual(sent.prompts.count, 2, "one retry, never chained")
+        XCTAssertTrue(sent.logs.contains { $0.contains("also failed") }, "the second failure is logged: \(sent.logs)")
+        XCTAssertNotNil(desk.problem, "the user still hears one plain message")
     }
 
     func testItBecomesTheWallpaperAndStaysThere() async throws {

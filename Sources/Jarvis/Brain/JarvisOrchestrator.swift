@@ -12239,10 +12239,20 @@ public final class JarvisOrchestrator {
     private func image(_ a: ActionStep) -> SingleExecResult {
         guard !activeCommandIsUntrusted else { return SingleExecResult("only the user can ask for an image", failed: true) }
         let desk = ImageDesk.shared, kind = (a.kind ?? "").lowercased(), asked = (a.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        // The setup kinds: what this Mac can do, which model makes the images, fetching the
+        // local one, opening Settings (spec §5.9).
+        if let setup = imageSetup(kind: kind, asked: asked) { return setup }
         if ["", "new", "change"].contains(kind) {
             guard !asked.isEmpty else { return SingleExecResult(Self.missing("text: what it should show", in: a), failed: true) }
             guard kind != "change" || desk.picture != nil || desk.isMaking || a.path?.lowercased() == "wallpaper" else { return SingleExecResult("there is no image to change. Say in text all it should show, without kind", failed: true) }
-            guard desk.model != nil else { return SingleExecResult(ImageRequest.explain(ImageRequest.Problem.noKey), failed: true) }
+            guard desk.model != nil else {
+                // An incapable Mac keeps the current message — a key is the only way there; a
+                // capable one is told its options, local and cloud together (spec §5.9).
+                if let guidance = ImageSetup.guidance(Self.imageSetupState()) {
+                    return SingleExecResult(guidance, failed: true)
+                }
+                return SingleExecResult(ImageRequest.explain(ImageRequest.Problem.noKey), failed: true)
+            }
             desk.make(asked, isChange: kind == "change", fromWallpaper: a.path?.lowercased() == "wallpaper")
             return SingleExecResult("it is being made. The user already sees its card under the bar, and the image comes there by itself. That is all: say nothing about it")
         }
@@ -12272,8 +12282,81 @@ public final class JarvisOrchestrator {
         case "close":
             return SingleExecResult("it was closed already")
         default:
-            return SingleExecResult("kind is change, large, full, small, back, save, wallpaper or close", failed: true)
+            return SingleExecResult("kind is change, large, full, small, back, save, wallpaper, close, setup, model, download, status or settings", failed: true)
         }
+    }
+
+    /// The setup kinds of the image action (spec §5.9), or nil when `kind` is not one of them —
+    /// the caller falls through to making or changing an image. Everything here answers the user's
+    /// words with the machine's truth: what can run, what it costs, what is missing.
+    private func imageSetup(kind: String, asked: String) -> SingleExecResult? {
+        let state = AppState.shared
+        switch kind {
+        case "setup":
+            let guidance = ImageSetup.guidance(Self.imageSetupState()) ?? ImageRequest.explain(ImageRequest.Problem.noKey)
+            return SingleExecResult(guidance)
+        case "model":
+            guard let id = ImageSetup.modelID(named: asked) else {
+                return SingleExecResult("I did not catch which one. Say local, OpenRouter, OpenAI or automatic", failed: true)
+            }
+            let there = ImageModels.there(hasOpenRouterKey: state.hasOpenRouterKey, hasOpenAIKey: state.hasOpenAIKey, hasLocalImage: LocalImageEngine.isModelReady())
+            guard id.isEmpty || there.contains(where: { $0.id == id }) else {
+                if id.hasPrefix("local/") {
+                    return SingleExecResult("\(LocalImageModel.klein4B.name) is not on this Mac yet. Say \"download it\" and I will fetch it, or pick a cloud model with its key", failed: true)
+                }
+                let said = ImageModels.all.first { $0.id == id }?.provider == .openAI ? "OpenAI" : "OpenRouter"
+                return SingleExecResult("No \(said) key is saved. Add one in Settings > Model & Keys, or use the local model", failed: true)
+            }
+            UserDefaults.standard.set(id, forKey: ImageSettings.modelKey)
+            let name = id.isEmpty ? "Automatic" : (ImageModels.all.first { $0.id == id }?.name ?? id)
+            return SingleExecResult("The image model is now \(name). That is all: confirm it in a few words")
+        case "download", "status":
+            let model = LocalImageModel.klein4B
+            guard LocalImageDisk.physicalMemoryGB() >= model.minimumRAMGB else {
+                return SingleExecResult("This Mac cannot run \(model.name) locally — it needs \(model.minimumRAMGB) GB of memory. A cloud model with an OpenRouter or OpenAI key is the way", failed: true)
+            }
+            // The live truth first: a download under way answers with its fraction, one that
+            // finished answers "ready" — asking is never a watch of the screen (spec §5.11).
+            if let note = ImageSetup.downloadNote(
+                isDownloading: LocalImageEngine.shared.isDownloading,
+                fraction: LocalImageEngine.shared.downloadFraction,
+                available: LocalImageEngine.isModelAvailable(model), model: model) {
+                return SingleExecResult(note)
+            }
+            // The disk gate answers here in the same words the Download button would (§5.4).
+            let credit = Int(LocalModelDisk.sizeOnDisk(at: LocalImageDisk.cacheDirectory(for: model)))
+            if let free = LocalImageDisk.freeBytes(onVolumeOf: LocalImageDisk.cacheDirectory(for: model)),
+               !LocalImageDisk.downloadFits(freeBytes: free, creditBytes: credit, for: model),
+               let note = LocalImageDisk.downloadRoomNote(freeBytes: free, creditBytes: credit, for: model) {
+                return SingleExecResult("Not enough disk space: \(note) Free up space and ask again, or use a cloud model with an OpenRouter or OpenAI key", failed: true)
+            }
+            Task { @MainActor in _ = await LocalImageEngine.shared.downloadModelIfNeeded() }
+            return SingleExecResult("The download of \(model.name) has started (\(model.approximateDownload)). That is all: tell the user it is on its way, and that they will be told when it finishes — no watching needed")
+        case "settings":
+            let askedLower = asked.lowercased()
+            let page: SettingsPage = ["cache", "download", "disk", "folder", "space"].contains(where: { askedLower.contains($0) }) ? .localModels : .modelAndKeys
+            PopoverMetricsState.shared.openSettings(page: page)
+            return SingleExecResult(page == .localModels
+                ? "Settings is open at On this Mac. That is all: tell the user where to look"
+                : "Settings is open at Model & Keys. That is all: tell the user where to look")
+        default:
+            return nil
+        }
+    }
+
+    /// The machine's truth for the setup guidance: memory, weights on disk, disk room (§5.4), keys.
+    private static func imageSetupState() -> ImageSetup.State {
+        let state = AppState.shared, model = LocalImageModel.klein4B
+        let free = LocalImageDisk.freeBytes(onVolumeOf: LocalImageDisk.cacheDirectory(for: model))
+        let credit = Int(LocalModelDisk.sizeOnDisk(at: LocalImageDisk.cacheDirectory(for: model)))
+        return ImageSetup.State(
+            canRunLocal: LocalImageDisk.physicalMemoryGB() >= model.minimumRAMGB,
+            downloaded: LocalImageEngine.isModelAvailable(model),
+            // An unreadable volume does not block the guidance: the click-time gate catches it.
+            roomForDownload: free.map { LocalImageDisk.downloadFits(freeBytes: $0, creditBytes: credit, for: model) } ?? true,
+            hasOpenRouterKey: state.hasOpenRouterKey,
+            hasOpenAIKey: state.hasOpenAIKey
+        )
     }
 
     /// A small moving picture. The user's AI writes it on the side while the task waits, so that what is said next fits it.

@@ -5,13 +5,40 @@ import ImageIO
 enum ImageSettings {
     static let modelKey = "jarvis.imageModel"
     static let qualityKey = "jarvis.imageQuality"
+    static let localPrecisionKey = "jarvis.localImagePrecision"
     static let keptKey = "jarvis.imagesKeptMinutes"
+    /// The Hugging Face cache folder the user chose in Settings > On this Mac, or nil for the
+    /// environment/default. A GUI-launched app never inherits the shell's HF_HOME, so a cache on
+    /// another drive would otherwise be invisible (spec §5.3, as amended 2026-12-30).
+    static let huggingFaceCacheFolderKey = "jarvis.huggingFaceCacheFolder"
+    /// When this Mac cannot make an image, a cloud model can instead — the words and the image go
+    /// to that provider, announced on the card every time (spec §5.10). Default on.
+    static let cloudFailoverKey = "jarvis.imageCloudFailover"
     /// Four hours: long enough to come back to one, and nothing piles up.
     static let keptDefault = 240
     /// 0 keeps them until the user deletes them.
     static let kept: [(minutes: Int, name: String)] = [(5, "5 minutes"), (240, "4 hours"), (1_440, "1 day"), (0, "Until you delete them")]
 
     static func quality(_ defaults: UserDefaults = .standard) -> ImageQuality { defaults.string(forKey: qualityKey).flatMap(ImageQuality.init) ?? .automatic }
+
+    /// "int4" (the 16 GB Macs tier), "int8" (the default; 24 GB+ Macs) or "bf16" (full precision;
+    /// offered on 24 GB+ Macs). Anything else becomes "int8"; the engine clamps to what the Mac's
+    /// memory offers (docs/DESIGN-local-images.md §5.4).
+    static func localPrecision(_ defaults: UserDefaults = .standard) -> String {
+        let saved = defaults.string(forKey: localPrecisionKey)
+        return ["int4", "int8", "bf16"].contains(saved) ? saved! : "int8"
+    }
+
+    /// The folder the user chose, or nil — an empty string means "no choice made".
+    static func huggingFaceCacheFolder(_ defaults: UserDefaults = .standard) -> String? {
+        let saved = defaults.string(forKey: huggingFaceCacheFolderKey)
+        return saved.flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    /// Whether a local failure may fall over to a cloud model. Default on (decision 2026-12-30).
+    static func cloudFailover(_ defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: cloudFailoverKey) as? Bool ?? true
+    }
 
     static func keptMinutes(_ defaults: UserDefaults = .standard) -> Int { defaults.object(forKey: keptKey) as? Int ?? keptDefault }
 
@@ -59,10 +86,16 @@ final class ImageDesk: ObservableObject {
             let state = AppState.shared
             return ImageModels.inUse(
                 picked: UserDefaults.standard.string(forKey: ImageSettings.modelKey), prefersOpenAI: state.providerChoice == .openAI,
-                hasOpenRouterKey: state.hasOpenRouterKey, hasOpenAIKey: state.hasOpenAIKey
+                hasOpenRouterKey: state.hasOpenRouterKey, hasOpenAIKey: state.hasOpenAIKey,
+                hasLocalImage: LocalImageEngine.isModelReady()
             )
         }
         var send: @MainActor (_ prompt: String, _ before: ImageRequest.Picture?, _ model: ImageModel) async throws -> ImageRequest.Picture = { prompt, before, model in
+            // Local models run in-process on this Mac: no key, no spending guard, no redaction —
+            // nothing leaves the Mac (docs/DESIGN-local-images.md §5.6).
+            if model.provider == .local {
+                return try await LocalImageSend.send(prompt: prompt, before: before, model: model)
+            }
             let state = AppState.shared
             guard let key = KeychainStore.load(model.provider == .openRouter ? .openRouter : .openAI), !key.isEmpty else { throw ImageRequest.Problem.noKey }
             guard !SpendingGuard.isOverDailyLimit(todaySpendUSD: state.todaySpendUSD, dailyLimitUSD: state.spendLimitTodayUSD) else { throw ImageRequest.Problem.dailyLimit }
@@ -74,6 +107,18 @@ final class ImageDesk: ObservableObject {
             )
             state.appendLog("Image: \(reply.picture.data.count / 1_024) KB from \(model.name) in \(Int((ContinuousClock.now - clock).components.seconds)) s, \(SpendingGuard.formatUSD(reply.usage.estimatedUSD))")
             return reply.picture
+        }
+        /// When the model that failed cannot finish, the one to retry with — or nil (spec §5.10).
+        /// Tests stand in for it; the default reads the machine's truth.
+        var failoverTarget: @MainActor (_ failed: ImageModel, _ error: any Error) -> ImageModel? = { failed, error in
+            let state = AppState.shared
+            return ImageFailover.target(
+                for: error, from: failed,
+                toggleOn: ImageSettings.cloudFailover(),
+                hasOpenRouterKey: state.hasOpenRouterKey, hasOpenAIKey: state.hasOpenAIKey,
+                prefersOpenAI: state.providerChoice == .openAI,
+                localReady: LocalImageEngine.isModelReady()
+            )
         }
         var log: @MainActor (String) -> Void = { AppState.shared.appendLog($0) }
         var keptMinutes: @MainActor () -> Int = { ImageSettings.keptMinutes() }
@@ -95,6 +140,8 @@ final class ImageDesk: ObservableObject {
     /// What is being made, the first one first.
     @Published private(set) var making: [Order] = []
     @Published private(set) var problem: String?
+    /// While a failover retry runs: what stopped the first maker, and who is next (§5.10).
+    @Published private(set) var makingNote: String?
     @Published private(set) var form = Form.small
     /// The ones before this one.
     @Published private(set) var earlier: [Shown] = []
@@ -145,16 +192,18 @@ final class ImageDesk: ObservableObject {
                 words = "Change this picture and keep everything else in it as it is: \(words)"
                 guard isWanted(order) else { return }
             }
-            let reply = try await means.send(words, start, model)
+            let made = try await sendWithFailover(order, words: words, start: start, model: model)
             guard isWanted(order) else { return }
-            guard let shown = keep(reply, asked: order.words, from: from, maker: model.id) else { throw ImageRequest.Problem.notKept }
+            guard let shown = keep(made.picture, asked: order.words, from: from, maker: made.by.id) else { throw ImageRequest.Problem.notKept }
             if let picture { earlier.append(picture) }
             picture = shown
             problem = nil
+            makingNote = nil
             making.removeAll { $0.id == order.id }
         } catch {
             guard isWanted(order) else { return }
             problem = ImageRequest.explain(error)
+            makingNote = nil
             means.log("Image: \(problem ?? "")")
             // What was to be different in it goes with it.
             let after = making.drop { $0.id != order.id }.dropFirst()
@@ -174,6 +223,31 @@ final class ImageDesk: ObservableObject {
         work = []
         making = []
         isForDesktop = false
+        makingNote = nil
+    }
+
+    /// The send, with one announced failover when the first maker cannot finish (spec §5.10):
+    /// local to cloud when this Mac ran out of memory or the weights went missing, cloud to local
+    /// for the free, private rescue. One retry per order, never chained; a second failure surfaces
+    /// as it is, and both attempts stay in the log. The maker that actually finished comes back
+    /// with the picture — the next edit's memory and the attribution follow it.
+    private func sendWithFailover(_ order: Order, words: String, start: ImageRequest.Picture?, model: ImageModel) async throws -> (picture: ImageRequest.Picture, by: ImageModel) {
+        do {
+            return (try await means.send(words, start, model), model)
+        } catch {
+            // A stop is the user's: never retry around it, and a dropped order is not this one.
+            guard isWanted(order), !(error is CancellationError) else { throw error }
+            guard let target = means.failoverTarget(model, error) else { throw error }
+            let note = ImageFailover.note(for: error, to: target)
+            makingNote = note
+            means.log("Image: \(note) (\(model.name) → \(target.name))")
+            do {
+                return (try await means.send(words, start, target), target)
+            } catch {
+                means.log("Image: the retry with \(target.name) also failed: \(ImageRequest.explain(error))")
+                throw error
+            }
+        }
     }
 
     /// The image as its maker wants it back. Another model gets only the image.

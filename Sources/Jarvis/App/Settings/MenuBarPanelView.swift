@@ -162,6 +162,7 @@ public struct MenuBarPanelView: View {
         input.deepSeekModelID = appState.deepSeekModelID
         input.customBaseURL = appState.customBaseURL
         input.customModelID = appState.customModelID
+        input.hasLocalImageModel = LocalImageEngine.isModelReady()
         input.imageModelID = imageModel
         input.imageQuality = ImageQuality(rawValue: imageQuality) ?? .automatic
         input.now = Date()

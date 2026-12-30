@@ -25,6 +25,14 @@ swift build -c release
 .build/release/Jarvis --voice-regression --audio
 ```
 
+### Local image models (MLX)
+
+Build machines need Xcode 26 or later and the Metal Toolchain component. Install it with
+`xcodebuild -downloadComponent MetalToolchain`. Without it, every MLX Metal kernel fails to compile without diagnostics.
+
+`./scripts/build_app.sh` automatically stages the compiled library as `Contents/MacOS/mlx.metallib`.
+Download image model weights from **Settings > On this Mac**. The app never bundles them.
+
 ## Windows
 
 Requires the [.NET 9 SDK](https://dotnet.microsoft.com/download/dotnet/9.0). From `windows/`:

@@ -41,10 +41,30 @@ final class LocalImageTests: XCTestCase {
 
     func testHuggingFaceCacheRootPrecedence() {
         let both = ["HF_HUB_CACHE": "/custom/cache", "HF_HOME": "/custom/home"]
-        XCTAssertEqual(LocalImageDisk.huggingFaceCacheRoot(environment: both).path, "/custom/cache")
-        XCTAssertEqual(LocalImageDisk.huggingFaceCacheRoot(environment: ["HF_HOME": "/custom/home"]).path, "/custom/home/hub")
+        XCTAssertEqual(LocalImageDisk.huggingFaceCacheRoot(environment: both, cacheFolder: nil).path, "/custom/cache")
+        XCTAssertEqual(LocalImageDisk.huggingFaceCacheRoot(environment: ["HF_HOME": "/custom/home"], cacheFolder: nil).path, "/custom/home/hub")
         let home = FileManager.default.homeDirectoryForCurrentUser
-        XCTAssertEqual(LocalImageDisk.huggingFaceCacheRoot(environment: [:]).path, home.appendingPathComponent(".cache/huggingface/hub").path)
+        XCTAssertEqual(LocalImageDisk.huggingFaceCacheRoot(environment: [:], cacheFolder: nil).path, home.appendingPathComponent(".cache/huggingface/hub").path)
+    }
+
+    // A GUI-launched app never inherits the shell's HF_HOME, so the folder chosen in settings
+    // wins over the environment (spec §5.3, as amended 2026-12-30).
+    func testChosenCacheFolderWinsOverEnvironment() {
+        let both = ["HF_HUB_CACHE": "/custom/cache", "HF_HOME": "/custom/home"]
+        XCTAssertEqual(LocalImageDisk.huggingFaceCacheRoot(environment: both, cacheFolder: "/chosen/cache").path, "/chosen/cache")
+        XCTAssertEqual(LocalImageDisk.huggingFaceCacheRoot(environment: both, cacheFolder: "").path, "/custom/cache", "empty means no choice")
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        XCTAssertEqual(LocalImageDisk.huggingFaceCacheRoot(environment: [:], cacheFolder: "~/weights").path,
+                       home.appendingPathComponent("weights").path, "tilde expands")
+    }
+
+    func testChosenCacheFolderFindsTheSnapshotWithoutTheEnvironment() throws {
+        // The point of the choice: a cache on another drive is found with no HF_HOME in sight
+        // (spec §5.3, as amended 2026-12-30).
+        let revision = folder.appendingPathComponent("models--black-forest-labs--FLUX.2-klein-4B/snapshots/e7b7dc27")
+        try makeSnapshot(at: revision)
+        XCTAssertEqual(LocalImageDisk.huggingFaceSnapshot(for: .klein4B, cacheFolder: folder.path)?.lastPathComponent, "e7b7dc27")
+        XCTAssertNil(LocalImageDisk.huggingFaceSnapshot(for: .klein4B, cacheFolder: folder.appendingPathComponent("elsewhere").path))
     }
 
     // Redirect the hub listing even if the developer has set HF_HOME or HF_HUB_CACHE.

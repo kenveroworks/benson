@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 
 /// The models Benson downloads to this Mac, with their size on disk and a download or delete button: the voice
 /// pack (speech recognition and speech detection, one row), Voice ID echo cancellation and image generation. Earlybird and smart
@@ -54,6 +55,7 @@ struct LocalModelsSettingsPage: View {
             }
             Section {
                 imageRow
+                cacheFolderRow
                 Picker("Quality", selection: precisionSelection) {
                     ForEach(availablePrecisions, id: \.self) { precision in
                         Text(precision == "bf16" ? "Full precision" : precision.capitalized).tag(precision)
@@ -326,6 +328,63 @@ struct LocalModelsSettingsPage: View {
             }
         }
         .settingAnchor(SettingsIndex.localImageModel)
+    }
+
+    // MARK: - Hugging Face cache folder
+
+    /// Where Benson looks for weights the user already has (spec §5.3): the folder chosen here
+    /// first, then HF_HUB_CACHE/HF_HOME, then `~/.cache/huggingface/hub`. A GUI-launched app never
+    /// inherits the shell's HF_HOME, so a cache on another drive has to be chosen here to be seen.
+    private var cacheFolderRow: some View {
+        let saved = ImageSettings.huggingFaceCacheFolder()
+        let root = LocalImageDisk.huggingFaceCacheRoot(cacheFolder: saved)
+        let found = LocalImageDisk.huggingFaceSnapshot(for: image, cacheFolder: saved) != nil
+        let detail: String
+        if found {
+            detail = "Looking in \(root.path). \(image.name) is there — used in place, nothing is copied."
+        } else if saved == nil {
+            detail = "Looking in \(root.path) for weights you already have. None found — they are used in place when there."
+        } else {
+            detail = "Looking in \(root.path). No \(image.name) in that folder."
+        }
+        return LabeledContent {
+            HStack(spacing: 8) {
+                Button("Choose folder…") { chooseCacheFolder() }
+                    .accessibilityLabel("Choose the Hugging Face cache folder")
+                if saved != nil {
+                    Button("Use default") { clearCacheFolder() }
+                        .accessibilityLabel("Use the default Hugging Face cache location")
+                }
+            }
+        } label: {
+            SettingLabel(title: "Hugging Face cache", detail: detail)
+        }
+        .settingAnchor(SettingsIndex.localImageCacheFolder)
+    }
+
+    private func chooseCacheFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Choose"
+        panel.message = "Choose the folder that holds your Hugging Face cache — the one with models--… folders inside."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        UserDefaults.standard.set(url.path, forKey: ImageSettings.huggingFaceCacheFolderKey)
+        applyCacheFolderChange()
+    }
+
+    private func clearCacheFolder() {
+        UserDefaults.standard.removeObject(forKey: ImageSettings.huggingFaceCacheFolderKey)
+        applyCacheFolderChange()
+    }
+
+    /// The model may have just appeared (or gone) under the folder that changed: the row, the
+    /// picker and the engine all ask the disk, so mirror the new truth into the state they read.
+    private func applyCacheFolderChange() {
+        appState.isLocalImageInstalled = LocalImageEngine.isModelAvailable()
+        appState.localImageStatusNote = ""
+        refreshToken &+= 1
     }
 
     // MARK: - Delete

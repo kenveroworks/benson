@@ -7,6 +7,10 @@ enum ImageSettings {
     static let qualityKey = "jarvis.imageQuality"
     static let localPrecisionKey = "jarvis.localImagePrecision"
     static let keptKey = "jarvis.imagesKeptMinutes"
+    /// The Hugging Face cache folder the user chose in Settings > On this Mac, or nil for the
+    /// environment/default. A GUI-launched app never inherits the shell's HF_HOME, so a cache on
+    /// another drive would otherwise be invisible (spec §5.3, as amended 2026-12-30).
+    static let huggingFaceCacheFolderKey = "jarvis.huggingFaceCacheFolder"
     /// Four hours: long enough to come back to one, and nothing piles up.
     static let keptDefault = 240
     /// 0 keeps them until the user deletes them.
@@ -20,6 +24,12 @@ enum ImageSettings {
     static func localPrecision(_ defaults: UserDefaults = .standard) -> String {
         let saved = defaults.string(forKey: localPrecisionKey)
         return ["int4", "int8", "bf16"].contains(saved) ? saved! : "int8"
+    }
+
+    /// The folder the user chose, or nil — an empty string means "no choice made".
+    static func huggingFaceCacheFolder(_ defaults: UserDefaults = .standard) -> String? {
+        let saved = defaults.string(forKey: huggingFaceCacheFolderKey)
+        return saved.flatMap { $0.isEmpty ? nil : $0 }
     }
 
     static func keptMinutes(_ defaults: UserDefaults = .standard) -> Int { defaults.object(forKey: keptKey) as? Int ?? keptDefault }

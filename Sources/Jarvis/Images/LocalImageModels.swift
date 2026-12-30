@@ -62,14 +62,20 @@ enum LocalImageDisk {
             .appendingPathComponent(model.id, isDirectory: true)
     }
 
-    /// The standard Hugging Face cache root: `HF_HUB_CACHE`, then `HF_HOME`/hub, then
+    /// The Hugging Face cache root, in order of authority: the folder the user chose in
+    /// Settings > On this Mac, then `HF_HUB_CACHE`, then `HF_HOME`/hub, then
     /// `~/.cache/huggingface/hub`. The December survey missed weights already on this Mac
-    /// because it only looked at `~/.cache` (spec §6.1) — so the environment wins.
+    /// because it only looked at `~/.cache` (spec §6.1) — so the environment wins over the
+    /// default. The chosen folder wins over the environment because a GUI-launched app never
+    /// inherits the shell's HF_HOME: a cache on another drive would otherwise be invisible
+    /// (spec §5.3, as amended 2026-12-30).
     static func huggingFaceCacheRoot(
         environment: [String: String] = ProcessInfo.processInfo.environment,
-        fileManager: FileManager = .default
+        fileManager: FileManager = .default,
+        cacheFolder: String? = ImageSettings.huggingFaceCacheFolder()
     ) -> URL {
         func expanded(_ path: String) -> URL { URL(fileURLWithPath: (path as NSString).expandingTildeInPath, isDirectory: true) }
+        if let chosen = cacheFolder, !chosen.isEmpty { return expanded(chosen) }
         if let hub = environment["HF_HUB_CACHE"], !hub.isEmpty { return expanded(hub) }
         if let home = environment["HF_HOME"], !home.isEmpty { return expanded(home).appendingPathComponent("hub", isDirectory: true) }
         return fileManager.homeDirectoryForCurrentUser.appendingPathComponent(".cache/huggingface/hub", isDirectory: true)
@@ -115,9 +121,10 @@ enum LocalImageDisk {
     /// 2026-12-30: honor HF_HOME/HF_HUB_CACHE, copy nothing).
     static func huggingFaceSnapshot(
         for model: LocalImageModel,
-        fileManager: FileManager = .default
+        fileManager: FileManager = .default,
+        cacheFolder: String? = ImageSettings.huggingFaceCacheFolder()
     ) -> URL? {
-        let snapshots = huggingFaceCacheRoot(fileManager: fileManager)
+        let snapshots = huggingFaceCacheRoot(fileManager: fileManager, cacheFolder: cacheFolder)
             .appendingPathComponent(model.hfCacheFolder, isDirectory: true)
             .appendingPathComponent("snapshots", isDirectory: true)
         guard let entries = try? fileManager.contentsOfDirectory(at: snapshots, includingPropertiesForKeys: [.contentModificationDateKey]) else { return nil }

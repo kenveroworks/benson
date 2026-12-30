@@ -183,6 +183,7 @@ public enum SettingsIndex {
 
     // MARK: Local Models
     public static let localImageModel = entry("models.localImage", "Local image model", .localModels, ["local image", "flux", "on my mac", "offline image", "mlx image", "generate image"])
+    public static let localImageCacheFolder = entry("models.imageCacheFolder", "Hugging Face cache folder", .localModels, ["hugging face", "hf home", "cache folder", "weights", "external drive", "used in place"])
     public static let localVoicePack = entry("models.voicePack", "Voice pack", .localModels, ["parakeet", "speech detection", "silero", "smart turn", "download", "delete", "disk", "storage", "speech model"])
     public static let localVoiceID = entry("models.voiceID", "Voice ID model", .localModels, ["speaker", "wespeaker", "delete", "disk"])
     public static let localEchoCancellation = entry("models.echoCancellation", "Echo cancellation model", .localModels, ["localvqe", "delete", "disk"])
@@ -218,7 +219,7 @@ public enum SettingsIndex {
 
         hiddenApps, stealthOnScreenShare, remembersConversation, ownBrowser, confirmRiskyActions, terminalCommands, backgroundMode, browserCDP,
 
-        localVoicePack, localVoiceID, localEchoCancellation, localImageModel,
+        localVoicePack, localVoiceID, localEchoCancellation, localImageModel, localImageCacheFolder,
 
         spending, dailySpendingLimit, activityLog, diagnostics,
 

@@ -225,6 +225,15 @@ ignores HF_HOME). Delete removes only Benson's copy; the user's Hugging Face cac
 pointing at damaged weights removes Benson's copy so the next Download re-fetches (Voice ID's pattern); a snapshot
 from the user's cache is never removed.
 
+**Second amendment (2026-12-30) — a chosen cache folder**: a GUI-launched app never inherits the shell's `HF_HOME`
+(only `launchctl setenv` or a login agent reaches it), so a cache on another drive is invisible to the app and the
+row falls back to "Not downloaded". Settings → On this Mac therefore grows a **Hugging Face cache** row: *Choose
+folder…* persists the path (`jarvis.huggingFaceCacheFolder`), and the resolution order becomes **chosen folder →
+`HF_HUB_CACHE` → `HF_HOME`/hub → `~/.cache/huggingface/hub`** (`LocalImageDisk.huggingFaceCacheRoot`, injectable for
+tests). The row shows the root in use and whether the model was found there; choosing or clearing it re-mirrors
+`isLocalImageInstalled` at once. An unmounted volume simply finds nothing — generation degrades to the
+`modelNotDownloaded` message, never a crash.
+
 **License** (verified against the on-disk `LICENSE.md`): FLUX.2 [klein] **4B** is full Apache-2.0 — commercial use
 allowed. The 9B sibling is non-commercial and must never be added to the registry. FLUX.1 [schnell] is not an option
 here either: Flux2Kit is FLUX.2-only (Qwen3 text encoder); schnell is a 2024-era T5/CLIP architecture.
@@ -516,7 +525,7 @@ note plus the `build_app.sh` staging step cover it.
 | Store | Default | Notes |
 | --- | --- | --- |
 | Benson image-model cache | `~/Library/Application Support/Benson/ImageModels/<model>/` | **new**, Benson-managed, deletable |
-| HF cache (copy fast path) | `~/.cache/huggingface/hub/models--<org>--<repo>/` | `HF_HOME`/`HF_HUB_CACHE` honored |
+| HF cache (copy fast path) | `~/.cache/huggingface/hub/models--<org>--<repo>/` | Chosen folder (Settings) → `HF_HUB_CACHE` → `HF_HOME` → default (§5.3) |
 | mlx-serve models | `~/.mlx-serve/models/<org>/<repo>/` | Server complement only |
 | Benson images | `~/Library/Application Support/Benson/Images` | Unchanged (0600, retention) |
 

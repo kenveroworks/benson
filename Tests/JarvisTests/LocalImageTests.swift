@@ -367,18 +367,20 @@ final class LocalImageTests: XCTestCase {
         func clamp(_ candidate: String, _ free: Int?) -> String? {
             LocalImageDisk.clampToFreeMemory(candidate: candidate, freeGB: free)
         }
+        // Working sets: int4 10 (the measured edit peak), int8 12, bf16 18.
         // Plenty free: the candidate stands.
         XCTAssertEqual(clamp("int8", 50), "int8")
         XCTAssertEqual(clamp("bf16", 50), "bf16")
+        XCTAssertEqual(clamp("int8", 12), "int8")
+        XCTAssertEqual(clamp("bf16", 18), "bf16")
         // Short on free memory: step down — "use int8 or int4 based on what's free".
-        XCTAssertEqual(clamp("int8", 13), "int4")
-        XCTAssertEqual(clamp("bf16", 19), "int8")
-        XCTAssertEqual(clamp("bf16", 15), "int8")
-        XCTAssertEqual(clamp("bf16", 13), "int4")
+        XCTAssertEqual(clamp("int8", 11), "int4")
+        XCTAssertEqual(clamp("bf16", 13), "int8")
+        XCTAssertEqual(clamp("bf16", 11), "int4")
         // int4 is the floor; its boundary is inclusive.
-        XCTAssertEqual(clamp("int4", 12), "int4")
+        XCTAssertEqual(clamp("int4", 10), "int4")
         // Not even int4 fits: nil — the engine throws needsMemory (a failover trigger).
-        XCTAssertNil(clamp("int8", 11))
+        XCTAssertNil(clamp("int8", 9))
         XCTAssertNil(clamp("int4", 0))
         // Unknown free memory: fail open, the candidate stands.
         XCTAssertEqual(clamp("int8", nil), "int8")

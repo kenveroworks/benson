@@ -272,10 +272,14 @@ here either: Flux2Kit is FLUX.2-only (Qwen3 text encoder); schnell is a 2024-era
   reference vs 10.0 GB at 512², int4), and 512² kept identity.
 - **Free-memory sanity check** (2026-12-30, dogfood): the ladder asks what the Mac *has*; `ensureLoaded` also asks
   what it can hand out *now* — free + inactive pages (`host_statistics64`), because the brain, the voice models and
-  the browser share the Mac. When free memory is short the tier steps down (bf16 → int8 → int4, working sets 20 /
-  14 / 12 GB — measured peaks plus coexistence headroom); when not even int4 fits, `needsMemory` throws — a failover
-  trigger, a clear failure beating a crawl. The picker keeps the physical-RAM rule (free memory is transient; it must
-  not hide the row). Load and per-step seconds go to the log, so a slow generation is diagnosable after the fact.
+  the browser share the Mac. When free memory is short the tier steps down (bf16 → int8 → int4, working sets 18 /
+  12 / 10 GB — the measured spike peaks, 15.9 / 10.5 / 10.0, plus a small margin where the edit path went
+  unmeasured); when not even int4 fits, `needsMemory` throws — a failover trigger, a clear failure beating a crawl.
+  The check runs only where the tier is chosen, the cold load: a resident pipeline already holds its working set
+  (first calibration refused an edit at "11 GB free" against a resident pipeline whose own weights were inside
+  that 11), so warm generations reuse the tier chosen at load. The picker keeps the physical-RAM rule (free memory
+  is transient; it must not hide the row). Load and per-step seconds go to the log, so a slow generation is
+  diagnosable after the fact.
 - **Disk gate** (2026-12-30): a download must leave **20 GB free after it finishes** —
   `freeBytes ≥ downloadBytes (17 GB) + 20 GB`, measured on the volume holding Benson's folder with APFS purgeable
   space counted (`volumeAvailableCapacityForImportantUsage`, walking up to an existing path since the download

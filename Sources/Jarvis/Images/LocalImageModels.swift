@@ -220,16 +220,15 @@ enum LocalImageDisk {
     }
 
     /// The GPU working set a quantization occupies, in GB — the measured peak of the heaviest
-    /// path Benson runs (spike, 1024²: int4 10.0 GB for an edit with a 512² reference, int8
-    /// 10.5, bf16 15.9 — `results/kit-*`) plus headroom for the voice models and the brain
-    /// sharing the Mac during the run. Distinct from `neededMemoryGB` — the device-class
-    /// ladder asking what the Mac *has*; this asks what a run takes *now*, and is compared
-    /// against `availableMemoryGB`.
+    /// path Benson runs (spike, 1024²: int4 10.0 GB for an edit with a 512² reference, int8 10.5,
+    /// bf16 15.9 — `results/kit-*`) plus a small margin where the edit path went unmeasured.
+    /// Distinct from `neededMemoryGB` — the device-class ladder asking what the Mac *has*; this
+    /// asks what a run takes *now*, and is compared against `availableMemoryGB`.
     static func workingSetGB(quantization: String) -> Int {
         switch quantization {
-        case "bf16": return 20
-        case "int8": return 14
-        default: return 12 // int4
+        case "bf16": return 18
+        case "int8": return 12
+        default: return 10 // int4 — the measured edit peak; text-to-image peaks at 7.5
         }
     }
 

@@ -208,10 +208,18 @@ final class LocalImageEngine: ObservableObject {
         guard memory >= needed else {
             throw ImageRequest.Problem.needsMemory(neededGB: needed, availableGB: memory)
         }
-        // The free-memory sanity check (2026-12-30): the ladder above asks what the Mac has;
-        // this asks what it can hand out right now. Short on free memory: step the tier down
-        // (int8 → int4 — "use int8 or int4 based on what's free"). Not even int4 fits: fail
-        // loudly — needsMemory is a failover trigger, and a clear failure beats a crawl.
+        if let pipeline, residentQuantization == wanted {
+            scheduleIdleUnload()
+            return pipeline
+        }
+        // The free-memory sanity check (2026-12-30, recalibrated the same day): the ladder
+        // above asks what the Mac has; this asks what it can hand out right now — and only
+        // where the tier is chosen, the cold load. A resident pipeline already holds its
+        // working set (dogfood: an edit was refused at "11 GB free" against a resident
+        // pipeline whose own weights were inside that 11), so warm generations reuse the
+        // tier chosen at load. Short on free memory: step down (int8 → int4). Not even
+        // int4 fits: fail loudly — needsMemory is a failover trigger, a clear failure beats
+        // a crawl.
         let freeGB = LocalImageDisk.availableMemoryGB()
         guard let quantization = LocalImageDisk.clampToFreeMemory(candidate: wanted, freeGB: freeGB) else {
             let int4Set = LocalImageDisk.workingSetGB(quantization: "int4")
@@ -222,6 +230,7 @@ final class LocalImageEngine: ObservableObject {
             AppState.shared.appendLog("Local image: \(wanted) would need about \(LocalImageDisk.workingSetGB(quantization: wanted)) GB and only \(freeGB) GB is free — running \(quantization)")
         }
         if let pipeline, residentQuantization == quantization {
+            // The setting wants a different tier, but free memory says keep what is resident.
             scheduleIdleUnload()
             return pipeline
         }

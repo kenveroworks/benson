@@ -20,6 +20,7 @@ struct ModelKeysSettingsPage: View {
     @FocusState private var focusedField: Field?
     @AppStorage(ImageSettings.modelKey) private var imageModel = ""
     @AppStorage(ImageSettings.qualityKey) private var imageQuality = ""
+    @AppStorage(ImageSettings.cloudFailoverKey) private var cloudFailover = true
     @AppStorage(ImageSettings.keptKey) private var keptMinutes = ImageSettings.keptDefault
     @State private var openAIInput = ""
     @State private var openRouterInput = ""
@@ -470,6 +471,15 @@ struct ModelKeysSettingsPage: View {
             }
             .settingAnchor(SettingsIndex.imageModel)
             SettingsNote(text: "Local models run on this Mac — nothing leaves it, no key, no cost.", systemImage: "desktopcomputer", tint: .secondary)
+            // Only where a local model exists to fail over from (spec §5.10).
+            if appState.isLocalImageInstalled || LocalImageEngine.isModelReady() {
+                SettingsToggle(
+                    title: "Cloud failover",
+                    detail: "When this Mac cannot make an image, a cloud model can instead. The words and the image go to that provider.",
+                    isOn: $cloudFailover,
+                    entry: SettingsIndex.imageCloudFailover
+                )
+            }
             Picker(selection: $imageQuality) {
                 ForEach(ImageQuality.allCases, id: \.rawValue) { Text($0.name).tag($0.rawValue) }
             } label: {

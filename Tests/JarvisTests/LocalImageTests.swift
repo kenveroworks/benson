@@ -94,6 +94,51 @@ final class LocalImageTests: XCTestCase {
         XCTAssertNil(ImageSetup.modelID(named: "banana phone"), "what it did not catch, the handler says so")
     }
 
+    // Failover (spec §5.10): local to cloud is toggle-gated and announced; cloud to local is the
+    // free, private rescue; a refusal or a stop is never routed around.
+    func testFailoverTargets() throws {
+        let local = try XCTUnwrap(ImageModels.all.first { $0.provider == .local })
+        let cloud = try XCTUnwrap(ImageModels.all.first { $0.provider == .openRouter })
+        func target(
+            _ error: any Error, from failed: ImageModel, toggle: Bool = true,
+            openRouter: Bool = true, openAI: Bool = false, prefersOpenAI: Bool = false, localReady: Bool = true
+        ) -> ImageModel? {
+            ImageFailover.target(
+                for: error, from: failed, toggleOn: toggle,
+                hasOpenRouterKey: openRouter, hasOpenAIKey: openAI,
+                prefersOpenAI: prefersOpenAI, localReady: localReady)
+        }
+        // Anything that stopped this Mac fails over to cloud — except a stop.
+        XCTAssertEqual(target(ImageRequest.Problem.outOfMemory, from: local)?.id, cloud.id)
+        XCTAssertEqual(target(ImageRequest.Problem.tookTooLong, from: local)?.id, cloud.id)
+        XCTAssertEqual(target(ImageRequest.Problem.modelNotDownloaded, from: local)?.id, cloud.id, "an unmounted volume still gets an image")
+        XCTAssertEqual(
+            target(ImageRequest.Problem.outOfMemory, from: local, openRouter: false, openAI: true)?.id,
+            "gpt-image-2.6-flare", "the OpenAI side when that is the key there")
+        XCTAssertNil(target(CancellationError(), from: local), "a stop is never retried around")
+        XCTAssertNil(target(ImageRequest.Problem.outOfMemory, from: local, toggle: false), "the toggle says no")
+        XCTAssertNil(target(ImageRequest.Problem.outOfMemory, from: local, openRouter: false, openAI: false), "no cloud keys, no failover")
+        // Cloud to local: the plumbing failures rescue with the free, private side — no toggle.
+        XCTAssertEqual(target(ImageRequest.Problem.dailyLimit, from: cloud, toggle: false)?.provider, .local)
+        XCTAssertEqual(target(LLMClientError.httpError(402, ""), from: cloud)?.provider, .local)
+        XCTAssertEqual(target(URLError(.timedOut), from: cloud)?.provider, .local)
+        XCTAssertNil(target(LLMClientError.httpError(400, "moderation"), from: cloud), "a refusal is respected, not routed around")
+        XCTAssertNil(target(LLMClientError.httpError(400, "content policy"), from: cloud))
+        XCTAssertNil(target(ImageRequest.Problem.notKept, from: cloud), "the same disk stops both")
+        XCTAssertNil(target(LLMClientError.httpError(402, ""), from: cloud, localReady: false), "no weights here, no rescue")
+    }
+
+    func testFailoverNoteNamesWhatStoppedAndWhoIsNext() throws {
+        let local = try XCTUnwrap(ImageModels.all.first { $0.provider == .local })
+        let cloud = try XCTUnwrap(ImageModels.all.first { $0.provider == .openRouter })
+        XCTAssertEqual(
+            ImageFailover.note(for: ImageRequest.Problem.outOfMemory, to: cloud),
+            "This Mac ran out of memory — making it with Nano Banana 3 instead.")
+        XCTAssertEqual(
+            ImageFailover.note(for: ImageRequest.Problem.dailyLimit, to: local),
+            "Today\u{2019}s spending limit is reached — finishing it on this Mac instead.")
+    }
+
     // The disk gate (spec §5.4): 17 GB of weights must still leave 20 GB free afterwards.
     func testDownloadRoomGate() {
         let model = LocalImageModel.klein4B

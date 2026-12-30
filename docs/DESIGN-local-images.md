@@ -384,6 +384,20 @@ truth, never a guess):
 **Menu bar** — the Images row no longer vanishes when nothing can run: it reads "Images: not set up" and its menu
 opens Settings, the way in.
 
+**Failover** (`ImageFailover`, pure and exhaustively tested) — when two or more makers are set up and one cannot
+finish:
+
+- *Local → cloud* (toggle "Cloud failover", default on): every error that stopped this Mac except a user stop —
+  out of memory (the too-large case), the wall-clock guard, weights that went missing mid-session (an unmounted
+  volume), damaged weights — retries once on the first cloud model by provider preference. The card announces it
+  ("This Mac ran out of memory — making it with Nano Banana 3 instead.") and the log keeps both attempts. The cloud
+  path's key check, spending guard, redaction and usage recording all still apply: failover never bypasses the daily
+  limit, and the words go out redacted when Privacy Shield is on.
+- *Cloud → local* (no toggle — it is free and private): infrastructure failures (spending limit, no credit, a
+  missing model, a rejected key, the network) retry once on the local model when the weights are here. A moderation
+  refusal is respected, not routed around; `notKept` is the same disk, so it stops both.
+- One retry per order, never chained; a second failure surfaces as it is. A cancellation is never retried around.
+
 ---
 
 ## 6. Spike plan (P0 — on this Mac, before committing to the dependency)

@@ -155,6 +155,7 @@ public enum SettingsIndex {
     public static let effort = entry("model.effort", "Effort", .modelAndKeys, ["reasoning", "thinking", "fast", "balanced", "thorough", "speed", "deep model", "sonnet", "sol", "boost"])
     static let imageModel = entry("model.imageModel", "Image model", .modelAndKeys, ["picture", "photo", "generate", "nano banana", "gpt image", "art"])
     static let imageQuality = entry("model.imageQuality", "Image quality", .modelAndKeys, ["pictures", "resolution", "detail", "size", "4k", "fast", "best"])
+    static let imageCloudFailover = entry("model.imageCloudFailover", "Cloud failover", .modelAndKeys, ["failover", "fallback", "cloud", "local", "out of memory", "spending limit"])
     static let keepImages = entry("model.keepImages", "Keep images", .modelAndKeys, ["pictures", "delete", "storage", "saved", "downloads"])
     public static let clickCoordinates = entry("model.clickCoordinates", "Click coordinates", .modelAndKeys, ["pixels", "0-1000", "normalized", "custom model", "grounding"], advanced: true)
     public static let numberedMarks = entry("model.numberedMarks", "Numbered marks", .modelAndKeys, ["set of marks", "labels", "custom model", "click by number"], advanced: true)
@@ -201,7 +202,7 @@ public enum SettingsIndex {
 
     /// Every entry, in page order. Settings added by other features append their own entries here.
     public static let all: [SettingsSearchEntry] = [
-        provider, apiKey, openRouterSignIn, openRouterModel, deepSeekModel, chatGPTSignIn, chatGPTModel, customEndpoint, effort, imageModel, imageQuality, keepImages, clickCoordinates,
+        provider, apiKey, openRouterSignIn, openRouterModel, deepSeekModel, chatGPTSignIn, chatGPTModel, customEndpoint, effort, imageModel, imageQuality, imageCloudFailover, keepImages, clickCoordinates,
         numberedMarks, openAITerra, chatGPTFastMode, serverWebSearch, helperKeys, jevKey,
 
         wakePhrase, keepListening, voiceID, voicePack, transcription, replyVoice, voiceSpeed, soundChimes, microphone, echoCancellation, rememberMacAudio,

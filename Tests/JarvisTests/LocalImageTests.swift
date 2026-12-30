@@ -354,4 +354,41 @@ final class LocalImageTests: XCTestCase {
         XCTAssertEqual(q("nonsense", 24), "int8")
         XCTAssertEqual(q("nonsense", 16), "int4")
     }
+
+    // The free-memory sanity check (2026-12-30): the ladder picks the tier from physical RAM;
+    // this clamps to what the Mac can hand out at load time — dogfood showed generations
+    // crawling when free memory was short.
+    func testWorkingSetOrdersTiers() {
+        XCTAssertLessThan(LocalImageDisk.workingSetGB(quantization: "int4"), LocalImageDisk.workingSetGB(quantization: "int8"))
+        XCTAssertLessThan(LocalImageDisk.workingSetGB(quantization: "int8"), LocalImageDisk.workingSetGB(quantization: "bf16"))
+    }
+
+    func testClampToFreeMemoryStepsDownAndFailsLoudly() {
+        func clamp(_ candidate: String, _ free: Int?) -> String? {
+            LocalImageDisk.clampToFreeMemory(candidate: candidate, freeGB: free)
+        }
+        // Plenty free: the candidate stands.
+        XCTAssertEqual(clamp("int8", 50), "int8")
+        XCTAssertEqual(clamp("bf16", 50), "bf16")
+        // Short on free memory: step down — "use int8 or int4 based on what's free".
+        XCTAssertEqual(clamp("int8", 13), "int4")
+        XCTAssertEqual(clamp("bf16", 19), "int8")
+        XCTAssertEqual(clamp("bf16", 15), "int8")
+        XCTAssertEqual(clamp("bf16", 13), "int4")
+        // int4 is the floor; its boundary is inclusive.
+        XCTAssertEqual(clamp("int4", 12), "int4")
+        // Not even int4 fits: nil — the engine throws needsMemory (a failover trigger).
+        XCTAssertNil(clamp("int8", 11))
+        XCTAssertNil(clamp("int4", 0))
+        // Unknown free memory: fail open, the candidate stands.
+        XCTAssertEqual(clamp("int8", nil), "int8")
+    }
+
+    func testAvailableMemoryIsSane() {
+        guard let available = LocalImageDisk.availableMemoryGB() else {
+            return XCTFail("host_statistics64 answers on every macOS")
+        }
+        XCTAssertGreaterThan(available, 0)
+        XCTAssertLessThanOrEqual(available, LocalImageDisk.physicalMemoryGB())
+    }
 }

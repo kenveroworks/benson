@@ -202,11 +202,24 @@ final class LocalImageEngine: ObservableObject {
     func ensureLoaded() async throws -> Flux2Pipeline {
         let model = LocalImageModel.klein4B
         guard let repoPath = Self.snapshotURL(for: model) else { throw ImageRequest.Problem.modelNotDownloaded }
-        let quantization = Self.resolvedQuantization(model)
+        let wanted = Self.resolvedQuantization(model)
         let memory = LocalImageDisk.physicalMemoryGB()
-        let needed = LocalImageDisk.neededMemoryGB(for: model, quantization: quantization)
+        let needed = LocalImageDisk.neededMemoryGB(for: model, quantization: wanted)
         guard memory >= needed else {
             throw ImageRequest.Problem.needsMemory(neededGB: needed, availableGB: memory)
+        }
+        // The free-memory sanity check (2026-12-30): the ladder above asks what the Mac has;
+        // this asks what it can hand out right now. Short on free memory: step the tier down
+        // (int8 → int4 — "use int8 or int4 based on what's free"). Not even int4 fits: fail
+        // loudly — needsMemory is a failover trigger, and a clear failure beats a crawl.
+        let freeGB = LocalImageDisk.availableMemoryGB()
+        guard let quantization = LocalImageDisk.clampToFreeMemory(candidate: wanted, freeGB: freeGB) else {
+            let int4Set = LocalImageDisk.workingSetGB(quantization: "int4")
+            AppState.shared.appendLog("Local image: only \(freeGB ?? 0) GB free — \(model.name) needs about \(int4Set) GB; not loading")
+            throw ImageRequest.Problem.needsMemory(neededGB: int4Set, availableGB: freeGB ?? memory)
+        }
+        if quantization != wanted, let freeGB {
+            AppState.shared.appendLog("Local image: \(wanted) would need about \(LocalImageDisk.workingSetGB(quantization: wanted)) GB and only \(freeGB) GB is free — running \(quantization)")
         }
         if let pipeline, residentQuantization == quantization {
             scheduleIdleUnload()
@@ -225,6 +238,7 @@ final class LocalImageEngine: ObservableObject {
                     residency: .keepResident))
         }
         loadTask = task
+        let loadStart = CFAbsoluteTimeGetCurrent()
         do {
             let made = try await task.value
             loadTask = nil
@@ -233,7 +247,11 @@ final class LocalImageEngine: ObservableObject {
             isLoadedInRAM = true
             AppState.shared.isLocalImageLoadedInRAM = true
             setStatusNote("Ready")
-            AppState.shared.appendLog("Local image: \(model.name) loaded (\(quantization))")
+            // Load seconds and the free-memory decision travel together — the log is where a
+            // slow first generation gets diagnosed (2026-12-30).
+            let loadSeconds = CFAbsoluteTimeGetCurrent() - loadStart
+            let memoryNote = freeGB.map { "\($0) GB free" } ?? "\(memory) GB RAM"
+            AppState.shared.appendLog("Local image: \(model.name) loaded (\(quantization), \(memoryNote)) in \(String(format: "%.1f", loadSeconds)) s")
             scheduleIdleUnload()
             return made
         } catch {
@@ -321,6 +339,8 @@ final class LocalImageEngine: ObservableObject {
         let steps = quality == .best ? 8 : 4
         let cancellation = GenerationCancellation()
         let timedOut = TimeoutFlag()
+        let stepClock = StepClock()
+        let generateStart = CFAbsoluteTimeGetCurrent()
         // The wall-clock guard (spec §5.4): a runaway generation ends in plain words, not ever.
         let watchdog = Task.detached { [cancellation, timedOut] in
             try? await Task.sleep(for: Self.generationTimeout)
@@ -332,6 +352,7 @@ final class LocalImageEngine: ObservableObject {
         generationNote = "Making image…"
         defer { generationNote = nil }
         let onProgress: @Sendable (GenerationProgress) -> Void = { [weak self] progress in
+            stepClock.record(progress.elapsedMilliseconds)
             Task { @MainActor in self?.generationNote = "Making image — step \(progress.step) of \(progress.totalSteps)" }
         }
         let beforeData = before?.data
@@ -363,6 +384,13 @@ final class LocalImageEngine: ObservableObject {
             throw Self.problem(from: error, timedOut: timedOut.value)
         }
         guard let data = Self.pngData(from: image) else { throw ImageRequest.Problem.noPicture }
+        // Where the time went: load has its own line at load; this one breaks the generation
+        // down per step, so a crawl (2026-12-30 dogfood: ~160 s for work the spike does in
+        // ~15 s) is diagnosable from the log alone.
+        let seconds = CFAbsoluteTimeGetCurrent() - generateStart
+        let stepTimes = stepClock.snapshot
+        let slowest = stepTimes.max().map { String(format: "%.1f", $0 / 1000) } ?? "—"
+        AppState.shared.appendLog("Local image: \(model.name) \(before == nil ? "generated" : "edited") in \(String(format: "%.0f", seconds)) s (\(stepTimes.count) steps, slowest \(slowest) s)")
         return ImageRequest.Picture(data: data, kind: .png)
     }
 
@@ -373,6 +401,16 @@ final class LocalImageEngine: ObservableObject {
         private var isSet = false
         func set() { lock.withLock { isSet = true } }
         var value: Bool { lock.withLock { isSet } }
+    }
+
+    /// Per-step times of one generation: the progress callback records from the generating
+    /// thread, the completion log reads them afterwards. A lock because the callback is
+    /// `@Sendable` and may fire while the main actor is elsewhere.
+    private final class StepClock: @unchecked Sendable {
+        private let lock = NSLock()
+        private var values: [Double] = []
+        func record(_ milliseconds: Double) { lock.withLock { values.append(milliseconds) } }
+        var snapshot: [Double] { lock.withLock { values } }
     }
 
     /// Flux2Kit failures in Benson's plain words.

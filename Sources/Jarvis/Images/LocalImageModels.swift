@@ -201,6 +201,57 @@ enum LocalImageDisk {
         Int(ProcessInfo.processInfo.physicalMemory / (1024 * 1024 * 1024))
     }
 
+    /// Memory the system can hand out right now, in GB: free pages plus inactive ones — cached
+    /// but reclaimable without I/O. This is the "free" in the load-time sanity check
+    /// (2026-12-30): physical RAM never changes, but what a run can actually use shrinks as
+    /// browsers, the voice models and the brain take theirs. Nil only when the mach call
+    /// fails; the caller then skips the check rather than guess.
+    static func availableMemoryGB() -> Int? {
+        var stats = vm_statistics64()
+        var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64>.stride / MemoryLayout<integer_t>.stride)
+        let result = withUnsafeMutablePointer(to: &stats) { pointer in
+            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                host_statistics64(mach_host_self(), HOST_VM_INFO64, $0, &count)
+            }
+        }
+        guard result == KERN_SUCCESS else { return nil }
+        let bytes = (UInt64(stats.free_count) + UInt64(stats.inactive_count)) * UInt64(getpagesize())
+        return Int(bytes / (1024 * 1024 * 1024))
+    }
+
+    /// The GPU working set a quantization occupies, in GB — the measured peak of the heaviest
+    /// path Benson runs (spike, 1024²: int4 10.0 GB for an edit with a 512² reference, int8
+    /// 10.5, bf16 15.9 — `results/kit-*`) plus headroom for the voice models and the brain
+    /// sharing the Mac during the run. Distinct from `neededMemoryGB` — the device-class
+    /// ladder asking what the Mac *has*; this asks what a run takes *now*, and is compared
+    /// against `availableMemoryGB`.
+    static func workingSetGB(quantization: String) -> Int {
+        switch quantization {
+        case "bf16": return 20
+        case "int8": return 14
+        default: return 12 // int4
+        }
+    }
+
+    /// The largest tier that fits in the memory free right now, stepping the candidate down
+    /// (bf16 → int8 → int4); nil when even int4 does not fit. The device-class ladder
+    /// (`quantization`) picks the candidate from physical RAM; this clamps it to what the
+    /// machine can actually hand out at load time — dogfood 2026-12-30: generations crawled
+    /// when free memory was short, and a load-time sanity check either picks the tier that
+    /// fits or fails loudly (`needsMemory`, a failover trigger — a clear failure beats a
+    /// crawl). Unknown free memory (nil) skips the check, failing open.
+    static func clampToFreeMemory(candidate: String, freeGB: Int?) -> String? {
+        guard let freeGB else { return candidate }
+        let ladder: [String]
+        switch candidate {
+        case "bf16": ladder = ["bf16", "int8", "int4"]
+        case "int8": ladder = ["int8", "int4"]
+        default: ladder = ["int4"]
+        }
+        for tier in ladder where freeGB >= workingSetGB(quantization: tier) { return tier }
+        return nil
+    }
+
     // MARK: - The download's disk gate (spec §5.4, 2026-12-30)
 
     /// The free space that must remain *after* the download finishes: one image model must never

@@ -35,6 +35,16 @@ final class BrowserWindowTabsTests: XCTestCase {
         XCTAssertFalse(BrowserWindowTabs.isClosed("Home / X", before: before, after: [Strip(titles: ["Home / X", "Chat", "Inbox"], active: 0)]))
     }
 
+    /// Where a tab has no close button. The menus can be in any language, the shortcut is the same.
+    func testOnlyTheCommandForOneTabClosesIt() {
+        XCTAssertTrue(BrowserWindowTabs.isCloseTab(character: "W", modifiers: 0))
+        XCTAssertFalse(BrowserWindowTabs.isCloseTab(character: "W", modifiers: 1), "Shift: the whole window")
+        XCTAssertFalse(BrowserWindowTabs.isCloseTab(character: "W", modifiers: 2), "Option: every other tab")
+        XCTAssertFalse(BrowserWindowTabs.isCloseTab(character: "W", modifiers: nil))
+        XCTAssertFalse(BrowserWindowTabs.isCloseTab(character: "Q", modifiers: 0))
+        XCTAssertFalse(BrowserWindowTabs.isCloseTab(character: nil, modifiers: 0))
+    }
+
     func testASiteIsKnownByTheTitle() {
         func tab(_ title: String, url: String = "") -> BrowserTab { BrowserTab(window: 1, index: 1, url: url, title: title, isActive: false) }
         XCTAssertTrue(BrowserTabs.isOn(tab("Home / X"), site: "x.com"))
@@ -42,6 +52,14 @@ final class BrowserWindowTabsTests: XCTestCase {
         XCTAssertTrue(BrowserTabs.isOn(tab("Play Chess Online - Chess.com"), site: "www.chess.com"))
         XCTAssertFalse(BrowserTabs.isOn(tab("Xbox news"), site: "x.com"))
         XCTAssertFalse(BrowserTabs.isOn(tab("Inbox"), site: "x.com"))
+        XCTAssertTrue(BrowserTabs.isOn(tab("(5) YouTube"), site: "youtube.com"))
+        // The name among other words is what a page is about, not where it is.
+        XCTAssertFalse(BrowserTabs.isOn(tab("Generation X explained - YouTube"), site: "x.com"))
+        XCTAssertFalse(BrowserTabs.isOn(tab("X explained | Example News"), site: "x.com"))
+        // A site at an address that nobody says out loud is known by what the user calls it.
+        XCTAssertTrue(BrowserTabs.isOn(tab("Plan - Google Docs"), site: "docs.google.com", called: "google docs"))
+        XCTAssertTrue(BrowserTabs.isOn(tab("Inbox (3) - sam@example.org - Gmail"), site: "mail.google.com", called: "Gmail"))
+        XCTAssertFalse(BrowserTabs.isOn(tab("Plan - Google Docs"), site: "mail.google.com", called: "gmail"))
         // With an address, only the address counts.
         XCTAssertFalse(BrowserTabs.isOn(tab("All about X", url: "https://example.com/x"), site: "x.com"))
         XCTAssertTrue(BrowserTabs.isOn(tab("", url: "https://www.x.com/home"), site: "x.com"))

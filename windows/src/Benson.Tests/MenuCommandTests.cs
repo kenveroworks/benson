@@ -72,6 +72,8 @@ public class MenuCommandTests
     [TestCase("save as", "File > Save As…")]
     [TestCase("File > New > Text Document ctrl+n", "File > New > Text Document")]
     [TestCase("Print… ctrl+p", "File > Print…")]
+    [TestCase("Edit > Paragraph", "Format > Paragraph…", Description = "the right item under the wrong menu")]
+    [TestCase("Writer > File > Print", "File > Print…", Description = "behind the app's name")]
     public void ACommandIsFoundByItsNameOrTheWayToIt(string asked, string path)
     {
         var (index, problem) = MenuCommand.Find(asked, Writer);
@@ -81,8 +83,8 @@ public class MenuCommandTests
 
     [TestCase("Save", "There is: 'File > Save As…'")]
     [TestCase("Edit > Paste", "greyed out")]
-    [TestCase("Edit > Paragraph", "no menu command is called 'Edit > Paragraph'")]
-    [TestCase("Export > Paste", "no menu command")]
+    [TestCase("Edit > Paragraf", "no menu command is called 'Edit > Paragraf'")]
+    [TestCase("Export > Paste", "greyed out")]
     [TestCase("Turn into a boat", "no menu command is called 'Turn into a boat', so none was chosen")]
     [TestCase(" > ", "missing `target`")]
     public void AnotherOneIsNeverChosenInItsPlace(string asked, string why)
@@ -98,7 +100,19 @@ public class MenuCommandTests
         MenuCommand[] menus = [C("Row"), C("Row > Insert"), C("Column"), C("Column > Insert"), C("Column > Delete", enabled: false), C("Row > Delete")];
         Assert.That(MenuCommand.Find("Insert", menus).Problem, Does.StartWith("2 menu commands are called 'Insert': 'Row > Insert', 'Column > Insert'"));
         Assert.That(MenuCommand.Find("Column > Insert", menus).Index, Is.EqualTo(3));
+        Assert.That(MenuCommand.Find("Table > Insert", menus).Index, Is.EqualTo(-1), "two have that name, and the menu is neither");
         Assert.That(MenuCommand.Find("Delete", menus).Index, Is.EqualTo(5), "the only one that can be used");
+    }
+
+    [Test]
+    public void TheNameOfTheAppIsNoCommand()
+    {
+        MenuCommand[] menus = [C("Writer > Settings…"), C("File > New", enabled: false), C("File > Print…")];
+        var (index, why) = MenuCommand.Find("Writer", menus, "Writer");
+        Assert.That(index, Is.EqualTo(-1), "it is no command");
+        Assert.That(why, Is.EqualTo("'Writer' is the app and no menu command, so none was chosen. Put the command in `target`, with its menu, as in 'File > Print…'"));
+        Assert.That(MenuCommand.Find("Writer", [.. menus, C("Help > Writer")], "Writer").Index, Is.EqualTo(3), "one that is called like the app is one");
+        Assert.That(MenuCommand.Find("Writer", menus, "Mail").Problem, Does.Contain("Settings…"), "it is a menu");
     }
 
     [Test]

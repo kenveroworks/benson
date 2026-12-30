@@ -29,6 +29,9 @@ public enum OpenRouterCatalog {
         }
     }
 
+    /// Stands above the choice of the model, whatever is chosen.
+    static let bestInOurTests = "Recommended: DeepSeek V4.1 Flash through OpenRouter. It is ultrafast and got the most right in our tests, ahead of Claude Haiku 5.5."
+
     public static let quickPicks: [QuickPick] = [
         QuickPick(
             id: deepSeekFlashDecModel,
@@ -42,6 +45,13 @@ public enum OpenRouterCatalog {
     /// The model at the start. Haiku was the default until 1.1.1, and whoever worked with it without ever choosing keeps it:
     /// another model costs something else and sends what they say somewhere else.
     static func startingModel(saved: String?, workedWithOpenRouter: Bool) -> String { saved ?? (workedWithOpenRouter ? haikuModel : defaultModel) }
+
+    static func isHaiku(_ modelID: String) -> Bool { modelID.lowercased().contains("claude-haiku") }
+
+    /// The one that everybody new gets, and that whoever works with another is asked about once.
+    static func isRecommended(_ modelID: String) -> Bool {
+        modelID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == defaultModel
+    }
 
     public static func usesAnthropicMessagesAPI(modelID: String) -> Bool {
         modelID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("anthropic/")

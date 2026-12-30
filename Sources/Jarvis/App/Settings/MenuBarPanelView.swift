@@ -5,11 +5,13 @@ import SwiftUI
 /// The menu bar popover, laid out like Apple's own menu bar extras (the Wi-Fi menu): a bold
 /// "Benson" header with the listening switch, plain sections with small grey headers and thin
 /// separators, and menu-item rows at the bottom with their shortcuts in grey. Its only controls
-/// are the listening switch, effort and the model; everything else opens Settings. Which rows
+/// are the listening switch, effort, the model and the one for images; everything else opens Settings. Which rows
 /// appear is decided in `MenuBarPanelContent`.
 public struct MenuBarPanelView: View {
     @ObservedObject var appState: AppState
     @StateObject private var keyboard = MenuBarPanelKeyboard()
+    @AppStorage(ImageSettings.modelKey) private var imageModel = ""
+    @AppStorage(ImageSettings.qualityKey) private var imageQuality = ""
     private let onOpenNotchBar: (() -> Void)?
     private let onOpenSettings: ((SettingsPage?) -> Void)?
     private let onRerunSetup: (() -> Void)?
@@ -60,7 +62,7 @@ public struct MenuBarPanelView: View {
                 PanelSeparator()
                 effortSection(controls.effort)
                 PanelSeparator()
-                modelSection(controls.model)
+                modelSection(controls)
             }
 
             PanelSeparator()
@@ -156,8 +158,12 @@ public struct MenuBarPanelView: View {
         input.hasChatGPTSignIn = appState.hasChatGPTSignIn
         input.chatGPTModelID = appState.chatGPTModelID
         input.chatGPTModels = appState.chatGPTModels
+        input.hasDeepSeekKey = appState.hasDeepSeekKey
+        input.deepSeekModelID = appState.deepSeekModelID
         input.customBaseURL = appState.customBaseURL
         input.customModelID = appState.customModelID
+        input.imageModelID = imageModel
+        input.imageQuality = ImageQuality(rawValue: imageQuality) ?? .automatic
         input.now = Date()
         return input
     }
@@ -210,6 +216,8 @@ public struct MenuBarPanelView: View {
             } else {
                 onOpenSettings?(.modelAndKeys)
             }
+        case .images:
+            if let images = MenuBarPanelContent(inputs).controls?.images { showImageMenu(images) }
         case .commandBar:
             onOpenNotchBar?()
         case .activity:
@@ -254,6 +262,7 @@ public struct MenuBarPanelView: View {
                 switch model.provider {
                 case .openRouter: appState.openRouterModelID = choice.id
                 case .chatGPT: appState.chatGPTModelID = choice.id
+                case .deepSeek: appState.deepSeekModelID = choice.id
                 default: break
                 }
             }
@@ -264,9 +273,30 @@ public struct MenuBarPanelView: View {
         if model.provider == .chatGPT {
             menu.addItem(actions.item("Manage Usage\u{2026}") { NSWorkspace.shared.open(ChatGPTOAuth.usageURL) })
         }
-        menu.addItem(actions.item(model.provider == .chatGPT ? "Model Settings\u{2026}" : "More Models\u{2026}") { [onOpenSettings] in
+        menu.addItem(actions.item([.chatGPT, .deepSeek].contains(model.provider) ? "Model Settings\u{2026}" : "More Models\u{2026}") { [onOpenSettings] in
             onOpenSettings?(.modelAndKeys)
         })
+        keyboard.menuActions = actions
+        menu.popUp(positioning: nil, at: NSPoint(x: PanelMetrics.highlightInset, y: -4), in: anchor)
+    }
+
+    /// The same two choices as under Images on Settings > Model & Keys.
+    private func showImageMenu(_ images: MenuBarPanelContent.Images) {
+        guard let anchor = keyboard.imageAnchor else {
+            onOpenSettings?(.modelAndKeys)
+            return
+        }
+        let actions = PanelMenuActions()
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        for (title, key, choices) in [("Image Model", ImageSettings.modelKey, images.models), ("Quality", ImageSettings.qualityKey, images.qualities)] where !choices.isEmpty {
+            menu.addItem(.sectionHeader(title: title))
+            for choice in choices {
+                menu.addItem(actions.item(choice.name, state: choice.isCurrent ? .on : .off) { UserDefaults.standard.set(choice.id, forKey: key) })
+            }
+        }
+        menu.addItem(.separator())
+        menu.addItem(actions.item("Image Settings\u{2026}") { [onOpenSettings] in onOpenSettings?(.modelAndKeys) })
         keyboard.menuActions = actions
         menu.popUp(positioning: nil, at: NSPoint(x: PanelMetrics.highlightInset, y: -4), in: anchor)
     }
@@ -425,8 +455,9 @@ public struct MenuBarPanelView: View {
         }
     }
 
-    private func modelSection(_ model: MenuBarPanelContent.Model) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
+    private func modelSection(_ controls: MenuBarPanelContent.Controls) -> some View {
+        let model = controls.model
+        return VStack(alignment: .leading, spacing: 0) {
             PanelSectionHeader(title: "Model")
             PanelActionRow(
                 row: .model,
@@ -441,7 +472,18 @@ public struct MenuBarPanelView: View {
                 accessibilityValue: [model.title, model.statusLabel].compactMap { $0 }.joined(separator: ", "),
                 accessibilityHint: model.status == .ready ? "Shows the models you can switch to" : "Opens Model & Keys in Settings"
             ) { perform(.model) }
-            .background(PanelAnchorReader(keyboard: keyboard))
+            .background(PanelAnchorReader(keyboard: keyboard, anchor: \.modelAnchor))
+            if let images = controls.images {
+                PanelActionRow(
+                    row: .images,
+                    icon: PanelIcon(symbol: "photo", tone: .accent),
+                    title: images.title,
+                    trailing: .popUp,
+                    help: "Choose who makes images, and how well",
+                    accessibilityHint: "Shows the image models and qualities"
+                ) { perform(.images) }
+                .background(PanelAnchorReader(keyboard: keyboard, anchor: \.imageAnchor))
+            }
         }
     }
 
@@ -515,9 +557,10 @@ final class MenuBarPanelKeyboard: ObservableObject {
     var adjustEffort: ((Int) -> Void)?
     var close: (() -> Void)?
     weak var window: NSWindow?
-    /// The model row's view, so its menu opens under it.
+    /// The views of the model's row and of the one for images, so that their menus open under them.
     weak var modelAnchor: NSView?
-    /// Keeps the open model menu's item targets alive.
+    weak var imageAnchor: NSView?
+    /// Keeps the open menu's item targets alive.
     var menuActions: AnyObject?
     nonisolated(unsafe) private var monitor: Any?
 
@@ -613,22 +656,23 @@ private struct PanelWindowReader: NSViewRepresentable {
     }
 }
 
-/// Gives the model menu a view to open under.
+/// Gives a menu a view to open under.
 private struct PanelAnchorReader: NSViewRepresentable {
     let keyboard: MenuBarPanelKeyboard
+    let anchor: ReferenceWritableKeyPath<MenuBarPanelKeyboard, NSView?>
 
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
-        keyboard.modelAnchor = view
+        keyboard[keyPath: anchor] = view
         return view
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
-        keyboard.modelAnchor = nsView
+        keyboard[keyPath: anchor] = nsView
     }
 }
 
-/// Targets for the model menu's items.
+/// Targets for the items of the panel's menus.
 @MainActor
 private final class PanelMenuActions: NSObject {
     private var actions: [() -> Void] = []

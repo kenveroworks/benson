@@ -100,6 +100,8 @@ internal sealed class EarlyOpener
     public required Func<string, bool> IsInFront { get; set; }
     /// <summary>Its window is being put in its place, which opens it too.</summary>
     public Func<string, bool> IsMoved { get; set; } = static _ => false;
+    /// <summary>Whose words they are may only be known by the time the answer is there.</summary>
+    public Func<bool> IsForSomebodyElse { get; set; } = static () => false;
     /// <summary>Starts an app and leaves what is in front where it is.</summary>
     public required Action<string> Start { get; set; }
     /// <summary>The words so far and how many apps they name: a window may have to move.</summary>
@@ -165,7 +167,7 @@ internal sealed class EarlyOpener
 
     private async Task AskAsync(EarlyMention mention, string words, bool isFirst, int during, Action<SpeculativeTarget> open)
     {
-        if (!await Ask(isFirst ? EarlyQuestion.IsFirstStep : EarlyQuestion.IsNeeded, mention, words).ConfigureAwait(false) || !IsStill(during)) return;
+        if (!await Ask(isFirst ? EarlyQuestion.IsFirstStep : EarlyQuestion.IsNeeded, mention, words).ConfigureAwait(false) || !IsStill(during) || IsForSomebodyElse()) return;
         bool isApp = mention.Target.Kind == SpeculativeTargetKind.App;
         if (isFirst)
         {

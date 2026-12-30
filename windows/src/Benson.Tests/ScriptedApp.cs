@@ -58,6 +58,13 @@ internal sealed class ScriptedApp(ITestClock clock) : IAccessibilityEngine
     /// <summary>The text field with the keyboard, when the app tells what it holds.</summary>
     public FocusedField? FocusedField { get; set; }
     public FocusedField? ReadFocusedField() => FocusedField;
+    /// <summary>What stands before the cursor, when the app is a terminal that tells it.</summary>
+    public string? BeforeCursor { get; set; }
+    public string? TextBeforeCursor()
+    {
+        CatchUp();
+        return BeforeCursor;
+    }
     public RectD? FocusFrame { get; set; }
     public bool TellsOneControl { get; set; } = true;
     public int ReadingMs { get; set; } = 40;
@@ -103,6 +110,10 @@ internal sealed class ScriptedApp(ITestClock clock) : IAccessibilityEngine
 
     /// <summary>Whether a control takes a value when the app is asked to set it.</summary>
     public Func<AXNodeSnapshot, bool>? TakesValues { get; set; }
+    /// <summary>Whether a control says yes to a value and stays as it was.</summary>
+    public Func<AXNodeSnapshot, bool>? OnlySaysYes { get; set; }
+    /// <summary>What a control shows once it has taken a value, when it writes that its own way.</summary>
+    public Func<string, string>? WritesAs { get; set; }
     /// <summary>Some apps list a control but cannot press it when asked to.</summary>
     public HashSet<string> OnlyByMouse { get; } = [];
     public List<MenuCommand> Menus { get; } = [];
@@ -142,7 +153,7 @@ internal sealed class ScriptedApp(ITestClock clock) : IAccessibilityEngine
     {
         CatchUp();
         Readings++;
-        var list = new AccessibilitySnapshot(Pid, AppName, "app", Title, new RectD(0, 0, 1000, 800), [.. Controls.Take(maxElements).Select((c, i) => c with { Id = i + 1 })], [.. Secrets])
+        var list = new AccessibilitySnapshot(Pid, AppName, "app", Title, new RectD(0, 0, 1000, 800), [.. Controls.Take(maxElements).Select((c, i) => (AsListed?.Invoke(c) ?? c) with { Id = i + 1 })], [.. Secrets])
         {
             Dialogs = [.. Dialogs],
             PageFrame = PageFrame,
@@ -161,6 +172,9 @@ internal sealed class ScriptedApp(ITestClock clock) : IAccessibilityEngine
         clock.Pass(3);
         return Controls.FirstOrDefault(c => c.Key == node.Key) is { } now && (AskedAlone is null ? now : AskedAlone(now)) is { } says ? new ControlNow(true, says) : ControlNow.Gone;
     }
+
+    /// <summary>What the list says of a control, when that is less than the control says itself.</summary>
+    public Func<AXNodeSnapshot, AXNodeSnapshot>? AsListed { get; set; }
 
     /// <summary>What a control says that is asked by itself, when that is not what the list says of it.</summary>
     public Func<AXNodeSnapshot, AXNodeSnapshot?>? AskedAlone { get; set; }
@@ -251,6 +265,21 @@ internal sealed class ScriptedApp(ITestClock clock) : IAccessibilityEngine
         return true;
     }
     public DialogFacts? DialogAt(PointD globalPoint) => DialogUnder?.Invoke(globalPoint);
+    /// <summary>What the app asks before it goes on, until one of its buttons is pressed.</summary>
+    public AppQuestion? Asks { get; set; }
+    /// <summary>The buttons of such questions that were pressed.</summary>
+    public List<string> Answered { get; } = [];
+    public AppQuestion? QuestionOf(int pid) => pid == Pid ? Asks : null;
+    /// <summary>It draws the question in its own window, where a quick look finds nothing.</summary>
+    public bool AsksInItsWindow { get; set; }
+    public bool IsAsking(int pid) => !AsksInItsWindow && QuestionOf(pid) is not null;
+    public bool Answer(AppQuestion question, string button, int pid)
+    {
+        if (!question.Equals(QuestionOf(pid))) return false;
+        lock (Answered) Answered.Add(button);
+        Asks = null;
+        return true;
+    }
 
     public ScreenWatch Watch(Func<bool>? interrupted = null, bool withPicture = true, Func<string, DateTime?>? writtenAt = null, Func<IReadOnlyList<RectD>>? ownDrawing = null)
     {
@@ -286,8 +315,9 @@ internal sealed class ScriptedApp(ITestClock clock) : IAccessibilityEngine
     public ToolExecResult SetValue(AXNodeSnapshot node, string value, bool backgroundOnly = false)
     {
         CatchUp();
-        if (TakesValues?.Invoke(node) != true || Controls.All(c => c.Key != node.Key)) return new(false, "does not accept a value");
-        Controls = [.. Controls.Select(c => c.Key == node.Key ? c with { Value = value } : c)];
+        bool onlySaysYes = OnlySaysYes?.Invoke(node) == true;
+        if ((!onlySaysYes && TakesValues?.Invoke(node) != true) || Controls.All(c => c.Key != node.Key)) return new(false, "does not accept a value");
+        if (!onlySaysYes) Controls = [.. Controls.Select(c => c.Key == node.Key ? c with { Value = WritesAs?.Invoke(value) ?? value } : c)];
         return new(true, $"Set {node.Role} \"{node.Title}\"");
     }
     public AXNodeSnapshot? FindBestMatch(string query, AccessibilitySnapshot? snapshot = null) => null;

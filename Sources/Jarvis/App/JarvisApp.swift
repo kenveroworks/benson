@@ -35,6 +35,8 @@ public final class JarvisAppDelegate: NSObject, NSApplicationDelegate, NSPopover
         // A relaunch for an update comes straight here, without `quitApp`.
         AppState.shared.flushLogsNow()
         ConversationMemory.shared.saveNow()
+        // An app that ends the usual way waits for macOS's audio service, and here that does not answer.
+        if WakeAndSTTManager.shared.microphone.isUnanswered { _exit(0) }
     }
 
     public func applicationDidFinishLaunching(_ notification: Notification) {
@@ -63,6 +65,7 @@ public final class JarvisAppDelegate: NSObject, NSApplicationDelegate, NSPopover
         StatusPillController.shared.start(appState: state)
         EveryDesktop.start()
         RestingTypeBarController.shared.start(appState: state)
+        ImageWindow.shared.start(appState: state)
 
         WakeAndSTTManager.shared.onCommandReady = { command, fromOpenSession in
             JarvisOrchestrator.shared.handleUserCommand(command, fromOpenSession: fromOpenSession)
@@ -161,6 +164,8 @@ public final class JarvisAppDelegate: NSObject, NSApplicationDelegate, NSPopover
         OpenAIClient.shared.useWebSocketMode = UserDefaults.standard.bool(forKey: "jarvis.useOpenAIWebSocket")
         // A bank or password manager site in the front browser tab hides that browser like a hidden app.
         SensitiveSiteGuard.shared.startMonitoring()
+        // Protected video goes black while the screen is captured: no captures while it plays.
+        ProtectedPlayback.shared.startMonitoring()
 
         Task {
             state.permissions.accessibility = AccessibilityEngine.shared.isTrusted(prompt: false)
@@ -174,6 +179,7 @@ public final class JarvisAppDelegate: NSObject, NSApplicationDelegate, NSPopover
                 hasCustomKey: state.hasCustomKey,
                 hasOpenRouterKey: state.hasOpenRouterKey,
                 hasChatGPTSignIn: state.hasChatGPTSignIn,
+                hasDeepSeekKey: state.hasDeepSeekKey,
                 customBaseURL: state.customBaseURL,
                 customModelID: state.customModelID,
                 hasAccessibility: state.permissions.accessibility,
@@ -290,6 +296,18 @@ public final class JarvisAppDelegate: NSObject, NSApplicationDelegate, NSPopover
             }
             .store(in: &cancellables)
 
+        // The stream stops by itself for protected video. Once that has stopped it runs again, if Benson is awake.
+        NotificationCenter.default.publisher(for: ProtectedPlayback.didChange)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                let state = AppState.shared, isOn = ProtectedPlayback.shared.isOn
+                // Not what plays, or where: people paste this log into public reports.
+                state.appendLog(isOn ? "Screen captures off for protected video" : "Screen captures back on")
+                if isOn { return }
+                self?.syncLiveScreenBuffer(isAwake: state.isSessionAwake, phase: state.phase, audioEar: state.enableSystemAudioEar)
+            }
+            .store(in: &cancellables)
+
         // Opt-in CoreML wespeaker_v2 speaker verification (macOS 15+, off by default)
         state.$useSpeakerVerification
             .dropFirst()
@@ -331,10 +349,12 @@ public final class JarvisAppDelegate: NSObject, NSApplicationDelegate, NSPopover
 
         state.$phase
             .combineLatest(state.$isSessionAwake, state.$isWakeListeningEnabled, state.$isListeningPausedForLock)
+            .combineLatest(state.$isHoldingForVoice)
             .receive(on: RunLoop.main)
-            .sink { phase, isAwake, listeningEnabled, pausedForLock in
-                ScreenVisionEngine.shared.setActingHighFPS(phase == .acting)
-                let meterNeeded = (phase == .listening) || phase == .confirming
+            .sink { now, isHolding in
+                let (phase, isAwake, listeningEnabled, pausedForLock) = now
+                if let isFast = ScreenCaptureResidency.isFast(phase) { ScreenVisionEngine.shared.setActingHighFPS(isFast) }
+                let meterNeeded = (phase == .listening) || phase == .confirming || isHolding
                     || (isAwake && listeningEnabled && !pausedForLock && phase == .sleeping)
                 WakeAndSTTManager.shared.setListeningMeterActive(meterNeeded)
                 if !meterNeeded {
@@ -475,6 +495,7 @@ public final class JarvisAppDelegate: NSObject, NSApplicationDelegate, NSPopover
         )
         defaults.set(current, forKey: UpdateHistory.lastRunKey)
         let hasNews = UpdateNews.shared.hasStarted(as: current, isUpdate: isUpdate)
+        UpdateNews.shared.askAboutModel()
         guard isUpdate else { return }
         state.updatedToVersion = current
         state.appendLog("Updated: now running \(current)")
@@ -606,6 +627,7 @@ public final class JarvisAppDelegate: NSObject, NSApplicationDelegate, NSPopover
         hasCustomKey: Bool,
         hasOpenRouterKey: Bool = false,
         hasChatGPTSignIn: Bool = false,
+        hasDeepSeekKey: Bool = false,
         customBaseURL: String,
         customModelID: String,
         hasAccessibility: Bool,
@@ -622,6 +644,7 @@ public final class JarvisAppDelegate: NSObject, NSApplicationDelegate, NSPopover
         let hasConfiguredProvider = switch providerChoice {
         case .openRouter: hasOpenRouterKey
         case .chatGPT: hasChatGPTSignIn
+        case .deepSeek: hasDeepSeekKey
         default: hasAnthropicKey || hasOpenAIKey || hasCustomKey || hasLocalCustomEndpoint
         }
         return !hasConfiguredProvider || !hasAccessibility || !hasScreenRecording
@@ -661,7 +684,7 @@ public final class JarvisAppDelegate: NSObject, NSApplicationDelegate, NSPopover
             Task { @MainActor in
                 guard AppState.shared.pendingConfirmation != nil else { return }
                 if !approved {
-                    SafetyGate.shared.answer(approved: false)
+                    SafetyGate.shared.answer(approved: false, with: "a key")
                     return
                 }
                 // Same 300 ms reading delay as the Confirm button, and never right after one of

@@ -63,8 +63,7 @@ final class PromptTests: XCTestCase {
         let top = try properties(schema), mine = try properties(JarvisPrompts.executeBatchJSONSchema)
         XCTAssertEqual(Set(top.keys), Set(mine.keys))
         XCTAssertEqual(schema["required"] as? [String], JarvisPrompts.executeBatchJSONSchema["required"] as? [String])
-        for key in top.keys where key != "actions" && key != "annotate" { XCTAssertEqual(about(top, key), about(mine, key), key) }
-        XCTAssertTrue(about(mine, "annotate")?.hasPrefix(about(top, "annotate") ?? "?") == true, "the Mac can draw more")
+        for key in top.keys where key != "actions" { XCTAssertEqual(about(top, key), about(mine, key), key) }
 
         func steps(_ all: [String: Any]) throws -> [String: Any] { try properties(XCTUnwrap((all["actions"] as? [String: Any])?["items"] as? [String: Any])) }
         func ops(_ all: [String: Any]) throws -> [String] { try XCTUnwrap((all["op"] as? [String: Any])?["enum"] as? [String]) }
@@ -84,7 +83,8 @@ final class PromptTests: XCTestCase {
         XCTAssertTrue(everySystem.contains(listed))
         for name in ["create_folder", "move_file", "reveal_in_finder"] { XCTAssertTrue(onTheMac.contains("`\(name)`"), name) }
         for sentence in everySystem where sentence != listed {
-            XCTAssertTrue(onTheMac.contains(sentence.replacingOccurrences(of: "the computer's sound", with: "the Mac's sound")), sentence)
+            let here = sentence.replacingOccurrences(of: "the computer's sound", with: "the Mac's sound").replacingOccurrences(of: "nothing of the computer", with: "nothing of the Mac")
+            XCTAssertTrue(onTheMac.contains(here), sentence)
         }
     }
 

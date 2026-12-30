@@ -8,7 +8,8 @@ import Foundation
 /// updates.
 struct UpdateNotes: Equatable, Sendable {
     static let fileName = "whats-new.json"
-    static let mostLines = 4, longestLine = 120
+    /// Seven, and "And more" when something was left out.
+    static let mostLines = 8, longestLine = 120
     private static let mostBytes = 262_144
 
     let version: String

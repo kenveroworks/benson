@@ -91,6 +91,7 @@ public sealed record ScheduleRepeat(int Days, int Hour, int Minute, int Seconds 
 /// <param name="Label">What the user sees when it fires ("stretch", "check the build").</param>
 /// <param name="Command">What is done when it fires. Empty for a plain reminder.</param>
 /// <param name="IsPaused">Turned off in Settings: it stays in the list and does nothing.</param>
+/// <param name="Skill">The user's own words that start one of their saved skills. They count then as if just said.</param>
 public sealed record ScheduledItem(
     Guid Id,
     string Label,
@@ -98,7 +99,8 @@ public sealed record ScheduledItem(
     DateTimeOffset FireAt,
     bool FromUntrustedPlan = true,
     ScheduleRepeat? Repeats = null,
-    bool IsPaused = false)
+    bool IsPaused = false,
+    string? Skill = null)
 {
     [System.Text.Json.Serialization.JsonIgnore]
     public bool IsReminder => string.IsNullOrWhiteSpace(Command);
@@ -144,7 +146,7 @@ public sealed record ScheduleAddResult(ScheduledItem? Item, ScheduleError? Error
 /// Reminders and commands for later, once or again and again. They cost no tokens while waiting and are kept in
 /// <c>schedules.json</c> in Benson's data folder, so quitting Benson does not lose them. A command that fires runs as untrusted
 /// origin (<see cref="ScheduledItem.FromUntrustedPlan"/>), so it is confirmed like anything else that did not come straight
-/// from the user.
+/// from the user. Only a saved skill that the user named runs as their own word.
 /// </summary>
 public sealed partial class LocalScheduler : IDisposable
 {
@@ -712,8 +714,9 @@ public sealed partial class LocalScheduler : IDisposable
         DateTimeOffset fireAt,
         DateTimeOffset? now = null,
         bool fromUntrustedPlan = true,
-        ScheduleRepeat? repeats = null) =>
-        Put(new ScheduledItem(Guid.NewGuid(), label ?? string.Empty, command ?? string.Empty, fireAt, fromUntrustedPlan, repeats), now);
+        ScheduleRepeat? repeats = null,
+        string? skill = null) =>
+        Put(new ScheduledItem(Guid.NewGuid(), label ?? string.Empty, command ?? string.Empty, fireAt, fromUntrustedPlan, repeats, Skill: skill), now);
 
     /// <summary>Changed in Settings: everything about it but its place in the list.</summary>
     public ScheduleAddResult Change(ScheduledItem item, DateTimeOffset? now = null) => Put(item, now);

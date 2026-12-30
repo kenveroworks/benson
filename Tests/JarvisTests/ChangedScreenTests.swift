@@ -49,6 +49,34 @@ final class ChangedScreenTests: XCTestCase {
         guard case .one = after([field], [field]).pick(label: "Oslo, Norway", orLonger: true) else { return XCTFail("a field is known by what it holds") }
     }
 
+    /// A program that works turns a small sign in front of its name, and the model has read the name with another one.
+    func testANameWithOtherSignsIsMeantWhenNothingIsCalledSo() {
+        let tab = node("\u{B7} Fix the menu", "Tab", y: 40), turned = node("* Fix the menu", "Tab", y: 40), notes = node("Notes", "Tab", x: 200, y: 40)
+        let screen = after([tab, notes], [turned, notes])
+        XCTAssertEqual(pressed("\u{B7} Fix the menu", screen), turned.id)
+        XCTAssertEqual(pressed("\u{B7} Fix the men\u{2026}", screen, orLonger: true), turned.id)
+        XCTAssertNil(pressed("\u{B7} Fix the men\u{2026}", screen), "in a later step the whole name may still come")
+        XCTAssertTrue(screen.isFirm(.init(node: turned, fit: .longer), orLonger: true), "the model had it in front of it")
+        XCTAssertFalse(screen.isFirm(.init(node: turned, fit: .longer), orLonger: false))
+        guard case .several(let two) = after([], [turned, node("+ Fix the menu", "Tab", x: 400, y: 40)]).pick(label: "Fix the menu", orLonger: false) else { return XCTFail("one of two was taken") }
+        XCTAssertEqual(two.count, 2)
+    }
+
+    /// "Save!" is another control than "Save" where both are there.
+    func testANameWithOtherSignsIsNotMeantInPlaceOfTheOneThatHasGone() {
+        let save = node("Save", x: 100), loud = node("Save!", x: 300)
+        XCTAssertEqual(pressed("Save!", after([save, loud], [save, loud])), loud.id)
+        XCTAssertNil(pressed("Save!", after([save, loud], [save])), "the model saw both and means the one that has gone")
+        XCTAssertEqual(pressed("Save!", after([], [save])), save.id)
+        let below = ChangedScreen(now: snapshot([save], further: [loud]), seen: nil, before: nil, mayHaveOpened: false)
+        guard case .one(let match, needsScroll: true) = below.pick(label: "Save!", orLonger: false) else { return XCTFail("the very name goes first, also where one has to scroll to it") }
+        XCTAssertEqual(match.node.id, loud.id)
+        guard case .greyedOut = after([], [node("Save", enabled: false)]).pick(label: "Save!", orLonger: false) else { return XCTFail("it cannot be pressed yet") }
+        // Whether it may be pressed unseen is judged by the name that it really has.
+        XCTAssertNotNil(after([], [loud]).refusal(toPress: loud, isCalled: loud.title, asked: "Save", used: []))
+        XCTAssertNil(after([], [save]).refusal(toPress: save, isCalled: save.title, asked: "Save", used: []))
+    }
+
     func testWhatAMenuOffersIsMeantBeforeThePageBehindIt() {
         let behind = node("Oslo", "Link", y: 300), trigger = node("City", "PopUpButton")
         let option = node("Oslo", "MenuItem", y: 60), other = node("Bergen", "MenuItem", y: 90)

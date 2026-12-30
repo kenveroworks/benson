@@ -176,8 +176,28 @@ public final class SkillAssistant {
 
     private static func isNo(_ raw: String) -> Bool {
         let said = SkillText.words(raw).joined(separator: " ")
+        let polite: Set<String> = ["no", "nope", "nah", "not", "now", "thanks", "thank", "you", "please", "don't", "dont", "it", "it's", "i'm", "im", "fine", "good", "okay", "ok"]
         return !said.isEmpty && (VoiceLexicon.active.denyWords.contains(said)
-            || ["never mind", "nevermind", "forget it", "cancel", "stop", "no", "nothing"].contains(said))
+            || ["never mind", "nevermind", "forget it", "cancel", "stop", "no", "nothing"].contains(said)
+            || ["no ", "nope ", "nah ", "not now", "don't ", "dont "].contains { said.hasPrefix($0) } && said.split(separator: " ").allSatisfy { polite.contains(String($0)) })
+    }
+
+    /// The task that just ended was done a few times now, so Benson asks once whether it should be a skill. The next words are
+    /// its name, or no. Nil when there is nothing to ask; the habit is noted in any case.
+    /// `canAsk`: nothing else is being said to the user.
+    func suggestion(canAsk: Bool, habits: SkillHabits = .shared) -> String? {
+        guard store.isOn(), habits.isOn(), let last = recorder.entries.last, last.completed, last.skillName == nil,
+              let selection = recorder.selection(.last(1)), habits.note(selection.steps),
+              canAsk, question == nil, !isTalking, !store.isFull else { return nil }
+        habits.settle(selection.steps)
+        return ask(.save(selection), "You\u{2019}ve done this \(SkillHabits.times) times now. Want it as a skill? Give it a name, or say no.")
+    }
+
+    private static func isYes(_ raw: String) -> Bool {
+        let said = SkillText.words(raw)
+        return !said.isEmpty && said.count <= 4 && said.allSatisfy {
+            ["yes", "yeah", "yep", "yup", "sure", "ok", "okay", "please", "do", "it", "that", "save", "sounds", "good", "great"].contains($0)
+        }
     }
 
     private func answer(_ raw: String, to about: Question, wakeWord: String) async -> String? {
@@ -185,6 +205,7 @@ public final class SkillAssistant {
             if case .save = about { return "OK, not saved." }
             return "OK, the name stays."
         }
+        if case .save = about, Self.isYes(raw) { return ask(about, "What should I call it?") }
         guard let name = SkillLanguage.nameAnswer(raw, wakeWord: wakeWord) else { return nil }
         // "Open Slack" is the next command, not a name.
         if SkillNamePolicy.problem(with: name, wakeWord: wakeWord, shortcutTriggers: shortcutTriggers(), isInstalledApp: isInstalledApp) != nil { return nil }
@@ -416,6 +437,13 @@ public final class SkillAssistant {
         guard store.deleteSkill(name: skill.name) else { return "I couldn't delete \(quoted(skill.name))." }
         if lastSkill == skill.name { lastSkill = nil }
         return "Deleted \(quoted(skill.name))."
+    }
+
+    /// `forget` of the model. A skill that the user has not called by its name is asked about.
+    func delete(named name: String, all: Bool, said: [String]) async -> Forgetting.Outcome {
+        let skills = store.allSkills()
+        if all { return .init(text: await deleteAll(skills), isFound: !skills.isEmpty) }
+        return .init(text: await delete(name, sure: SkillMaker.isNamed(name, in: said)), isFound: store.lookupByName(name) != nil || store.allSkills().count < skills.count)
     }
 
     private func deleteAll(_ skills: [BensonSkill]) async -> String {

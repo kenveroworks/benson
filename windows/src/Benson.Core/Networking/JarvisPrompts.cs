@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Benson.Core.Brain;
 using Benson.Core.Models;
 using Benson.Core.Security;
 using Benson.Core.State;
@@ -62,7 +63,7 @@ public static class JarvisPrompts
         - Put every step you can foresee into one reply. When a step opens a menu, dialog or panel and you know the next control's name, add its `press` too: it waits for the control and clicks nothing if it never comes. Go one screen ahead at most, and never send, buy, book or delete anything on a screen you have not seen yet.
         - Each step waits for its own control and each reply brings a fresh picture and list: add no step to wait or look, but `watch_screen` for others or slow things.
         - Use `read_text` only for text unreadable in the picture, `zoom` only for tiny targets, `hover` only for hidden controls, `screen_history` to see what just happened, moved or went away, and `guide_steps` or `schedule` only when asked. Find files with `find_files` and read them (also PDF and Office) with `read_file`, not `shell`. Write {{home}} for the home folder, never a guessed user name.
-        - To draw, fill top-level `annotate` (not `actions`), with `ax_id` or `target_text` when known.
+        - Asked where something is on the screen, `draw` a `point` at it by `id` or `target`; don't press it.
         - Reuse open tabs.
         - Before pressing a toggle (play/pause, on/off, mute), check its current state; if already as asked, the step is done.
         - Answer from your own knowledge; `web_search` only for current or changing facts (news, prices, schedules, scores, releases), when unsure, or for an article or page URL you would otherwise guess. Never search timeless knowledge.
@@ -101,7 +102,7 @@ public static class JarvisPrompts
                 "properties": {
                   "op": {
                     "type": "string",
-                    "description": "Steps run in order and stop at the first one that fails. `press {target, role?, near?}` presses a control by its visible name, also one that is about to appear. `ax_set_value {id or target, text}` replaces what a field holds, sets a checkbox or switch (`on`/`off`), or chooses an option by its visible text in any dropdown or pop-up (it opens the list and waits for the option). `type_text {text, target?}` types at the cursor, or into the field named `target`. `pause {seconds, text}` only when the user asks to wait; `text` is what they said about it. `say {text}` only when the request wants words and nothing done. `screen_history {seconds}` shows you the last seconds of the screen: take it when the user asks about something that was there, moved or went away, before you answer. `watch_screen {condition, then_command?, target?}` keeps an eye on a window and calls you once it shows that. It is the last step when others have to act first or when something takes long (a move, an answer, a download, a build), never for a page to load, and comes again each time as long as the user wants more of it. `new_session` forgets this conversation and starts fresh, only when asked. `mute_self` turns off your microphone, not the computer's sound; while you hear the user it is on. `copy_text {text, until?}` copies a post, a paragraph or any passage word for word, off screen parts too; if a \"Show more\" cuts it short, press that first. `clipboard_get` reads what was copied. `create_folder`, `move_file` and `show_in_folder` (opens the file manager with it) work with files. `save_screenshot {target?: a name for it}` puts a picture of the screen on the Desktop: tell the user in `say`. Look, click and type first: `applescript`, `shell` and `cdp_eval` are only for what that cannot do, or what would take many repeated steps. `keep_listening`: only when the user is still in the middle of a sentence; nothing is done.",
+                    "description": "Steps run in order and stop at the first one that fails. `press {target, role?, near?}` presses a control by its visible name, also one that is about to appear. `ax_set_value {id or target, text}` replaces what a field holds, sets a checkbox or switch (`on`/`off`), or chooses an option by its visible text in any dropdown or pop-up (it opens the list and waits for the option). `type_text {text, target?}` types at the cursor, or into the field named `target`. `pause {seconds, text}` only when the user asks to wait; `text` is what they said about it. `say {text}` only when the request wants words and nothing done. `screen_history {seconds}` shows you the last seconds of the screen: take it when the user asks about something that was there, moved or went away, before you answer. `watch_screen {condition, then_command?, target?}` keeps an eye on a window and calls you once it shows that. It is the last step when others have to act first or when something takes long (a move, an answer, a download, a build), never for a page to load, and comes again each time as long as the user wants more of it. `save_skill {target: its name, arguments_json: \"[all its steps, each like an action here]\"}` saves what the user describes as a skill and runs none of it; a step that needs a look then is {\"op\":\"look\",\"text\":\"what to do\"}. `remember {text}` adds a lasting fact about the user to your memory (it is no file), only when they ask; how to do the task at hand is none. The name of a well-known website means that site, however short (`X` is x.com): `open_url`, without asking. `forget {kind: skill, shortcut (words that start something when the user says them) or memory, target: its name, for a memory its words, or all}` deletes what you keep for the user, only when they ask. `new_session` forgets this conversation and starts fresh, only when asked. `reply_voice {text: on, off, Heart, Fable or System}` is the voice you speak your replies with. Muting yourself is `mute_self`: it turns off your microphone, not that voice or the computer's sound; while you hear the user it is on. `mini_app {label: its name, text: all the user wants of it}` makes a small app in a window of its own (a calculator, a timer, a list) or changes the one of that name, and is done at once: it is written in the background. It is sealed off and knows nothing of the computer, its files or the internet. Without `text` it opens it, or with `kind` does that: `keep`, `close`, `delete`, `delete_all`. `animate {text: what it shows and what moves, x, y: its middle}` draws a moving picture with labels on the screen, simple or rich. Every animation the user asks for, and being shown how something moves, is an `animate`, never a script or a web page. What they want drawn or sketched, also how something goes or works, is a `draw`. `image {text: all it should show}` makes an image (a photo, a logo, art, a wallpaper) that comes under the bar when it is ready: every image they want made or generated is one. With `kind` it is about the one that shows: `change` (`text`: only what should be different), `large`, `full`, `small`, `back` (the one before), `save` or `close`. `background {label: a short name, text: the whole task, url?}` does a task on websites in a browser of your own in the corner of the screen, while the user goes on: take it when they say in the background, or when finding something out takes several pages. It is not signed in like their browser. It is done at once: say that it is on its way. With `kind` `show` (tells you what it found), `stop` or `answer` (`text`: their words) it is about the one of that `label`. `draw {kind: point (a box and an arrow to it), circle, box, arrow, line, highlight, underline or label, id or target}` draws on the screen, exactly at the control with that `id` or the words in `target`, which it finds itself, also a line of text. Only for what has neither, such as a spot in a picture or a diagram, it takes `x`, `y`, `end_x`, `end_y`: two corners, start and tip, or the middle of a label. A diagram goes where the screen is emptiest, with a title label above it; the words of a box are a label at its middle, and an arrow runs from box to box, also back to an earlier one. `copy_text {text, until?}` copies a post, a paragraph or any passage word for word, off screen parts too; if a \"Show more\" cuts it short, press that first. `clipboard_get` reads what was copied. `create_folder`, `move_file` and `show_in_folder` (opens the file manager with it) work with files. `save_screenshot {target?: a name for it}` puts a picture of the screen on the Desktop: tell the user in `say`. Look, click and type first: `applescript`, `shell` and `cdp_eval` are only for what that cannot do, or what would take many repeated steps. `keep_listening`: only when the user is still in the middle of a sentence; nothing is done.",
                     "enum": [
                       "keep_listening",
                       "web_search", "fetch_url",
@@ -112,8 +113,8 @@ public static class JarvisPrompts
                       "copy_text", "clipboard_set", "clipboard_get", "pause",
                       "read_text", "find_files", "read_file", "screen_history",
                       "create_folder", "move_file", "show_in_folder", "save_screenshot",
-                      "schedule", "cancel_scheduled", "new_session", "mute_self",
-                      "clear_drawings", "move_drawings", "guide_steps", "watch_screen", "say"
+                      "schedule", "cancel_scheduled", "save_skill", "remember", "forget", "new_session", "reply_voice", "mute_self", "mini_app", "background",
+                      "draw", "animate", "image", "clear_drawings", "move_drawings", "guide_steps", "watch_screen", "say"
                     ]
                   },
                   "id": { "type": "integer", "description": "UIA element ID for `ax_press`, `ax_set_value`, or ID-targeted `click`/`double_click`/`right_click`/`hover`." },
@@ -135,10 +136,12 @@ public static class JarvisPrompts
                   "near": { "type": "string", "description": "Visible text next to the control, to choose between several of the same name." },
                   "expect": { "type": "string", "description": "Optional, only when a later step depends on it: visible text that must appear after this step, or the rest is not done." },
                   "timeout_ms": { "type": "integer", "description": "How long `expect` may take, in milliseconds (200-15000, default 2500)." },
-                  "path": { "type": "string", "description": "Absolute or `~`-prefixed local path for `read_file`, `show_in_folder`, `create_folder` and `move_file` (what to move). `read_file` reads text, PDF, Word, Excel, PowerPoint and OpenDocument files, also one that is open; of a long one `query` gives the places about something." },
+                  "path": { "type": "string", "description": "Absolute or `~`-prefixed local path for `read_file`, `show_in_folder`, `create_folder`, `move_file` (what to move) and `find_files` (the folder to look in). `read_file` reads text, PDF, Word, Excel, PowerPoint and OpenDocument files, also one that is open; of a long one `query` gives the places about something." },
                   "destination": { "type": "string", "description": "`move_file`: destination file or folder path." },
-                  "layout": { "type": "string", "description": "`arrange_window`: 'left', 'right', 'top', 'bottom', a corner ('top_left'), or 'maximize' (half without a side: 'left'). `target` names the app or window (opened if needed), or 'Desktop' to clear that side; one action per window. It leaves full screen by itself and says where the window ended up. `open_url`: opens the page in its own new window there." },
-                  "kind": { "type": "string", "description": "Optional file kind/extension filter for `find_files` (e.g. `pdf`, `image`, `spreadsheet`, `folder`)." },
+                  "layout": { "type": "string", "description": "`arrange_window`: 'left', 'right', 'top', 'bottom', a corner ('top_left'), 'maximize' or 'full_screen'. `target` names the app or window (opened if needed), or 'Desktop' to clear that side; one action per window. All but 'full_screen' leave full screen first, and it says where the window ended up. `open_url`: opens the page in its own new window there." },
+                  "kind": { "type": "string", "description": "What to `draw`, or for `find_files` the kind of file (`pdf`, `image`, `spreadsheet`, `folder`)." },
+                  "persist": { "type": "boolean", "description": "`draw`: true keeps it until the user clears it." },
+                  "asked_color": { "type": "string", "description": "`draw`: only when the user's own words name a color: that one, or #RRGGBB. Otherwise the app takes the ink that shows best." },
                   "delay_s": { "type": "integer", "description": "Relative delay in seconds (5-86400) for `schedule`." },
                   "at": { "type": "string", "description": "Local time for `schedule` (`17:30`), on another day with its date (`2026-12-30 09:00`). Whatever the user wants later goes there, never a waiting `shell` command." },
                   "repeats": { "type": "string", "description": "`schedule` again and again: `daily`, `weekdays`, `weekends`, days (`mon,thu`), or `interval` (every `delay_s`)." },
@@ -151,6 +154,7 @@ public static class JarvisPrompts
                   "sensitive": { "type": "boolean", "description": "With the step that sends a message: true if it holds something private, or would hurt if it went out wrong." },
                   "condition": { "type": "string", "description": "`watch_screen`: what the window will show by then, so that it completes \"until …\": `the download is done`, `there is a new O on the board`." },
                   "then_command": { "type": "string", "description": "`schedule`: the command to run then. `watch_screen`: a note to yourself on what to do then; left out, the user is told once and that is all." },
+                  "arguments_json": { "type": "string", "description": "`save_skill`: JSON array string of steps." },
                   "steps": {
                     "type": "array",
                     "description": "Ordered on-screen guide targets for `guide_steps`.",
@@ -183,39 +187,6 @@ public static class JarvisPrompts
             "say": {
               "type": "string",
               "description": "Leave empty after completing actions, and never summarize or narrate a page unless asked. Fill it only to answer a question, explain a drawing, ask what only the user can decide or say what makes the request impossible, in the fewest words that say it: often a few words, at most 2 short sentences unless asked for detail. No greeting, no name, no filler."
-            },
-            "annotate": {
-              "type": "array",
-              "description": "Direct on-screen drawings in screenshot pixels (circles, boxes, arrows, lines, highlights, underlines, labels). Put drawings here, not in `actions`. For `box`/`highlight`/`underline`, prefer two corners: `(x, y)` = top-left and `(end_x, end_y)` = bottom-right (or top-left `x, y` + `width, height`). For `circle`, `(x, y)` is center. Provide `ax_id`, `target_text`, or `end_target_text` when available for exact snapping. Put a diagram where the screen is emptiest, with a title `label` above it. The words of a box are a separate `label` at its center, and an arrow runs from box to box, also back to an earlier one.",
-              "items": {
-                "type": "object",
-                "properties": {
-                  "kind": {
-                    "type": "string",
-                    "enum": ["circle", "box", "arrow", "line", "highlight", "underline", "label"]
-                  },
-                  "x": { "type": "number", "description": "Top-left X for `box`/`highlight`/`underline`, start X for `arrow`/`line`, center X for `circle`/`label`." },
-                  "y": { "type": "number", "description": "Top-left Y for `box`/`highlight`/`underline`, start Y for `arrow`/`line`, center Y for `circle`/`label`." },
-                  "end_x": { "type": "number", "description": "Bottom-right X for `box`/`highlight`/`underline`/`circle` (preferred over `width`), or tip X for `arrow`/`line`." },
-                  "end_y": { "type": "number", "description": "Bottom-right Y for `box`/`highlight`/`underline`/`circle` (preferred over `height`), or tip Y for `arrow`/`line`." },
-                  "width": { "type": "number", "description": "Diameter for `circle`, or fallback width for `box`/`highlight` when `end_x` is omitted." },
-                  "height": { "type": "number", "description": "Diameter for `circle`, or fallback height for `box`/`highlight` when `end_y` is omitted." },
-                  "label": { "type": "string" },
-                  "color": {
-                    "type": "string",
-                    "description": "Optional color name (red, blue, green, yellow, orange, purple) or #RRGGBB."
-                  },
-                  "persist": {
-                    "type": "boolean",
-                    "description": "True to keep drawing visible on screen until user clears it."
-                  },
-                  "ax_id": { "type": "integer", "description": "Optional UIA element ID for exact semantic snapping." },
-                  "target_text": { "type": "string", "description": "Optional visible target text for exact OCR substring snapping." },
-                  "end_target_text": { "type": "string", "description": "Optional visible text for snapping the end point of an arrow/line." }
-                },
-                "required": ["kind", "x", "y"],
-                "additionalProperties": false
-              }
             }
           },
           "required": ["plan", "actions", "more_steps"],
@@ -251,6 +222,8 @@ public static class JarvisPrompts
     {
         if (isLocal)
             return 0.0;
+        if (DeepSeekCatalog.Price(modelId, DateTime.UtcNow) is { } own)
+            return (Math.Max(0, inputTokens + cacheWriteTokens) * own.In + Math.Max(0, cachedReadTokens) * own.Cached + Math.Max(0, outputTokens) * own.Out) / 1_000_000.0;
 
         string m = (modelId ?? string.Empty).ToLowerInvariant();
         double inPerM;
@@ -316,7 +289,7 @@ public static class JarvisPrompts
         {
             plan = Repaired() ?? throw LLMClientException.InvalidResponse($"Failed to parse plan JSON: {ex.Message}");
         }
-        var said = WithWhatItSays(plan with { Actions = plan.Actions?.OfType<ActionStep>().Select(AsMeant).ToList() ?? [] });
+        var said = WithWhatItDraws(WithWhatItSays(plan with { Actions = plan.Actions?.OfType<ActionStep>().Select(AsMeant).ToList() ?? [] }));
         return said with { Say = StreamingSayScanner.Unescaped(said.Say) };
 
         ModelPlanResponse? Repaired()
@@ -341,6 +314,24 @@ public static class JarvisPrompts
     }
 
     /// <summary>
+    /// A drawing is one thing, however it is written. Shape by shape, each would be moved onto the words next to it and get
+    /// an ink of its own. What a later step clears away is not drawn first.
+    /// </summary>
+    private static ModelPlanResponse WithWhatItDraws(ModelPlanResponse plan)
+    {
+        var shapes = plan.Actions.Where(IsDrawing).ToList();
+        if (shapes.Count == 0) return plan;
+        int cleared = plan.Actions.FindLastIndex(a => a.Op == "clear_drawings");
+        if (cleared >= 0 && plan.Actions.Skip(cleared).Where(IsDrawing).ToList() is { Count: > 0 } behind) shapes = behind;
+        return plan with { Actions = plan.Actions.Where(a => !IsDrawing(a)).ToList(), Annotate = [.. shapes.Select(ShapeOf), .. plan.Annotate ?? []] };
+    }
+
+    /// <summary>The shape that a step draws.</summary>
+    public static PlanAnnotation ShapeOf(ActionStep step) => new(
+        string.IsNullOrWhiteSpace(step.Kind) ? "circle" : step.Kind!, step.X, step.Y, step.EndX, step.EndY, step.Width, step.Height,
+        step.Label ?? step.Text, step.AskedColor ?? step.Color, step.Persist, step.AxId ?? step.Id, step.TargetText ?? step.Target, step.EndTargetText);
+
+    /// <summary>
     /// The model mixes up the fields that hold a script, a command or a name, although what it means is clear. It is put
     /// right before anything looks at the step, so what is checked and shown to the user is what runs.
     /// </summary>
@@ -353,6 +344,8 @@ public static class JarvisPrompts
             "shell" when IsEmpty(step.Command) => step with { Command = FirstOf(step.Script, step.Text), Script = null, Text = null },
             "applescript" or "cdp_eval" when IsEmpty(step.Script) => step with { Script = FirstOf(step.Command, step.Text), Command = null, Text = null },
             "ax_menu" when IsEmpty(step.Target) && new[] { step.Query, step.Command, step.Path, step.Text, step.Key }.FirstOrDefault(s => !IsEmpty(s)) is { } menu => step with { Target = menu, Query = null, Command = null, Path = null, Text = null, Key = null },
+            // It named the app, and the command stands in another field.
+            "ax_menu" when !MenuCommand.IsWay(step.Target) && new[] { step.Query, step.Command, step.Path, step.Text, step.Label }.FirstOrDefault(MenuCommand.IsWay) is { } way => step with { Target = way, Query = null, Command = null, Path = null, Text = null, Key = null },
             "type_text" when step.Text is "\n" or "\r\n" or "\r" && IsEmpty(step.Target) && step.Id is null && step.X is null => step with { Op = "key", Key = "Enter", Text = null },
             "press" when IsEmpty(step.Target) && IsEmpty(step.Label) && step.Id is null && step.X is null && !(IsEmpty(step.Key) && step.Keys is not { Count: > 0 }) => step with { Op = IsEmpty(step.Key) ? "hotkey" : "key" },
             "key" or "hotkey" when IsEmpty(step.Key) && step.Keys is not { Count: > 0 } &&
@@ -384,6 +377,12 @@ public static class JarvisPrompts
     }
 
     public static bool IsSaying(ActionStep step) => step.Op == "say";
+
+    /// <summary>
+    /// A shape, which is drawn together with the others of the reply. One that says neither where it goes nor what it is
+    /// about stays a step, so that the model hears of it.
+    /// </summary>
+    public static bool IsDrawing(ActionStep step) => step.Op is "draw" or "annotate" && ShapeOf(step) is { HasPlace: true } or { HasTarget: true };
 
     /// <summary>
     /// Attempts to parse raw assistant text as a JSON plan, falling back to a completed spoken-only reply.

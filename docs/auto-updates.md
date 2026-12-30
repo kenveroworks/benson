@@ -29,7 +29,7 @@ That is all. Tag a release as you always do. If the public key or the secret is 
 
 ## Say what is new
 
-Before you tag a release, write its lines in `Resources/Shared/whats-new.json`: the version, and one to four short lines for each system. Leave `important` empty, or say in one sentence what the update mends if nobody should wait with it. A release whose lines are missing, or are still about the last version, stops in its first minute too.
+Before you tag a release, write its lines in `Resources/Shared/whats-new.json`: the version, and one to seven short lines for each system, the most important first: copies from before 2.0 show only four. When something new is left out, end the list with "And more". Leave `important` empty, or say in one sentence what the update mends if nobody should wait with it. A release whose lines are missing, or are still about the last version, stops in its first minute too.
 
 ## Keep the key safe
 
@@ -46,7 +46,7 @@ Before you tag a release, write its lines in `Resources/Shared/whats-new.json`: 
 - Settings has one switch, **Update automatically**. It shows their answer and can change it. Turning it off also throws away an update that was waiting.
 - An update downloads in the background, and Settings says so. Once it is ready, **Restart to update** installs it right away.
 - Otherwise it installs when Benson quits, or by itself when nobody is using Benson: after one minute if nothing was said since Benson started, and after ten minutes if a restart would cost something (the conversation, or a Settings window left open). It never does so while Benson is listening, working, recording or asking something, while someone is using its Settings, or while the screen is locked.
-- After an update, a small card under Benson's bar says once what is new, with a button to write to us. It waits until Benson is not in use and someone is at the computer, and goes away by itself.
+- After an update, a small card under Benson's bar says once what is new, with a button to get news by email. It waits until Benson is not in use and someone is at the computer, and goes away by itself.
 - With automatic updates off, the card comes before the update instead, with **Update now**. That downloads, checks and installs this one version, whatever the switch says. Nobody sees two cards for one version.
 - An update that should not wait says why on its card, and asks everybody, also people with automatic updates on. "Later" brings it back the next day.
 - On Windows and Linux an update also waits while another app, such as an editor, has Benson's MCP server open. Replacing the files under it would break that server.

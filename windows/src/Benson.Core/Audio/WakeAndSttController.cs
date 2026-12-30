@@ -26,10 +26,6 @@ public sealed partial class WakeAndSttController : IReplyListener, IDisposable
     /// <summary>Long enough for the words after a short pause to reach the transcript ("yes, but not that one").</summary>
     private const double PlainYesSilenceSeconds = 0.7;
     private const double MessageAnswerSilenceSeconds = 0.8;
-    /// <summary>"Send it" is heard again after the first, and counts after the second when nothing followed.</summary>
-    private const double GoAheadCheckSeconds = 0.2;
-    private const double GoAheadSilenceSeconds = 0.35;
-    private const double SpokenAnswerSilenceSeconds = 0.35;
     private const double StopListeningCompletionWindowSeconds = 4.5;
     private const double ScrollFlowWindowSeconds = 10.0;
 
@@ -325,7 +321,8 @@ public sealed partial class WakeAndSttController : IReplyListener, IDisposable
     }
 
     private bool WantsLiveVoiceMeter() =>
-        _appState.Phase == JarvisPhase.Listening ||
+        _appState.Phase == JarvisPhase.Listening || _appState.IsHoldingForVoice ||
+        (_appState.Phase == JarvisPhase.Confirming && _appState.HearsAnswers) ||
         (_appState.IsSessionAwake && _appState.IsWakeListeningEnabled && !_appState.IsListeningPausedForLock);
 
     private void ResetVoiceMeter()
@@ -646,6 +643,7 @@ public sealed partial class WakeAndSttController : IReplyListener, IDisposable
             CancelAndDispose(ref _plainYesCts);
             CancelAndDispose(ref _messageAnswerCts);
             CancelAndDispose(ref _spokenAnswerCts);
+            StopCardWordsLocked();
             CancelPendingBareWakeLocked();
             _hasActiveCloudRefine = false;
             _activeRefineId = Guid.NewGuid();
@@ -1134,6 +1132,7 @@ public sealed partial class WakeAndSttController : IReplyListener, IDisposable
             WakeWord = _appState.WakeWord,
             NeedsWakeWord = !_appState.IsSessionAwake || _playedBeforeReply,
             IsConfirming = question.IsOpen,
+            Card = question.Question,
             Reply = saying,
             UsualLevel = usual
         };
@@ -1217,6 +1216,7 @@ public sealed partial class WakeAndSttController : IReplyListener, IDisposable
             CancelAndDispose(ref _plainYesCts);
             CancelAndDispose(ref _messageAnswerCts);
             CancelAndDispose(ref _spokenAnswerCts);
+            StopCardWordsLocked();
             _messageAnswer = string.Empty;
             _messageAnswerStart = _ring.WriteCursor;
             _confirmationArmedAt = NowSeconds() + ConfirmationArmDelaySeconds;
@@ -1226,6 +1226,7 @@ public sealed partial class WakeAndSttController : IReplyListener, IDisposable
         {
             BeginRecognitionSession();
             HearSpokenAnswer();
+            ShowWordsOnCard();
         }
     }
 
@@ -1918,7 +1919,10 @@ public sealed partial class WakeAndSttController : IReplyListener, IDisposable
     /// What is being said now is somebody else's, as far as one can tell by now. That can come from a pause in the user's own
     /// command too, also one with the name. Benson opens nothing for it; what the command does is decided at its end.
     /// </summary>
-    private bool IsSomebodyElseTalkingLocked()
+    private bool IsSomebodyElseTalkingLocked() => IsSomebodyElseTalkingLocked(UsualLoudnessLocked);
+
+    /// <param name="usual">Null where it does not matter how loud it is (<see cref="LoudnessToCompare"/>).</param>
+    private bool IsSomebodyElseTalkingLocked(float? usual)
     {
         float said;
         lock (_audioLock)
@@ -1927,7 +1931,7 @@ public sealed partial class WakeAndSttController : IReplyListener, IDisposable
             if (_capturedViaWakeWord || _capturedViaManualTrigger || _capturedViaPushToTalk) return false;
             said = _loudness.Of(_commandStartCursor, _ring.WriteCursor);
         }
-        return WhoSpokeLocked(said, UsualLoudnessLocked, Known(_voiceCheck?.Voice), _captureBeganAt) == SpeechLoudness.Speaker.SomebodyElse;
+        return WhoSpokeLocked(said, usual, Known(_voiceCheck?.Voice), _captureBeganAt) == SpeechLoudness.Speaker.SomebodyElse;
     }
 
     /// <summary>Who said words without Benson's name, by the voice, how loud it was, and who was heard before.</summary>
@@ -1953,7 +1957,7 @@ public sealed partial class WakeAndSttController : IReplyListener, IDisposable
             if (confident.Count == 0) return;
 
             var predicted = _latestCommandText + " " + string.Join(' ', confident);
-            var target = IsSomebodyElseTalkingLocked() ? null : SpokenPlaces.TargetToPreOpen(predicted, OpenWindows?.Current());
+            var target = IsSomebodyElseTalkingLocked() ? null : TargetToPreOpen(predicted, OpenWindows?.Current());
             if (target is not null)
             {
                 _hasFiredSpeculativeTarget = true;
@@ -1986,7 +1990,7 @@ public sealed partial class WakeAndSttController : IReplyListener, IDisposable
             {
                 _hasSentEndAudioFlush = false;
                 _lastCommandChangedAt = NowSeconds();
-                int waitMs = VoiceEndpointPolicy.FallbackSilenceMs(_latestCommandText);
+                int waitMs = FallbackWaitMs(_latestCommandText);
                 ResetSilenceCommitTimerLocked(waitMs);
             }
         }
@@ -2143,6 +2147,9 @@ public sealed partial class WakeAndSttController : IReplyListener, IDisposable
                     IsLiveDictating: _isLiveDictating,
                     IsPureLiveScroll: _isLiveScrollingPure && _liveScrolledStepCount > 0),
                 lex);
+            if (silenceMs >= targetSilenceMs && targetSilenceMs < SkillAssistant.PauseWhileDescribingMs && NeedsTimeForSkill(_latestCommandText))
+                targetSilenceMs = SkillAssistant.PauseWhileDescribingMs;
+            if (targetSilenceMs > engineCfg.InstantCommandMs && MovesGuide?.Invoke(_latestCommandText) == true) targetSilenceMs = engineCfg.InstantCommandMs;
             _pauseTargetMs = targetSilenceMs;
 
             int minSinceTextMs = (_isLiveScrollingPure && _liveScrolledStepCount > 0) ? 80 : engineCfg.MinSinceTextMs;
@@ -2221,15 +2228,20 @@ public sealed partial class WakeAndSttController : IReplyListener, IDisposable
                 if (question is { IsMessage: true })
                 {
                     if (!tailText.Any(char.IsLetter)) return;
-                    _appState.SoundsLikeYes(!isHeldForMedia && MessageAnswer.Read(tailText, wakeWord, lex, yesNeedsName: PlainYesNeedsName).Kind == MessageAnswerKind.Yes);
+                    // "Send it" turns the button green as soon as it is said (HearSpokenAnswer). A plain "yes" waits for what may
+                    // follow, and the button shows that it was heard.
+                    _appState.SoundsLikeYes(!isHeldForMedia && MessageAnswer.Read(tailText, wakeWord, lex, yesNeedsName: PlainYesNeedsName).Kind == MessageAnswerKind.Yes
+                                            && !MessageAnswer.IsGoAhead(tailText, wakeWord, lex, PlainYesNeedsName));
                     TakeAnswerOnceSaidLocked(saidNow, question);
                     return;
                 }
-                // "I don't know what that is" has a "not" in it too, and "what happens if I allow this" an "allow".
-                bool? approved = VoiceTurnPolicy.ConfirmationAnswer(tailText, lex) switch
+                // "I don't know what that is" has a "not" in it too, and "what happens if I allow this" an "allow". The name of the
+                // button that goes on counts no sooner than a plain "yes" does.
+                bool? named = question?.ButtonNamedIn(tailText, wakeWord);
+                bool? approved = (named ?? VoiceTurnPolicy.ConfirmationAnswer(tailText, lex)) switch
                 {
-                    false when question is null || VoiceTurnPolicy.IsPlainNo(tailText, wakeWord, lex) => false,
-                    true when VoiceTurnPolicy.IsClearGoAhead(tailText, wakeWord, lex) => true,
+                    false when question is null || VoiceTurnPolicy.IsPlainNo(tailText, wakeWord, lex, question) => false,
+                    true when named is null && VoiceTurnPolicy.IsClearGoAhead(tailText, wakeWord, lex) => true,
                     _ => null
                 };
                 if (approved == true && isHeldForMedia && !VoiceTurnPolicy.ApprovesWhileMediaPlays(tailText, wakeWord, lex)) return;
@@ -2241,7 +2253,7 @@ public sealed partial class WakeAndSttController : IReplyListener, IDisposable
                     shouldResetSession = _isRunning;
                     goto Dispatch;
                 }
-                if (VoiceTurnPolicy.IsPlainYes(tailText, wakeWord, lex, PlainYesNeedsName))
+                if (VoiceTurnPolicy.IsPlainYes(tailText, wakeWord, lex, PlainYesNeedsName, question))
                 {
                     if (!isHeldForMedia) _appState.SoundsLikeYes(true);
                     AcceptPlainYesOnceAloneLocked();
@@ -2388,7 +2400,7 @@ public sealed partial class WakeAndSttController : IReplyListener, IDisposable
                     if (!_isSteeringCapture && !_isLiveDictating && !_isLiveScrollingPure && !_hasFiredSpeculativeTarget &&
                         VoiceCommandParsers.IsEarlybirdConfidentForSpeculativePreOpen(_latestEarlybirdUpdate))
                     {
-                        var target = IsSomebodyElseTalkingLocked() ? null : SpokenPlaces.TargetToPreOpen(cmd, OpenWindows?.Current());
+                        var target = IsSomebodyElseTalkingLocked() ? null : TargetToPreOpen(cmd, OpenWindows?.Current());
                         if (target is not null)
                         {
                             _hasFiredSpeculativeTarget = true;
@@ -2400,7 +2412,7 @@ public sealed partial class WakeAndSttController : IReplyListener, IDisposable
 
                     if (contentChanged && !isFinal && !_capturedViaPushToTalk)
                     {
-                        ResetSilenceCommitTimerLocked(VoiceEndpointPolicy.FallbackSilenceMs(cmd, lex));
+                        ResetSilenceCommitTimerLocked(FallbackWaitMs(cmd, lex));
                     }
                 }
 
@@ -2436,7 +2448,7 @@ public sealed partial class WakeAndSttController : IReplyListener, IDisposable
             if (wakeDecision.IsDirect)
             {
                 var afterWake = wakeDecision.Command;
-                if (WakeWordMatcher.LooksLikeThirdPersonOrHypothetical(fullText))
+                if (WakeWordMatcher.LooksLikeThirdPersonOrHypothetical(fullText) && !VoiceShortcutStore.IsOrder(afterWake, wakeWord))
                 {
                     if (!_appState.IsSessionAwake)
                     {
@@ -2634,7 +2646,7 @@ public sealed partial class WakeAndSttController : IReplyListener, IDisposable
             if (!_isLiveDictating && !_isLiveScrollingPure &&
                 VoiceCommandParsers.IsEarlybirdConfidentForSpeculativePreOpen(_latestEarlybirdUpdate))
             {
-                var target = IsSomebodyElseTalkingLocked() ? null : SpokenPlaces.TargetToPreOpen(_latestCommandText, OpenWindows?.Current());
+                var target = IsSomebodyElseTalkingLocked() ? null : TargetToPreOpen(_latestCommandText, OpenWindows?.Current());
                 if (target is not null)
                 {
                     _hasFiredSpeculativeTarget = true;
@@ -2678,7 +2690,7 @@ public sealed partial class WakeAndSttController : IReplyListener, IDisposable
         var lex = VoiceLexicon.Active;
         int waitMs = _latestCommandText.Length == 0
             ? Math.Max(500, lex.Endpoint.EmptyWakeListenMs)
-            : VoiceEndpointPolicy.FallbackSilenceMs(_latestCommandText, lex);
+            : FallbackWaitMs(_latestCommandText, lex);
         ResetSilenceCommitTimerLocked(waitMs);
         return events;
     }
@@ -2784,82 +2796,23 @@ public sealed partial class WakeAndSttController : IReplyListener, IDisposable
         }, token);
     }
 
-    /// <summary>
-    /// The live words come from a small, quick model that often takes a lone "allow" for another word. So once something
-    /// was said and nothing has followed it, it is heard again: by the speech engine for whole sentences, and as one of
-    /// the expected answers (<see cref="SpokenAnswer"/>). An answer the live words already gave has closed the question by
-    /// then.
-    /// </summary>
-    private void HearSpokenAnswer()
-    {
-        var cts = new CancellationTokenSource();
-        CancellationToken token;
-        lock (_stateLock)
-        {
-            _spokenAnswerCts = cts;
-            token = cts.Token;
-        }
-        double askedAt = NowSeconds();
-        _ = Task.Run(async () =>
-        {
-            try
-            {
-                await Task.Delay(TimeSpan.FromSeconds(ConfirmationArmDelaySeconds), token).ConfigureAwait(false);
-                if (_appState.PendingConfirmation is not { IsMessage: false } question) return;
-                double? speechBegan = null;
-                double heardUpTo = askedAt;
-                while (_appState.Phase == JarvisPhase.Confirming && ReferenceEquals(_appState.PendingConfirmation, question))
-                {
-                    await Task.Delay(80, token).ConfigureAwait(false);
-                    short[] all, word;
-                    double saidAt;
-                    long asked;
-                    lock (_stateLock) asked = _messageAnswerStart;
-                    lock (_audioLock)
-                    {
-                        double now = NowSeconds();
-                        saidAt = _vad.LastSpeechAtSeconds;
-                        // Benson reading its own question out says "allow" too.
-                        if (_isMutedForTts) (speechBegan, heardUpTo) = (null, now);
-                        if (_isMutedForTts || !_vad.HasSpeech || saidAt <= heardUpTo) continue;
-                        speechBegan ??= saidAt;
-                        if (now - saidAt < SpokenAnswerSilenceSeconds) continue;
-                        // From the question on, so that "I would not" before "allow it" still counts.
-                        long end = _ring.WriteCursor;
-                        all = _ring.ReadRange(Math.Max(asked, end - 8 * 16_000), end, _muteEndCursor);
-                        word = _ring.ReadRange(Math.Max(asked, end - (long)((now - speechBegan.Value + 0.5) * 16_000)), end, _muteEndCursor);
-                        (speechBegan, heardUpTo) = (null, saidAt);
-                    }
-                    bool isHeld = _appState.RequireWakeWordDuringMedia && (IsOpenMicHeldForMedia?.Invoke() ?? false);
-                    var lexicon = VoiceLexicon.Active;
-                    string heard = await HearAgainAsync(all, token).ConfigureAwait(false) ?? string.Empty;
-                    if (!isHeld && _usingEarlybird && word.Length <= (SpokenAnswer.LongestSeconds + 0.9) * 16_000 &&
-                        VoiceTurnPolicy.ConfirmationAnswer(heard, lexicon) is null &&
-                        !VoiceTurnPolicy.IsPlainYes(heard, _appState.WakeWord, lexicon) && _earlybird.SharedModel() is { } model)
-                        heard = SpokenAnswer.Hear(word, model, lexicon) ?? heard;
-                    if (await TakeSpokenAnswerAsync(heard, saidAt, isHeld, question, asked, token).ConfigureAwait(false)) return;
-                }
-            }
-            catch (OperationCanceledException) { }
-        }, token);
-    }
-
     /// <summary>True once <paramref name="heard"/> has settled the question.</summary>
     private async Task<bool> TakeSpokenAnswerAsync(
         string heard, double saidAt, bool isHeld, PendingConfirmation question, long asked, CancellationToken token)
     {
         string wakeWord = _appState.WakeWord;
         var lexicon = VoiceLexicon.Active;
-        bool? answer = VoiceTurnPolicy.ConfirmationAnswer(heard, lexicon);
+        bool? named = question.ButtonNamedIn(heard, wakeWord);
+        bool? answer = named == true ? null : named ?? VoiceTurnPolicy.ConfirmationAnswer(heard, lexicon);
         if (answer == true && isHeld && !VoiceTurnPolicy.ApprovesWhileMediaPlays(heard, wakeWord, lexicon)) return false;
-        if (answer is { } settled && !(settled ? VoiceTurnPolicy.IsClearGoAhead(heard, wakeWord, lexicon) : VoiceTurnPolicy.IsPlainNo(heard, wakeWord, lexicon)))
+        if (answer is { } settled && !(settled ? VoiceTurnPolicy.IsClearGoAhead(heard, wakeWord, lexicon) : VoiceTurnPolicy.IsPlainNo(heard, wakeWord, lexicon, question)))
         {
             TalkAboutCard();
             return false;
         }
         if (answer is null)
         {
-            if (!VoiceTurnPolicy.IsPlainYes(heard, wakeWord, lexicon, PlainYesNeedsName))
+            if (!VoiceTurnPolicy.IsPlainYes(heard, wakeWord, lexicon, PlainYesNeedsName, question))
             {
                 if (heard.Any(char.IsLetter) && !isHeld)
                 {
@@ -2902,7 +2855,11 @@ public sealed partial class WakeAndSttController : IReplyListener, IDisposable
     /// <summary>A no leaves out the step that was asked about, and the task goes on. "Stop" ends the task.</summary>
     private void SettleQuestion(bool approved, string heard)
     {
-        if (!approved && VoiceTurnPolicy.IsExplicitStopIntent(heard, _appState.WakeWord, VoiceLexicon.Active)) EmergencyStopRequested?.Invoke();
+        if (!approved)
+        {
+            _appState.AppendLog($"Heard {VoiceTurnPolicy.AnswerForLog(heard)} at the question: a no");
+            if (VoiceTurnPolicy.IsExplicitStopIntent(heard, _appState.WakeWord, VoiceLexicon.Active)) EmergencyStopRequested?.Invoke();
+        }
         ConfirmationResolved?.Invoke(approved);
     }
 
@@ -2929,11 +2886,14 @@ public sealed partial class WakeAndSttController : IReplyListener, IDisposable
                 bool isHeld = _appState.RequireWakeWordDuringMedia && (IsOpenMicHeldForMedia?.Invoke() ?? false);
                 var answer = MessageAnswer.Read(
                     heard, _appState.WakeWord, VoiceLexicon.Active, isHeld, PlainYesNeedsName, _appState.UseLocalAddresseeFilter,
-                    modelTellsSideTalk: !question.IsMessage);
+                    modelTellsSideTalk: !question.IsMessage, leaves: question.Leaves);
                 if (!question.IsMessage)
                 {
                     // "Send it" agrees to a message. A card takes only its own words for a yes.
                     if (answer.Kind == MessageAnswerKind.Yes) answer = new(MessageAnswerKind.Words, heard);
+                    if (answer.Kind != MessageAnswerKind.NotForBenson && question.ButtonNamedIn(heard, _appState.WakeWord) is { } goesOn)
+                        answer = new(!goesOn ? MessageAnswerKind.No
+                            : VoiceTurnPolicy.IsPlainYes(heard, _appState.WakeWord, VoiceLexicon.Active, PlainYesNeedsName, question) ? MessageAnswerKind.Yes : MessageAnswerKind.NotForBenson);
                     if (CardTalk.IsOwnVoice(heard, question, _appState.CardTalk.Exchanges.Select(e => e.Answer))) answer = new(MessageAnswerKind.NotForBenson);
                 }
                 // Whoever else is talking changes no message and closes no card.
@@ -2978,7 +2938,6 @@ public sealed partial class WakeAndSttController : IReplyListener, IDisposable
     /// <summary>The whole answer and its sound, once nothing has followed it. Null when the question is gone.</summary>
     private async Task<(string Heard, short[] Pcm)?> HearMessageAnswerAsync(PendingConfirmation question, CancellationToken token)
     {
-        string? tried = null;
         while (true)
         {
             await Task.Delay(40, token).ConfigureAwait(false);
@@ -2988,21 +2947,11 @@ public sealed partial class WakeAndSttController : IReplyListener, IDisposable
             long from;
             lock (_stateLock) (live, lastSaidAt, from) = (_messageAnswer, _messageAnswerChangedAt, _messageAnswerStart);
             short[] pcm;
-            bool isEarly;
             lock (_audioLock)
             {
                 if (_vad.HasSpeech) lastSaidAt = Math.Max(lastSaidAt, _vad.LastSpeechAtSeconds);
-                double quiet = NowSeconds() - lastSaidAt;
-                isEarly = quiet < MessageAnswerSilenceSeconds;
-                if (isEarly && (!question.IsMessage || quiet < GoAheadCheckSeconds || live == tried || _isMutedForTts)) continue;
+                if (NowSeconds() - lastSaidAt < MessageAnswerSilenceSeconds) continue;
                 pcm = _ring.ReadRange(from, _ring.WriteCursor, _muteEndCursor);
-            }
-            if (isEarly)
-            {
-                // "Send it": heard again during the short pause after it, so that the card closes with its end.
-                tried = live;
-                if (IsGoAhead(live) && await HearGoAheadAsync(live, pcm, question, token).ConfigureAwait(false) is { } go) return (go, pcm);
-                continue;
             }
             // Without a speech engine for whole sentences, the live words are all there is.
             string heard = await HearAgainAsync(pcm, token).ConfigureAwait(false) ?? live;
@@ -3014,35 +2963,6 @@ public sealed partial class WakeAndSttController : IReplyListener, IDisposable
             return (heard, pcm);
         }
     }
-
-    /// <summary>The speech engine for whole sentences hears "send it" too, all of it, and nothing follows for a moment.</summary>
-    private async Task<string?> HearGoAheadAsync(string live, short[] pcm, PendingConfirmation question, CancellationToken token)
-    {
-        if (IsTtsSpeaking?.Invoke() == true || (_appState.RequireWakeWordDuringMedia && (IsOpenMicHeldForMedia?.Invoke() ?? false))) return null;
-        string heard = await HearAgainAsync(pcm, token).ConfigureAwait(false) ?? live;
-        if (!IsGoAhead(heard)) return null;
-        while (IsStillAsked(question))
-        {
-            double saidAt;
-            lock (_stateLock)
-            {
-                if (_messageAnswer != live) return null;
-                saidAt = _messageAnswerChangedAt;
-            }
-            lock (_audioLock)
-            {
-                if (_vad.HasSpeech) saidAt = Math.Max(saidAt, _vad.LastSpeechAtSeconds);
-            }
-            double quiet = NowSeconds() - saidAt;
-            if (quiet >= GoAheadSilenceSeconds) return heard;
-            // They went on.
-            if (quiet < GoAheadCheckSeconds) return null;
-            await Task.Delay(20, token).ConfigureAwait(false);
-        }
-        return null;
-    }
-
-    private bool IsGoAhead(string heard) => MessageAnswer.IsGoAhead(heard, _appState.WakeWord, VoiceLexicon.Active, PlainYesNeedsName);
 
     private bool IsStillAsked(PendingConfirmation question) =>
         _appState.Phase == JarvisPhase.Confirming && ReferenceEquals(_appState.PendingConfirmation, question);
@@ -3264,7 +3184,7 @@ public sealed partial class WakeAndSttController : IReplyListener, IDisposable
             lock (_stateLock)
             {
                 float said = SpeechLoudness.Of(continues is null ? heard : SnapshotSince(_continuesFrom));
-                var who = WhoSpokeLocked(said, continues?.Loudness ?? UsualLoudnessLocked, voice, beganAt);
+                var who = WhoSpokeLocked(said, LoudnessToCompare(continues?.Loudness ?? UsualLoudnessLocked, cmd, _appState.WakeWord), voice, beganAt);
                 tooQuiet = SpeechLoudness.IsLeftOut(who, noticed: somebodyElse, hasName: address is not null,
                     stops: VoiceTurnPolicy.IsExplicitStopIntent(cmd, _appState.WakeWord) || VoiceTurnPolicy.IsDirectSleepCommand(cmd, _appState.WakeWord));
                 double until;
@@ -4400,7 +4320,7 @@ public sealed partial class WakeAndSttController : IReplyListener, IDisposable
             targetMs: _pauseTargetMs,
             msSinceResumed: _speechResumedAt >= _lastCommandChangedAt ? Since(_speechResumedAt) : null,
             msSinceText: Since(_lastCommandChangedAt),
-            fallbackMs: VoiceEndpointPolicy.FallbackSilenceMs(_latestCommandText));
+            fallbackMs: FallbackWaitMs(_latestCommandText));
     }
 
     private void ResetEarlybirdGate()

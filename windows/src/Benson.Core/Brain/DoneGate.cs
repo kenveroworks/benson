@@ -16,6 +16,11 @@ public sealed class DoneGate
     /// <summary>Buttons that finish something, that the steps of this task have brought and that no step has pressed.</summary>
     private readonly List<string> _unpressed = [];
 
+    /// <summary>What the steps of the last reply have pressed or written into.</summary>
+    private List<AXNodeSnapshot> _used = [];
+    /// <summary>What the steps of this task have written, whole and line by line.</summary>
+    private readonly HashSet<string> _written = new(StringComparer.Ordinal);
+
     /// <summary>
     /// A page with one more step has a few buttons. A whole program has many, and so has a side bar, which shows other
     /// things for everything that is chosen.
@@ -33,7 +38,22 @@ public sealed class DoneGate
         foreach (var n in shown.Nodes) _known.Add(ScreenChange.NameOf(n));
     }
 
-    public void Pressed(IEnumerable<AXNodeSnapshot> controls) => _unpressed.RemoveAll(controls.Select(c => c.Title).ToHashSet(StringComparer.Ordinal).Contains);
+    /// <summary>
+    /// To be told what the steps of a reply have pressed or written into, before <see cref="StillOpen"/>. Where they scrolled
+    /// to "Send" first, it is new on the screen and still no news: told as something to press, it would be pressed twice.
+    /// </summary>
+    public void Pressed(IEnumerable<AXNodeSnapshot> controls)
+    {
+        _used = [.. controls];
+        _unpressed.RemoveAll(_used.Select(c => c.Title).ToHashSet(StringComparer.Ordinal).Contains);
+        _known.UnionWith(_used.Select(ScreenChange.NameOf));
+    }
+
+    /// <summary>To be told what the steps of a reply have written, before <see cref="StillOpen"/>. On screen it is the user's own message and no question to them.</summary>
+    public void Wrote(IEnumerable<string> texts)
+    {
+        foreach (string text in texts) _written.UnionWith(text.Split('\n').Append(text).Select(NameMatching.Plain).Where(t => t.Length > 0));
+    }
 
     /// <summary>
     /// The task ends without a word on "Check your transfer", with a "Confirm transfer" that its own steps have brought.
@@ -76,9 +96,11 @@ public sealed class DoneGate
         var choices = News(n => TargetResolver.HoldsAChoice(n) && !IsButton(n) && n.IsEnabled != false);
         var answers = choices.Concat(newButtons).ToList();
         string? waits = choices.Count == 0 ? null : News(n => IsButton(n) && n.IsEnabled == false).FirstOrDefault()?.Title;
-        if (!arrivedOnly && answers.Count > 0 && newWords.Where(n => !Told(n)).Select(n => n.Title.Trim()).LastOrDefault(IsQuestion) is { } asked)
+        // The steps scrolled to the question and chose an answer, and it still stands there.
+        bool IsAnswered(AXNodeSnapshot question) => now.Nodes.Any(n => TargetResolver.HoldsAChoice(n) && n.Y + n.H > question.Y && _used.Exists(u => u.Title == n.Title && ScreenWatch.SameControl(u, n)));
+        if (!arrivedOnly && newWords.LastOrDefault(n => !Told(n) && IsQuestion(n.Title.Trim()) && !_written.Contains(NameMatching.Plain(n.Title)) && answers.Exists(a => MayAnswer(a, n))) is { } asked && !IsAnswered(asked))
         {
-            string says = $"{asked} [{string.Join(", ", answers.Take(4).Select(b => b.Title))}]";
+            string says = $"{asked.Title.Trim()} [{string.Join(", ", answers.Where(a => MayAnswer(a, asked)).Take(4).Select(b => b.Title))}]";
             if (_raised.Add("question|" + says))
             {
                 _raised.Add("waits|" + waits);
@@ -152,6 +174,14 @@ public sealed class DoneGate
         a.Name == b.Name && (a.Frame.Contains(b.Frame.Center) || b.Frame.Contains(a.Frame.Center) || a.Frame.IsEmpty || b.Frame.IsEmpty);
 
     private static bool IsButton(AXNodeSnapshot n) => TargetResolver.NormalizedRole(n.Role).Contains("button", StringComparison.Ordinal) && !TargetResolver.NormalizedRole(n.Role).StartsWith("radio", StringComparison.Ordinal);
+
+    /// <summary>
+    /// Something that answers a question stands with it: beside it or below it. A post in a feed or a heading ends in a
+    /// question mark as well, and buttons are everywhere.
+    /// </summary>
+    private static bool MayAnswer(AXNodeSnapshot control, AXNodeSnapshot question) =>
+        control.Center.Y >= question.Y - 20 && control.Y <= question.Y + question.H + 300 &&
+        control.X + control.W >= question.X - 300 && control.X <= question.X + question.W + 300;
 
     /// <summary>Ends in a question mark, in any script.</summary>
     private static bool IsQuestion(string text) => text.TrimEnd().TrimEnd('"', '\'', ')', '”', '’', '»').LastOrDefault() is '?' or '？' or '؟' or '\u037E' or '՞' or '፧';

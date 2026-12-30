@@ -89,23 +89,39 @@ public enum NativeOSTools {
     }
 
     /// The window `query` names: its title or app, whole, then in part.
-    static func bestWindow(matching query: String, in windows: [WindowSummary]) -> WindowSummary? {
+    static func bestWindow(matching query: String, in windows: [WindowSummary]) -> WindowSummary? { self.windows(matching: query, in: windows).first }
+
+    /// All that `query` names equally well: by the title or app, whole, then in part, then by the words alone.
+    static func windows(matching query: String, in windows: [WindowSummary]) -> [WindowSummary] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return nil }
-        return windows.first(where: { $0.title.lowercased() == q || $0.appName.lowercased() == q })
-            ?? windows.first(where: { $0.title.lowercased().contains(q) })
-            ?? windows.first(where: { $0.appName.lowercased().contains(q) })
-            ?? windows.first(where: { "\($0.appName) \($0.title)".lowercased().contains(q) })
-            ?? {
-                // By the words alone: a title can hold a sign that moves (Terminal's shows a program at work), and a model may
-                // put the app behind the title.
-                func words(_ text: String) -> [String] { text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init) }
-                let wanted = words(q)
-                return wanted.isEmpty ? nil : windows.first { window in
-                    let has = Set(words(window.appName + " " + window.title))
-                    return wanted.allSatisfy(has.contains)
-                }
-            }()
+        guard !q.isEmpty else { return [] }
+        // A title can hold a sign that moves (Terminal's shows a program at work), and a model may put the app behind the title.
+        func words(_ text: String) -> [String] { text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init) }
+        let wanted = words(q)
+        let ways: [(WindowSummary) -> Bool] = [
+            { $0.title.lowercased() == q || $0.appName.lowercased() == q },
+            { $0.title.lowercased().contains(q) },
+            { $0.appName.lowercased().contains(q) },
+            { "\($0.appName) \($0.title)".lowercased().contains(q) },
+            { window in !wanted.isEmpty && wanted.allSatisfy(Set(words(window.appName + " " + window.title)).contains) }
+        ]
+        for way in ways {
+            let fit = windows.filter(way)
+            if !fit.isEmpty { return fit }
+        }
+        return []
+    }
+
+    /// The window that `query` means, and the others of that app which it can mean just as well. `here`: on this desktop, front
+    /// to back. One that shows behind the app in front was used last, so there is no doubt. Nor is there about the windows of
+    /// an app that was named itself.
+    static func meant(by query: String, here: [WindowSummary], elsewhere: [WindowSummary]) -> (window: WindowSummary, others: [WindowSummary])? {
+        guard let first = bestWindow(matching: query, in: here) ?? bestWindow(matching: query, in: elsewhere) else { return nil }
+        let fit = windows(matching: query, in: (here + elsewhere).filter { $0.pid == first.pid }), window = fit.first ?? first
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), app = window.appName.lowercased()
+        let isApp = app == q || app.contains(q) && !window.title.lowercased().contains(q)
+        let showsBehind = here.dropFirst().contains { $0.windowID == window.windowID }
+        return (window, isApp || showsBehind ? [] : fit.filter { $0.windowID != window.windowID })
     }
 
     /// Whether an open window's title names `name` as a word of its own: "Claude" is no app here, but it runs in the terminal
@@ -143,21 +159,25 @@ public enum NativeOSTools {
         privacyShieldEnabled: Bool = true
     ) -> ToolExecResult {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return ToolExecResult(ok: false, output: "Missing window query") }
-        let windows = listWindows(excludedAppNames: excludedAppNames, privacyShieldEnabled: privacyShieldEnabled, limit: 40)
-        let isHere = bestWindow(matching: q, in: windows)
-        guard let target = isHere
-            ?? bestWindow(matching: q, in: windowsElsewhere(excludedAppNames: excludedAppNames, privacyShieldEnabled: privacyShieldEnabled)) else {
+        guard !q.isEmpty else { return .nothingDone("Missing window query") }
+        let here = listWindows(excludedAppNames: excludedAppNames, privacyShieldEnabled: privacyShieldEnabled, limit: 40)
+        guard let (target, others) = meant(
+            by: q, here: here, elsewhere: windowsElsewhere(excludedAppNames: excludedAppNames, privacyShieldEnabled: privacyShieldEnabled)
+        ) else {
             // A minimized one is on no list of what shows.
             return AccessibilityEngine.shared.bringForward(windowCalled: query, excludedAppNames: excludedAppNames, privacyShieldEnabled: privacyShieldEnabled)
-                ?? ToolExecResult(ok: false, output: "No open window matching \"\(query.prefix(60))\"")
+                ?? .nothingDone("No open window matching \"\(query.prefix(60))\"")
         }
+        let isHere = here.contains { $0.windowID == target.windowID }
+        var tabsAlike = false
         if let app = NSRunningApplication(processIdentifier: target.pid) {
             app.activate()
             // A tab behind another counts as a window that is somewhere else. Otherwise the desktop slides over first, and the
             // app lists only the windows of the one in front.
-            if isHere == nil, AccessibilityEngine.shared.isTrusted(prompt: false), AccessibilityEngine.shared.showTab(called: target.title, of: target.pid) != true {
-                usleep(500_000)
+            if !isHere, AccessibilityEngine.shared.isTrusted(prompt: false) {
+                let shown = AccessibilityEngine.shared.showTab(called: target.title, of: target.pid)
+                tabsAlike = shown?.isOneOfSeveral == true
+                if shown?.isInFront != true { usleep(500_000) }
             }
         }
         if AccessibilityEngine.shared.isTrusted(prompt: false) {
@@ -165,7 +185,7 @@ public enum NativeOSTools {
             if let there = open.first(where: { !target.title.isEmpty && $0.title.caseInsensitiveCompare(target.title) == .orderedSame })
                 ?? OpenWindows.index(of: target.title, among: open.map(\.title)).map({ open[$0] }) {
                 _ = AXUIElementPerformAction(there.element, kAXRaiseAction as CFString)
-            } else if engine.showTab(called: target.title, of: target.pid) != true {
+            } else if engine.showTab(called: target.title, of: target.pid)?.isInFront != true {
                 if let there = open.first(where: { $0.title.lowercased().contains(q) }) {
                     _ = AXUIElementPerformAction(there.element, kAXRaiseAction as CFString)
                 } else if !target.title.isEmpty, let front = open.first?.title, !front.isEmpty {
@@ -175,7 +195,12 @@ public enum NativeOSTools {
             }
         }
         let label = target.title.isEmpty ? target.appName : "\(target.appName): \"\(target.title.prefix(60))\""
-        return ToolExecResult(ok: true, output: "Focused window: \(label)")
+        guard !others.isEmpty || tabsAlike else { return ToolExecResult(ok: true, output: "Focused window: \(label)") }
+        // Which pages are open behind the others is nobody's business.
+        let told = others.filter { !(privacyShieldEnabled && PrivacyAppPolicy.isPrivacyBlocked(appName: $0.title, bundleID: $0.bundleID, userExcludedApps: excludedAppNames)) }
+            .prefix(OpenWindows.mostTitles).map { SafetyGate.isBrowserApp($0.appName) || $0.title.isEmpty ? "a window of \($0.appName)" : "\"\($0.title.prefix(80))\"" }
+        let more = told.isEmpty ? "Another one has the same name" : "The name fits these as well: \(told.joined(separator: ", "))"
+        return ToolExecResult(ok: true, output: "Focused window: \(label). \(more)", isUnclear: true)
     }
 
     /// Brings one certain window forward. Several can have the same title, and a title can hold a sign that moves, so it is
@@ -192,7 +217,7 @@ public enum NativeOSTools {
                 let there = same.count < 2 ? same.first : same.first {
                     engine.frameAttr($0.element).map { abs($0.minX - window.bounds.minX) < 3 && abs($0.minY - window.bounds.minY) < 3 } ?? false
                 } ?? same.first
-                guard let there else { return engine.showTab(called: window.title, of: window.pid) == true }
+                guard let there else { return engine.showTab(called: window.title, of: window.pid)?.isInFront == true }
                 if there.isMinimized { AXUIElementSetAttributeValue(there.element, kAXMinimizedAttribute as CFString, kCFBooleanFalse) }
                 AXUIElementSetAttributeValue(there.element, kAXMainAttribute as CFString, kCFBooleanTrue)
                 return AXUIElementPerformAction(there.element, kAXRaiseAction as CFString) == .success
@@ -220,7 +245,7 @@ public enum NativeOSTools {
     public static func runShortcut(named name: String, inputText: String? = nil) async -> ToolExecResult {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !trimmed.hasPrefix("-"), !trimmed.contains("\0") else {
-            return ToolExecResult(ok: false, output: "Invalid shortcut name")
+            return .nothingDone("Invalid shortcut name")
         }
         var args = ["run", trimmed]
         var tempInputURL: URL? = nil
@@ -285,7 +310,7 @@ public enum NativeOSTools {
     @MainActor
     public static func openSystemSettings(pane: String) -> ToolExecResult {
         guard let url = systemSettingsURL(forPane: pane) else {
-            return ToolExecResult(ok: false, output: "Unknown System Settings pane \"\(pane)\". Try wifi, bluetooth, sound, displays, keyboard, privacy, accessibility, or battery.")
+            return .nothingDone("Unknown System Settings pane \"\(pane)\". Try wifi, bluetooth, sound, displays, keyboard, privacy, accessibility, or battery.")
         }
         let ok = NSWorkspace.shared.open(url)
         return ToolExecResult(ok: ok, output: ok ? "Opened System Settings (\(pane))" : "Could not open System Settings (\(pane))")

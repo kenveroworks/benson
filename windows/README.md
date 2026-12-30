@@ -17,10 +17,11 @@
 
 ## Features
 
-- **Fast & low cost (BYOK) with 3 main providers:**
-  - **OpenRouter (Recommended):** **DeepSeek V4.1 Flash** works best with Benson overall. Sign in with your browser or paste a key, and new setups start with it. In Settings it is under "Quick pick". It runs only at American companies that store nothing. There is also a live, searchable picker of every model with vision and tool calling, native routing of `anthropic/*` models through OpenRouter's Anthropic Messages API, and secure key storage in Windows Credential Manager.
+- **Fast & low cost (BYOK) with 4 main providers:**
+  - **OpenRouter (Recommended):** **DeepSeek V4.1 Flash** works best with Benson overall. Sign in with your browser or paste a key, and new setups start with it. In Settings it is under "Quick pick". It runs only at American companies that OpenRouter lists as zero data retention. There is also a live, searchable picker of every model with vision and tool calling, native routing of `anthropic/*` models through OpenRouter's Anthropic Messages API, and secure key storage in Windows Credential Manager.
   - **Anthropic:** **Claude Haiku 5.5** is the second best choice, with prompt caching, three effort levels (Fast, Balanced, Thorough), and opt-in Anthropic web search.
-  - **OpenAI:** Supports the OpenAI Responses API (`gpt-6-luna`) plus optional OpenAI Terra routing for vision turns.
+  - **OpenAI:** Supports the OpenAI Responses API (`gpt-6-luna`) plus optional OpenAI Terra routing for vision turns. **ChatGPT Plus or Pro (beta):** sign in with ChatGPT and Benson runs on that plan instead of a key ([how it works](../docs/guide.md#using-your-chatgpt-plan-instead-of-a-key-beta)).
+  - **DeepSeek:** V4.1 Flash or V4 Pro with a key from DeepSeek. What you send then goes straight to DeepSeek, which is not so with the quick pick on OpenRouter.
   - **Custom / Local (Advanced):** OpenAI-compatible endpoints (**Ollama**, **LM Studio**, **Vercel DeepSeek 1k/s**, and custom URLs) live under Advanced, with live API key validation on save and during onboarding.
 - **Hands-free local voice ($0) & microphone intelligence:**
   - **Earlybird-29M** bundled directly (`resources/Earlybird/`, ~17 MB, MIT) with a native C# SIMD Group-128 Q4/Q8 streaming decoder (zero Python required).

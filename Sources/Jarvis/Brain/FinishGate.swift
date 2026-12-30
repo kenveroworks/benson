@@ -4,7 +4,7 @@ import Foundation
 /// Each reason sends the model back once, never in a circle.
 struct FinishGate {
     private var gate = DoneGate()
-    private var retriedDeadClick = false, lookedOnArrival = false, toldUnsent = false, toldWorking = false, toldUnsaved = false, toldStaysOpen = false, toldNoSteps = false
+    private var retriedDeadClick = false, lookedOnArrival = false, toldUnsent = false, toldWorking = false, toldUnsaved = false, toldStaysOpen = false, toldNoSteps = false, toldUnanswered = false, toldUnguided = false
 
     static let missedClickNote = "NOTE: nothing on screen changed after the last click. It may have missed, or the control may be switched off. The red crosshair in the picture shows where it went."
     static let onlyOpenedNote = "NOT DONE YET: so far it was only opened, and the user asked for more than that. If the request is complete anyway, reply more_steps:false with no actions."
@@ -16,7 +16,10 @@ struct FinishGate {
 
     static let noStepsNote = "Your last reply had a `plan` and no steps in `actions`, so nothing has been done. Send the steps now, or tell the user in `say` why there is nothing to do."
 
+    static let unansweredNote = "NOT DONE YET: the user asked something and has heard no answer. Words from an earlier reply were not shown to them. Give the answer in `say`. If the screen shows it, or there is nothing to tell, reply more_steps:false with no actions."
+
     /// Benson's own words next to those that quote the screen, which are only data to the model.
+    static let unguidedNote = "NOT DONE YET: the user wanted to be guided, and no guide is on the screen. Show the way from here with `guide_steps`. If they wanted something else, or it is complete, reply more_steps:false with no actions."
     static let stillOpenNote = "NOT DONE YET: something is still open after the last step, see LAST ACTION RESULTS. Answer or press it if the request calls for it, ask the user when only they can decide, or reply more_steps:false with no actions when the request is complete."
 
     /// Steps that find something out. What they found has to be seen before the task can finish.
@@ -70,6 +73,11 @@ struct FinishGate {
     /// To be told what the steps of a reply have pressed or written into.
     mutating func pressed(_ controls: [AXNodeSnapshot]) { gate.pressed(controls) }
 
+    /// To be told the steps of a reply that worked: what they wrote is no question of the app.
+    mutating func took(_ story: [StepOutcome]) {
+        gate.wrote(story.filter { $0.ok && StepExpectation.typeOps.contains($0.step.op) }.compactMap(\.step.text))
+    }
+
     /// Why a reply without steps does not end the task: it says nothing either, and a button that the steps before have
     /// brought still waits. Asked once for each button.
     mutating func leftUnpressed(_ now: ScreenDigest?, say: String?) -> String? {
@@ -84,6 +92,24 @@ struct FinishGate {
         guard !toldNoSteps, !hasDone, !isEmpty(plan), isEmpty(say) else { return nil }
         toldNoSteps = true
         return Self.noStepsNote
+    }
+
+    /// A question, and one that wants words: "can you open Safari?" does not. "Read both offers" is an order and may end in silence.
+    static func asksForWords(_ command: String) -> Bool { command.contains("?") && JarvisOrchestrator.commandAsksForAnswer(command) }
+
+    /// Why a question does not end without a word: only the last reply is shown, and the answer may have been in one before
+    /// it, or in none. Asked about once.
+    mutating func leftUnanswered(_ command: String, hasHeard: Bool) -> String? {
+        guard !toldUnanswered, !hasHeard, Self.asksForWords(command) else { return nil }
+        toldUnanswered = true
+        return Self.unansweredNote
+    }
+
+    /// Why somebody who wanted to be led does not end up in front of an open window with nothing to follow. Asked about once.
+    mutating func leftUnguided(_ command: String) -> String? {
+        guard !toldUnguided, GuideRequest.wantsToBeLed(command) else { return nil }
+        toldUnguided = true
+        return Self.unguidedNote
     }
 
     /// Why the task goes on, in words for the model, empty when they have been told already. nil when it is finished.
@@ -126,16 +152,16 @@ extension StepRun {
     func facts(severalParts: Bool, sent: Bool = false, isStillInBox: Bool = false, saveCommand: String? = nil) async -> FinishGate.Facts {
         FinishGate.Facts(
             seen: watch.seenDigest, now: watch.nowDigest, onlyWentSomewhere: touchedScreen && onlyWentSomewhere,
-            showsWhatWasBehind: Self.showsWhatWasBehind(after: last?.step, seen: watch.seenDigest, now: watch.nowDigest), executed: executed, leftOut: leftOut,
+            showsWhatWasBehind: Self.showsWhatWasBehind(after: last?.step, control: last?.control, seen: watch.seenDigest, now: watch.nowDigest), executed: executed, leftOut: leftOut,
             missed: lastStepMissed && !sent, isWorking: watch.isWorkingOnIt, isSaved: watch.document != nil && saves(saveCommand) ? watch.isSaved : nil,
             staysOpen: await staysOpen(saveCommand), isStillInBox: isStillInBox, severalParts: severalParts
         )
     }
 
-    /// Another window or tab is in front since the step that closed one. A question of the thing itself ("Save the draft?")
-    /// comes in the same window.
-    nonisolated static func showsWhatWasBehind(after step: ActionStep?, seen: ScreenDigest?, now: ScreenDigest?) -> Bool {
-        guard let step, StepExpectation.closes(step), let seen, let now else { return false }
+    /// Another window or tab is in front since the step that closed one or went to that other one. What is on it was there
+    /// before. A question of the thing itself ("Save the draft?") comes in the same window.
+    nonisolated static func showsWhatWasBehind(after step: ActionStep?, control: AXNodeSnapshot? = nil, seen: ScreenDigest?, now: ScreenDigest?) -> Bool {
+        guard let step, StepExpectation.closes(step) || StepExpectation.goesToAnother(step, control: control), let seen, let now else { return false }
         return seen.app != now.app || seen.window != now.window
     }
 

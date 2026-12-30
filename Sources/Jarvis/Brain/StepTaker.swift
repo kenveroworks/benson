@@ -18,6 +18,8 @@ protocol StepHands: AnyObject {
     func perform(_ step: ActionStep, in run: StepRun, mayAsk: Bool) async -> Performed
     /// Whether words show up on screen in time.
     func sees(_ words: String, withinMs ms: Int) async -> Bool
+    /// Whether the keyboard has gone on to the next field by itself after the last step had filled one.
+    func wentOn() async -> Bool
     /// Where a step with a point goes, on screen.
     func point(of step: ActionStep) -> CGPoint?
     /// The step with its points in the pixels of the picture that the model has now. See `GivenPoints`.
@@ -30,6 +32,7 @@ protocol StepHands: AnyObject {
 
 extension StepHands {
     func inThisPicture(_ step: ActionStep) -> ActionStep { step }
+    func wentOn() async -> Bool { false }
     func getAhead(of step: ActionStep) {}
     func wasDoneFirst(_ step: ActionStep) async -> Bool { false }
 }
@@ -195,12 +198,21 @@ final class StepTaker {
             run.leaveOut(step, EnteredValue.alreadyDetail, inDoubt: false)
             return .next
         }
+        // The boxes of a date or a code pass the keyboard on when they are full, and the key would skip the next one.
+        if StepExpectation.goesToTheNextField(step), await hands.wentOn() {
+            run.leaveOut(step, StepExpectation.wentOnDetail, inDoubt: false)
+            return .next
+        }
         // Only when nothing behind it needs that window in front: words that are typed next would go into another one.
         if step.op == "arrange_window", await hands.wasDoneFirst(step), await next().map(IncomingAnswer.needsTheScreen) != true {
             run.leaveOut(step, StepExpectation.doneFirstDetail, inDoubt: false)
             return .next
         }
         let touches = StepExpectation.touchesScreen(step.op)
+        if touches, run.isWindowUnclear, !StepExpectation.goesToAWindow(step.op) {
+            run.took(step, StepResult(ok: false, detail: StepRun.unclearDetail))
+            return .stop
+        }
         if run.taken > 0, touches || step.op == "read_text" || step.op == "wait_for" {
             let seen = watch.seen.map { $0.elements + $0.alsoVisible } ?? [], at = hands.point(of: step)
             await watch.effect(
@@ -247,7 +259,10 @@ final class StepTaker {
         case .done(let done): result = done
         }
         if let numbers { result.detail = numbers.told(result.detail, about: result.control, id: step.id) }
-        if touches { watch.afterInput(instead: result.instead) }
+        if touches {
+            if result.didNothing { watch.didNothing() }
+            watch.afterInput(instead: result.instead)
+        }
         if result.ok, Self.asksForMore(step, result) { watch.dialogAsks() }
         if result.ok, Self.isChoice(step, result) { watch.chose(result.control) }
         run.took(step, result)

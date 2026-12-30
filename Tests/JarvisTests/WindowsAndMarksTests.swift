@@ -42,20 +42,32 @@ final class WindowsAndMarksTests: XCTestCase {
     }
 
     @MainActor
-    func testADrawingIsPutAwayElsewhereAndComesBack() {
+    func testAPictureStaysOverEveryAppAndAMarkIsGone() {
         let state = AppState.shared
         state.clearDrawings()
         defer { state.clearDrawings() }
-        let picture = (0..<4).map { HUDDrawing(kind: .box, x: 100 + Double($0) * 200, y: 300, width: 120, height: 60, label: "Part \($0)", persist: true) }
-        state.addDrawings(picture, ownerPID: 1001)
+        let animation = HUDDrawing(kind: .animation, x: 700, y: 400, width: 420, height: 300)
+        var mark = HUDDrawing(kind: .box, x: 100, y: 300, width: 120, height: 60, label: "Here")
+        mark.isOnTarget = true
+        state.addDrawings([mark], ownerPID: 1001)
         state.handleWorkspaceAppChanged(activePID: 2002, ownPID: 9999)
-        XCTAssertEqual(state.drawings.count, 4)
-        XCTAssertTrue(state.areDrawingsAway)
-        state.handleWorkspaceAppChanged(activePID: 1001, ownPID: 9999)
-        XCTAssertFalse(state.areDrawingsAway)
-        XCTAssertEqual(state.drawings.count, 4)
-        state.handleWorkspaceAppChanged(terminatedPID: 1001, ownPID: 9999)
         XCTAssertTrue(state.drawings.isEmpty)
+        for picture in [[animation], (0..<4).map { HUDDrawing(kind: .box, x: 100 + Double($0) * 200, y: 300, width: 120, height: 60, label: "Part \($0)") }] {
+            state.clearDrawings()
+            state.addDrawings(picture + [mark], ownerPID: 1001)
+            state.handleWorkspaceAppChanged(activePID: 9999, ownPID: 9999)
+            XCTAssertEqual(state.drawingsInSight.count, picture.count + 1, "Benson itself doesn't count")
+            state.handleWorkspaceAppChanged(activePID: 2002, ownPID: 9999)
+            XCTAssertEqual(state.drawingsInSight.map(\.id), picture.map(\.id), "the mark was for the other app")
+            state.handleWorkspaceAppChanged(terminatedPID: 1001, ownPID: 9999)
+            XCTAssertEqual(state.drawingsInSight.count, picture.count)
+            // On another desktop it waits.
+            guard SpaceProbe.spaceInFront() != nil else { continue }
+            state.handleWorkspaceAppChanged(activePID: 2002, ownPID: 9999, space: -1)
+            XCTAssertTrue(state.drawingsInSight.isEmpty)
+            state.handleWorkspaceAppChanged(activePID: 9999, ownPID: 9999)
+            XCTAssertEqual(state.drawingsInSight.count, picture.count)
+        }
     }
 
     // MARK: Closing a tab
@@ -80,5 +92,26 @@ final class WindowsAndMarksTests: XCTestCase {
         // The number of the tab the user named, and of another one.
         XCTAssertNil(risk("2", said: "get rid of GitHub"))
         XCTAssertNotNil(risk("1", said: "get rid of GitHub"))
+        XCTAssertNil(risk("1", said: "close the recipes"))
+    }
+
+    /// "This tab" says nothing by itself, its title does. A tab that is only known by its title has no address.
+    func testTheTabInFrontIsJudgedByItsTitle() {
+        let before = BrowserTabs.listed.withLock { $0 }
+        defer { BrowserTabs.listed.withLock { $0 = before } }
+        BrowserTabs.listed.withLock { $0 = [BrowserTab(window: 1, index: 1, url: "", title: "Home / X"), BrowserTab(window: 1, index: 2, url: "", title: "Payment - Example")] }
+        func risk(_ target: String, said: String, title: String = "") -> SafetyRisk? {
+            SafetyGate.evaluateRisk(
+                for: ActionStep(op: "close_tab", target: target), frontmostApp: "Safari", frontmostBundleID: "com.apple.Safari",
+                webTainted: true, outbound: SafetyOutboundContext(windowTitle: title, userCommand: said)
+            )
+        }
+        XCTAssertNil(risk("active tab", said: "Close X.", title: "Home / X"))
+        XCTAssertEqual(risk("active tab", said: "Close X.", title: "Payment - Example")?.summary, "Close tab \"Payment - Example\"")
+        XCTAssertNotNil(risk("active tab", said: "Close X."), "nobody knows what is in front")
+        XCTAssertNil(risk("1", said: "Close X."))
+        XCTAssertNotNil(risk("2", said: "Close X."))
+        // More than they asked for.
+        XCTAssertNotNil(risk("all x.com", said: "Close X."))
     }
 }

@@ -4,6 +4,7 @@ using Avalonia.Controls.Shapes;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Benson.Core.State;
 using Benson.Core.Updates;
 
 namespace Benson.Linux.UI;
@@ -36,9 +37,12 @@ internal sealed class UpdateCardView : Border
         Child = Content(card);
     }
 
+    /// <summary>What lies on the mark's rings, as the user likes it.</summary>
+    public BensonMark.Figure Figure { get; set; }
+
     private StackPanel Content(UpdateCard card)
     {
-        var mark = new BensonMarkView(22) { Margin = new Thickness(0, 0, 10, 0), VerticalAlignment = VerticalAlignment.Top };
+        var mark = new BensonMarkView(22) { Figure = Figure, Margin = new Thickness(0, 0, 10, 0), VerticalAlignment = VerticalAlignment.Top };
         var stack = new StackPanel { Children = { new DockPanel { Children = { mark, UiKit.Text(card.Title, 17, weight: FontWeight.SemiBold, wrap: true) } } } };
         if (card.Message.Length > 0)
         {
@@ -60,9 +64,17 @@ internal sealed class UpdateCardView : Border
         if (card.Yes is { } yes)
         {
             var allow = TopBarWindow.ConfirmButton(yes, "#FF0A6EED", () => _onAnswer(true));
-            stack.Children.Add(card.No is { } no
+            var buttons = card.No is { } no
                 ? TopBarWindow.ConfirmButtons(TopBarWindow.ConfirmButton(no, "#24FFFFFF", () => _onAnswer(false)), allow)
-                : TopBarWindow.ConfirmButtons(allow));
+                : TopBarWindow.ConfirmButtons(allow);
+            // Equally wide, unless the font is a wide one and a button needs more for its words.
+            foreach (var button in buttons.Children.OfType<Button>())
+            {
+                var words = UiKit.Text((string)button.Content!, button.FontSize, weight: button.FontWeight);
+                words.Measure(Size.Infinity);
+                buttons.ColumnDefinitions[Grid.GetColumn(button)].MinWidth = Math.Ceiling(words.DesiredSize.Width) + 24;
+            }
+            stack.Children.Add(buttons);
         }
         if (card.Link is { } link)
         {

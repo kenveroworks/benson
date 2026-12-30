@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
+using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -225,7 +226,7 @@ public sealed class CustomOpenAIClient : IJarvisLLMClient
         {
             using var request = BuildHttpRequest(
                 payload, endpointUri, c.ForceToolChoice, c.IncludeReasoningEffort, c.IncludeThinkingToggle, isLocal, acceptSse: true);
-            var response = await _streamClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            var response = await StuckRequest.SendAsync(_streamClient, request, payload.ModelId, payload.OnAskedAgain, ct).ConfigureAwait(false);
             LlmRetryContext.Record(response);
             return response;
         }
@@ -458,7 +459,8 @@ public sealed class CustomOpenAIClient : IJarvisLLMClient
         bool acceptSse = false)
     {
         HttpContent body = LlmNetworking.CreateSortedJsonContent(BuildRequestNode(
-            payload, forceToolChoice, includeReasoningEffort, isLocal, stream: acceptSse, includeThinkingToggle: includeThinkingToggle));
+            payload, forceToolChoice, includeReasoningEffort, isLocal, stream: acceptSse, includeThinkingToggle: includeThinkingToggle,
+            disableThinking: DeepSeekCatalog.IsDeepSeekEndpoint(endpointUri)));
         return CreateRequest(endpointUri, payload.ApiKey, body, acceptSse);
     }
 
@@ -471,9 +473,10 @@ public sealed class CustomOpenAIClient : IJarvisLLMClient
         bool includeReasoningEffort = true,
         bool isLocal = false,
         bool stream = false,
-        bool includeThinkingToggle = true) =>
+        bool includeThinkingToggle = true,
+        bool disableThinking = false) =>
         LlmNetworking.SerializeSortedJson(BuildRequestNode(
-            payload, forceToolChoice, includeReasoningEffort, isLocal, stream, includeThinkingToggle));
+            payload, forceToolChoice, includeReasoningEffort, isLocal, stream, includeThinkingToggle, disableThinking));
 
     private static JsonObject BuildRequestNode(
         LLMRequestPayload payload,
@@ -481,7 +484,8 @@ public sealed class CustomOpenAIClient : IJarvisLLMClient
         bool includeReasoningEffort,
         bool isLocal,
         bool stream,
-        bool includeThinkingToggle)
+        bool includeThinkingToggle,
+        bool disableThinking = false)
     {
         var apiMessages = new JsonArray
         {
@@ -502,7 +506,8 @@ public sealed class CustomOpenAIClient : IJarvisLLMClient
                     ["content"] = msg.Text
                 });
             }
-            else if (msg.PicturesBase64().ToList() is { Count: > 0 } pictures)
+            // A picture from an earlier turn would make DeepSeek's text model refuse the whole request.
+            else if ((!disableThinking || DeepSeekCatalog.AcceptsImages(payload.ModelId)) && msg.PicturesBase64().ToList() is { Count: > 0 } pictures)
             {
                 var content = new JsonArray { new JsonObject { ["type"] = "text", ["text"] = msg.Text } };
                 foreach (string b64 in pictures)
@@ -558,7 +563,7 @@ public sealed class CustomOpenAIClient : IJarvisLLMClient
 
         // A model that is told nothing thinks as long as its maker chose, often a lot, and Fast would be slow then.
         // OpenRouter fits the word to the model, or leaves it out.
-        if (includeReasoningEffort && (payload.ReasoningEffort.CustomOpenAIValue(isLocal) ?? (isOpenRouter ? "low" : null)) is { } effort)
+        if (includeReasoningEffort && !disableThinking && (payload.ReasoningEffort.CustomOpenAIValue(isLocal) ?? (isOpenRouter ? "low" : null)) is { } effort)
             root["reasoning_effort"] = effort;
 
         routing.AddTo(root);
@@ -568,6 +573,11 @@ public sealed class CustomOpenAIClient : IJarvisLLMClient
         {
             root["chat_template_kwargs"] = new JsonObject { ["enable_thinking"] = false };
         }
+
+        // While it thinks, DeepSeek wants the thoughts of every earlier turn sent back, and refuses the request without them.
+        // Benson sends what was said, so DeepSeek answers without thinking here.
+        if (disableThinking)
+            root["thinking"] = new JsonObject { ["type"] = "disabled" };
 
         if (stream)
             root["stream"] = true;
@@ -657,6 +667,14 @@ public sealed class CustomOpenAIClient : IJarvisLLMClient
         return (body, status);
     }
 
+    /// <summary>OpenCode Go turns down every chat request without this header, and asks each app for a User-Agent of its own
+    /// (opencode.ai/docs/console/go, checked December 2026; <c>ProviderCachePolicy.introduce</c> on the Mac). Every other
+    /// service gets nothing new.</summary>
+    internal const string OpenCodeSessionHeader = "x-opencode-session";
+
+    internal static bool IsOpenCode(Uri uri) =>
+        uri.Host.Equals("opencode.ai", StringComparison.OrdinalIgnoreCase) || uri.Host.EndsWith(".opencode.ai", StringComparison.OrdinalIgnoreCase);
+
     internal static HttpRequestMessage CreateRequest(Uri endpointUri, string apiKey, HttpContent body, bool acceptSse)
     {
         var req = new HttpRequestMessage(HttpMethod.Post, endpointUri)
@@ -669,6 +687,13 @@ public sealed class CustomOpenAIClient : IJarvisLLMClient
             req.Headers.TryAddWithoutValidation("Authorization", $"Bearer {apiKey}");
         req.Headers.TryAddWithoutValidation("X-Title", OpenRouterCatalog.AppTitle);
         req.Headers.TryAddWithoutValidation("HTTP-Referer", OpenRouterCatalog.AppReferer);
+        if (OpenRouterCatalog.IsOpenRouter(endpointUri))
+            req.Headers.TryAddWithoutValidation(OpenRouterCatalog.SessionHeader, OpenRouterCatalog.SessionId);
+        if (IsOpenCode(endpointUri))
+        {
+            req.Headers.TryAddWithoutValidation(OpenCodeSessionHeader, OpenRouterCatalog.SessionId);
+            req.Headers.TryAddWithoutValidation("User-Agent", $"Benson/{Assembly.GetEntryAssembly()?.GetName().Version?.ToString(3) ?? "dev"}");
+        }
         if (acceptSse)
             req.Headers.TryAddWithoutValidation("Accept", "text/event-stream");
         return req;

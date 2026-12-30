@@ -169,7 +169,9 @@ public sealed class McpAndVisionTests
 
     /// <summary>A date typed as one piece would end up in the wrong parts.</summary>
     [TestCase("2027-07-05", "2027-07-05", "now holds 2027-07-05")]
+    [TestCase("05072027", "2027-07-05", "now holds 2027-07-05")]
     [TestCase("07", "", "Typed 2 chars")]
+    [TestCase("45", "", "The day takes 1 to 31, so \"45\" was not typed.")]
     public async Task McpServer_WritesADateIntoTheFieldThatHasTheKeyboard(string text, string holds, string says)
     {
         var date = new FakeChromiumDate([DatePart.Day, DatePart.Month, DatePart.Year], tellsWhole: true);

@@ -7,6 +7,17 @@ final class UXUpgradeTests: XCTestCase {
 
     // MARK: - StatusPillController `"Noted"` Acting Label
 
+    func testTheBarShowsTheNewEffortWhileBensonWorks() {
+        func shown(_ text: String, _ phase: JarvisPhase) -> String {
+            StatusPillController.resolvedStatusTitle(
+                phase: phase, liveStatusText: text, isScreenRecording: false, recordingCountdown: nil, isGuideActive: false, guideProgressLabel: "")
+        }
+        XCTAssertEqual(shown("Effort: Fast", .acting), "Effort: Fast")
+        XCTAssertEqual(shown("Effort: Thorough", .thinking), "Effort: Thorough")
+        XCTAssertEqual(shown("Effort: my secret", .acting), "Working")
+        XCTAssertEqual(shown("Effort: Fast", .listening), "Listening")
+    }
+
     func testStatusPillResolvedStatusTitleAllowsNotedOnlyAsExactActingLabel() {
         XCTAssertTrue(StatusPillController.allowedActingLabels.contains("Noted"))
         XCTAssertEqual(

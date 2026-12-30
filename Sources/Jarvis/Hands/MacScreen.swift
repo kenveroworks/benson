@@ -4,7 +4,7 @@ import Foundation
 /// The Mac's screen for `ScreenWatch`: the accessibility list, the live picture, and what browsers say about their page.
 @MainActor
 final class MacScreen: ScreenSource {
-    private var mark: SettleDetector.Mark?
+    private var mark: SettleDetector.Mark?, earlier: SettleDetector.Mark?
 
     private var acted: Double { mark.map { SettleDetector.actionUptime(for: $0, fallback: $0.uptime) } ?? 0 }
     private static func ms(_ uptime: Double) -> Int { Int((uptime * 1000).rounded()) }
@@ -29,14 +29,15 @@ final class MacScreen: ScreenSource {
         }.value
     }
 
-    func stepBegins(at point: CGPoint?) { mark = SettleDetector.shared.mark(actionPoint: point) }
+    func stepBegins(at point: CGPoint?) { (earlier, mark) = (mark, SettleDetector.shared.mark(actionPoint: point)) }
+    func stepWasNone() { mark = earlier }
     func stepActed() { mark?.actedAt = SettleDetector.now() }
 
     func movedAt(awayFrom quiet: [CGRect]) -> Int? {
         mark.flatMap { SettleDetector.shared.lastPixelChange(after: $0, since: acted, quiet: quiet) }.map(Self.ms)
     }
 
-    func seesPicture(at point: CGPoint) -> Bool { mark?.moving.isEmpty == true && SettleDetector.shared.pixelsAvailable(at: point) }
+    func seesPicture(at point: CGPoint) -> Bool { mark.map(SettleDetector.shared.wasStill(before:)) == true && SettleDetector.shared.pixelsAvailable(at: point) }
     func keyboardTakesText() async -> Bool? { await Task.detached(priority: .high) { AccessibilityEngine.shared.keyboardTakesText() }.value }
 
     func keyboardPlace() async -> CGRect? { await Task.detached(priority: .high) { AccessibilityEngine.shared.focusFrame() }.value }

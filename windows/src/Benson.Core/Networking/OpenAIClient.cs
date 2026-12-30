@@ -227,7 +227,7 @@ public sealed class OpenAIClient : IJarvisLLMClient
         return CreateRequest(payload.ApiKey, body, acceptSse: stream);
     }
 
-    private static JsonObject BuildRequestNode(
+    internal static JsonObject BuildRequestNode(
         LLMRequestPayload payload,
         string? effortOverride,
         bool stream,
@@ -449,6 +449,9 @@ public sealed class OpenAIClient : IJarvisLLMClient
         string type = (rawType ?? string.Empty).Trim().ToLowerInvariant();
         string lowMsg = message.ToLowerInvariant();
 
+        // What the ChatGPT plan says keeps its own name: ChatGPTPlanException reads it.
+        if (ChatGPTPlanException.IsPlanCode(code))
+            return code;
         if (code == "insufficient_quota" || code.Contains("billing", StringComparison.Ordinal) ||
             type == "billing_error" || LlmRetryPolicy.BodySaysDoNotRetry(message))
         {
@@ -510,7 +513,21 @@ public sealed class OpenAIClient : IJarvisLLMClient
         CancellationToken ct)
     {
         using var req = BuildHttpRequest(payload, effortOverride, stream: true, fastMode: fastMode, imageDetailOverride: imageDetailOverride);
-        using var resp = await _streamClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        return await StreamResponsesAsync(req, payload, fastMode, startTimestamp, onActionReady, onSayDelta, onIgnoreKnown, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Sends a request that is ready and reads the plan as it streams in. Also for the ChatGPT plan, whose token stands in the payload's key.</summary>
+    internal async Task<LLMResponseResult> StreamResponsesAsync(
+        HttpRequestMessage req,
+        LLMRequestPayload payload,
+        bool fastMode,
+        long startTimestamp,
+        Action<ActionStep> onActionReady,
+        Action<string>? onSayDelta,
+        Action<bool>? onIgnoreKnown,
+        CancellationToken ct)
+    {
+        using var resp = await StuckRequest.SendAsync(_streamClient, req, payload.ModelId, payload.OnAskedAgain, ct).ConfigureAwait(false);
         LlmRetryContext.Record(resp);
         int status = (int)resp.StatusCode;
         if (status is < 200 or >= 300)

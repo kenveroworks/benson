@@ -62,6 +62,60 @@ public sealed class DialogReader<TNode>(
         return DialogAround(focused) is { } dialog ? Read(dialog, focused) : null;
     }
 
+    /// <summary>The buttons in it and their names, in their order.</summary>
+    public List<(string Name, TNode Node)> Buttons(TNode dialog)
+    {
+        var found = new List<(string, TNode)>();
+        int visited = 0;
+
+        void Walk(TNode node, int depth)
+        {
+            if (depth >= MaxDepth) return;
+            foreach (var child in children(node))
+            {
+                if (visited++ >= MaxNodes || IsOutOfTime) return;
+                var (part, text) = describe(child);
+                if (part == DialogPart.Button) found.Add((text.Trim(), child));
+                else if (part is DialogPart.Group or DialogPart.Heading) Walk(child, depth + 1);
+            }
+        }
+
+        Walk(dialog, 0);
+        return found;
+    }
+
+    /// <summary>
+    /// What a dialog wants answered, and the controls of its buttons. Null when it asks nothing. A window can hold the dialog
+    /// that asks: the innermost one with buttons is the question.
+    /// </summary>
+    public (AppQuestion Question, IReadOnlyList<TNode> Buttons)? QuestionIn(TNode dialog)
+    {
+        dialog = InnermostWithButtons(dialog);
+        var buttons = Buttons(dialog);
+        var question = new AppQuestion(Read(dialog).Text, [.. buttons.Select(static b => b.Name)]);
+        return question.IsAsked ? (question, [.. buttons.Select(static b => b.Node)]) : null;
+    }
+
+    private TNode InnermostWithButtons(TNode dialog)
+    {
+        int visited = 0;
+
+        TNode? Walk(TNode node, int depth)
+        {
+            if (depth >= MaxDepth) return null;
+            foreach (var child in children(node))
+            {
+                if (visited++ >= MaxNodes || IsOutOfTime) return null;
+                var part = describe(child).Part;
+                if (part is not (DialogPart.Dialog or DialogPart.Group or DialogPart.Heading)) continue;
+                if ((Walk(child, depth + 1) ?? (part == DialogPart.Dialog && Buttons(child).Count > 0 ? child : null)) is { } inner) return inner;
+            }
+            return null;
+        }
+
+        return Walk(dialog, 0) ?? dialog;
+    }
+
     /// <param name="focused">The control with the keyboard focus. Enter presses it when it is a button, else the default button.</param>
     public DialogFacts Read(TNode dialog, TNode? focused = null)
     {

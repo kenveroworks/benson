@@ -10,8 +10,10 @@ internal abstract class FakeDateField
     public bool HasKeyboard { get; set; }
     /// <summary>The program tells of what has changed only so often.</summary>
     public int TellsEveryMs { get; init; }
-    /// <summary>So many keys are lost.</summary>
+    /// <summary>So many digits are lost.</summary>
     public int Loses { get; set; }
+    /// <summary>So many other keys are lost.</summary>
+    public int LosesPresses { get; set; }
     /// <summary>It never gets the keyboard.</summary>
     public bool IsDeaf { get; init; }
     public string Keys { get; private set; } = string.Empty;
@@ -42,6 +44,7 @@ internal abstract class FakeDateField
         {
             Keys += c;
             if (Loses > 0) Loses--;
+            else if (c == '\t') Key("tab");
             else Digit(c);
         }
     }
@@ -49,7 +52,8 @@ internal abstract class FakeDateField
     public void Press(string key)
     {
         Keys += $"[{key}]";
-        Key(key);
+        if (LosesPresses > 0) LosesPresses--;
+        else Key(key);
     }
 
     protected static string Iso(int? year, int? month, int? day, int? hour, int? minute, bool hasDay, bool hasTime)
@@ -97,6 +101,15 @@ internal abstract class FakePageDate : FakeDateField
             Go(next);
             return;
         }
+    }
+
+    /// <summary>The arrow goes to the next box, and Tab leaves the field behind the last one.</summary>
+    protected void GoOn(string key)
+    {
+        if (key is not ("right" or "tab")) return;
+        int? from = At;
+        Advance();
+        if (key == "tab" && At == from) HasKeyboard = false;
     }
 
     public override string Holds
@@ -176,7 +189,14 @@ internal sealed class FakeChromiumDate : FakePageDate
 
     protected override void Digit(char key)
     {
-        if (At is not { } at || Parts[at] is not { Kind: not DatePart.Half } p || !char.IsAsciiDigit(key)) return;
+        if (At is not { } at) return;
+        var p = Parts[at];
+        if (p.Kind == DatePart.Half)
+        {
+            if (Array.FindIndex(_halves, h => h.StartsWith(key.ToString(), StringComparison.OrdinalIgnoreCase)) is >= 0 and var half) p.Value = half;
+            return;
+        }
+        if (!char.IsAsciiDigit(key)) return;
         int longest = p.Max.ToString(CultureInfo.InvariantCulture).Length;
         if (p.Buffer.Length >= longest) p.Buffer = p.Buffer[^(longest - 1)..];
         p.Buffer += key;
@@ -191,6 +211,7 @@ internal sealed class FakeChromiumDate : FakePageDate
         var p = Parts[at];
         if (key == "backspace") (p.Value, p.Buffer) = (null, string.Empty);
         if (key == "up") (p.Value, p.Buffer) = (p.Value is { } v && v < p.Max ? v + 1 : p.Min, string.Empty);
+        GoOn(key);
     }
 }
 
@@ -260,5 +281,6 @@ internal sealed class FakeFirefoxDate : FakePageDate
         var p = Parts[at];
         if (key == "backspace") (p.Value, p.Buffer) = (null, string.Empty);
         if (key is "home" or "end" && p.Kind is not (DatePart.Year or DatePart.Half)) Set(p, (key == "home" ? p.Min : p.Max).ToString(CultureInfo.InvariantCulture));
+        GoOn(key);
     }
 }

@@ -160,7 +160,7 @@ public sealed class CdpBrowserClient : IDisposable
             {
                 string trimmed = PrivacyRedactor.RedactText((val.GetString() ?? string.Empty).Trim());
                 return trimmed.Length > 0
-                    ? "Interactive Browser DOM (viewport CSS px - reference only; use screenshot px for click/annotate):\n" + trimmed
+                    ? "Interactive Browser DOM (viewport CSS px - reference only; use screenshot px for click/draw):\n" + trimmed
                     : null;
             }
         }

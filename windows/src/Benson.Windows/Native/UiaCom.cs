@@ -188,15 +188,21 @@ internal interface IUIAutomationTextRangeArray
 [ComImport, Guid("a543cc6a-f4ae-494b-8239-c814481187a8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 internal interface IUIAutomationTextRange
 {
-    void _VtblGap0_6();
+    void _VtblGap0_2();
+    /// <summary>0 when one end of it is at the same place as one end of the other. An end is 0 for the start and 1 for the end.</summary>
+    int CompareEndpoints(int end, IUIAutomationTextRange other, int otherEnd);
+    void _VtblGap1_3();
     [return: MarshalAs(UnmanagedType.Struct)]
     object? GetAttributeValue(int attribute);
     /// <summary>Left, top, width and height of each line of it that can be seen.</summary>
     [return: MarshalAs(UnmanagedType.SafeArray, SafeArraySubType = VarEnum.VT_R8)]
     double[]? GetBoundingRectangles();
-    void _VtblGap1_1();
+    void _VtblGap2_1();
     [return: MarshalAs(UnmanagedType.BStr)]
     string? GetText(int maxLength);
+    void _VtblGap3_1();
+    /// <summary>Moves one end of it and nothing on screen. By how many units it went, which is negative towards the start.</summary>
+    int MoveEndpointByUnit(int end, int unit, int count);
 }
 
 [ComImport, Guid("828055ad-355b-4435-86d5-3b51c14a9b1b"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]

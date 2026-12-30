@@ -200,7 +200,7 @@ public final class OnboardingWindowController: NSObject, NSWindowDelegate {
         hosting.frame = NSRect(x: 0, y: 0, width: 460, height: 536)
         win.contentView = hosting
         win.center()
-        win.makeKeyAndOrderFront(nil)
+        win.comeForward(withKeyboard: true)
         NSApp.activate()
         self.window = win
     }
@@ -270,6 +270,7 @@ private enum OnboardingProvider: String, CaseIterable, Identifiable {
     case openRouter = "OpenRouter"
     case anthropic = "Anthropic"
     case openAI = "OpenAI"
+    case deepSeek = "DeepSeek"
     case local = "Local"
     var id: String { rawValue }
 }
@@ -339,6 +340,7 @@ struct OnboardingRootView: View {
             switch appState.providerChoice {
             case .openAI, .chatGPT: return .openAI
             case .openRouter: return .openRouter
+            case .deepSeek: return .deepSeek
             case .custom: return .local
             case .anthropic, .auto:
                 // With no key saved yet, start on OpenRouter: signing in takes one browser approval.
@@ -362,6 +364,7 @@ struct OnboardingRootView: View {
         case .anthropic: return appState.hasAnthropicKey
         case .openAI: return appState.hasOpenAIKey || usesChatGPTPlan
         case .openRouter: return appState.hasOpenRouterKey
+        case .deepSeek: return appState.hasDeepSeekKey
         case .local:
             let modelOK = !localModelInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             let endpointOK = CustomOpenAIClient.resolvedEndpointURL(from: localHostInput).map(CustomOpenAIClient.isLocalEndpoint) ?? false
@@ -372,6 +375,11 @@ struct OnboardingRootView: View {
     /// OpenAI runs on the plan that was signed in to, unless there is a key and that was chosen.
     private var usesChatGPTPlan: Bool {
         appState.hasChatGPTSignIn && (appState.providerChoice == .chatGPT || !appState.hasOpenAIKey)
+    }
+
+    /// A key from DeepSeek itself is for Settings. Next to the recommended DeepSeek on OpenRouter it would be mistaken for it.
+    private var providers: [OnboardingProvider] {
+        OnboardingProvider.allCases.filter { $0 != .deepSeek || appState.providerChoice == .deepSeek || provider == .deepSeek }
     }
 
     private var isWaitingForBrowser: Bool { openRouterSignIn.isWaiting || chatGPTSignIn.isWaiting }
@@ -498,7 +506,7 @@ struct OnboardingRootView: View {
         VStack(spacing: 0) {
             Spacer()
 
-            BensonMark(size: 86, motion: .breathing)
+            BensonMark(size: 86, motion: .happy)
                 .accessibilityHidden(true)
                 .padding(.bottom, 24)
 
@@ -634,7 +642,7 @@ struct OnboardingRootView: View {
             .padding(.top, 22)
 
             HStack(spacing: 3) {
-                ForEach(OnboardingProvider.allCases) { item in
+                ForEach(providers) { item in
                     let selected = provider == item
                     Button {
                         withAnimation(.snappy(duration: 0.20)) {
@@ -781,16 +789,16 @@ struct OnboardingRootView: View {
         if provider == .openAI {
             signInBlock(
                 title: "Continue with ChatGPT",
-                hint: "Beta. Uses your ChatGPT Plus or Pro plan. No API key.",
+                hint: "Beta. Uses ChatGPT Plus or Pro, no API key. Quite slow, answers stream slowly. OpenRouter is faster.",
                 accessibilityHint: "Opens ChatGPT in your browser",
                 isWaiting: chatGPTSignIn.isWaiting,
-                waitingHint: chatGPTSignIn.asksAgain ? "ChatGPT asks once more. Approve Benson again in your browser." : nil,
+                waitingHint: chatGPTSignIn.waitingHint,
                 failure: chatGPTSignIn.failureMessage,
                 onStart: { chatGPTSignIn.start { appState.providerChoice = .chatGPT } },
                 onCancel: { chatGPTSignIn.cancel() }
             )
             // Benson is registered with one account, so another one is a sign-in of its own.
-            if chatGPTSignIn.failureMessage != nil, chatGPTSignIn.knowsAccount {
+            if chatGPTSignIn.isWaiting || chatGPTSignIn.failureMessage != nil, chatGPTSignIn.offersAnotherAccount {
                 Button("Use Another Account") { chatGPTSignIn.start(asNewAccount: true) { appState.providerChoice = .chatGPT } }
                     .buttonStyle(.plain)
                     .font(.system(size: 11.5))
@@ -874,14 +882,17 @@ struct OnboardingRootView: View {
             .disabled(isWaiting || isCheckingKey)
             .accessibilityHint(accessibilityHint)
 
-            HStack(spacing: 6) {
-                if let failure {
-                    Text(failure)
-                        .foregroundStyle(Color.orange)
-                } else {
-                    Text(isWaiting ? waitingHint ?? "Approve Benson in your browser, then come back here." : hint)
-                        .foregroundStyle(p.textTertiary)
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Group {
+                    if let failure {
+                        Text(failure)
+                            .foregroundStyle(Color.orange)
+                    } else {
+                        Text(isWaiting ? waitingHint ?? "Approve Benson in your browser, then come back here." : hint)
+                            .foregroundStyle(p.textTertiary)
+                    }
                 }
+                .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 4)
                 if isWaiting {
                     Button("Cancel", action: onCancel)
@@ -910,6 +921,7 @@ struct OnboardingRootView: View {
         case .anthropic: return ("sk-ant-api03-...", "Uses Claude Haiku 5.5.")
         case .openAI: return ("sk-proj-...", "Uses GPT-6 Luna.")
         case .openRouter: return ("sk-or-v1-...", "Uses \(MenuBarPanelContent.displayName(forModelID: appState.openRouterModelID)). Change models from the \(AssistantName.current) menu.")
+        case .deepSeek: return ("sk-...", "Uses \(DeepSeekCatalog.displayName(appState.deepSeekModelID)). \(DeepSeekCatalog.note)")
         case .local: return ("", "")
         }
     }
@@ -920,7 +932,7 @@ struct OnboardingRootView: View {
         case .openAI where usesChatGPTPlan:
             appState.providerChoice = .chatGPT
             go(to: 2)
-        case .anthropic, .openAI, .openRouter:
+        case .anthropic, .openAI, .openRouter, .deepSeek:
             let account: KeychainStore.Account
             let choice: LLMProviderChoice
             let validatorProvider: APIKeyValidator.Provider
@@ -937,6 +949,10 @@ struct OnboardingRootView: View {
                 account = .openRouter
                 choice = .openRouter
                 validatorProvider = .openRouter
+            case .deepSeek:
+                account = .deepSeek
+                choice = .deepSeek
+                validatorProvider = .deepSeek
             case .local:
                 return
             }
@@ -1476,7 +1492,7 @@ struct OnboardingRootView: View {
 
     private var doneStep: some View {
         VStack(spacing: 0) {
-            BensonMark(size: 62, showsPointer: false)
+            BensonMark(size: 62, showsFigure: false)
                 .overlay {
                     Image(systemName: "checkmark")
                         .font(.system(size: 24, weight: .bold))

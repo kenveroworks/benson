@@ -792,7 +792,7 @@ public static class FileTools
         foldersOnly = false;
         allowedExtensions = null;
         var k = (rawKind ?? string.Empty).Trim().ToLowerInvariant();
-        if (k.Length == 0)
+        if (k is "" or "any" or "all" or "file" or "files" or "*")
             return true;
 
         if (k is "folder" or "directory")
@@ -833,9 +833,10 @@ public static class FileTools
         string? homeDirectory = null,
         CancellationToken ct = default)
     {
-        var q = (query ?? string.Empty).Trim();
+        // "*.wav" means what ends like that, and a part of the name is enough here.
+        var q = (query ?? string.Empty).Trim().Trim('*');
         var k = (kind ?? string.Empty).Trim();
-        if (q.Length == 0 && k.Length == 0)
+        if (string.IsNullOrWhiteSpace(query) && k.Length == 0)
             return Task.FromResult(new List<FoundFile>());
 
         if (!TryParseKindFilter(k, out bool foldersOnly, out var allowedExtensions))
@@ -1000,14 +1001,27 @@ public static class FileTools
         }, ct);
     }
 
+    /// <summary>The folder that a search was asked to look in. Without one it looks in the user's own folders.</summary>
+    public static (string? Folder, string? Why) SearchFolder(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return (null, null);
+        if (NormalizedPath(raw) is not { } folder) return (null, "Give an absolute path (or one starting with ~).");
+        if (ReadBlockReason(folder) is { } reason) return (null, reason);
+        return Directory.Exists(folder) ? (folder, null) : (null, $"No folder at {folder}.");
+    }
+
+    /// <param name="folder">Where it looked, when that was not the user's own folders.</param>
     public static string FormatResults(
         IReadOnlyList<FoundFile> files,
         string query,
-        string? homeDirectory = null)
+        string? homeDirectory = null,
+        string? folder = null)
     {
         var qClip = (query ?? string.Empty).Length <= 60 ? (query ?? string.Empty) : query![..60];
         if (files is null || files.Count == 0)
-            return $"No files found for \"{qClip}\".";
+            return folder is null
+                ? $"No files found for \"{qClip}\" in the user's own folders. With `path` it looks in another one."
+                : $"No files found for \"{qClip}\" in {folder}.";
 
         var home = (!string.IsNullOrEmpty(homeDirectory)
             ? homeDirectory

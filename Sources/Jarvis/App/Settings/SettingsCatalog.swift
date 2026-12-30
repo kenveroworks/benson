@@ -1,13 +1,13 @@
 import Foundation
 
-/// The pages of the Settings window, in sidebar order.
+/// The pages of the Settings window, in sidebar order: what matters most comes first.
 public enum SettingsPage: String, CaseIterable, Identifiable, Sendable {
-    case general
+    case modelAndKeys
     case voice
+    case general
     case skills
     case miniApps
     case schedule
-    case modelAndKeys
     case permissions
     case privacy
     case localModels
@@ -106,14 +106,17 @@ public enum SettingsIndex {
     public static let muteShortcut = entry("general.muteShortcut", "Mute shortcut", .general, ["hotkey", "keyboard", "mute", "microphone", "option m"])
     public static let commandBarShortcut = entry("general.commandBarShortcut", "Talk to Benson shortcut", .general, ["hotkey", "talk", "listen", "microphone", "command bar", "notch bar", "keyboard", "option space", "type a command"])
     public static let alwaysShowCommandBar = entry("general.alwaysShowCommandBar", "Always show command bar", .general, ["type bar", "resting bar", "idle", "top bar", "position", "drag", "move", "status pill"])
+    public static let mascot = entry("general.mascot", MascotSettings.title, .general, ["face", "avatar", "character", "pointer", "arrow", "icon", "look"])
     public static let pushToTalk = entry("general.pushToTalk", "Push to talk", .general, ["hold to talk", "ptt", "fn", "globe", "right option", "key"])
     public static let pushToTalkMode = entry("general.pushToTalkMode", "Push-to-talk mode", .general, ["smart dictation", "voice command", "ptt"])
     public static let updateAutomatically = entry("general.updateAutomatically", "Update automatically", .general, ["auto update", "automatic updates", "install updates", "upgrade"])
     public static let updates = entry("general.updates", "Updates", .general, ["version", "release", "download", "new version", "github"])
     public static let skills = entry("skills.useSkills", "Use skills", .skills, ["saved skills", "teach", "routine", "steps", "macros", "repeat a task", "automation", "new skill", "edit", "rename", "delete", "automatic", "turn off"])
+    public static let suggestsSkills = entry("skills.suggestSkills", "Suggest skills", .skills, ["offer", "automatic", "auto", "habits", "again", "repeat"])
     public static let callMe = entry("general.callMe", "What Benson calls you", .general, ["name", "sir", "ma'am", "boss", "nickname", "call me"])
     public static let persona = entry("general.persona", "Personality", .general, ["persona.md", "butler", "cheerful", "blunt", "character", "tone", "style", "jarvis"])
     public static let personalMemory = entry("general.personalMemory", "Personal memory", .general, ["memory.md", "remember", "instructions", "preferences", "clear", "turn off"])
+    public static let learnsFacts = entry("general.learnsFacts", "Remember things by itself", .general, ["memory", "automatic memory", "learn", "facts", "auto"])
     public static let voiceShortcuts = entry("general.voiceShortcuts", "Voice shortcuts", .general, ["shortcuts.md", "when i say", "macros", "clear"])
     public static let thingsToTry = entry("general.thingsToTry", "Things to try", .general, ["examples", "help", "tips", "how to stop", "commands", "demo"])
     public static let stopShortcut = entry("general.stopShortcut", "Stop shortcut", .general, ["abort", "escape", "esc twice", "halt", "cancel", "hotkey"], advanced: true)
@@ -140,15 +143,19 @@ public enum SettingsIndex {
     public static let timedCommands = entry("schedule.timedCommands", "Timed commands and reminders", .schedule, ["cron", "cron job", "schedule", "scheduled", "timer", "every day", "repeat", "daily", "weekly", "later", "automation", "remind me"])
 
     // MARK: Model & Keys
-    public static let provider = entry("model.provider", "Provider", .modelAndKeys, ["anthropic", "openai", "openrouter", "chatgpt", "plus", "pro", "subscription", "local", "custom", "claude", "gpt", "api", "model", "ollama", "lm studio"])
+    public static let provider = entry("model.provider", "Provider", .modelAndKeys, ["anthropic", "openai", "openrouter", "deepseek", "chatgpt", "plus", "pro", "subscription", "local", "custom", "claude", "gpt", "api", "model", "ollama", "lm studio"])
     public static let apiKey = entry("model.apiKey", "API key", .modelAndKeys, ["key", "keychain", "token", "secret", "verify", "sk-"])
     public static let openRouterModel = entry("model.openRouterModel", "OpenRouter model", .modelAndKeys, ["model picker", "price", "models", "catalog"])
+    public static let deepSeekModel = entry("model.deepSeekModel", "DeepSeek model", .modelAndKeys, ["model picker", "models", "flash", "pro", "china"])
     public static let openRouterSignIn = entry("model.openRouterSignIn", "Sign in with OpenRouter", .modelAndKeys, ["openrouter", "log in", "login", "oauth", "account", "key"])
     public static let chatGPTSignIn = entry("model.chatGPTSignIn", "Use OpenAI with an API key or ChatGPT plan", .modelAndKeys, ["sign in", "log in", "login", "sign out", "account", "plus", "pro", "subscription", "usage", "limit", "openai"])
     public static let chatGPTModel = entry("model.chatGPTModel", "ChatGPT model", .modelAndKeys, ["model picker", "models", "gpt"])
     public static let chatGPTFastMode = entry("model.chatGPTFastMode", "Fast mode", .modelAndKeys, ["chatgpt", "speed", "priority", "quick"], advanced: true)
     public static let customEndpoint = entry("model.customEndpoint", "Local or custom endpoint", .modelAndKeys, ["ollama", "lm studio", "mlx", "omlx", "vllm", "vercel", "base url", "model id", "local model", "self-hosted"])
     public static let effort = entry("model.effort", "Effort", .modelAndKeys, ["reasoning", "thinking", "fast", "balanced", "thorough", "speed", "deep model", "sonnet", "sol", "boost"])
+    static let imageModel = entry("model.imageModel", "Image model", .modelAndKeys, ["picture", "photo", "generate", "nano banana", "gpt image", "art"])
+    static let imageQuality = entry("model.imageQuality", "Image quality", .modelAndKeys, ["pictures", "resolution", "detail", "size", "4k", "fast", "best"])
+    static let keepImages = entry("model.keepImages", "Keep images", .modelAndKeys, ["pictures", "delete", "storage", "saved", "downloads"])
     public static let clickCoordinates = entry("model.clickCoordinates", "Click coordinates", .modelAndKeys, ["pixels", "0-1000", "normalized", "custom model", "grounding"], advanced: true)
     public static let numberedMarks = entry("model.numberedMarks", "Numbered marks", .modelAndKeys, ["set of marks", "labels", "custom model", "click by number"], advanced: true)
     public static let openAITerra = entry("model.openAITerra", "GPT-6.1 Terra for screenshots", .modelAndKeys, ["openai", "vision", "terra"], advanced: true)
@@ -180,30 +187,30 @@ public enum SettingsIndex {
     public static let localEchoCancellation = entry("models.echoCancellation", "Echo cancellation model", .localModels, ["localvqe", "delete", "disk"])
 
     // MARK: Activity
-    public static let spending = entry("activity.spending", "Spending", .activity, ["cost", "usd", "price", "tokens", "30 days", "money", "usage", "cache"])
+    public static let spending = entry("activity.spending", "Spending", .activity, ["cost", "usd", "price", "tokens", "30 days", "90 days", "provider", "money", "usage", "cache"])
     public static let dailySpendingLimit = entry("activity.dailyLimit", "Daily spending limit", .activity, ["budget", "cost", "limit", "money", "spend", "cap", "runaway"])
     public static let activityLog = entry("activity.log", "Activity log", .activity, ["log", "history", "recent", "events", "clear"])
     public static let diagnostics = entry("activity.diagnostics", "Copy diagnostics", .activity, ["report", "bug", "github issue", "timings", "debug", "memory", "ram"])
 
     // MARK: About
     public static let version = entry("about.version", "Version", .about, ["about", "build", "release"])
-    public static let links = entry("about.links", "Links", .about, ["github", "website", "source code", "issues", "report a problem", "report a bug", "send feedback", "idea", "suggestion", "contact"])
+    public static let links = entry("about.links", "Links", .about, ["github", "website", "source code", "issues", "report a problem", "report a bug", "send feedback", "idea", "suggestion", "contact", "email", "newsletter"])
     public static let credits = entry("about.credits", "Credits and licences", .about, ["license", "licence", "open source", "attribution", "earlybird", "fluidaudio", "darian"])
 
     /// Every entry, in page order. Settings added by other features append their own entries here.
     public static let all: [SettingsSearchEntry] = [
-        launchAtLogin, onOffShortcut, muteShortcut, commandBarShortcut, alwaysShowCommandBar, pushToTalk, pushToTalkMode,
-        updateAutomatically, updates, callMe, persona, personalMemory, voiceShortcuts, thingsToTry, stopShortcut, rerunSetup, mcpServer,
+        provider, apiKey, openRouterSignIn, openRouterModel, deepSeekModel, chatGPTSignIn, chatGPTModel, customEndpoint, effort, imageModel, imageQuality, keepImages, clickCoordinates,
+        numberedMarks, openAITerra, chatGPTFastMode, serverWebSearch, helperKeys, jevKey,
 
         wakePhrase, keepListening, voiceID, voicePack, transcription, replyVoice, voiceSpeed, soundChimes, microphone, echoCancellation, rememberMacAudio,
 
-        skills,
+        launchAtLogin, onOffShortcut, muteShortcut, commandBarShortcut, alwaysShowCommandBar, mascot, pushToTalk, pushToTalkMode,
+        updateAutomatically, updates, callMe, persona, personalMemory, learnsFacts, voiceShortcuts, thingsToTry, stopShortcut, rerunSetup, mcpServer,
+
+        skills, suggestsSkills,
 
         miniApps,
         timedCommands,
-
-        provider, apiKey, openRouterSignIn, openRouterModel, chatGPTSignIn, chatGPTModel, customEndpoint, effort, clickCoordinates,
-        numberedMarks, openAITerra, chatGPTFastMode, serverWebSearch, helperKeys, jevKey,
 
         micPermission, accessibilityPermission, screenRecordingPermission, speechPermission,
         inputMonitoringPermission, browserExtension,
@@ -236,6 +243,8 @@ public enum SettingsIndex {
             return provider.listed == .openAI
         case chatGPTModel.id, chatGPTFastMode.id:
             return provider == .chatGPT
+        case deepSeekModel.id:
+            return provider == .deepSeek
         case apiKey.id:
             // A ChatGPT plan is signed in to and has no key.
             return provider != .chatGPT
@@ -258,7 +267,7 @@ public enum SettingsIndex {
         switch provider {
         case .custom: return true
         case .openRouter: return !OpenRouterCatalog.usesAnthropicMessagesAPI(modelID: openRouterModelID)
-        case .anthropic, .openAI, .chatGPT, .auto: return false
+        case .anthropic, .openAI, .chatGPT, .deepSeek, .auto: return false
         }
     }
 

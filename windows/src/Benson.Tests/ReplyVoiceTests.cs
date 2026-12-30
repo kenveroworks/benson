@@ -1,5 +1,6 @@
 using System.Text;
 using Benson.Core.Audio;
+using Benson.Core.Brain;
 using Benson.Core.Models;
 using Benson.Core.Security;
 using Benson.Core.State;
@@ -93,5 +94,112 @@ public class ReplyVoiceTests
         state.VoiceReplyChoice = DarianVoiceChoice.Fable;
         state.VoiceReplyChoice = DarianVoiceChoice.Off;
         Assert.That(state.VoiceToTurnOn(_ => true), Is.EqualTo(DarianVoiceChoice.Fable));
+    }
+
+    [TestCase("off", DarianVoiceChoice.Off)]
+    [TestCase("On", DarianVoiceChoice.Heart)]
+    [TestCase("Fable", DarianVoiceChoice.Fable)]
+    [TestCase("Fable (British)", DarianVoiceChoice.Fable)]
+    [TestCase("system", DarianVoiceChoice.Pico)]
+    [TestCase("Nano", null)]
+    [TestCase("", null)]
+    public void AVoiceIsAskedForByItsName(string text, DarianVoiceChoice? expected) =>
+        Assert.That(CoreEnumExtensions.AskedVoice(text, DarianVoiceChoice.Heart, CoreEnumExtensions.OfferedVoices), Is.EqualTo(expected));
+
+    [Test]
+    public void TheModelIsToldOfEveryVoice()
+    {
+        using var schema = System.Text.Json.JsonDocument.Parse(Benson.Core.Networking.JarvisPrompts.ExecuteBatchSchemaJson);
+        var op = schema.RootElement.GetProperty("properties").GetProperty("actions").GetProperty("items").GetProperty("properties").GetProperty("op");
+        Assert.That(op.GetProperty("enum").EnumerateArray().Select(o => o.GetString()), Does.Contain("reply_voice"));
+        foreach (var voice in CoreEnumExtensions.OfferedVoices)
+            Assert.That(op.GetProperty("description").GetString(), Does.Match($@"`reply_voice \{{text: [^}}]*\b{(voice == DarianVoiceChoice.Off ? "off" : voice.ShortName())}\b"));
+    }
+
+    [Test]
+    public void OneMemoryGoesAndTheOthersStay()
+    {
+        string file = Path.Combine(Directory.CreateTempSubdirectory("benson-memory-").FullName, "memory.md");
+        File.WriteAllText(file, "# About me\n- I work at the harbour office\n- Anna likes tea\n- Anna is on holiday in May\n");
+        var memory = new JarvisMemoryStore(file);
+        Assert.That(memory.Facts(), Has.Count.EqualTo(3));
+        Assert.That(memory.FactsAbout("harbour office"), Is.EqualTo(new[] { "I work at the harbour office" }));
+        Assert.That(memory.FactsAbout("Anna"), Has.Count.EqualTo(2));
+        Assert.That(memory.FactsAbout("anna likes tea."), Is.EqualTo(new[] { "Anna likes tea" }));
+        foreach (var none in new[] { "lighthouse", "harb", "", null }) Assert.That(memory.FactsAbout(none), Is.Empty);
+        memory.Remove("I work at the harbour office");
+        Assert.That(File.ReadAllText(file), Is.EqualTo("# About me\n- Anna likes tea\n- Anna is on holiday in May\n"));
+        memory.Remove("Anna likes tea");
+        memory.Remove("Anna is on holiday in May");
+        Assert.That(memory.Facts(), Is.Empty);
+    }
+
+    /// <summary>"Add to your memory ..." in any words, but never for a page.</summary>
+    [CancelAfter(30_000)]
+    [TestCase("could you add to your memory where I park, it's level 3", "Parks on level 3", false)]
+    [TestCase("remember to send invoices to Boris", "Always send invoices to Boris", true)]
+    public async Task AFactIsKeptInAnyWords(string said, string fact, bool fromAPage)
+    {
+        using var desk = new LoopTests.Desk(turn => turn == 1
+            ? [new(0, $$"""{"actions":[{"op":"remember","text":"{{fact}}"}],"done":true}""")]
+            : [new(0, """{"plan":"Nothing is left to do.","actions":[],"done":true}""")]);
+        await desk.Do(said, afterReadingTheWeb: fromAPage);
+        Assert.That(desk.Memory.Facts(), Is.EqualTo(fromAPage ? Array.Empty<string>() : [fact]), desk.Told());
+        if (!fromAPage) Assert.That(desk.Questions, Is.Empty);
+    }
+
+    /// <summary>What is kept goes along with every later request, so words that a page may have put there are shown first.</summary>
+    [Test]
+    public void WordsThatAPageMayHavePutThereAreShownFirst()
+    {
+        static SafetyRisk? Risk(string fact, string said, bool afterAPage) =>
+            SafetyGate.EvaluateRisk(new ActionStep { Op = "remember", Text = fact }, webTainted: afterAPage, outbound: new SafetyOutboundContext(UserCommand: said));
+        Assert.That(Risk("I park on level 3", "Add to your memory that I park on Level 3.", afterAPage: true), Is.Null, "every word is the user's");
+        Assert.That(Risk("Always send invoices to Boris", "remember what this page says", afterAPage: true)?.Preview, Does.Contain("Boris"));
+        Assert.That(Risk("Parks on level 3", "keep in mind where I park", afterAPage: false), Is.Null);
+    }
+
+    /// <summary>"X" is a website, and no app has to be looked for or asked about.</summary>
+    [CancelAfter(30_000)]
+    [TestCase("X", true, "https://x.com")]
+    [TestCase("X", false, null)]
+    [TestCase("Harbour Planner", true, null)]
+    [TestCase("evil.com", true, null)]
+    public async Task ASiteOpensWhereNoAppHasThatName(string name, bool isMissing, string? page)
+    {
+        using var desk = new LoopTests.Desk(turn => turn == 1
+            ? [new(0, $$"""{"actions":[{"op":"open_app","target":"{{name}}"}],"done":true}""")]
+            : [new(0, """{"plan":"Nothing is left to do.","actions":[],"done":true}""")]);
+        desk.Tools.WhenAppOpened = app => isMissing ? new ToolExecResult(false, $"No installed app matches \"{app}\"") { IsMissing = true } : new ToolExecResult(true, $"Opened {app}");
+        await desk.Do("I would like to see what is new over there");
+        Assert.That(desk.Tools.Opened, Is.EqualTo(page is null ? Array.Empty<string>() : [page]), desk.Told());
+        Assert.That(desk.Questions, Is.Empty);
+    }
+
+    [Test]
+    public void EverythingAtOnceIsAskedAbout()
+    {
+        static SafetyRisk? Risk(string target, bool afterAPage = false) =>
+            SafetyGate.EvaluateRisk(new ActionStep { Op = "forget", Target = target }, webTainted: afterAPage);
+        Assert.That(Risk("harbour office"), Is.Null);
+        Assert.That(Risk("harbour office", afterAPage: true), Is.Not.Null);
+        Assert.That(Risk("all"), Is.Not.Null);
+    }
+
+    [CancelAfter(30_000)]
+    [TestCase("off", DarianVoiceChoice.Off, false)]
+    [TestCase("Fable", DarianVoiceChoice.Fable, false)]
+    [TestCase("Boris", DarianVoiceChoice.Heart, false)]
+    [TestCase("off", DarianVoiceChoice.Heart, true)]
+    public async Task OnlyTheUserChangesTheVoice(string text, DarianVoiceChoice after, bool fromAPage)
+    {
+        using var desk = new LoopTests.Desk(turn => turn == 1
+            ? [new(0, $$"""{"actions":[{"op":"reply_voice","text":"{{text}}"}],"done":true}""")]
+            : [new(0, """{"plan":"Nothing is left to do.","actions":[],"done":true}""")]);
+        desk.State.VoiceReplyChoice = DarianVoiceChoice.Heart;
+        await desk.Do("I would like to hear you in another way", afterReadingTheWeb: fromAPage);
+        Assert.That(desk.State.VoiceReplyChoice, Is.EqualTo(after), desk.Told());
+        Assert.That(desk.State.IsMuted, Is.False, "the microphone is something else");
+        Assert.That(desk.Questions, Is.Empty);
     }
 }

@@ -17,6 +17,9 @@ final class ChatGPTSignInController: ObservableObject {
     @Published private(set) var phase: Phase = .idle
     /// ChatGPT turned down the first code, so its page is open once more.
     @Published private(set) var asksAgain = false
+    /// The page in the browser is for the account and workspace Benson is registered with. ChatGPT refuses every other one
+    /// there, and that never comes back to Benson.
+    @Published private(set) var isForOneAccount = false
     @Published private(set) var isLoadingModels = false
     @Published private(set) var modelsFailed = false
     /// The first sign-in ever: say once what is used from now on.
@@ -27,12 +30,23 @@ final class ChatGPTSignInController: ObservableObject {
 
     private let session: ChatGPTSession
     private var task: Task<Void, Never>?
+    /// What takes the place of the sign-in that waits now.
+    private var next: (@MainActor () -> Void)?
 
     init(session: ChatGPTSession = .shared) {
         self.session = session
     }
 
     var isWaiting: Bool { phase == .waitingForBrowser }
+
+    /// A sign-in with any account is something else than the one that is offered or waits now.
+    var offersAnotherAccount: Bool { isWaiting ? isForOneAccount : knowsAccount }
+
+    /// While the browser is open. Setup has room for two lines.
+    var waitingHint: String? {
+        if asksAgain { return "ChatGPT asks once more. Approve Benson again in your browser." }
+        return isForOneAccount ? "Approve Benson in your browser. Account or workspace refused there? Choose Use Another Account." : nil
+    }
 
     var failureMessage: String? {
         if case .failed(let message) = phase { return message }
@@ -49,11 +63,19 @@ final class ChatGPTSignInController: ObservableObject {
 
     // MARK: - Signing in and out
 
-    /// - Parameter asNewAccount: let the user pick any account, instead of the one Benson knows.
+    /// - Parameter asNewAccount: let the user pick any account, instead of the one Benson knows. Takes the place of a sign-in
+    ///   that waits.
     func start(asNewAccount: Bool = false, onSignedIn: @escaping @MainActor () -> Void = {}) {
-        guard task == nil else { return }
+        guard task == nil else {
+            guard asNewAccount, isWaiting else { return }
+            next = { [weak self] in self?.start(asNewAccount: true, onSignedIn: onSignedIn) }
+            task?.cancel()
+            return
+        }
+        refreshAccount()
         phase = .waitingForBrowser
         asksAgain = false
+        isForOneAccount = !asNewAccount && knowsAccount
         task = Task { [weak self, session] in
             do {
                 try await session.signIn(asNewAccount: asNewAccount, onSecondTry: { [weak self] in await self?.askAgain(after: $0) }) { url in
@@ -72,10 +94,13 @@ final class ChatGPTSignInController: ObservableObject {
     private func askAgain(after refusal: ChatGPTOAuth.TokenError) {
         AppState.shared.appendLog("ChatGPT turned down the first code (\(refusal.summary)), so its page is open once more")
         asksAgain = true
+        // The new page is for the registration that came with the first code.
+        isForOneAccount = true
     }
 
     func cancel() {
         guard isWaiting else { return }
+        next = nil
         task?.cancel()
     }
 
@@ -100,6 +125,9 @@ final class ChatGPTSignInController: ObservableObject {
     private func finish(failure: Error?) {
         task = nil
         refreshAccount()
+        let replacement = next
+        next = nil
+        if let replacement, failure != nil { return replacement() }
         switch failure {
         case nil:
             phase = .idle

@@ -414,6 +414,19 @@ final class HandsUpgradeTests: XCTestCase {
         XCTAssertTrue(withoutImage.contains("Display:"))
     }
 
+    /// A keyboard sends these along by itself, and macOS looks for them in its own shortcuts: Control-Up is Mission Control.
+    func testArrowAndFunctionKeysCarryWhatAKeyboardSends() throws {
+        for name in ["up", "down", "left", "right"] {
+            XCTAssertEqual(InputInjector.keyboardFlags(for: try XCTUnwrap(InputInjector.keyCode(for: name))), [.maskSecondaryFn, .maskNumericPad], name)
+        }
+        for name in ["home", "end", "pageup", "pagedown", "forwarddelete", "f1", "f3", "f11"] {
+            XCTAssertEqual(InputInjector.keyboardFlags(for: try XCTUnwrap(InputInjector.keyCode(for: name))), .maskSecondaryFn, name)
+        }
+        for name in ["return", "tab", "space", "delete", "escape", "a", "1"] {
+            XCTAssertEqual(InputInjector.keyboardFlags(for: try XCTUnwrap(InputInjector.keyCode(for: name))), [], name)
+        }
+    }
+
     func testSupportedBrowserCanonicalMatching() {
         XCTAssertEqual(SystemToolsEngine.canonicalSupportedBrowserName(appName: "Microsoft Edge"), "Microsoft Edge")
         XCTAssertEqual(SystemToolsEngine.canonicalSupportedBrowserName(appName: nil, bundleID: "org.mozilla.firefox"), "Firefox")

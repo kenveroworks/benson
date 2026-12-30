@@ -4,14 +4,6 @@ import XCTest
 /// A Mac mini, Mac Studio or Mac Pro has no microphone of its own.
 @MainActor
 final class NoMicrophoneTests: XCTestCase {
-    func testTheDeviceDecidesWhetherThereIsAMicrophone() {
-        // What macOS reports with nothing connected.
-        XCTAssertNil(WakeAndSTTManager.listeningFormat(node: (44_100, 2), device: (0, 0)))
-        XCTAssertNil(WakeAndSTTManager.listeningFormat(node: (0, 0), device: (0, 0)))
-        XCTAssertEqual(WakeAndSTTManager.listeningFormat(node: (48_000, 1), device: (48_000, 1)), .node)
-        XCTAssertEqual(WakeAndSTTManager.listeningFormat(node: (0, 0), device: (48_000, 1)), .device)
-    }
-
     /// Headphones that connected while Benson was muted opened the microphone again, and it answered what it heard. The same
     /// with the screen locked.
     func testAnAudioChangeDoesNotOpenAMicrophoneThatIsMutedOrPaused() throws {

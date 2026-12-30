@@ -141,6 +141,17 @@ final class ScreenChangeTests: XCTestCase {
         XCTAssertFalse(ScreenChange.saysTheSame("", "•"))
     }
 
+    /// The button for a new tab is there only while the pointer is over the tabs.
+    func testAButtonThatComesBesideTheTabsIsNoNewScreen() {
+        let seen = [item("Notes", "RadioButton/TabButton"), item("Code", "RadioButton/TabButton", x: 200), item("Run", y: 60)], plus = item("new tab", x: 400)
+        XCTAssertFalse(isOutdated(seen, seen + [plus]))
+        XCTAssertFalse(isOutdated(seen + [plus], seen))
+        XCTAssertTrue(isOutdated(seen, seen + [item("Stop", x: 400, y: 60)]), "not beside the tabs")
+        XCTAssertTrue(isOutdated(seen, seen + [plus, item("Stop", x: 400, y: 60)]), "more than that")
+        XCTAssertTrue(isOutdated(seen, seen + [item("Logs", "RadioButton/TabButton", x: 400)]), "another tab")
+        XCTAssertTrue(isOutdated([seen[2]], [seen[2], plus]), "no tabs there")
+    }
+
     func testATabThatIsRenamedIsNoNewScreen() {
         let seen = [item("Weather", "RadioButton"), item("Back", y: 40), text("Sunny", y: 70)]
         XCTAssertFalse(isOutdated(seen, [item("Weather, 120 MB", "RadioButton"), seen[1], seen[2]]))

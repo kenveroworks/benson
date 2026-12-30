@@ -54,7 +54,7 @@ public sealed record FoundOption(AXNodeSnapshot? Option, IReadOnlyList<string> O
 /// between. All waiting goes through here. It ends on what is seen on screen, and the limits are only for when nothing
 /// comes. The numbers were measured on practice tasks; the reasons are in the speed and accuracy review.
 /// </summary>
-public sealed class ScreenWatch(
+public sealed partial class ScreenWatch(
     IAccessibilityEngine ax,
     Func<ScreenPrint?> takePrint,
     Func<IReadOnlySet<string>> excludedApps,
@@ -96,6 +96,10 @@ public sealed class ScreenWatch(
     public const int EnteredMs = 300;
     /// <summary>Typed text shows in its field within this time, when the app tells what the field holds.</summary>
     public const int TypedMs = 300;
+    /// <summary>A field that took the value it was given shows it within this time.</summary>
+    private const int SetMs = 100;
+    /// <summary>A field shows within this time what it has made of the keys.</summary>
+    private const int MadeMs = 500;
     /// <summary>A field that was pressed has the keyboard within this time. After that it is pressed another way.</summary>
     public const int KeyboardMs = 250;
     /// <summary>The same for a field in a program, where a click does no more than that. On a page it could open a list.</summary>
@@ -148,6 +152,8 @@ public sealed class ScreenWatch(
     private ScreenPrint? _lastPrint;
     private long _movedAt = long.MinValue, _listAt = long.MinValue, _changedAt = long.MinValue / 2;
     private bool _movedSinceInput, _mayHaveOpened, _hasActed;
+    /// <summary>The screen before the first of the menus that opened one after another.</summary>
+    private AccessibilitySnapshot? _underMenus;
     private (AccessibilitySnapshot Seen, IReadOnlyList<AXNodeSnapshot> FurtherDown, (string, AXNodeSnapshot)[] Came, DateTime? FileAt, DateTime ShownAt)? _earlier;
     private readonly Func<string, DateTime?> _writtenAt = writtenAt ?? WrittenAt;
     private DateTime? _fileAt;
@@ -177,6 +183,7 @@ public sealed class ScreenWatch(
     /// <param name="ageMs">How long ago it was read: a request that began while the user was still speaking.</param>
     public void Show(AccessibilitySnapshot shown, IReadOnlyList<AXNodeSnapshot> furtherDown, int maxElements, long ageMs = 0)
     {
+        NoteMenus();
         _earlier = (_seen, _furtherDown, [.. _came], _fileAt, _shownAt);
         RememberWindow(_now, shown);
         NoteWhatOpened(shown);
@@ -188,7 +195,8 @@ public sealed class ScreenWatch(
         _maxElements = maxElements;
         _nowAt = _clock.NowMs - ageMs;
         _expected = Expected.Nothing;
-        _pressed = _field = null;
+        _pressed = _field = _filled = null;
+        _filledBox = null;
         Answered = null;
         _hasActed = WaitedForNothing = false;
         _came.Clear();
@@ -224,7 +232,33 @@ public sealed class ScreenWatch(
         Note(_now, fresh);
         var change = ScreenChange.Between(_seen, fresh, MovesByItself);
         var there = fresh.Nodes.Select(ScreenReceipt.NameFor).ToHashSet(StringComparer.Ordinal);
-        return ScreenReceipt.Write(change, [.. _came.Where(c => !there.Contains(c.Name) && !MovesByItself(c.Node)).Select(c => c.Name).TakeLast(3)]);
+        return ScreenReceipt.Write(change, [.. _came.Where(c => !there.Contains(c.Name) && !MovesByItself(c.Node)).Select(c => c.Name).TakeLast(3)], (_seen.WindowTitle, fresh.WindowTitle));
+    }
+
+    // ---------------- the pointer ----------------
+
+    /// <summary>
+    /// The last step brought up controls beside what was there, as a menu does. Some of them are only there while the pointer
+    /// is over them. A page or a window that took the place of another does not need it. A menu that took the place of the menu
+    /// before it does, and what an unfinished reading leaves out may still be there.
+    /// </summary>
+    public bool BroughtMore
+    {
+        get
+        {
+            if (!ScreenChange.IsSameWindow(_before, _now) || ScreenChange.Between(_before, _now, MovesByItself).Appeared.Count == 0) return false;
+            var old = IsPressedInMenu ? _before : _underMenus ?? _before;
+            return _now.IsIncomplete || ScreenChange.Between(old, _now, MovesByItself).Gone.Count < ScreenChange.ManyGone;
+        }
+    }
+
+    /// <summary>What was pressed had come with the menu. What takes the menu's place then is no other menu, but what was chosen in it.</summary>
+    private bool IsPressedInMenu => _pressed is { } pressed && _underMenus is { } under && !under.Nodes.Any(n => n.Role == pressed.Role && n.Title == pressed.Title);
+
+    /// <summary>To be called before the screen "before" moves on to the next step or look.</summary>
+    private void NoteMenus()
+    {
+        if (_hasActed) _underMenus = BroughtMore ? _underMenus ?? _before : null;
     }
 
     // ---------------- the document's file ----------------
@@ -447,6 +481,7 @@ public sealed class ScreenWatch(
         NoteWhatOpened(_now);
         if (_asksInDialog) _askedFor.UnionWith(NewDialogs.Where(d => !_before.Dialogs.Contains(d)).Select(d => d.Name));
         _asksInDialog = false;
+        NoteMenus();
         _before = _now;
         _stayed = [.. _now.Nodes.Select(ScreenChange.NameOf)];
         _met.UnionWith(_now.Nodes.Where(TargetResolver.HoldsAChoice).Select(ScreenChange.NameOf));
@@ -458,6 +493,7 @@ public sealed class ScreenWatch(
         else if (at is null) NoteKeys();
         _awaited = _cameBack = null;
         _writing = null;
+        (_filled, _filledBox) = (null, null);
         Answered = null;
         _quietAreas = [];
         if (pressed is not null) _quietAreas.Add(pressed.Frame.InsetBy(-8, -8));
@@ -556,13 +592,15 @@ public sealed class ScreenWatch(
     /// <param name="typesNext">
     /// The next step writes or presses keys. After a click on no control, as in the middle of an editor, the cursor is all
     /// that moves then, which shows nothing to wait for: it is enough that the keyboard is in something that takes text.
+    /// The same goes for a number field, unless the press met one of its arrows.
     /// </param>
     public async Task EffectAsync(AXNodeSnapshot? next, CancellationToken ct, bool typesNext = false)
     {
         var expected = _expected;
         _expected = Expected.Nothing;
         IsAtCursor = false;
-        bool putsCursor = typesNext && expected == Expected.Change && (_pressed is null || !ScreenChange.IsControl(_pressed));
+        bool isNumber = TargetResolver.IsNumberField(_pressed?.Role);
+        bool putsCursor = typesNext && expected == Expected.Change && (_pressed is null || isNumber || !ScreenChange.IsControl(_pressed));
         if (expected == Expected.Nothing) return;
         int limit = expected switch
         {
@@ -577,7 +615,7 @@ public sealed class ScreenWatch(
             ct.ThrowIfCancellationRequested();
             Glance(listEveryMs: 120, listWhenMovingMs: 40);
             bool shows = Shows(expected) || BeganNewLine();
-            if (putsCursor && (shows || SinceInput >= KnownNextMs) && HashOf(_now) == HashOf(_before) && ax.KeyboardTakesText() == true) IsAtCursor = true;
+            if (putsCursor && (shows || SinceInput >= KnownNextMs) && HashOf(_now) == HashOf(_before) && (ax.KeyboardTakesText() ?? isNumber)) IsAtCursor = true;
             if (shows) Answered = true;
             if (shows || IsAtCursor) return;
             await _clock.SleepAsync(PollMs, ct).ConfigureAwait(false);
@@ -645,6 +683,21 @@ public sealed class ScreenWatch(
             _inputAt = _clock.NowMs;
             await RestAsync(600, 0, ct).ConfigureAwait(false);
         }
+    }
+
+    /// <summary>Waits until something changes on screen, at most this long, for whoever looks again after each change. Whether something did.</summary>
+    public async Task<bool> ChangesWithinAsync(int atMostMs, CancellationToken ct)
+    {
+        ulong before = HashOf(_now);
+        long until = _clock.NowMs + atMostMs, movedBefore = _movedAt;
+        while (_clock.NowMs < until && !interrupted())
+        {
+            await _clock.SleepAsync(PollMs, ct).ConfigureAwait(false);
+            Glance(listEveryMs: 120, listWhenMovingMs: 40);
+            // An app that lists next to nothing only shows in the picture that it goes on.
+            if (HashOf(_now) != before || (IsThin(_now) && _movedAt != movedBefore)) return true;
+        }
+        return false;
     }
 
     /// <summary>
@@ -790,7 +843,7 @@ public sealed class ScreenWatch(
         while (true)
         {
             ct.ThrowIfCancellationRequested();
-            var match = BestIn(_now, name, role, near, orLonger);
+            var match = MeantBy(name, role, near, orLonger);
             if (InOpenDropDown(name, near) is { } entry)
             {
                 if (entry.IsOutOfView) return new FoundControl(entry);
@@ -814,7 +867,7 @@ public sealed class ScreenWatch(
                     string? not = hidden.Ties > 0 ? TooMany(name, hidden) : NotNow(hidden.Node);
                     return not is null ? new FoundControl(hidden.Node) : new FoundControl(null, not);
                 }
-                if (!scrolled && TargetResolver.BestMatch(name, _furtherDown, role, null, orLonger) is { } below)
+                if (!scrolled && (TargetResolver.BestMatch(name, _furtherDown, role, null, orLonger) ?? TargetResolver.DifferingInSigns(name, _furtherDown, role)) is { } below)
                 {
                     scrolled = true;
                     if (below is { Node.IsOutOfView: true, Ties: 0 }) return new FoundControl(below.Node);
@@ -850,14 +903,14 @@ public sealed class ScreenWatch(
                 {
                     // The app does not say where one control is, so everything is read again.
                     Read();
-                    if (BestIn(_now, name, role, near, orLonger) is { } again && again.Node.CanBeUsed && SamePlace(again.Node, match.Node))
+                    if (MeantBy(name, role, near, orLonger) is { } again && again.Node.CanBeUsed && SamePlace(again.Node, match.Node))
                         return new FoundControl(again.Node);
                 }
                 else if (there.Node is { } node)
                 {
                     // A row that stands for another line by now has the other name in the next reading too. One that keeps
                     // its name there only says less about itself than the list does.
-                    bool isCalledSo = SameName(node, match.Node) || (otherwise is not null && otherwise.Title == node.Title && SameControl(otherwise, node));
+                    bool isCalledSo = SameName(node, match.Node) || NameMatching.DiffersOnlyInSigns(node.Title, match.Node.Title) || (otherwise is not null && otherwise.Title == node.Title && SameControl(otherwise, node));
                     otherwise = isCalledSo ? null : node;
                     if (isCalledSo)
                     {
@@ -945,6 +998,16 @@ public sealed class ScreenWatch(
         BestIn(list, name, role, near, orLonger: false) is { Ties: 0, Node.CanBeUsed: true } match && IsFirm(match, orLonger: false);
 
     /// <summary>
+    /// The control that a name means now. When nothing is called so, here or further down, the signs in the name are left out
+    /// of it. Where the model saw this one beside the one it asks for, the other one is meant, and that has gone: "Save!" is
+    /// not "Save".
+    /// </summary>
+    private TargetMatch? MeantBy(string name, string? role, string? near, bool orLonger) =>
+        BestIn(_now, name, role, near, orLonger) ??
+        (TargetResolver.DifferingInSigns(name, _now.Nodes, role, near) is { } match && !IsAnotherThanMeant(match, name, role, near, orLonger) &&
+         OutOfViewIn(name, role) is null && TargetResolver.BestMatch(name, _furtherDown, role, null, orLonger) is null ? match : null);
+
+    /// <summary>
     /// The control that a name means in a list. A menu or list that the last press opened lies over everything else, so
     /// the next press is meant for it; what comes up while the user types is not. What a dialog says comes before the same
     /// name behind it, also when it is only words there, as the folders often are to which something can be moved. For
@@ -988,7 +1051,7 @@ public sealed class ScreenWatch(
     /// the model had it in front of it, because the very name may still come.
     /// </summary>
     private bool IsFirm(TargetMatch match, bool orLonger) =>
-        ScreenChange.IsControl(match.Node) && (match.Fit == NameFit.Same || match.Node.InPopup || (orLonger && WasSeen(match.Node)));
+        ScreenChange.IsControl(match.Node) && (match.Fit == NameFit.Same || match.Node.InPopup || ((orLonger || (match.Fit == NameFit.Part && TargetResolver.IsTab(match.Node.Role))) && (WasSeen(match.Node) || WasSeenWithOtherSigns(match.Node))));
 
     /// <summary>
     /// On a page any words can be there to be pressed. In a program's own window, words that have just come mostly belong to
@@ -1001,6 +1064,9 @@ public sealed class ScreenWatch(
 
     /// <summary>The model had it in front of it, maybe drawn anew since.</summary>
     private bool WasSeen(AXNodeSnapshot node) => _seen.Nodes.Any(s => SameControl(s, node) || (s.Role == node.Role && SameName(s, node)));
+
+    /// <summary>The model had it in front of it under a name with other signs: a program that works turns the small one in front of it.</summary>
+    private bool WasSeenWithOtherSigns(AXNodeSnapshot node) => _seen.Nodes.Any(s => s.Role == node.Role && NameMatching.DiffersOnlyInSigns(s.Title, node.Title));
 
     /// <summary>
     /// Of several with one name, the one in an open menu or list, which lies over everything else, else the one in the
@@ -1081,7 +1147,7 @@ public sealed class ScreenWatch(
         if (known.Known)
         {
             // Whether something has come over it since is in the newest list, not in what the control says of itself.
-            if (known.Node is { } node && SameName(node, seen))
+            if (known.Node is { } node && (SameName(node, seen) || NameMatching.DiffersOnlyInSigns(node.Title, seen.Title)))
                 return _now.Nodes.FirstOrDefault(n => SameControl(n, node)) is { } listed ? node with { IsCovered = listed.IsCovered, InPopup = listed.InPopup, Behind = listed.Behind }
                     : _now.Dialogs.Any(d => d.Blocks) ? node : node with { Behind = null };
             // The app may have drawn the same control anew, as pages do; then it has another key.
@@ -1091,7 +1157,8 @@ public sealed class ScreenWatch(
         // One that was there beside it is another one: while a panel is drawn anew, the only "Close" is that of the window.
         var before = _seen.Nodes.Where(n => n.Role == seen.Role && SameName(n, seen)).ToList();
         var others = before.Where(b => b.Id != seen.Id && b.Key is not null && same.RemoveAll(n => n.Key == b.Key) > 0).ToList();
-        if (same.Count == 0) return null;
+        // The signs in its name may have changed while it was drawn anew. What was there under that name before is another one.
+        if (same.Count == 0) return _now.Nodes.Where(n => n.Role == seen.Role && NameMatching.DiffersOnlyInSigns(n.Title, seen.Title) && !WasSeen(n)).Take(2).ToList() is [var only] ? only : null;
         // As many of that name as before: the same one in order. Otherwise the nearest.
         before.RemoveAll(others.Contains);
         int at = before.FindIndex(n => n.Id == seen.Id);
@@ -1334,7 +1401,7 @@ public sealed class ScreenWatch(
         return entry.Frame.Bottom >= alike.Max(n => n.Frame.Bottom) ? 1 : entry.Y <= alike.Min(n => n.Y) ? -1 : 0;
     }
 
-    private static List<string> NamesOf(IEnumerable<AXNodeSnapshot> entries) => [.. entries.Select(n => Short(n.Title)).Distinct(StringComparer.Ordinal)];
+    private static List<string> NamesOf(IEnumerable<AXNodeSnapshot> entries) => ControlList.ToChoose(entries.Select(n => n.Title));
 
     /// <summary>
     /// Goes through an open list with the wheel, the way a person does, until the option shows: down to its end, and then up
@@ -1556,8 +1623,12 @@ public sealed class ScreenWatch(
         if (field is not null) WasUsed(field);
     }
 
-    /// <summary>Enter took the keyboard out of the field that was used last, back to where the app wants it.</summary>
-    public void KeyboardLeft() => _field = _pressed = null;
+    /// <summary>Enter or a Tab took the keyboard out of the field that was used last, to where the app wants it.</summary>
+    public void KeyboardLeft()
+    {
+        _field = _pressed = _filled = null;
+        _filledBox = null;
+    }
 
     /// <summary>
     /// This control was read by itself, because a step has just filled it. The list is as new as that now, or the text
@@ -1565,7 +1636,15 @@ public sealed class ScreenWatch(
     /// </summary>
     private void Learn(AXNodeSnapshot control)
     {
-        if (_now.Nodes.Any(n => SameControl(n, control))) _now = _now with { Nodes = [.. _now.Nodes.Select(n => SameControl(n, control) ? control with { Id = n.Id, InPopup = n.InPopup, IsCovered = n.IsCovered } : n)] };
+        if (_now.Nodes.Any(n => SameControl(n, control))) _now = _now with { Nodes = [.. _now.Nodes.Select(n => SameControl(n, control) ? control with { Id = n.Id, InPopup = n.InPopup, IsCovered = n.IsCovered, IsValueLeftOut = n.IsValueLeftOut } : n)] };
+    }
+
+    /// <summary>A field with what it holds. The list of a long form leaves that out for its last fields, so those are asked themselves.</summary>
+    public AXNodeSnapshot WithValue(AXNodeSnapshot field)
+    {
+        if (!field.IsValueLeftOut || ax.Refresh(field).Node is not { IsValueLeftOut: false } asked) return field;
+        Learn(asked);
+        return field with { Value = asked.Value, Hint = asked.Hint, IsValueLeftOut = false };
     }
 
     /// <summary>What the steps of this reply have pressed or written into.</summary>
@@ -1586,12 +1665,12 @@ public sealed class ScreenWatch(
     /// <summary>The steps brought the keyboard to this field: it did not have it when the model looked.</summary>
     public bool WasBroughtTo(AXNodeSnapshot field) => _field is not null || !_seen.Nodes.Any(n => n.IsFocused && SameControl(n, field));
 
-    /// <summary>The text field that has the keyboard: the one a step went into last, else the one that the app marks. Null when it marks none.</summary>
+    /// <summary>The field that has the keyboard: the one a step went into last, else the one that the app marks. Null when it marks none.</summary>
     public AXNodeSnapshot? KeyboardField()
     {
         if (_field is not null) return _field;
         if (_nowAt < _inputAt) Read();
-        return _now.Nodes.Where(n => n.IsFocused && TargetResolver.IsTextField(n.Role)).Take(2).ToList() is [var one] ? one : null;
+        return _now.Nodes.Where(n => n.IsFocused && TargetResolver.TakesTyping(n.Role)).Take(2).ToList() is [var one] ? one : null;
     }
 
     /// <summary>The one text field that has come since the model looked. A step that opens something to write in is followed by the writing.</summary>
@@ -1630,15 +1709,80 @@ public sealed class ScreenWatch(
         }
     }
 
+    /// <summary>
+    /// Whether a field holds something else than before, since the app was asked to put this into it, and a number field
+    /// this very number. Some apps say yes and leave everything as it was. Where the field does not tell what it holds, the
+    /// yes has to do.
+    /// </summary>
+    public async Task<bool> TookValueAsync(AXNodeSnapshot field, string value, CancellationToken ct)
+    {
+        string old = field.Value ?? string.Empty;
+        // What is secret is never read.
+        if (value == old || field.Title == SensitiveFields.Title) return true;
+        bool isNumber = TargetResolver.IsNumberField(field.Role) && value.Length > 0;
+        long start = _clock.NowMs;
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (Locate(field) is not { IsValueLeftOut: false } now) return true;
+            if (isNumber ? MadeOf(value, field, now).Took == true : (now.Value ?? string.Empty) != old || (old.Length == 0 && string.IsNullOrWhiteSpace(value)))
+            {
+                Learn(now);
+                return true;
+            }
+            if (_clock.NowMs - start >= SetMs || interrupted()) return false;
+            await _clock.SleepAsync(PollMs, ct).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Whether this field has the keyboard for certain. For keys that delete: anywhere else they would delete all files of a
+    /// folder or all mails of a list, so it is not enough that nothing speaks against it.
+    /// </summary>
+    public async Task<bool> HasKeyboardAsync(AXNodeSnapshot field, CancellationToken ct)
+    {
+        long start = _clock.NowMs;
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (ax.KeyboardTakesText() == true && Locate(field) is { } now && (now.IsFocused || IsFocusIn(now.Frame.InsetBy(-4, -4))) &&
+                _now.Nodes.Any(n => SameControl(n, now)) && ax.GetFrontmostApp().Pid == _now.Pid) return true;
+            if (_clock.NowMs - start >= KeyboardMs || interrupted()) return false;
+            await _clock.SleepAsync(PollMs, ct).ConfigureAwait(false);
+        }
+
+        // Some fields are made of several parts, and one of those has it.
+        bool IsFocusIn(RectD frame) => ax.GetFocusedElementBounds(excludedApps()) is { IsEmpty: false } focus && frame.Contains(focus.Left, focus.Top) && frame.Contains(focus.Right, focus.Bottom);
+    }
+
+    /// <summary>What a field says once the old text is out of it, or its time is up. Null when it does not tell.</summary>
+    public async Task<string?> LeftInAsync(AXNodeSnapshot field, CancellationToken ct)
+    {
+        // What is secret is never read.
+        if (field.Title == SensitiveFields.Title) return null;
+        long start = _clock.NowMs;
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (Locate(field) is not { IsValueLeftOut: false } now) return null;
+            string left = now.Value ?? string.Empty;
+            bool isOld = EmptiedField.IsOld(left, field.Value, TargetResolver.IsNumberField(field.Role));
+            if (!isOld) Learn(now);
+            if (!isOld || _clock.NowMs - start >= MadeMs || interrupted()) return left;
+            await _clock.SleepAsync(PollMs, ct).ConfigureAwait(false);
+        }
+    }
+
     /// <summary>To be called before text is typed, for <see cref="TookTextAsync"/>.</summary>
     public void BeforeTyping()
     {
         NoteKeys();
+        _filledBox = null;
         (_printBeforeTyping, _listBeforeTyping) = (takePrint(), _now);
     }
 
     /// <summary>Nothing was in this field before the typing, as far as the app told.</summary>
-    public bool WasEmpty(AXNodeSnapshot field) => !_listBeforeTyping.Nodes.Any(n => SameControl(n, field) && !string.IsNullOrEmpty(n.Value));
+    public bool WasEmpty(AXNodeSnapshot field) => !_listBeforeTyping.Nodes.Any(n => SameControl(n, field) && (n.IsValueLeftOut || !string.IsNullOrEmpty(n.Value)));
 
     /// <summary>Text or keys went to a dialog that the model has not seen. Which field of it took them is not always told.</summary>
     private bool _wroteInNew;
@@ -1709,8 +1853,10 @@ public sealed class ScreenWatch(
     private static bool HoldsText(AXNodeSnapshot? node, string text)
     {
         if (node?.Value is not { Length: > 0 } value) return false;
-        string held = Letters(value), typed = Letters(text);
-        return IsIn(typed) || IsIn(Letters(PrivacyRedactor.RedactText(text)));
+        string held = Letters(value), told = PrivacyRedactor.RedactText(text);
+        // There is a 3 in "23", and that is another number.
+        if (TargetResolver.IsNumberField(node.Role)) return NumberText.Holds(value, text) || (told != text && IsIn(Letters(told)));
+        return IsIn(Letters(text)) || IsIn(Letters(told));
 
         bool IsIn(string letters) => letters.Length > 0 && held.Contains(letters.Length <= 40 ? letters : letters[..40], StringComparison.Ordinal);
     }
@@ -1729,10 +1875,13 @@ public sealed class ScreenWatch(
         {
             ct.ThrowIfCancellationRequested();
             bool? takes = ax.KeyboardTakesText();
-            // The page may have pushed the field to another place since it was listed.
-            bool onItsWay = (_field ?? _pressed) is { } field && (TargetResolver.IsTextField(field.Role) || TargetResolver.NormalizedRole(field.Role) == "combobox") &&
-                            ax.GetFocusedElementBounds(excludedApps()) is { Width: >= 2, Height: >= 2 } focus && !field.Frame.Intersects(focus) &&
-                            !(ax.Refresh(field).Node is { } now && SameName(now, field) && now.Frame.Intersects(focus));
+            // The page may have pushed the field to another place since it was listed. A box that is full passes the keyboard on.
+            // Not every system says where the keyboard is. For a number field of a page the list does then.
+            bool onItsWay = (_field ?? _pressed) is { } field && !(_filled is { } filled && SameControl(field, filled)) &&
+                            (TargetResolver.TakesTyping(field.Role) || TargetResolver.NormalizedRole(field.Role) == "combobox") &&
+                            (ax.GetFocusedElementBounds(excludedApps()) is { Width: >= 2, Height: >= 2 } focus
+                                ? !field.Frame.Intersects(focus) && !(ax.Refresh(field).Node is { } now && SameName(now, field) && now.Frame.Intersects(focus))
+                                : _now.PageFrame is not null && TargetResolver.IsNumberField(field.Role) && IsMarkedElsewhere(field));
             if (takes != false && !onItsWay) return true;
             if (_clock.NowMs - start >= limit || interrupted()) return takes != false && (orElsewhere || !onItsWay);
             await _clock.SleepAsync(PollMs, ct).ConfigureAwait(false);
@@ -1810,9 +1959,19 @@ public sealed class ScreenWatch(
     {
         if (_now.Pid != _seen.Pid || _now.Dialogs.Count > _seen.Dialogs.Count) return true;
         change = change.WithoutOtherSigns();
-        if (change.Appeared.Count + change.Gone.Count > 0 && !IsOnlyRenamed(change, byItself: SinceInput > LateMs)) return true;
+        if (change.Appeared.Count + change.Gone.Count > 0 && !IsOnlyRenamed(change, byItself: SinceInput > LateMs) && !IsOnlyInTheTabBar(change)) return true;
         // Text that is new where there was none: a page that fills up. Text that changes in its place is not.
         return _now.Nodes.Count(n => change.NewText.Contains(n.Title.Trim()) && !_seen.Nodes.Any(s => SameSpot(s, n))) >= 2;
+    }
+
+    /// <summary>
+    /// One button came or went beside the tabs of the window, such as the one for a new tab, which some apps show only while
+    /// the pointer is there. The tabs and what is under them are as they were.
+    /// </summary>
+    private bool IsOnlyInTheTabBar(ScreenChange change)
+    {
+        if (change.Appeared.Concat(change.Gone).ToList() is not [{ Role: "Button", InPopup: false } button]) return false;
+        return new[] { _seen, _now }.All(screen => screen.Nodes.Any(n => n.Role == "TabItem" && Math.Abs(n.Center.Y - button.Center.Y) <= 6));
     }
 
     /// <summary>
@@ -1881,10 +2040,10 @@ public sealed class ScreenWatch(
 
     private static string TooMany(string name, TargetMatch match)
     {
-        var names = match.Rivals.Select(r => r.Title.Trim()).Distinct(StringComparer.Ordinal).ToList();
+        var names = ControlList.ToChoose(match.Rivals.Select(r => r.Title.Trim()));
         return names.Count <= 1
             ? $"{match.Rivals.Count} controls are called '{Short(name)}'. Nothing was pressed: use the id, or add `near` with text next to the right one"
-            : $"{match.Rivals.Count} controls match '{Short(name)}': {string.Join(", ", names.Take(6).Select(n => $"'{Short(n)}'"))}. Nothing was pressed: use the full name or the id, or add `near`";
+            : $"{match.Rivals.Count} controls match '{Short(name)}': {string.Join(", ", names.Take(6).Select(n => $"'{n}'"))}. Nothing was pressed: use the full name or the id, or add `near`";
     }
 
     private string Missing(string name)
@@ -1895,7 +2054,7 @@ public sealed class ScreenWatch(
                (WaitedForNothing ? ". Nothing opened after the step before it. If this was for a question, the app did not ask it, so it is not needed" : string.Empty);
     }
 
-    private static string Short(string s) => s.Length <= 60 ? s : s[..60];
+    private static string Short(string s) => ControlList.Short(s);
 
     /// <summary>One number for everything in a reading, whatever the order. What moves by itself is left out.</summary>
     private ulong HashOf(AccessibilitySnapshot s)
@@ -1904,7 +2063,7 @@ public sealed class ScreenWatch(
         foreach (var n in s.Nodes)
         {
             if (MovesByItself(n)) continue;
-            ulong h = Mix(Mix(Mix(14695981039346656037UL, n.Role), n.Title), n.Value);
+            ulong h = Mix(Mix(Mix(14695981039346656037UL, n.Role), n.Title), n.IsValueLeftOut ? null : n.Value);
             foreach (int v in (ReadOnlySpan<int>)[n.X / 2, n.Y / 2, n.W / 2, n.H / 2, Flag(n.IsEnabled) + 3 * Flag(n.IsSelected) + 9 * Flag(n.IsExpanded)])
                 h = (h ^ (uint)v) * 1099511628211UL;
             sum += h;

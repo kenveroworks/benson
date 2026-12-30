@@ -197,6 +197,71 @@ public sealed class OpenRouterTests
         Assert.That(req.Headers.GetValues("HTTP-Referer").Single(), Is.EqualTo("https://github.com/kenveroworks/benson"));
     }
 
+    [Test]
+    public void OpenRouterHearsWhichRequestsBelongTogether_AndNobodyElseDoes()
+    {
+        var payload = new LLMRequestPayload(
+            SystemPrompt: "sys",
+            Messages: [new ConversationMessage(ConversationRole.User, "hi")],
+            ModelId: OpenRouterCatalog.DeepSeekFlashModel,
+            ApiKey: "sk-or-v1-test",
+            Tier: ModelTier.Fast,
+            ReasoningEffort: ReasoningEffortLevel.Lowest,
+            CustomBaseUrl: OpenRouterCatalog.BaseUrl);
+        static string? Session(HttpRequestMessage r) => r.Headers.TryGetValues(OpenRouterCatalog.SessionHeader, out var v) ? v.Single() : null;
+        string Chat(string baseUrl, out string? session)
+        {
+            using var r = CustomOpenAIClient.BuildHttpRequest(payload with { CustomBaseUrl = baseUrl }, CustomOpenAIClient.ResolvedEndpointUrl(baseUrl)!, acceptSse: true);
+            session = Session(r);
+            return r.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+        }
+
+        string first = Chat(OpenRouterCatalog.BaseUrl, out string? one), second = Chat(OpenRouterCatalog.BaseUrl, out string? two);
+        Assert.That(one, Does.Match("^benson-[0-9a-f-]{36}$"));
+        Assert.That(two, Is.EqualTo(one), "the same for as long as Benson runs");
+        Assert.That(second, Is.EqualTo(first));
+        Assert.That(first, Does.Not.Contain(one!), "only in the header: the body has to stay the same for the cache");
+
+        using var messages = AnthropicClient.BuildHttpRequest(payload with { ModelId = OpenRouterCatalog.HaikuModel }, stream: true);
+        Assert.That(Session(messages), Is.EqualTo(one));
+
+        foreach (string other in new[] { "http://localhost:11434/v1", "https://ai-gateway.vercel.sh/v1", "https://openrouter.ai.example.com/v1" })
+        {
+            Chat(other, out string? session);
+            Assert.That(session, Is.Null, other);
+        }
+        using var direct = AnthropicClient.BuildHttpRequest(payload with { CustomBaseUrl = null, ModelId = "claude-haiku-5-5" }, stream: true);
+        Assert.That(Session(direct), Is.Null);
+    }
+
+    [Test]
+    public void OpenCodeHearsWhichAppThisIsAndWhichRequestsBelongTogether_AndNobodyElseDoes()
+    {
+        const string go = "https://opencode.ai/inference/go/openai/v1";
+        static string? Header(HttpRequestMessage r, string name) => r.Headers.TryGetValues(name, out var v) ? string.Join(' ', v) : null;
+        HttpRequestMessage Task(string baseUrl) => CustomOpenAIClient.BuildHttpRequest(
+            new LLMRequestPayload("sys", [new ConversationMessage(ConversationRole.User, "hi")], "deepseek-v4.1-flash", "k", ModelTier.Fast, ReasoningEffortLevel.Lowest, CustomBaseUrl: baseUrl),
+            CustomOpenAIClient.ResolvedEndpointUrl(baseUrl)!, acceptSse: true);
+        HttpRequestMessage Aside(string baseUrl) => new SideRequest(new(SideRequest.Api.Chat, "deepseek-v4.1-flash", "k", baseUrl), "sys", "hi", []).Request(out _);
+
+        using var first = Task(go);
+        string? session = Header(first, CustomOpenAIClient.OpenCodeSessionHeader);
+        Assert.That(session, Is.EqualTo(OpenRouterCatalog.SessionId));
+        foreach (var build in new[] { Task, Aside })
+        {
+            using var request = build(go);
+            Assert.That(request.RequestUri!.AbsoluteUri, Is.EqualTo($"{go}/chat/completions"));
+            Assert.That(Header(request, CustomOpenAIClient.OpenCodeSessionHeader), Is.EqualTo(session), "the same for as long as Benson runs");
+            Assert.That(Header(request, "User-Agent"), Does.Match(@"^Benson/(dev|\d+\.\d+\.\d+)$"));
+            foreach (string other in new[] { "http://localhost:11434/v1", OpenRouterCatalog.BaseUrl, "https://opencode.ai.example.com/v1", "https://notopencode.ai/v1" })
+            {
+                using var elsewhere = build(other);
+                Assert.That(Header(elsewhere, CustomOpenAIClient.OpenCodeSessionHeader), Is.Null, other);
+                Assert.That(Header(elsewhere, "User-Agent"), Is.Null, other);
+            }
+        }
+    }
+
     private static JsonElement ChatRequest(string model, ReasoningEffortLevel effort, string baseUrl = OpenRouterCatalog.BaseUrl)
     {
         var payload = new LLMRequestPayload(
@@ -221,7 +286,7 @@ public sealed class OpenRouterTests
         Assert.That(body.GetProperty("provider").GetProperty("zdr").GetBoolean(), Is.True);
         Assert.That(body.GetProperty("provider").GetProperty("data_collection").GetString(), Is.EqualTo("deny"));
         var only = body.GetProperty("provider").GetProperty("only").EnumerateArray().Select(s => s.GetString()).ToList();
-        Assert.That(only, Is.EqualTo(OpenRouterCatalog.FastestServices).And.Contains("fireworks").And.Not.Contains("deepseek"));
+        Assert.That(only, Is.EqualTo(OpenRouterCatalog.FastestServices).And.Contains("fireworks").And.Not.Contains("deepseek").And.Not.Contains("together"));
         Assert.That(body.GetProperty("provider").TryGetProperty("allow_fallbacks", out _), Is.False, "another service takes over when the fastest has no room");
         Assert.That(body.GetProperty("reasoning_effort").GetString(), Is.EqualTo(word));
         Assert.That(body.GetProperty("max_tokens").GetInt32(), Is.EqualTo(16384));

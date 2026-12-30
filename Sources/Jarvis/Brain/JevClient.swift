@@ -9,6 +9,8 @@ public struct JevVoiceTriage: Sendable, Equatable {
 
     /// What OpenRouter says the answer cost; nil when the request went straight to TypeSafe.
     public var costUSD: Double? = nil
+    /// Whose key paid for it.
+    var provider = JevClient.Access.ownKey
 
     public var isLikelySideChatter: Bool { addressedToJarvisProb < 0.25 && wantsSleepProb < 0.5 }
     public var wantsSleep: Bool { wantsSleepProb >= 0.78 }
@@ -60,6 +62,14 @@ public final class JevClient: @unchecked Sendable {
     public enum Access: Equatable, Sendable {
         case typeSafe(key: String)
         case openRouter(key: String)
+
+        /// How a Jev key of its own is called where the cost is shown.
+        static let ownKey = "Jev"
+
+        var provider: String {
+            if case .openRouter = self { return "OpenRouter" }
+            return Self.ownKey
+        }
 
         var key: String {
             switch self {
@@ -138,7 +148,8 @@ public final class JevClient: @unchecked Sendable {
             wantsSleepProb: Self.extractNoul(from: resp.answers, key: "wants_sleep") ?? 0.0,
             inputTokens: resp.inputTokens,
             latencyMs: resp.latencyMs,
-            costUSD: resp.costUSD
+            costUSD: resp.costUSD,
+            provider: access.provider
         )
     }
 

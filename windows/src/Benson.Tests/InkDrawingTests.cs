@@ -115,7 +115,48 @@ public sealed class InkDrawingTests
         Arrow(720, 300, 520, 475), Arrow(800, 300, 1000, 475), Label("yes", 580, 380), Label("no", 940, 380)
     ];
 
+    /// <summary>A cycle as a model lays it out: two arrows between the same two boxes, and words that stand by themselves.</summary>
+    private static List<HUDDrawing> Cycle() =>
+    [
+        Label("The water cycle", 1100, 70), Box(900, 160, 400, 90), Label("Clouds", 1100, 205), Box(900, 700, 400, 90), Label("Sea", 1100, 745),
+        Arrow(930, 695, 930, 255), Arrow(1270, 255, 1270, 695), Label("Evaporation", 780, 470), Label("Rain", 1390, 470),
+        Label("Warm air rises", 300, 400), Label("It cools high up", 300, 412), Label("Drops grow heavy", 300, 424)
+    ];
+
     // ---------------- layout ----------------
+
+    /// <summary>When the boxes alone came closer together, the words and the arrows beside them were left behind.</summary>
+    [Test]
+    public void ADiagramWithLooseWordsStandsAsItWasAskedFor()
+    {
+        var items = Cycle();
+        var page = Page(items);
+        foreach (int i in new[] { 1, 3 })
+        {
+            var r = Bounds(Part(page, items[i], "box"));
+            Assert.That(r.Center.DistanceTo(new PointD(1100, items[i].Y + 45)), Is.LessThan(8));
+            Assert.That(r.Width, Is.EqualTo(400).Within(14));
+        }
+        PointD up = Shaft(page, items[5])[0], down = Shaft(page, items[6])[0];
+        Assert.That(new[] { up.X, down.X }, Is.EqualTo(new[] { 930.0, 1270 }).Within(4), "each arrow keeps its own side");
+        foreach (int i in new[] { 7, 8, 9 }) Assert.That(Bounds(Part(page, items[i], "words")).Center.DistanceTo(new PointD(items[i].X, items[i].Y)), Is.LessThan(2));
+        var words = page.Parts.Select(part => part.Shape).OfType<InkWords>().Select(Around).ToList();
+        for (int i = 0; i < words.Count; i++)
+            for (int k = i + 1; k < words.Count; k++) Assert.That(words[i].Intersects(words[k]), Is.False, $"{words[i]} {words[k]}");
+    }
+
+    [Test]
+    public void TakingAWordAwayLeavesTheRestOfADiagramWhereItIs()
+    {
+        var items = Flow();
+        items.Add(Label("a note", 300, 800));
+        var store = new InkPageStore();
+        store.Update(items, Screen, Size, _ => 0.1);
+        var before = Bounds(Part(store.Page, items[1], "box"));
+        store.Update(items[..^1], Screen, Size, _ => 0.1);
+        Assert.That(Bounds(Part(store.Page, items[1], "box")), Is.EqualTo(before));
+        Assert.That(Bounds(Part(Page(items[..^1]), items[1], "box")), Is.Not.EqualTo(before), "alone it is put in line");
+    }
 
     [Test]
     public void TheNameOfADiagramsBoxStandsInTheBox()
@@ -273,6 +314,88 @@ public sealed class InkDrawingTests
     }
 
     // ---------------- drawing ----------------
+
+    // ---------------- what lies over the ink ----------------
+
+    private static bool Overlap(IEnumerable<RectD> ink, RectD other) => ink.Any(r => r.Intersects(other));
+
+    [Test]
+    public void APictureStandsClearOfTheBar()
+    {
+        var bar = new RectD(606, 34, 300, 40);
+        InkPage Under(IReadOnlyList<HUDDrawing> items) => InkPage.Compose(items, Screen, null, Size, _ => 0.1, bar);
+        List<HUDDrawing> steps = [.. new[] { "Read", "Listen", "Write" }.Select((text, i) => Box(660, 130 + i * 120, 190, 80, label: text))];
+        List<HUDDrawing> high = [Label("How to speak well", 756, 60), .. steps];
+        Assert.That(Overlap(Page(high).Areas, bar), Is.True, "the title would be under it");
+        Assert.That(Overlap(Under(high).Areas, bar), Is.False);
+        // All of it moves, so it is still one drawing.
+        double down = Under(high).Areas[0].Y - Page(high).Areas[0].Y;
+        Assert.That(down, Is.GreaterThan(0));
+        foreach (var (a, b) in Page(high).Areas.Zip(Under(high).Areas))
+        {
+            Assert.That(b.Y - a.Y, Is.EqualTo(down).Within(0.01));
+            Assert.That(b.X, Is.EqualTo(a.X).Within(0.01));
+        }
+        // What is clear of it stays, and so does a mark on something.
+        Assert.That(Under(steps).Areas, Is.EqualTo(Page(steps).Areas));
+        List<HUDDrawing> marks = [.. high.Select(item => item with { IsOnTarget = true })];
+        Assert.That(Under(marks).Areas, Is.EqualTo(Page(marks).Areas));
+    }
+
+    [Test]
+    public void AReplyKeepsOffTheInk()
+    {
+        var area = new RectD(8, 40, 1496, 934);
+        var card = new RectD(566, 100, 380, 120);
+        RectD Place(IReadOnlyList<RectD> ink, RectD wanted, RectD? last = null) => wanted with { X = InkRoom.Near(wanted, ink, area, last).X, Y = InkRoom.Near(wanted, ink, area, last).Y };
+        Assert.That(Place([], card), Is.EqualTo(card));
+        Assert.That(Place([new RectD(100, 500, 900, 300)], card), Is.EqualTo(card), "nothing in the way");
+        foreach (var items in new[] { Flow(), NamedColumn() })
+        {
+            var ink = Page([.. items.Select(item => item.MovedBy(0, -150))]).Areas;
+            Assert.That(Overlap(ink, card), Is.True, "it would lie on the ink");
+            var at = Place(ink, card);
+            Assert.That(Overlap(ink, at), Is.False);
+            Assert.That(Holds(area, at), Is.True);
+            // It grows while it comes in, and stays where it is as long as there is room.
+            var taller = at with { Height = 150 };
+            if (!Overlap(ink, taller) && Holds(area, taller)) Assert.That(Place(ink, card with { Height = 150 }, at), Is.EqualTo(taller));
+        }
+        // No room anywhere: it covers as little as it can, and stays on the screen.
+        var full = Place([new RectD(0, 0, 1512, 700), new RectD(0, 700, 700, 282)], new RectD(306, 60, 900, 200));
+        Assert.That(Holds(area, full), Is.True);
+        Assert.That(full.MidY, Is.GreaterThan(700));
+    }
+
+    [Test]
+    public void ANameKeepsOffOtherMarks()
+    {
+        HUDDrawing upper = Box(400, 300, 300, 100), lower = Box(400, 420, 300, 100, label: "Your price");
+        var words = Bounds(Part(Page([upper, lower]), lower, "words"));
+        Assert.That(words.Top, Is.GreaterThan(515), "under its own box");
+        // A frame around it is no obstacle: the name stands above its own mark, as always.
+        HUDDrawing frame = Box(200, 150, 800, 500), inside = Box(400, 420, 300, 100, label: "Your price");
+        Assert.That(Bounds(Part(Page([frame, inside]), inside, "words")).Bottom, Is.LessThan(420));
+    }
+
+    [Test]
+    public void DrawnInWhiteOrBlackUnlessAColorWasAskedFor()
+    {
+        foreach (bool dark in new[] { true, false })
+        {
+            List<HUDDrawing> items =
+            [
+                Box(300, 300, 200, 80), Make(HUDDrawingKind.Circle, 700, 300), Arrow(800, 300, 900, 380), Make(HUDDrawingKind.Underline, 300, 600, width: 260, height: 20),
+                Label("A title", 640, 120)
+            ];
+            Assert.That(Page(items, dark ? 0.1 : 0.9).Parts.Select(part => part.Color), Is.All.EqualTo(InkColor.Main(dark)));
+            // Black when nobody knows what is behind it.
+            Assert.That(InkPage.Compose(items, Screen, null, Size, _ => null).Parts.Select(part => (part.OnDark, part.Color)), Is.All.EqualTo((false, InkColor.Main(false))));
+        }
+        Assert.That(InkColor.Main(true).Luminance, Is.GreaterThan(0.95));
+        Assert.That(InkColor.Main(false).Luminance, Is.LessThan(0.1));
+        Assert.That(Page([Box(300, 300, 200, 80, "red")]).Parts[0].Color, Is.Not.EqualTo(InkColor.Main(true)));
+    }
 
     [Test]
     public void OneThingAfterTheOther()

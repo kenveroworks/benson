@@ -33,6 +33,11 @@ internal sealed class InkView : Wpf.FrameworkElement
     private readonly Stopwatch _clock = new();
     private InkPage _page = InkPage.Empty;
     private PointD _cameFrom;
+    private bool _keepsStill;
+    private readonly WpfMedia.DrawingVisual _outline = new();
+    private IReadOnlySet<Guid> _chosen = new HashSet<Guid>();
+    /// <summary>When each animation on the page began: it goes on when something else is drawn.</summary>
+    private readonly Dictionary<string, long> _began = [];
 
     public InkView()
     {
@@ -40,7 +45,7 @@ internal sealed class InkView : Wpf.FrameworkElement
         IsHitTestVisible = false;
         RenderTransform = _place;
         _timer = new WpfThreading.DispatcherTimer(WpfThreading.DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(16) };
-        _timer.Tick += (_, _) => Paint(_clock.Elapsed.TotalSeconds);
+        _timer.Tick += (_, _) => Paint(_keepsStill ? double.MaxValue : _clock.Elapsed.TotalSeconds);
     }
 
     protected override int VisualChildrenCount => _visuals.Count;
@@ -54,6 +59,8 @@ internal sealed class InkView : Wpf.FrameworkElement
         _timer.Stop();
         _page = page;
         _cameFrom = cameFrom;
+        _keepsStill = keepsStill;
+        foreach (string gone in _began.Keys.Except(page.Parts.Select(part => part.Id)).ToList()) _began.Remove(gone);
         if (page.Parts.Count == 0)
         {
             if (keepsStill || _pieces.Count == 0) Clear();
@@ -68,6 +75,35 @@ internal sealed class InkView : Wpf.FrameworkElement
         foreach (var piece in _pieces) _visuals.Add(piece.Ink);
         _clock.Restart();
         Paint(keepsStill ? double.MaxValue : 0);
+    }
+
+    /// <summary>These drawings are being dragged, and are so far from their place by now.</summary>
+    public void Drag(IReadOnlySet<Guid> items, PointD offset)
+    {
+        foreach (var piece in _pieces)
+            if (items.Contains(piece.Part.Item)) piece.Edge.Offset = piece.Ink.Offset = new Wpf.Vector(offset.X, offset.Y);
+        if (_chosen.Overlaps(items)) _outline.Offset = new Wpf.Vector(offset.X, offset.Y);
+    }
+
+    /// <summary>The drawing that the user has clicked on gets an outline, and an X that takes it away.</summary>
+    public void Choose(IReadOnlySet<Guid> items, SizeD screen)
+    {
+        _chosen = items;
+        _visuals.Remove(_outline);
+        if (InkGrab.Choice(items, _page, screen, TextSize) is not { } choice) return;
+        _outline.Offset = default;
+        using (var context = _outline.RenderOpen())
+        {
+            var (line, at) = (choice.Outline, PointOf(choice.Cross));
+            var dashes = new WpfMedia.Pen(WpfHelpers.BrushOf(WpfMedia.Color.FromRgb(140, 140, 140), 0.8), 1.2) { DashStyle = new WpfMedia.DashStyle([3.3, 3.3], 0) };
+            context.DrawRoundedRectangle(null, dashes, new Wpf.Rect(line.X, line.Y, line.Width, line.Height), 10, 10);
+            context.DrawEllipse(WpfHelpers.BrushOf(WpfMedia.Color.FromRgb(28, 28, 28)), new WpfMedia.Pen(WpfHelpers.BrushOf(WpfMedia.Colors.White, 0.35), 1), at, InkGrab.CrossRadius, InkGrab.CrossRadius);
+            var stroke = new WpfMedia.Pen(WpfMedia.Brushes.White, 1.8) { StartLineCap = WpfMedia.PenLineCap.Round, EndLineCap = WpfMedia.PenLineCap.Round };
+            const double arm = 3.6;
+            context.DrawLine(stroke, new Wpf.Point(at.X - arm, at.Y - arm), new Wpf.Point(at.X + arm, at.Y + arm));
+            context.DrawLine(stroke, new Wpf.Point(at.X - arm, at.Y + arm), new Wpf.Point(at.X + arm, at.Y - arm));
+        }
+        _visuals.Add(_outline);
     }
 
     private void Clear()
@@ -91,21 +127,34 @@ internal sealed class InkView : Wpf.FrameworkElement
         foreach (var piece in _pieces)
         {
             double progress = piece.Part.Progress(seconds);
-            if (progress == piece.Shown) continue;
+            if (progress == piece.Shown)
+            {
+                if (progress <= 0 || piece.Part.Shape is not InkMoving) continue;
+                using var next = piece.Ink.RenderOpen();
+                Draw(piece, progress, null, next);
+                continue;
+            }
             piece.Shown = progress;
             using var edge = piece.Edge.RenderOpen();
             using var ink = piece.Ink.RenderOpen();
             if (progress > 0) Draw(piece, progress, edge, ink);
         }
         bool isOver = seconds >= Math.Max(_page.Seconds, _cameFrom == PointD.Zero ? 0 : SlideSeconds);
-        if (isOver) _timer.Stop();
+        bool goesOn = isOver && _pieces.Any(piece => piece.Part.Shape is InkMoving);
+        _timer.Interval = TimeSpan.FromMilliseconds(goesOn ? 33 : 16);
+        if (isOver && !goesOn) _timer.Stop();
         else if (!_timer.IsEnabled) _timer.Start();
     }
 
-    private static void Draw(Piece piece, double progress, WpfMedia.DrawingContext edge, WpfMedia.DrawingContext ink)
+    private static WpfMedia.Color ColorOf(InkColor color) => WpfMedia.Color.FromRgb((byte)Math.Round(color.Red * 255), (byte)Math.Round(color.Green * 255), (byte)Math.Round(color.Blue * 255));
+
+    /// <param name="edge">Null when what lies under the ink stays as it is.</param>
+    private void Draw(Piece piece, double progress, WpfMedia.DrawingContext? edge, WpfMedia.DrawingContext ink)
     {
         var part = piece.Part;
-        var color = WpfMedia.Color.FromRgb((byte)Math.Round(part.Color.Red * 255), (byte)Math.Round(part.Color.Green * 255), (byte)Math.Round(part.Color.Blue * 255));
+        if (part.Shape is InkMoving moving) DrawMoving(moving, part, progress, edge, ink);
+        if (edge is null) return;
+        var color = ColorOf(part.Color);
         var other = part.OnDark ? WpfMedia.Colors.Black : WpfMedia.Colors.White;
         double strength = part.OnDark ? 1 : 2.2;
         switch (part.Shape)
@@ -148,6 +197,54 @@ internal sealed class InkView : Wpf.FrameworkElement
         }
     }
 
+    /// <summary>One moment of an animation, on its paper.</summary>
+    private void DrawMoving(InkMoving moving, InkPart part, double progress, WpfMedia.DrawingContext? edge, WpfMedia.DrawingContext ink)
+    {
+        var (motion, r) = (moving.Motion, moving.Area);
+        if (edge is not null)
+        {
+            var line = new WpfMedia.Pen(WpfHelpers.BrushOf(part.OnDark ? WpfMedia.Colors.White : WpfMedia.Colors.Black, 0.16 * progress), 1);
+            edge.DrawRoundedRectangle(WpfHelpers.BrushOf(ColorOf(part.Color), InkColor.PaperStrength * progress), line, new Wpf.Rect(r.X, r.Y, r.Width, r.Height), 16, 16);
+        }
+        if (!_began.TryGetValue(part.Id, out long began)) _began[part.Id] = began = Stopwatch.GetTimestamp();
+        double k = r.Width / motion.Paper.Width;
+        ink.PushOpacity(progress);
+        ink.PushClip(new WpfMedia.RectangleGeometry(new Wpf.Rect(r.X, r.Y, r.Width, r.Height), 16, 16));
+        ink.PushTransform(new WpfMedia.MatrixTransform(k, 0, 0, k, r.X, r.Y));
+        foreach (var mark in motion.Heading(part.Item, part.OnDark, LineSize)) DrawMark(mark, ink);
+        ink.PushTransform(new WpfMedia.TranslateTransform(motion.Origin.X, motion.Origin.Y));
+        foreach (var mark in motion.Marks(Stopwatch.GetElapsedTime(began).TotalSeconds, part.Item, part.OnDark, LineSize)) DrawMark(mark, ink);
+    }
+
+    private static void DrawMark(InkMotion.Mark mark, WpfMedia.DrawingContext context)
+    {
+        var brush = WpfHelpers.BrushOf(ColorOf(mark.Color));
+        switch (mark.Shape)
+        {
+            case InkMotion.Stroke stroke:
+                context.DrawGeometry(brush, null, GeometryOf([stroke.Line]));
+                break;
+            case InkMotion.Area area:
+            {
+                var geometry = new WpfMedia.StreamGeometry { FillRule = WpfMedia.FillRule.Nonzero };
+                using (var shape = geometry.Open())
+                {
+                    shape.BeginFigure(PointOf(area.Points[0]), isFilled: true, isClosed: true);
+                    shape.PolyLineTo(area.Points.Skip(1).Select(PointOf).ToList(), isStroked: false, isSmoothJoin: false);
+                }
+                geometry.Freeze();
+                context.DrawGeometry(brush, null, geometry);
+                break;
+            }
+            case InkMotion.Words words:
+            {
+                var text = LineOf(words.Text, words.Size, brush);
+                context.DrawText(text, new Wpf.Point(words.Center.X - text.Width / 2, words.Center.Y - text.Height / 2));
+                break;
+            }
+        }
+    }
+
     /// <summary>The first part of some strokes as one shape to fill.</summary>
     public static WpfMedia.Geometry GeometryOf(IEnumerable<InkLine> lines, double progress = 1, double grow = 0)
     {
@@ -172,6 +269,17 @@ internal sealed class InkView : Wpf.FrameworkElement
         var written = TextOf(text, size);
         return new SizeD(Math.Ceiling(written.Width), Math.Ceiling(written.Height));
     }
+
+    /// <summary>The room that they take in one line.</summary>
+    private static SizeD LineSize(string text, double size)
+    {
+        var written = LineOf(text, size, WpfMedia.Brushes.White);
+        return new SizeD(Math.Ceiling(written.Width), Math.Ceiling(written.Height));
+    }
+
+    private static WpfMedia.FormattedText LineOf(string text, double size, WpfMedia.Brush brush) => new(
+        text, CultureInfo.CurrentUICulture, Wpf.FlowDirection.LeftToRight,
+        new WpfMedia.Typeface(Handwriting, Wpf.FontStyles.Normal, Wpf.FontWeights.Normal, Wpf.FontStretches.Normal), size, brush, 1) { LineHeight = size * 1.35 };
 
     /// <summary>Its lines are centered in <see cref="WpfMedia.FormattedText.MaxTextWidth"/>.</summary>
     private static WpfMedia.FormattedText TextOf(string text, double size) => new(

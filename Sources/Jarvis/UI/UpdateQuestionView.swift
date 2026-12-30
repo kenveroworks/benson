@@ -14,7 +14,7 @@ struct UpdateQuestionView: View {
         VStack(spacing: 0) {
             Spacer(minLength: 0)
 
-            BensonMark(size: markSize, showsPointer: false)
+            BensonMark(size: markSize, showsFigure: false)
                 .overlay {
                     Image(systemName: "arrow.up")
                         .font(.system(size: markSize * 0.39, weight: .bold))
@@ -100,7 +100,7 @@ final class UpdateQuestionWindowController: NSObject, NSWindowDelegate {
             self?.panel?.close()
         }
         panel.center()
-        panel.orderFrontRegardless()
+        panel.comeForward()
         self.panel = panel
     }
 

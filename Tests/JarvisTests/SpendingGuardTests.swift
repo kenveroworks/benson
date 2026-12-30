@@ -92,9 +92,9 @@ final class SpendingGuardTests: XCTestCase {
     func testTodaysSpendComesFromTheDailyLedger() {
         let today = Date()
         let yesterday = Calendar.current.date(byAdding: .day, value: -1, to: today)!
-        var buckets = RollingUsageLedger.record(into: [], inputTokens: 10, cachedReadTokens: 0, outputTokens: 1, estimatedUSD: 0.40, now: yesterday)
-        buckets = RollingUsageLedger.record(into: buckets, inputTokens: 10, cachedReadTokens: 0, outputTokens: 1, estimatedUSD: 0.15, now: today)
-        buckets = RollingUsageLedger.record(into: buckets, inputTokens: 10, cachedReadTokens: 0, outputTokens: 1, estimatedUSD: 0.05, now: today)
+        var buckets = RollingUsageLedger.record(into: [], inputTokens: 10, cachedReadTokens: 0, outputTokens: 1, estimatedUSD: 0.40, provider: "OpenRouter", now: yesterday)
+        buckets = RollingUsageLedger.record(into: buckets, inputTokens: 10, cachedReadTokens: 0, outputTokens: 1, estimatedUSD: 0.15, provider: "OpenRouter", now: today)
+        buckets = RollingUsageLedger.record(into: buckets, inputTokens: 10, cachedReadTokens: 0, outputTokens: 1, estimatedUSD: 0.05, provider: "OpenRouter", now: today)
         XCTAssertEqual(RollingUsageLedger.spend(onDay: RollingUsageLedger.dayKey(for: today), in: buckets), 0.20, accuracy: 0.0001)
         XCTAssertEqual(RollingUsageLedger.spend(onDay: "1999-01-01", in: buckets), 0)
     }

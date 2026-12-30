@@ -170,12 +170,19 @@ public sealed class VoiceMeterState : INotifyPropertyChanged
 
     private readonly object _lock = new();
     private float _level;
+    private float[] _recent = [0, 0, 0];
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
     public float Level
     {
         get { lock (_lock) return _level; }
+    }
+
+    /// <summary>The last few levels, the newest first: a wave shows them side by side.</summary>
+    public IReadOnlyList<float> Recent
+    {
+        get { lock (_lock) return _recent; }
     }
 
     public void Update(float rawLevel)
@@ -185,6 +192,7 @@ public sealed class VoiceMeterState : INotifyPropertyChanged
         bool changed;
         lock (_lock)
         {
+            _recent = clean == 0f ? [0, 0, 0] : [clean, _recent[0], _recent[1]];
             changed = MathF.Abs(_level - clean) > MinDelta || (clean == 0f && _level != 0f);
             if (changed) _level = clean;
         }
@@ -195,7 +203,19 @@ public sealed class VoiceMeterState : INotifyPropertyChanged
     public void Reset() => Update(0f);
 }
 
-public sealed class AppState : INotifyPropertyChanged
+/// <summary>Small bars in the bar while the user speaks, and on a card that waits for an answer. They move with the voice: whoever sees them move knows that Benson hears them.</summary>
+public static class VoiceWaveShape
+{
+    public const double Height = 14, BarWidth = 2.4, Gap = 2;
+    /// <summary>How far each bar is behind the voice, and how much of it it shows: the middle one moves first and most.</summary>
+    public static readonly IReadOnlyList<(int Behind, double Share)> Bars = [(2, 0.55), (1, 0.8), (0, 1), (1, 0.75), (2, 0.5)];
+    public static double Width => Bars.Count * (BarWidth + Gap) - Gap;
+
+    /// <summary>Speech at a desk is a quiet signal, so its square root is drawn.</summary>
+    public static double BarHeight(double share, float level) => 3 + (Height - 3) * Math.Min(1, Math.Sqrt(level) * 1.35) * share;
+}
+
+public sealed partial class AppState : INotifyPropertyChanged
 {
     public const double DefaultDrawingFadeSeconds = 8.0;
 
@@ -247,7 +267,6 @@ public sealed class AppState : INotifyPropertyChanged
     /// <summary>Has a screen reader say something, at once if it is urgent.</summary>
     public Action<string, bool>? Announce { get; set; }
     private int _drawingsOwnerPid;
-    private bool _areDrawingsAway;
 
     public AppState(ISecretStore secrets, bool earlybirdAvailable = false, string? settingsPath = null, string? eventsLogPath = null)
     {
@@ -258,6 +277,7 @@ public sealed class AppState : INotifyPropertyChanged
         if (string.IsNullOrWhiteSpace(_settings.OpenRouterModelId))
             _settings.OpenRouterModelId = OpenRouterCatalog.DefaultModel;
         _isWakeListeningEnabled = ListeningPersistencePolicy.ResolveInitialListeningEnabled(_settings);
+        _isMuted = _settings.IsMuted;
         _isEarlybirdAvailable = earlybirdAvailable;
         _preferredSpeechLanguages = SpeechLanguagePlan.SystemPreferredLanguages();
         _parakeetModelChoice = ResolveParakeetModelChoice();
@@ -298,8 +318,23 @@ public sealed class AppState : INotifyPropertyChanged
     public bool StaysOn { get; set; }
 
     private bool _isMuted;
-    /// <summary>The microphone is off, but Benson is on: a task goes on, and you can type.</summary>
-    public bool IsMuted { get => _isMuted; set => SetField(ref _isMuted, value); }
+    /// <summary>
+    /// The microphone is off, but Benson is on: a task goes on, and you can type. Saved, so that a restart, such as the one
+    /// for an update, does not open the microphone again.
+    /// </summary>
+    public bool IsMuted
+    {
+        get => _isMuted;
+        set
+        {
+            if (_settings.IsMuted != value)
+            {
+                _settings.IsMuted = value;
+                Persist();
+            }
+            SetField(ref _isMuted, value);
+        }
+    }
 
     private string? _barNote;
     private int _barNotes;
@@ -313,6 +348,21 @@ public sealed class AppState : INotifyPropertyChanged
         _ = Task.Delay(TimeSpan.FromSeconds(seconds)).ContinueWith(_ =>
         {
             if (Volatile.Read(ref _barNotes) == shown) BarNote = null;
+        }, TaskScheduler.Default);
+    }
+
+    private bool _isSmiling;
+    private int _smiles;
+    /// <summary>The mascot is glad for a moment, because a task went well.</summary>
+    public bool IsSmiling { get => _isSmiling; private set => SetField(ref _isSmiling, value); }
+
+    public void Smile(double seconds = 1.6)
+    {
+        int smile = Interlocked.Increment(ref _smiles);
+        IsSmiling = true;
+        _ = Task.Delay(TimeSpan.FromSeconds(seconds)).ContinueWith(_ =>
+        {
+            if (Volatile.Read(ref _smiles) == smile) IsSmiling = false;
         }, TaskScheduler.Default);
     }
 
@@ -363,7 +413,7 @@ public sealed class AppState : INotifyPropertyChanged
     public DateTimeOffset? LastErrorAt { get => _lastErrorAt; private set => SetField(ref _lastErrorAt, value); }
 
     private string? _replyText;
-    public string? ReplyText { get => _replyText; set => SetField(ref _replyText, value); }
+    public string? ReplyText { get => _replyText; set { if (_replyText != value) ReplyTip = null; SetField(ref _replyText, value); } }
 
     private bool _isReplyOnlySpoken;
     /// <summary>The reply is heard and not shown as well, see <see cref="SpokenReplyPolicy"/>.</summary>
@@ -414,18 +464,12 @@ public sealed class AppState : INotifyPropertyChanged
             DrawingsChanged?.Invoke();
         }
     }
-    /// <summary>The user is in another app than the one a picture was drawn on. It waits there for them.</summary>
-    public bool AreDrawingsAway
-    {
-        get => _areDrawingsAway;
-        private set
-        {
-            if (SetField(ref _areDrawingsAway, value)) DrawingsChanged?.Invoke();
-        }
-    }
-    public IReadOnlyList<HUDDrawing> DrawingsInSight => AreDrawingsAway ? [] : Drawings;
     /// <summary>The request that the drawings were made for.</summary>
     public object? DrawingsMadeBy { get; private set; }
+    /// <summary>What is drawn now belongs to this picture.</summary>
+    private Guid _drawingsSheet = Guid.NewGuid();
+    /// <summary>The user has hold of them: they don't go away in the middle of it.</summary>
+    public bool IsDraggingDrawings { get; set; }
 
     private PendingConfirmation? _pendingConfirmation;
     public PendingConfirmation? PendingConfirmation
@@ -452,7 +496,7 @@ public sealed class AppState : INotifyPropertyChanged
     public CardTalkState CardTalk { get => _cardTalk; set => SetField(ref _cardTalk, value); }
 
     /// <summary>How long the tick or the cross on a button is there, and how long its card then takes to go.</summary>
-    public const double TickSeconds = 0.30, LeaveSeconds = 0.15;
+    public const double TickSeconds = 0.30, LeastTickSeconds = 0.12, LeaveSeconds = 0.15;
     private readonly object _answerLock = new();
 
     private PendingConfirmation? _answeredQuestion;
@@ -475,6 +519,21 @@ public sealed class AppState : INotifyPropertyChanged
         }
     }
 
+    /// <summary>A clear yes was said: the button turns green at once, a moment before the yes counts. It goes back when more follows.</summary>
+    public void YesIsComing(bool does)
+    {
+        lock (_answerLock)
+        {
+            if (PendingConfirmation is null || QuestionAnswer.IsGiven() || (QuestionAnswer == QuestionAnswer.Coming) == does) return;
+            QuestionAnswer = does ? QuestionAnswer.Coming : QuestionAnswer.None;
+            _greenSince = System.Diagnostics.Stopwatch.GetTimestamp();
+        }
+    }
+    private long _greenSince;
+
+    /// <summary>An answer said out loud is heard: the microphone is on.</summary>
+    public bool HearsAnswers => IsWakeListeningEnabled && !IsMuted && !IsListeningPausedForLock;
+
     /// <summary>What the user answered. Call these before the question goes, so that its card never blinks.</summary>
     public void ShowYes() => Show(QuestionAnswer.Yes, QuestionAnswer.YesLeaving);
     public void ShowNo() => Show(QuestionAnswer.No, QuestionAnswer.NoLeaving);
@@ -482,14 +541,18 @@ public sealed class AppState : INotifyPropertyChanged
     private void Show(QuestionAnswer answer, QuestionAnswer leaving)
     {
         if (PendingConfirmation is not { } question) return;
+        double rest;
         lock (_answerLock)
         {
+            // The tick is there already when the yes was seen coming.
+            double shown = QuestionAnswer == QuestionAnswer.Coming ? System.Diagnostics.Stopwatch.GetElapsedTime(_greenSince).TotalSeconds : 0;
+            rest = Math.Max(LeastTickSeconds, TickSeconds - shown);
             QuestionAnswer = answer;
             AnsweredQuestion = question;
         }
         _ = Task.Run(async () =>
         {
-            await Task.Delay(TimeSpan.FromSeconds(TickSeconds)).ConfigureAwait(false);
+            await Task.Delay(TimeSpan.FromSeconds(rest)).ConfigureAwait(false);
             if (!Goes(leaving)) return;
             await Task.Delay(TimeSpan.FromSeconds(LeaveSeconds)).ConfigureAwait(false);
             Goes(QuestionAnswer.None);
@@ -532,19 +595,19 @@ public sealed class AppState : INotifyPropertyChanged
     /// <summary>Whether the user is saying something that an answer on its way does not know of.</summary>
     public Func<bool>? IsHearingNewerWords { get; set; }
 
-    /// <summary>Benson took in what was said while it works.</summary>
-    public void FlashNoted(double seconds = 1)
+    /// <summary>Benson took in what was said while it works. <paramref name="text"/> is one of the bar's own labels.</summary>
+    public void FlashNoted(double seconds = 1, string text = "Noted")
     {
         var cts = new CancellationTokenSource();
         Interlocked.Exchange(ref _notedCts, cts)?.Cancel();
         IsNoted = true;
-        LiveStatusText = "Noted";
+        LiveStatusText = text;
         _ = Task.Run(async () =>
         {
             try { await Task.Delay(TimeSpan.FromSeconds(seconds), cts.Token).ConfigureAwait(false); }
             catch (OperationCanceledException) { return; }
             IsNoted = false;
-            if (LiveStatusText == "Noted") LiveStatusText = string.Empty;
+            if (LiveStatusText == text) LiveStatusText = string.Empty;
         });
     }
 
@@ -553,10 +616,17 @@ public sealed class AppState : INotifyPropertyChanged
 
     private string _liveStatusTarget = string.Empty;
     /// <summary>
-    /// "YouTube" in the bar's "Opening YouTube". Only ever an app or a site from Benson's own table, never words that were
-    /// said or are on the screen.
+    /// "YouTube" in the bar's "Opening YouTube". Only ever an app or a site from Benson's own table, or the name of a saved
+    /// skill, never words that were said or are on the screen.
     /// </summary>
     public string LiveStatusTarget { get => _liveStatusTarget; private set => SetField(ref _liveStatusTarget, value); }
+
+    /// <summary>"Loaded morning setup": the bar says which skill starts, by the name that the user gave it.</summary>
+    public void ShowLoaded(string name)
+    {
+        LiveStatusText = "Loaded";
+        LiveStatusTarget = name;
+    }
 
     /// <summary>Looks for a known app or site in a command, for the bar's "Opening YouTube".</summary>
     public void NoteStatusTarget(string command) =>
@@ -721,20 +791,37 @@ public sealed class AppState : INotifyPropertyChanged
             }
         }
     }
+    private bool _hasDeepSeekKey;
+    public bool HasDeepSeekKey
+    {
+        get => _hasDeepSeekKey;
+        set
+        {
+            if (SetField(ref _hasDeepSeekKey, value))
+            {
+                OnPropertyChanged(nameof(HasAnyPrimaryKey));
+                OnPropertyChanged(nameof(HasUsablePrimaryProvider));
+            }
+        }
+    }
     private bool _hasCustomKey; public bool HasCustomKey { get => _hasCustomKey; private set => SetField(ref _hasCustomKey, value); }
     private bool _hasJevKey; public bool HasJevKey { get => _hasJevKey; private set => SetField(ref _hasJevKey, value); }
     private bool _hasGeminiDecisionKey; public bool HasGeminiDecisionKey { get => _hasGeminiDecisionKey; private set => SetField(ref _hasGeminiDecisionKey, value); }
 
-    public bool HasAnyPrimaryKey => HasAnthropicKey || HasOpenAIKey || HasOpenRouterKey || HasCustomKey;
+    public bool HasAnyPrimaryKey => HasAnthropicKey || HasOpenAIKey || HasOpenRouterKey || HasDeepSeekKey || HasCustomKey;
 
     public bool HasKeylessLocalCustomEndpoint =>
         !string.IsNullOrWhiteSpace(CustomModelId) &&
         CustomOpenAIClient.ResolvedEndpointUrl(CustomBaseUrl) is { } uri &&
         CustomOpenAIClient.IsLocalEndpoint(uri);
 
-    public bool HasUsablePrimaryProvider => ProviderChoice == LLMProviderChoice.OpenRouter
-        ? HasOpenRouterKey
-        : (HasAnthropicKey || HasOpenAIKey || HasCustomKey || HasKeylessLocalCustomEndpoint);
+    public bool HasUsablePrimaryProvider => ProviderChoice switch
+    {
+        LLMProviderChoice.OpenRouter => HasOpenRouterKey,
+        LLMProviderChoice.ChatGPT => HasChatGPTSignIn,
+        LLMProviderChoice.DeepSeek => HasDeepSeekKey,
+        _ => HasAnthropicKey || HasOpenAIKey || HasCustomKey || HasKeylessLocalCustomEndpoint
+    };
 
     /// <summary>
     /// Returns true when voice-pack downloads are still missing: Silero speech detection (always on) and, unless
@@ -760,7 +847,7 @@ public sealed class AppState : INotifyPropertyChanged
     /// </summary>
     public HelperModelChoice HelperModel
     {
-        get => HelperModels.InUse(_settings.HelperModel, HasGeminiDecisionKey, HasJevKey);
+        get => HelperModels.InUse(_settings.HelperModel, HasGeminiDecisionKey, HasJevKey, ProviderChoice);
         set
         {
             if (_settings.HelperModel == value) return;
@@ -799,6 +886,8 @@ public sealed class AppState : INotifyPropertyChanged
         HasOpenAIKey = _secrets.Exists(SecretAccount.OpenAI);
         HasAnthropicKey = _secrets.Exists(SecretAccount.Anthropic);
         HasOpenRouterKey = _secrets.Exists(SecretAccount.OpenRouter);
+        HasChatGPTSignIn = _secrets.Exists(SecretAccount.ChatGPT);
+        HasDeepSeekKey = _secrets.Exists(SecretAccount.DeepSeek);
         HasCustomKey = _secrets.Exists(SecretAccount.Custom);
         HasJevKey = _secrets.Exists(SecretAccount.Jev);
         HasGeminiDecisionKey = _secrets.Exists(SecretAccount.GeminiDecision);
@@ -822,10 +911,13 @@ public sealed class AppState : INotifyPropertyChanged
         {
             if (_settings.ProviderChoice != value)
             {
+                if (_settings.ProviderChoice == LLMProviderChoice.OpenRouter) LeftRecommendedModel(OpenRouterModelId);
                 _settings.ProviderChoice = value;
+                if (value.Listed() == LLMProviderChoice.OpenAI) _settings.OpenAIUsesPlan = value == LLMProviderChoice.ChatGPT;
                 Persist();
                 OnPropertyChanged();
                 OnPropertyChanged(nameof(HasUsablePrimaryProvider));
+                OnPropertyChanged(nameof(HelperModel));
             }
         }
     }
@@ -838,8 +930,10 @@ public sealed class AppState : INotifyPropertyChanged
         {
             var v = value.Folded();
             if (_settings.ReasoningEffort == v) return;
+            bool wasFast = _settings.ReasoningEffort.ToSimpleEffort() == SimpleEffortLevel.Fast;
             _settings.ReasoningEffort = v;
             Persist();
+            if (wasFast) Tips.WasUsed(Tip.Balanced);
             OnPropertyChanged();
         }
     }
@@ -854,6 +948,7 @@ public sealed class AppState : INotifyPropertyChanged
     public Persona Persona { get => Personas.Parse(_settings.Persona); set { if (Persona != value) { _settings.Persona = value.ToString(); Persist(); OnPropertyChanged(); } } }
     public string CallMe { get => _settings.CallMe ?? ""; set { var v = Personas.CleanName(value); if (CallMe != v) { _settings.CallMe = v; Persist(); OnPropertyChanged(); } } }
     public bool UsesMemory { get => _settings.UsesMemory; set { if (_settings.UsesMemory != value) { _settings.UsesMemory = value; Persist(); OnPropertyChanged(); } } }
+    public bool LearnsFacts { get => _settings.LearnsFacts; set { if (_settings.LearnsFacts != value) { _settings.LearnsFacts = value; Persist(); OnPropertyChanged(); } } }
     public bool EnableChimes { get => _settings.EnableChimes; set { if (_settings.EnableChimes != value) { _settings.EnableChimes = value; Persist(); OnPropertyChanged(); } } }
     /// <summary>"Voice on": the voice used last, else one of Benson's own, else the system's.</summary>
     public DarianVoiceChoice VoiceToTurnOn(Func<DarianVoiceChoice, bool> isInstalled) =>
@@ -918,6 +1013,9 @@ public sealed class AppState : INotifyPropertyChanged
     public bool EnableSystemAudioEar { get => _settings.EnableSystemAudioEar; set { if (_settings.EnableSystemAudioEar != value) { _settings.EnableSystemAudioEar = value; Persist(); OnPropertyChanged(); } } }
     public bool StealthOnScreenShare { get => _settings.StealthOnScreenShare; set { if (_settings.StealthOnScreenShare != value) { _settings.StealthOnScreenShare = value; Persist(); OnPropertyChanged(); } } }
     /// <summary>Keeps the conversation over a restart (<see cref="Brain.ConversationMemory"/>). Off deletes what was kept.</summary>
+    /// <summary>Whether tasks can be saved as skills and run by their name.</summary>
+    public bool UsesSkills { get => _settings.UsesSkills; set { if (_settings.UsesSkills != value) { _settings.UsesSkills = value; Persist(); OnPropertyChanged(); } } }
+    public bool SuggestsSkills { get => _settings.SuggestsSkills; set { if (_settings.SuggestsSkills != value) { _settings.SuggestsSkills = value; Persist(); OnPropertyChanged(); } } }
     public bool RemembersConversation { get => _settings.RemembersConversation; set { if (_settings.RemembersConversation != value) { _settings.RemembersConversation = value; Persist(); OnPropertyChanged(); } } }
     /// <summary>The shortcuts. Null: the user wants no key for it.</summary>
     public KeyCombo? TalkKeys
@@ -1023,7 +1121,26 @@ public sealed class AppState : INotifyPropertyChanged
         set
         {
             var v = string.IsNullOrWhiteSpace(value) ? OpenRouterCatalog.DefaultModel : value.Trim();
-            if (_settings.OpenRouterModelId != v) { _settings.OpenRouterModelId = v; Persist(); OnPropertyChanged(); }
+            if (_settings.OpenRouterModelId == v) return;
+            if (ProviderChoice == LLMProviderChoice.OpenRouter) LeftRecommendedModel(_settings.OpenRouterModelId);
+            _settings.OpenRouterModelId = v;
+            Persist();
+            OnPropertyChanged();
+        }
+    }
+    /// <summary>They worked with this model and went to another one by themselves. When it was the one Benson does best with,
+    /// nobody needs to ask them about it any more.</summary>
+    private void LeftRecommendedModel(string modelId)
+    {
+        if (HasOpenRouterKey && OpenRouterCatalog.IsRecommended(modelId)) _settings.UpdateCards = UpdateCards with { ModelIsDecided = true };
+    }
+    public string DeepSeekModelId
+    {
+        get => string.IsNullOrWhiteSpace(_settings.DeepSeekModelId) ? DeepSeekCatalog.DefaultModel : _settings.DeepSeekModelId;
+        set
+        {
+            var v = string.IsNullOrWhiteSpace(value) ? DeepSeekCatalog.DefaultModel : value.Trim();
+            if (_settings.DeepSeekModelId != v) { _settings.DeepSeekModelId = v; Persist(); OnPropertyChanged(); }
         }
     }
     public bool UseOpenAITerraForVision { get => _settings.UseOpenAITerraForVision; set { if (_settings.UseOpenAITerraForVision != value) { _settings.UseOpenAITerraForVision = value; Persist(); OnPropertyChanged(); } } }
@@ -1099,6 +1216,9 @@ public sealed class AppState : INotifyPropertyChanged
     public TopBarPlace? TopBarPlace { get => _topBarPlace; internal set => SetField(ref _topBarPlace, value); }
 
     public bool AlwaysShowCommandBar { get => _settings.AlwaysShowCommandBar; set { if (_settings.AlwaysShowCommandBar != value) { _settings.AlwaysShowCommandBar = value; Persist(); OnPropertyChanged(); } } }
+    /// <summary>The mascot in Benson's mark. Off shows the pointer.</summary>
+    public bool ShowsMascot { get => _settings.ShowsMascot; set { if (_settings.ShowsMascot != value) { _settings.ShowsMascot = value; Persist(); OnPropertyChanged(); } } }
+    public BensonMark.Figure MarkFigure => ShowsMascot ? BensonMark.Figure.Mascot : BensonMark.Figure.Pointer;
 
     // MARK: - Automatic behaviour
     // These used to be settings and now just work. Each is fixed or follows another setting; none is saved, so a
@@ -1269,7 +1389,25 @@ public sealed class AppState : INotifyPropertyChanged
         }
     }
 
-    public void RecordUsage(int inputTokens, int cachedReadTokens, int outputTokens, double estimatedUsd)
+    /// <summary>What all the days that are kept cost.</summary>
+    public string CostOf90Days
+    {
+        get { lock (_usageLock) return RollingUsageLedger.Aggregate(_settings.MonthlyUsageBuckets, maxDays: RollingUsageLedger.DaysKept).FormattedCost; }
+    }
+
+    /// <summary>What each provider cost in the last 30 days, one per line. Empty when nothing is known.</summary>
+    public string CostByProvider
+    {
+        get
+        {
+            lock (_usageLock)
+                return string.Join('\n', RollingUsageLedger.ByProvider(_settings.MonthlyUsageBuckets)
+                    .Select(p => $"{p.Name} {new TokenUsageStats(TotalEstimatedUsd: p.Usd).FormattedCost}"));
+        }
+    }
+
+    /// <param name="provider">Who is paid for it.</param>
+    public void RecordUsage(int inputTokens, int cachedReadTokens, int outputTokens, double estimatedUsd, string provider)
     {
         lock (_usageLock)
         {
@@ -1279,7 +1417,7 @@ public sealed class AppState : INotifyPropertyChanged
                 _usageStats.TotalOutputTokens + outputTokens,
                 _usageStats.TotalEstimatedUsd + estimatedUsd);
             _settings.MonthlyUsageBuckets = RollingUsageLedger.Record(
-                _settings.MonthlyUsageBuckets, inputTokens, cachedReadTokens, outputTokens, estimatedUsd);
+                _settings.MonthlyUsageBuckets, inputTokens, cachedReadTokens, outputTokens, estimatedUsd, provider);
             _monthlyUsageStats = RollingUsageLedger.Aggregate(_settings.MonthlyUsageBuckets);
             Persist();
         }
@@ -1552,7 +1690,9 @@ public sealed class AppState : INotifyPropertyChanged
     public void Draw(IReadOnlyList<HUDDrawing> items, object? request, int? ownerPid = null)
     {
         if (items.Count == 0) return;
-        var kept = DrawingsOnScreen.Kept(Drawings, items, sameTask: request is not null && Equals(request, DrawingsMadeBy));
+        bool isSameTask = request is not null && Equals(request, DrawingsMadeBy);
+        var kept = DrawingsOnScreen.Kept(Drawings, items, isSameTask);
+        _drawingsSheet = DrawingsOnScreen.SheetFor(items, kept, isSameTask) ?? Guid.NewGuid();
         if (kept.Count == 0) ClearDrawings();
         else Drawings = kept;
         DrawingsMadeBy = request;
@@ -1578,7 +1718,7 @@ public sealed class AppState : INotifyPropertyChanged
         int? ownerPid = null,
         bool trackOwner = true)
     {
-        if (items.Count > 0) ShowDrawings([.. Drawings, .. items], items, ephemeralFadeSeconds, ownerPid, trackOwner);
+        if (items.Count > 0) ShowDrawings([.. Drawings, .. items.Select(item => item with { Sheet = item.Sheet ?? _drawingsSheet })], items, ephemeralFadeSeconds, ownerPid, trackOwner);
     }
 
     private void ShowDrawings(IReadOnlyList<HUDDrawing> all, IReadOnlyList<HUDDrawing> added, double ephemeralFadeSeconds, int? ownerPid, bool trackOwner)
@@ -1594,22 +1734,45 @@ public sealed class AppState : INotifyPropertyChanged
             if (resolved > 0 && resolved != own)
                 _drawingsOwnerPid = resolved;
         }
-        _areDrawingsAway = false;
         Drawings = all;
         if (added.Any(d => !d.Persist))
             ScheduleEphemeralDrawingsFade(Math.Max(ephemeralFadeSeconds, DrawingsOnScreen.SecondsToLook(all)));
     }
 
+    /// <summary>The user or Benson has just done something with them, so somebody looks at them: the time starts again.</summary>
+    public void KeepDrawings() => ExtendEphemeralDrawings(DrawingsOnScreen.SecondsToLook(Drawings));
+
+    /// <summary>The user has clicked these away.</summary>
+    public void RemoveDrawings(IReadOnlySet<Guid> ids)
+    {
+        List<HUDDrawing> left = [.. Drawings.Where(item => !ids.Contains(item.Id))];
+        if (left.Count == 0) ClearDrawings();
+        else Drawings = left;
+    }
+
     public void MoveDrawings(double dx, double dy)
     {
         Drawings = [.. Drawings.Select(d => d.MovedBy(dx, dy))];
-        // Moved to be looked at: the time starts again.
-        ExtendEphemeralDrawings(DrawingsOnScreen.SecondsToLook(Drawings));
+        KeepDrawings();
+    }
+
+    /// <summary>The user has dragged some of them.</summary>
+    /// <param name="display">Another one than they were on. They are laid out anew for it.</param>
+    public void DragDrawings(IReadOnlySet<Guid> ids, double dx, double dy, RectD? display = null)
+    {
+        if (display is { } there)
+        {
+            var items = Drawings.Where(item => ids.Contains(item.Id)).ToList();
+            var center = DrawingsOnScreen.BoundsOf(items).Center;
+            (dx, dy) = DrawingsOnScreen.Shift(items, new PointD(center.X + dx, center.Y + dy), [there]);
+        }
+        Drawings = [.. Drawings.Select(item => !ids.Contains(item.Id) ? item
+            : display is null ? item.DraggedBy(dx, dy) : item.MovedBy(dx, dy) with { IsDrawn = true })];
+        KeepDrawings();
     }
 
     public void ExtendEphemeralDrawings(double fadeSeconds)
     {
-        if (!Drawings.Any(d => !d.Persist)) return;
         var desired = DateTimeOffset.UtcNow.AddSeconds(Math.Max(0.5, fadeSeconds));
         if (desired <= _drawingsFadeAt) return;
         ScheduleEphemeralDrawingsFade(Math.Max(0.5, fadeSeconds));
@@ -1618,9 +1781,10 @@ public sealed class AppState : INotifyPropertyChanged
     /// <summary>How long the drawings that go by themselves still have.</summary>
     public double? SecondsUntilDrawingsFade => _drawingsFadeAt == DateTimeOffset.MinValue ? null : (_drawingsFadeAt - DateTimeOffset.UtcNow).TotalSeconds;
 
-    /// <summary>Only ever later than it was: a short reply beside a picture does not take it away sooner.</summary>
+    /// <summary>Only ever later than it was: a short reply beside a mark does not take it away sooner.</summary>
     private void ScheduleEphemeralDrawingsFade(double fadeSeconds)
     {
+        if (DrawingsOnScreen.Passing(Drawings).Count == 0) return;
         _drawingsHideCts?.Cancel();
         var end = DateTimeOffset.UtcNow.AddSeconds(Math.Max(0.5, fadeSeconds));
         if (end > _drawingsFadeAt) _drawingsFadeAt = end;
@@ -1634,7 +1798,7 @@ public sealed class AppState : INotifyPropertyChanged
                 {
                     double left = (_drawingsFadeAt - DateTimeOffset.UtcNow).TotalSeconds;
                     // Something is being done, maybe to the drawing: it doesn't go in the middle of that.
-                    bool isBusy = Phase is JarvisPhase.Thinking or JarvisPhase.Acting or JarvisPhase.Confirming;
+                    bool isBusy = IsDraggingDrawings || Phase is JarvisPhase.Thinking or JarvisPhase.Acting or JarvisPhase.Confirming;
                     if (left <= 0 && !isBusy) break;
                     await Task.Delay(TimeSpan.FromSeconds(Math.Max(left, isBusy ? 2 : 0.05)), cts.Token).ConfigureAwait(false);
                 }
@@ -1648,11 +1812,11 @@ public sealed class AppState : INotifyPropertyChanged
     {
         _drawingsHideCts?.Cancel();
         _drawingsFadeAt = DateTimeOffset.MinValue;
-        var remaining = Drawings.Where(d => d.Persist).ToList();
+        var passing = DrawingsOnScreen.Passing(Drawings);
+        var remaining = Drawings.Except(passing).ToList();
         if (remaining.Count == 0)
         {
             _drawingsOwnerPid = 0;
-            _areDrawingsAway = false;
             DrawingsMadeBy = null;
         }
         if (remaining.Count != Drawings.Count)
@@ -1664,55 +1828,27 @@ public sealed class AppState : INotifyPropertyChanged
         _drawingsHideCts?.Cancel();
         _drawingsFadeAt = DateTimeOffset.MinValue;
         _drawingsOwnerPid = 0;
-        _areDrawingsAway = false;
         DrawingsMadeBy = null;
         if (Drawings.Count > 0)
             Drawings = [];
     }
 
-    /// <summary>For a timer of the app, while something is drawn.</summary>
-    public void WatchDrawings(int activePid)
-    {
-        int? gone = AreDrawingsAway && _drawingsOwnerPid is > 0 and var owner && !IsRunning(owner) ? owner : null;
-        HandleForegroundAppChanged(activePid, terminatedPid: gone);
-    }
-
-    private static bool IsRunning(int pid)
-    {
-        try
-        {
-            using var process = System.Diagnostics.Process.GetProcessById(pid);
-            return !process.HasExited;
-        }
-        catch (ArgumentException) { return false; }
-        catch { return true; }
-    }
-
     /// <summary>
-    /// Drawings lie over the app they were made on, and nowhere else. A mark or two is gone when the user leaves; a picture
-    /// waits for them, for the time it has. Benson itself doesn't count.
+    /// A mark or two points at something in an app, and is gone when the user leaves that. A picture stays over every app.
+    /// Benson itself doesn't count.
     /// </summary>
     public void HandleForegroundAppChanged(int activePid, int? terminatedPid = null, int? ownPid = null)
     {
         int owner = _drawingsOwnerPid;
         if (Drawings.Count == 0 || owner <= 0) return;
-        if (terminatedPid is > 0 && terminatedPid.Value == owner)
+        if (terminatedPid != owner && (activePid <= 0 || activePid == owner || activePid == (ownPid ?? Environment.ProcessId))) return;
+        if (!DrawingsOnScreen.IsPicture(Drawings))
         {
             ClearDrawings();
             return;
         }
-        if (activePid <= 0) return;
-        int selfPid = ownPid ?? Environment.ProcessId;
-        bool isElsewhere = activePid == selfPid ? AreDrawingsAway : activePid != owner;
-        if (isElsewhere && !DrawingsOnScreen.IsPicture(Drawings))
-        {
-            ClearDrawings();
-            return;
-        }
-        if (isElsewhere == AreDrawingsAway) return;
-        // Back again: there is time to look, however little was left.
-        if (!isElsewhere) ExtendEphemeralDrawings(10);
-        AreDrawingsAway = isElsewhere;
+        var marks = Drawings.Where(item => item.IsOnTarget).Select(item => item.Id).ToHashSet();
+        if (marks.Count > 0) RemoveDrawings(marks);
     }
 
     /// <summary>The user has asked the system for less movement.</summary>

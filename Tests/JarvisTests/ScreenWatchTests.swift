@@ -38,6 +38,38 @@ final class ScreenWatchTests: XCTestCase {
 
     private func assertIn(_ value: Int, _ range: ClosedRange<Int>, _ why: String = "", line: UInt = #line) { XCTAssertTrue(range.contains(value), "\(value) is not in \(range). \(why)", line: line) }
 
+    // MARK: A step that did nothing
+
+    /// An app of that name is not there, so no window of it comes either.
+    func testNothingIsWaitedForAfterAStepThatFoundNothing() async {
+        let watch = app.watch()
+        watch.beforeInput(.window)
+        watch.didNothing()
+        watch.afterInput()
+        assertIn(await took { await watch.effect() }, 0...0)
+        assertIn(await took { await watch.settle() }, 0...300)
+        // Without it, a window is waited for.
+        watch.beforeInput(.window)
+        watch.afterInput()
+        assertIn(await took { await watch.settle() }, 2_000...10_000)
+    }
+
+    /// What the step before it does may still be on its way.
+    func testAStepThatFoundNothingLeavesTheStepBeforeItAsItWas() async {
+        let watch = afterAPress()
+        app.in(400) { self.app.add(App.text("Ready", 100, 300)) }
+        watch.beforeInput(.window)
+        watch.didNothing()
+        watch.afterInput()
+        assertIn(await took { await watch.effect() }, 400...560)
+        XCTAssertEqual(watch.answered, true)
+        // It can be taken back once, and never after the step has done something.
+        press(watch, "Open")
+        watch.didNothing()
+        app.in(300) { self.app.add(App.text("Open", 100, 340)) }
+        assertIn(await took { await watch.effect() }, 300...460)
+    }
+
     // MARK: Enter, Escape and the keyboard
 
     func testEnterWaitsUntilItsButtonCanBePressed() async {
@@ -797,6 +829,23 @@ final class ScreenWatchTests: XCTestCase {
         XCTAssertTrue(changed)
     }
 
+    /// The sign in front of a terminal's name turns while something runs in it, and the model was given that name cut off at its end.
+    func testAControlWhoseNameChangesByItselfIsFound() async {
+        for (asked, one, other) in [
+            ("\u{2802} Fix the men\u{2026}", "\u{2802}", "\u{2810}"), ("\u{B7} Fix the men\u{2026}", "\u{B7}", "*"), ("\u{B7} Fix the menu", "\u{B7}", "*")
+        ] {
+            app = ScriptedApp()
+            func tab(_ i: Int) -> App.Node { App.button("\(i % 2 == 0 ? one : other) Fix the menu", 300, 40, role: "Tab") }
+            app.set(tab(0), App.button("Notes", 500, 40, role: "Tab"))
+            for i in 1..<60 { app.in(i * 30) { self.app.nodes[0] = tab(i) } }
+            let w = app.watch()
+            var found: AXNodeSnapshot?
+            let ms = await took { found = await find(w, asked, first: true) }
+            XCTAssertEqual(found?.x, 300, asked)
+            XCTAssertLessThan(ms, 500, asked)
+        }
+    }
+
     // MARK: What the model is told
 
     func testWordsOnACardAreNotTheEntryOfTheListThatIsOpening() async {
@@ -855,6 +904,22 @@ final class ScreenWatchTests: XCTestCase {
         let w = afterAPress()
         assertIn(await took { await w.effect(typesNext: true) }, ScreenWatch.effectMs...1_400, "a button that was pressed has something to bring")
         XCTAssertFalse(w.isAtCursor)
+    }
+
+    /// It is no text field, so an app need not tell of it.
+    func testAPressOnANumberFieldOnlyPutsTheCursorUnlessItChangesTheNumber() async {
+        for (takes, changes, within, isAtCursor) in [
+            (true, false, 300...420, true), (nil, false, 300...420, true), (false, false, ScreenWatch.effectMs...1_400, false), (true, true, 60...299, false),
+        ] as [(Bool?, Bool, ClosedRange<Int>, Bool)] {
+            app = ScriptedApp()
+            app.keyboardTakes = takes
+            app.set(App.button("Copies", 100, 100, role: "Incrementor", value: "1"))
+            let w = app.watch()
+            press(w, "Copies")
+            if changes { app.in(60) { self.app.change("Copies", value: "2") } }
+            assertIn(await took { await w.effect(typesNext: true) }, within)
+            XCTAssertEqual(w.isAtCursor, isAtCursor)
+        }
     }
 
     /// The picture of the test changes at 300, 200. A date was typed at a list that takes no text while a bubble closed.

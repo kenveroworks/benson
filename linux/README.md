@@ -54,7 +54,7 @@ Benson asks during setup whether it may update itself after this. On Wayland it 
 ## Features
 
 - **Voice, typing and push to talk:** Earlybird-29M speech recognition is bundled and runs on this computer. The Parakeet voice pack (sherpa-onnx, downloaded on request) is more accurate; it picks English or Multilingual from your language. Microphone capture works with PulseAudio and PipeWire.
-- **The agent loop:** the same brain as the Mac and Windows apps (Anthropic, OpenAI, OpenRouter or a custom endpoint), the same SafetyGate confirmations and hard blocks, the same Privacy Shield (always on; a browser tab on a bank, payment or password manager site, or a site you hide, is treated like a hidden app).
+- **The agent loop:** the same brain as the Mac and Windows apps (Anthropic, OpenAI with a key or a ChatGPT Plus or Pro plan (beta), OpenRouter, DeepSeek or a custom endpoint), the same SafetyGate confirmations and hard blocks, the same Privacy Shield (always on; a browser tab on a bank, payment or password manager site, or a site you hide, is treated like a hidden app).
 - **Reading and pressing app controls:** through AT-SPI, the accessibility interface GTK, Qt, LibreOffice, Firefox, Chromium and Electron apps publish. Benson turns on the desktop's accessibility flag and asks each window for its details, which makes browsers and Electron apps publish their pages without starting a screen reader. In a spreadsheet it reads the visible cells, and a cell can be pressed by its address.
 - **Clicking and typing:** XTest on X11, with every character typed through your keyboard layout (and characters it lacks typed anyway). In chat apps newlines become Shift + Enter. Typing is blocked in password fields.
 - **The floating top bar:** "Ask Benson", inline typing and steering, the working status with Stop, Pause and Resume, the Undo chip, guide steps and the confirmation card, with reply cards below it. On-screen drawings and the agent cursor need a compositor (every major desktop has one).
@@ -83,8 +83,6 @@ benson --mute               # mute the microphone, and again to listen
 benson --talk               # talk; again to stop, twice quickly to type
 benson --command-bar        # open the command bar
 benson --stop               # stop the current task
-benson --on-off             # turn Benson on or off
-benson --mute               # mute the microphone while Benson is on, or turn it on again
 benson --toggle-listening   # wake word on or off
 benson --settings
 benson --quit
@@ -96,12 +94,12 @@ For scripts and benchmarks, `benson --run` carries out one instruction with the 
 
 ```bash
 export BENSON_API_KEY=sk-or-...           # required (except for a local custom endpoint)
-export BENSON_PROVIDER=openrouter         # openrouter, anthropic, openai or custom
+export BENSON_PROVIDER=openrouter         # openrouter, anthropic, openai, deepseek or custom
 export BENSON_MODEL=deepseek/deepseek-v4.1-flash-1214   # DeepSeek V4.1 Flash, the best choice overall
 benson --run "Open the Downloads folder and rename report.pdf to q4.pdf" --max-turns 80 --json
 ```
 
-- `--max-turns N` sets a fixed turn budget (1 to 500), above the usual 30-turn budget that can grow to 60.
+- `--max-turns N` sets a fixed turn budget (1 to 500), above the usual 30-turn budget that can grow to 200.
 - Every step that needs a confirmation is declined and logged. Benson goes on without it, once: a second one ends the run. Either way the status is `declined`, and `reply` says what was not done.
 - `--json` prints one line: `status` (`completed`, `turn_limit`, `declined`, `blocked`, `stalled`, `stopped`, `cancelled`, `error`, `timeout`), `turns`, `actions`, `elapsed_seconds`, `cost_usd`, tokens, the final `reply` and the path of the run's log.
 - `--trace` also writes `trace.log` into the run's folder: what the model was asked, every step with how long it took, and what Benson waited for. It holds what was on screen, so look through it before you share it.

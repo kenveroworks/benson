@@ -15,6 +15,7 @@ internal sealed record WindowPlan(IReadOnlyList<WindowPlace> Places, bool IsAll 
     /// <summary>What an answer may take.</summary>
     public const int AnswerTokens = 120;
     private const int LongestSentence = 500;
+    private const int LongestBefore = 200;
     private static readonly char[] Edges = [.. " -*•.`\t\r"];
 
     /// <summary>How many of the places were said before anything else in the command.</summary>
@@ -26,19 +27,27 @@ internal sealed record WindowPlan(IReadOnlyList<WindowPlace> Places, bool IsAll 
         Write one line for every single thing they ask for, in their order. There are two kinds:
         window: PLACE: APP
         other: a few words
-        "window" is only for a whole app window that they want moved to, opened in or made to fill a place on the screen now, and only when they said the place. PLACE is left, right, top, bottom, top left, top right, bottom left, bottom right or full. APP is its name from the list of open apps, or the name they said when it is not open yet. "This window" is the app in front; "it" and "that" are the window they named last, or else the app in front. For a website write the website.
+        "window" is only for a whole app window that they want moved to, opened in or made to fill a place on the screen now, and only when they said the place. PLACE is left, right, top, bottom, top left, top right, bottom left, bottom right or full. APP is its name from the list of open apps, or the name they said when it is not open yet. "This window" is the app in front. "It", "that" and "that one" are what they talked about last, also in what they said before: an app or a window, or else the app in front. But when they talked about a file, a photo, a title, a drawing or anything else inside an app or on the desktop, moving it is "other", because it is no window. For a website write the website.
         "other" is everything else: reading, explaining, clicking, scrolling, typing, playing, opening something without a place. When they say where something is in a page, an app or a list, such as a post at the top or a button on the right, that is no place for a window.
         Leave out what they only talk about, want later or don't want. When the sentence breaks off, end with the line: unfinished
         When they ask for nothing, answer: none
         Example, for "put my notes on the right, then read me the message on the left":
         window: right: Notes
         other: read the message on the left
+        Example, for "put it on the left" after "make that heading bold":
+        other: put the heading on the left
+        Example, for "put it on the left" after "open my mail":
+        window: left: Mail
+        Example, for "can you shift the calendar", where no place was said:
+        other: shift the calendar
         """.ReplaceLineEndings("\n");
 
-    public static string Question(string said, bool isFinished, IReadOnlyList<string> open, string? front)
+    /// <param name="before">What they said right before this sentence. "It" may be the file they asked about then, and no window.</param>
+    public static string Question(string said, bool isFinished, IReadOnlyList<string> open, string? front, IReadOnlyList<string>? before = null)
     {
         string apps = string.Join(", ", open.Select(a => a == front ? $"{a} (in front)" : a));
-        return $"Open apps: {(apps.Length == 0 ? "none" : apps)}\nThey said{(isFinished ? "" : " so far")}: \"{(said.Length > LongestSentence ? said[..LongestSentence] : said)}{(isFinished ? "" : "\u2026")}\"";
+        string earlier = string.Join(", then ", (before ?? []).Select(static b => $"\"{(b.Length > LongestBefore ? b[..LongestBefore] : b)}\""));
+        return $"Open apps: {(apps.Length == 0 ? "none" : apps)}{(earlier.Length == 0 ? "" : $"\nBefore that they said: {earlier}")}\nThey said{(isFinished ? "" : " so far")}: \"{(said.Length > LongestSentence ? said[..LongestSentence] : said)}{(isFinished ? "" : "\u2026")}\"";
     }
 
     /// <param name="app">The app that a name stands for, or null. A window Benson is not sure of is left to the model that sees the screen.</param>
@@ -68,6 +77,13 @@ internal sealed record WindowPlan(IReadOnlyList<WindowPlace> Places, bool IsAll 
     }
 
     /// <summary>
+    /// The question has one word, "full", for a window that fills the screen and for one in full screen. The user's words tell
+    /// which one they want.
+    /// </summary>
+    public WindowPlan Meant(string said) => !WindowArranger.IsFullScreen(said) ? this
+        : this with { Places = [.. Places.Select(static p => p.Layout == WindowTileLayout.Maximize ? p with { Layout = WindowTileLayout.FullScreen } : p)] };
+
+    /// <summary>
     /// The places that count while the sentence goes on. After "open the terminal and move it to ..." the model may guess
     /// one. Its own word for the place has to be among the user's, once for every window, or two answers in a row agree.
     /// </summary>
@@ -77,7 +93,7 @@ internal sealed record WindowPlan(IReadOnlyList<WindowPlace> Places, bool IsAll 
         var sure = new List<WindowPlace>();
         foreach (var place in Places)
         {
-            string[] own = place.Layout == WindowTileLayout.Maximize
+            string[] own = WindowArranger.IsWholeScreen(place.Layout)
                 ? [.. words.Where(static w => w.Value > 0 && WindowArranger.IsFull(w.Key)).Select(static w => w.Key).Take(1)]
                 : WindowArranger.OwnWords(place.Layout);
             if (own.Length > 0 && own.All(w => words.GetValueOrDefault(w) > 0)) foreach (string word in own) words[word]--;
@@ -162,6 +178,14 @@ internal sealed class EarlyArranger
         return said;
     });
 
+    /// <summary>The command was carried out in another way, such as with a key. What is being said by now goes on.</summary>
+    public void WasDoneOtherwise() => LeaveOut(() =>
+    {
+        List<Sentence> done = _handedOver is null ? [] : [_handedOver];
+        _handedOver = null;
+        return done;
+    });
+
     /// <summary>What is being said now is somebody else's.</summary>
     public void LeaveOutThis() => LeaveOut(() =>
     {
@@ -221,7 +245,10 @@ internal sealed class EarlyArranger
     /// <summary>The app is on its way to its place, or there, so it was in front already.</summary>
     public bool HasMoved(string app) { lock (_lock) return _sentence.Moves.Any(m => m.Place.App == app); }
 
-    /// <summary>The user has stopped talking, perhaps only for a moment.</summary>
+    /// <summary>
+    /// The user has stopped talking, perhaps only for a moment. So only a place that was said counts: after "can you move
+    /// it" the model may guess one.
+    /// </summary>
     public void Paused(string words) { lock (_lock) QuestionLocked(words, isFinished: true, _sentence); }
 
     /// <summary>The user goes on with the sentence that was just handed over. What it has said about windows is done now, not at its end.</summary>
@@ -275,6 +302,12 @@ internal sealed class EarlyArranger
             said.IsStillWanted = isStillWanted;
             _handedOver = said;
             asked = QuestionLocked(command, isFinished: true, said);
+            // Asked at the pause, and that was the end: now every place in the answer counts, also one said in other words.
+            if (said.Last is { IsFinished: true } last && last.Words == words && said.Answer is { Plan.IsAll: true } answer && answer.Id == last.Id && isStillWanted())
+            {
+                said.Sure = [.. answer.Plan.Places];
+                MoveWhatIsKnownLocked(said);
+            }
         }
         if (await WholeAsync(said, words).ConfigureAwait(false) is { } done) return (done, true, null);
         List<Task<WindowMove>> begun;
@@ -329,7 +362,8 @@ internal sealed class EarlyArranger
         lock (_lock)
         {
             if (plan is null || !sentence.IsStillWanted() || id <= (sentence.Answer?.Id ?? 0)) return null;
-            sentence.Sure = isFinished && plan.IsAll ? [.. plan.Places] : plan.SurePlaces(words, sentence.Answer?.Plan.Places ?? []);
+            bool isTheEnd = isFinished && sentence.IsTaken && id == sentence.Questions;
+            sentence.Sure = isTheEnd && plan.IsAll ? [.. plan.Places] : plan.SurePlaces(words, sentence.Answer?.Plan.Places ?? []);
             sentence.Answer = (id, plan);
             if (plan.IsAll || !IsModelLooking()) MoveWhatIsKnownLocked(sentence);
             return plan;

@@ -17,7 +17,8 @@ public sealed partial record WrittenDate(WrittenDate.CalendarDay? Day = null, Wr
     /// Null when <paramref name="text"/> is neither, or leaves something open, such as the year. <paramref name="order"/>: how
     /// a day is written where the field is, which tells what "05/07/2027" means.
     /// </summary>
-    public static WrittenDate? Read(string? text, IReadOnlyList<DatePart> order)
+    /// <param name="inField">It is meant for a date field, so it can be a short one, see <see cref="ShortDayIn"/>.</param>
+    public static WrittenDate? Read(string? text, IReadOnlyList<DatePart> order, bool inField = false, int? thisYear = null)
     {
         string rest = (text ?? string.Empty).Trim();
         if (rest.Length is 0 or > Longest || !TimeIn(rest, out var time, out var found)) return null;
@@ -25,7 +26,7 @@ public sealed partial record WrittenDate(WrittenDate.CalendarDay? Day = null, Wr
         rest = rest.Trim(' ', '\t', '\u00A0', '\u202F', ',', ';');
         // "2027-07-05T14:30": what is left ends with the "T".
         if (time is not null && rest is [.., >= '0' and <= '9', 'T']) rest = rest[..^1];
-        var day = rest.Length == 0 ? null : DayIn(rest, order);
+        var day = rest.Length == 0 ? null : DayIn(rest, order) ?? (inField ? ShortDayIn(rest, thisYear ?? DateTime.Now.Year) : null);
         return (rest.Length > 0 && day is null) || (day is null && time is null) ? null : new WrittenDate(day, time);
     }
 
@@ -67,6 +68,27 @@ public sealed partial record WrittenDate(WrittenDate.CalendarDay? Day = null, Wr
         return MonthIn(text) is { } month ? Existing(int.Parse(year, CultureInfo.InvariantCulture), month, int.Parse(day, CultureInfo.InvariantCulture)) : null;
     }
 
+    /// <summary>
+    /// "25122027" or "12/25/27". Such a day is written in different orders, so it counts only when it can be no other one:
+    /// "07052027" and "05/07/27" are not clear, and "25/12/27" is also 27 December 2025.
+    /// </summary>
+    private static CalendarDay? ShortDayIn(string text, int thisYear)
+    {
+        static CalendarDay? only(params IEnumerable<CalendarDay?> ways) => ways.OfType<CalendarDay>().Distinct().Take(2).ToList() is [var one] ? one : null;
+        if (EightDigits().Match(text) is { Success: true } all)
+        {
+            var (a, b, c, d) = (Number(all.Groups[1]), Number(all.Groups[2]), Number(all.Groups[3]), Number(all.Groups[4]));
+            // Nobody means the year 1213.
+            return only(new[] { Existing(c * 100 + d, b, a), Existing(c * 100 + d, a, b), Existing(a * 100 + b, c, d) }.Where(way => way is { Year: >= 1900 and <= 2099 }));
+        }
+        if (InNumbers().Match(text) is not { Success: true } found || found.Groups[1].Length > 2 || found.Groups[3].Length != 2) return null;
+        var (first, second, third) = (Number(found.Groups[1]), Number(found.Groups[2]), Number(found.Groups[3]));
+        if (found.Groups[1].Length == 2 && Existing(2000 + first, second, third) is not null) return null;
+        var day = only(Existing(2000 + third, second, first), Existing(2000 + third, first, second));
+        // A passport or a card runs for up to ten years. A later year could as well be one of the last century.
+        return day?.Year <= thisYear + 10 ? day : null;
+    }
+
     /// <summary>The one month that a text names, in English or the languages of the system.</summary>
     internal static int? MonthIn(string text)
     {
@@ -101,6 +123,9 @@ public sealed partial record WrittenDate(WrittenDate.CalendarDay? Day = null, Wr
 
     [GeneratedRegex(@"^([0-9]{1,4})\s?[-/.\s]\s?([0-9]{1,2})\s?[-/.\s]\s?([0-9]{1,4})\.?$")]
     private static partial Regex InNumbers();
+
+    [GeneratedRegex("^([0-9]{2})([0-9]{2})([0-9]{2})([0-9]{2})$")]
+    private static partial Regex EightDigits();
 
     [GeneratedRegex("^([0-9]{4})[-/.]([0-9]{1,2})$")]
     private static partial Regex YearAndMonth();
@@ -177,7 +202,7 @@ public sealed record DateReading(string? Whole, IReadOnlyList<DateBox> Boxes)
 /// A field for a date or a time. A browser makes it of one small box for each part, and none of them tells which part it is
 /// other than in the language of the browser.
 /// </summary>
-public static class DateField
+public static partial class DateField
 {
     public const string Role = "DateTimeArea";
 
@@ -211,6 +236,9 @@ public static class DateField
         [likely, .. new[] { American, European, YearFirst }.Where(o => !o.SequenceEqual(likely))];
 
     // ---------------- what each box is for ----------------
+
+    /// <summary>For asking what boxes are for that may be for anything.</summary>
+    private static readonly WrittenDate AnyTime = new(new(2000, 1, 1), new(1, 1, 1));
 
     /// <summary>
     /// What each box is for. <paramref name="isHalf"/>: for every box, whether it holds a word like "PM" and no number. Null
@@ -297,7 +325,7 @@ public static class DateField
         if (boxes.Count is < 2 or > 7 || (!isMarked && boxes.Any(b => b is { Min: null } or { Max: null } or { Min: 0, Max: 0 }))) return false;
         // Two small numbers can be guests and rooms. The page can allow so little time that only the minutes of one hour are left.
         if (!isMarked && !boxes.Any(b => b.Max > 1000 || b is { Min: 0, Max: 59 } || b.Min == b.Max)) return false;
-        return Layouts(boxes, new WrittenDate(new(2000, 1, 1), new(1, 1, 1)), American).Count > 0;
+        return Layouts(boxes, AnyTime, American).Count > 0;
     }
 
     // ---------------- what is typed ----------------
@@ -363,12 +391,11 @@ public static class DateField
     public static string? Shown(DateReading field, IReadOnlyList<DatePart>? likely = null)
     {
         likely ??= Order();
-        var any = new WrittenDate(new(2000, 1, 1), new(1, 1, 1));
         // Chromium can tell an old date for the field as a whole after its boxes have changed.
-        if (field.BoxesTell && Layouts(field.Boxes, any, likely) is [var known]) return Held(field.Boxes, known)?.Text;
+        if (PartsOf(field, likely) is { } known) return Held(field.Boxes, known)?.Text;
         if (field.Whole is { Length: > 0 } whole) return WrittenDate.Read(whole, likely)?.Text ?? whole;
         if (field.Boxes.Count == 0 || field.Boxes.Any(b => b.IsEmpty)) return null;
-        var says = Layouts(field.Boxes, any, likely).Select(parts => Held(field.Boxes, parts)?.Text).OfType<string>().Distinct().ToList();
+        var says = Layouts(field.Boxes, AnyTime, likely).Select(parts => Held(field.Boxes, parts)?.Text).OfType<string>().Distinct().ToList();
         bool isDay = field.Boxes.Any(b => b.TellsRange || DateBox.Digits(b.Text) > 99);
         if (isDay && says is [var one]) return one;
         // The order is not certain, or the half of the day is only a word.
@@ -381,8 +408,12 @@ public static class DateField
 
     // ---------------- what is said to the model ----------------
 
+    /// <summary>What is in the field, also when that is not a whole date.</summary>
+    public static string InWords(DateReading field) =>
+        Shown(field) ?? string.Join(' ', field.Boxes.Where(b => !b.IsEmpty).Select(b => b.Text.Length > 0 ? b.Text : b.Holds?.ToString(CultureInfo.InvariantCulture)));
+
     public static string NotADateDetail(string what, string text) =>
-        $"{what} takes a full date or time, such as 2027-03-04 or 14:30, so \"{(text.Length > 60 ? text[..60] : text)}\" was not typed.";
+        $"{what} takes a full date or time, such as 2027-03-04 or 14:30, so \"{Short(text)}\" was not typed.";
 
     public static (bool Ok, string Detail) Detail(string what, WrittenDate wanted, WrittenDate? holds)
     {

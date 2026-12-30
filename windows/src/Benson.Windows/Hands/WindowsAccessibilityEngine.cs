@@ -197,6 +197,22 @@ public sealed partial class WindowsAccessibilityEngine : IAccessibilityEngine
         }
     }
 
+    /// <summary>
+    /// Windows Terminal and the console window hand over an empty range at their cursor when nothing is selected. A terminal
+    /// made of a web page has the keyboard in a hidden field, and that says nothing about its screen.
+    /// </summary>
+    public string? TextBeforeCursor()
+    {
+        try
+        {
+            return FocusedElementIfReadable() is { Type: UiaType.Document or UiaType.Text } screen ? Uia.TextBeforeCursor(screen, TerminalLine.ReadsBack) : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     public AddressField? ReadAddressBar()
     {
         try
@@ -444,8 +460,8 @@ public sealed partial class WindowsAccessibilityEngine : IAccessibilityEngine
         }
     }
 
-    /// <summary>Reads live dialogs. A slow app gets 350 ms in all.</summary>
-    private static DialogReader<ControlNode> LiveDialogReader()
+    /// <summary>Reads live dialogs. A slow app gets 350 ms in all, unless there is more time.</summary>
+    private static DialogReader<ControlNode> LiveDialogReader(int atMostMs = 350)
     {
         var clock = Stopwatch.StartNew();
         return new DialogReader<ControlNode>(
@@ -453,7 +469,30 @@ public sealed partial class WindowsAccessibilityEngine : IAccessibilityEngine
             el => Quietly(() => Uia.ParentOf(el)),
             el => Quietly(() => Uia.ChildrenOf(el).Take(80).ToList()) ?? [],
             dialog => Quietly(() => Win32.DefaultDialogButton(dialog.Window) is var button && button != IntPtr.Zero ? Uia.Window(button) : null),
-            () => clock.ElapsedMilliseconds > 350);
+            () => clock.ElapsedMilliseconds > atMostMs);
+    }
+
+    /// <summary>A slow app gets 200 ms in all.</summary>
+    public string? SendButtonBesideField(string text, bool isEnterAlone)
+    {
+        try
+        {
+            if (FocusedElementIfReadable() is not { Box: { IsEmpty: false } frame } field) return null;
+            double scale = Win32.ScaleAt(frame.MidX, frame.MidY);
+            if (isEnterAlone && !SendButtonReader<ControlNode>.EnterSends(frame, text, scale)) return null;
+            var clock = Stopwatch.StartNew();
+            return new SendButtonReader<ControlNode>(
+                static n => (n.Type is UiaType.Button or UiaType.SplitButton, n.Name, n.Box),
+                static n => Quietly(() => Uia.ParentOf(n)),
+                static n => Quietly(() => Uia.ChildrenOf(n)) ?? [],
+                static (a, b) => a.Key == b.Key,
+                scale,
+                () => clock.ElapsedMilliseconds > 200).NameBeside(field, SafetyGate.SendsWhatIsTyped);
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private static T? Quietly<T>(Func<T?> ask) where T : class

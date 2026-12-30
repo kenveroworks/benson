@@ -237,6 +237,29 @@ final class MenuBarPanelTests: XCTestCase {
         XCTAssertEqual(onDefault.choices.map(\.isCurrent), [true, false])
     }
 
+    func testImagesRowShowsWhoMakesThem() throws {
+        XCTAssertNil(content().controls?.images, "an Anthropic key makes none")
+        XCTAssertFalse(content().interactiveRows.contains(.images))
+        func images(_ change: (inout MenuBarPanelInputs) -> Void = { _ in }) throws -> MenuBarPanelContent.Images {
+            try XCTUnwrap(content { $0.providerChoice = .openRouter; $0.hasOpenRouterKey = true; change(&$0) }.controls?.images)
+        }
+        let own = try images()
+        XCTAssertEqual(own.title, "Images: Automatic")
+        XCTAssertEqual(own.models.map(\.name), ["Automatic", "Nano Banana 3", "Nano Banana 2 Lite"], "only what there is a key for")
+        XCTAssertEqual(own.models.filter(\.isCurrent).map(\.id), [""])
+        XCTAssertEqual(own.qualities.map(\.name), ["Automatic", "Fast", "Best"])
+        XCTAssertEqual(own.qualities.filter(\.isCurrent).map(\.id), [""])
+        XCTAssertEqual(try images { $0.imageQuality = .best }.title, "Images: Best")
+        let picked = try images { $0.imageModelID = "google/gemini-nano-banana-3"; $0.imageQuality = .fast }
+        XCTAssertEqual(picked.title, "Images: Nano Banana 3, Fast")
+        XCTAssertEqual(picked.models.filter(\.isCurrent).map(\.name), ["Nano Banana 3"])
+        let lite = try images { $0.imageModelID = "google/gemini-3.1-flash-lite-image"; $0.imageQuality = .best }
+        XCTAssertEqual(lite.title, "Images: Nano Banana 2 Lite", "it has only one quality")
+        XCTAssertEqual(lite.qualities, [])
+        XCTAssertEqual(try images { $0.imageModelID = "gpt-image-2.6-flare" }.title, "Images: Automatic", "its key is gone")
+        XCTAssertEqual(content { $0.hasOpenRouterKey = true }.interactiveRows.prefix(4), [.newSession, .effort, .model, .images])
+    }
+
     func testChatGPTPlanRow() {
         let signedOut = model { $0.providerChoice = .chatGPT; $0.hasAnthropicKey = true }
         XCTAssertEqual(signedOut.status, .signedOut, "A plan never falls back to a key")

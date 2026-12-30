@@ -26,6 +26,20 @@ public sealed class LivePreviewTests
         Assert.That(preview.Add(Words("go to YouTube, and search"), 2), Is.EqualTo(Shown("go to", "YouTube, and search")));
     }
 
+    /// <summary>What Benson may act on while the user is still talking: all of it, not only what fits in the bar.</summary>
+    [Test]
+    public void TheWordsHeardSoFarLeaveOutWhatIsNotSure()
+    {
+        var preview = new LivePreviewText();
+        const string all = "Open my terminal and move it to the right and then";
+        preview.Add(Words(all), 4);
+        Assert.That(preview.Said, Is.Empty, "heard once");
+        preview.Add(Words(all + " op"), 3.6);
+        Assert.That(preview.Said, Is.EqualTo(all), "a word that is still being said");
+        preview.Add(Words("Open my kernel"), 4);
+        Assert.That(preview.Said, Is.EqualTo("Open my"), "the passes do not agree on the rest");
+    }
+
     [Test]
     public void AWordStillBeingSaidIsNotShown()
     {

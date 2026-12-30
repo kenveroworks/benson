@@ -57,9 +57,22 @@ final class LoopTests: XCTestCase {
         /// What a command comes to within its first second.
         var whenRun: ((ActionStep) -> ToolExecResult)?
         var commandMs = 1_300
+        /// The boxes of a week: one that is full passes the keyboard on.
+        var passesOn = false
+        private var isFull = false
+        /// What the step before each typing had pressed.
+        private(set) var typedAfter: [String?] = []
+        func wentOn() async -> Bool {
+            defer { isFull = false }
+            return isFull
+        }
         /// Windows that Benson has put in their place before the first step.
         var doneFirst: Set<String> = []
         private(set) var arranged: [String] = []
+        /// Names that fit several open windows.
+        var unclear: Set<String> = []
+        /// Apps that this Mac does not have.
+        var missing: Set<String> = []
         func wasDoneFirst(_ step: ActionStep) async -> Bool { doneFirst.contains(step.target ?? "") }
         private let commands = LeftCommands(), task = UUID()
 
@@ -205,9 +218,11 @@ final class LoopTests: XCTestCase {
                 flow.stepDone(step, enteredField: node.map { TargetResolver.isTextField(role: $0.role) } ?? false)
                 return .done(StepResult(ok: ok, detail: detail, control: node, at: node?.center, mayStillCome: later))
             }
+            if StepExpectation.touchesScreen(step.op) { isFull = passesOn && step.op == "type_text" }
             if step.op == "type_text" {
                 guard app.nodes.contains(where: \.node.isFocused) else { return done(false, "no text field has the focus") }
                 watch.beforeInput(.nothing)
+                typedAfter.append(run.pressed?.title)
                 write(step.text ?? "")
                 return done(true, "typed")
             }
@@ -229,8 +244,14 @@ final class LoopTests: XCTestCase {
                 app.change("Front", value: step.target ?? "")
                 return done(true, "\(step.target ?? "") is on the \(step.layout ?? "") half now (checked)")
             }
+            if step.op == "focus_window" {
+                watch.beforeInput(StepExpectation.of(step))
+                app.press(step.target ?? "")
+                return .done(StepResult(ok: true, detail: "Focused window: \(step.target ?? "")", isUnclear: unclear.contains(step.target ?? "")))
+            }
             if step.op == "open_app" {
                 watch.beforeInput(.window)
+                guard !missing.contains(step.target ?? "") else { return .done(StepResult(ok: false, detail: "\(step.target ?? "") is not installed", didNothing: true)) }
                 app.press(step.target ?? "")
                 return done(true, "opened")
             }
@@ -422,6 +443,18 @@ final class LoopTests: XCTestCase {
         XCTAssertTrue(desk.asked[1].contains(FinishGate.noStepsNote), desk.asked[1])
         XCTAssertEqual(desk.thoughtAbout.first, 2, "the next try is thought about")
         XCTAssertTrue(desk.isFinished)
+    }
+
+    /// The answer came one reply too early, with a step, and only the last one is shown: the user heard nothing.
+    func testAQuestionDoesNotEndWithoutAnAnswer() {
+        for (command, hasHeard, isAsked) in [("What's the tallest building in the world?", false, true), ("Who’s the best near me?", false, true), ("read both offers", false, false), ("translate the selected text", false, false),
+                                             ("Can you tell me who won?", false, true), ("What's the tallest building in the world?", true, false), ("Add milk to my shopping list", false, false),
+                                             ("Can you open Safari?", false, false), ("Open the page that says how it works", false, false), ("", false, false)] {
+            var gate = FinishGate()
+            XCTAssertEqual(gate.leftUnanswered(command, hasHeard: hasHeard) != nil, isAsked, command)
+            XCTAssertNil(gate.leftUnanswered(command, hasHeard: hasHeard), "\(command): asked about once")
+        }
+        XCTAssertTrue(TaskStateLedger.trustedNotes.contains(FinishGate.unansweredNote), "it is Benson's own word and not something from the screen")
     }
 
     func testAPlanWithoutStepsIsAskedAboutOnce() async {
@@ -920,6 +953,37 @@ final class LoopTests: XCTestCase {
         XCTAssertEqual(desk.app.nodes.first?.node.title, "Hello Ana")
     }
 
+    func testAKeyIsLeftOutWhenTheKeyboardHasGoneOnByItself() async {
+        for passesOn in [true, false] {
+            for key in ["right", "tab"] {
+                let desk = Desk { $0 == 1 ? Self.reply(Self.press("Week"), Self.type("27"), ActionStep(op: "hotkey", keys: [key]), Self.type("2027"), done: true) : Self.finished }
+                desk.passesOn = passesOn
+                desk.app.set(App.field("Week", 100, 100, focused: true))
+                await desk.do()
+                XCTAssertEqual(desk.app.pressed, passesOn ? ["Week"] : ["Week", key], desk.asked.description)
+                XCTAssertEqual(desk.typed, ["27", "2027"])
+                XCTAssertEqual(desk.typedAfter, ["Week", nil], "the second number is not for the box that was pressed")
+            }
+        }
+    }
+
+    func testAKeyThatIsNeededIsPressed() async {
+        // Nothing was typed right before it, it goes back, or one was left out already.
+        for (before, keys, pressed) in [
+            ([Self.press("Week")], ["tab"], ["Week", "tab"]),
+            ([Self.type("27")], ["shift", "tab"], ["shift+tab"]),
+            ([Self.type("27")], ["enter"], ["enter"]),
+            ([Self.type("27"), Self.press("Week")], ["tab"], ["Week", "tab"]),
+            ([Self.type("27"), ActionStep(op: "hotkey", keys: ["tab"])], ["tab"], ["tab"]),
+        ] {
+            let desk = Desk { $0 == 1 ? Reply(pieces: [(0, before + [ActionStep(op: "hotkey", keys: keys)])], done: true) : Self.finished }
+            desk.passesOn = true
+            desk.app.set(App.field("Week", 100, 100, focused: true))
+            await desk.do()
+            XCTAssertEqual(desk.app.pressed, pressed, desk.asked.description)
+        }
+    }
+
     // MARK: Finished means finished
 
     func testAQuestionThatTheLastStepOpensKeepsTheTaskGoing() async {
@@ -1124,6 +1188,32 @@ final class LoopTests: XCTestCase {
             await desk.do()
             XCTAssertEqual(desk.arranged, arranged, "\(doneFirst) \(more.map(\.op))")
         }
+    }
+
+    /// Two chats of one name: the words wait until the model has seen which one came forward.
+    func testNothingIsTypedIntoAWindowWhoseNameFitsOthersAsWell() async {
+        let words = Self.type("are the tests done?"), go = ActionStep(op: "focus_window", target: "atlas"), other = ActionStep(op: "focus_window", target: "recipes")
+        for (steps, asks) in [([go, words], 2), ([other, words], 1), ([go, other, words], 1), ([go, ActionStep(op: "open_app", target: "Notes"), words], 1)] {
+            let desk = Desk { $0 == 1 ? Reply(pieces: [(0, steps)], done: true) : Self.reply(words, done: true) }
+            desk.unclear = ["atlas"]
+            desk.app.set(App.field("Chat", 100, 100, focused: true))
+            desk.app.whenPressed = { desk.app.add(App.text("\($0) is in front", 100, 300 + desk.app.pressed.count * 30)) }
+            await desk.do()
+            XCTAssertEqual(desk.typed, ["are the tests done?"], desk.asked.description)
+            XCTAssertEqual(desk.asked.count, asks, steps.map(\.op).description)
+            if asks == 2 { XCTAssertTrue(desk.asked.last?.contains("fits others as well") == true, desk.asked.description) }
+        }
+    }
+
+    /// Nothing comes of a step that found nothing, so the model hears of it at once.
+    func testTheModelHearsAtOnceOfAStepThatFoundNothing() async {
+        let desk = Desk { $0 == 1 ? Self.reply(ActionStep(op: "open_app", target: "Nowhere"), done: true) : Self.finished }
+        desk.missing = ["Nowhere"]
+        let start = desk.app.nowMs
+        await desk.do()
+        XCTAssertTrue(desk.asked.last?.contains("Nowhere is not installed") == true, desk.asked.description)
+        XCTAssertEqual(desk.asked.count, 2)
+        XCTAssertLessThan(desk.app.nowMs - start, 1_500)
     }
 
     // MARK: Small parts

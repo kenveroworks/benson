@@ -228,14 +228,14 @@ public sealed class VoiceShortcutsTests
     }
 
     /// <summary>A shortcut only saves the user from saying its steps.</summary>
-    [TestCase("close Slack and tell me when it is gone", 0)]
+    [TestCase("close Firefox and tell me when it is gone", 0)]
     [TestCase("look what is new in there", 1)]
     [CancelAfter(60_000)]
     public async Task AStepAsksWhatItWouldAskWhenItIsSaid(string step, int questions)
     {
         foreach (string said in new[] { step, "wrap up" })
         {
-            using var desk = Desk("""{"actions":[{"op":"close_app","target":"Slack"}],"more_steps":true}""");
+            using var desk = Desk("""{"actions":[{"op":"close_app","target":"Firefox"}],"more_steps":true}""");
             desk.Shortcuts.Save("wrap up", step);
             await desk.Do(said);
             Assert.That(desk.Questions, Has.Count.EqualTo(questions), $"{said}: {desk.Told()}");
@@ -275,5 +275,62 @@ public sealed class VoiceShortcutsTests
         desk.Brain.EmergencyStop();
         Assert.That((await task).Outcome, Is.EqualTo(TaskRunOutcome.Cancelled));
         Assert.That(desk.Input.Hotkeys, Is.Empty);
+    }
+
+    // ---------------- told by name ----------------
+
+    private static readonly string[] Orders =
+        ["when I say good morning, open Mail then open Calendar", "When I say focus mode then close Slack", "when I say good morning open Mail and Calendar"];
+
+    /// <summary>Said to a Benson that sleeps, it was once taken for talk about Benson and nothing happened.</summary>
+    [TestCaseSource(nameof(Orders))]
+    public void AShortcutToldToBensonByNameIsAnOrder(string said)
+    {
+        Assert.That(VoiceShortcutStore.IsOrder(said, "benson"), Is.True);
+        foreach (var context in new[] { VoiceIntentClassifier.Context.Dormant, VoiceIntentClassifier.Context.Awake })
+        {
+            var heard = VoiceIntentClassifier.Classify($"Benson, {said}", context, "benson");
+            Assert.That(heard.Intent, Is.EqualTo(VoiceIntentClassifier.Intent.Wake), context.ToString());
+            Assert.That(heard.Command, Is.EqualTo(said).IgnoreCase);
+        }
+    }
+
+    [TestCase("when I say stop, it stops")]
+    [TestCase("when I say good morning, nobody answers")]
+    [TestCase("when I say Benson, it wakes up")]
+    [TestCase("if I say open Mail, it opens Mail")]
+    [TestCase("when you say open Mail, wait")]
+    public void TalkAboutOneIsNot(string talk)
+    {
+        Assert.That(VoiceShortcutStore.IsOrder(talk, "benson"), Is.False);
+        Assert.That(VoiceIntentClassifier.Classify($"Benson, {talk}", VoiceIntentClassifier.Context.Dormant, "benson").Intent, Is.EqualTo(VoiceIntentClassifier.Intent.None));
+    }
+
+    [Test]
+    public void OnlyTheNameMakesItOneAndWhatWeSuggestIsUnderstood()
+    {
+        Assert.That(VoiceIntentClassifier.Classify("when I say go, open the door", VoiceIntentClassifier.Context.Dormant, "benson").Intent, Is.EqualTo(VoiceIntentClassifier.Intent.None), "nobody was asked by name");
+        Assert.That(Benson.Core.State.ThingsToTry.Examples.Any(e => VoiceShortcutStore.IsOrder(e.Phrase, "benson")), Is.True);
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task ItIsHeardAsleepAndAwake(bool isAwake)
+    {
+        using var ears = new NameCheckTests.Ears { Awake = isAwake };
+        ears.Say("Benson, when I say good morning, open Mail then open Calendar");
+        await NameCheckTests.Until(() => ears.Heard.Count > 0, "it is handed over");
+        Assert.That(ears.Heard.Single().Command, Is.EqualTo("when I say good morning, open Mail then open Calendar").IgnoreCase);
+        Assert.That(ears.Heard.Single().FromOpenMic, Is.False);
+    }
+
+    [Test]
+    public async Task TalkAboutOneWakesNobody()
+    {
+        using var ears = new NameCheckTests.Ears { Awake = false };
+        ears.Say("Benson, when I say stop, it stops");
+        await Task.Delay(1_500);
+        Assert.That(ears.Heard, Is.Empty);
+        Assert.That(ears.State.IsSessionAwake, Is.False);
     }
 }

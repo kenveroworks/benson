@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using Benson.Core.Accessibility;
+using Benson.Core.Networking;
 using Benson.Core.Security;
 using Benson.Core.Vision;
 
@@ -25,12 +26,35 @@ public sealed record HUDDrawing(
     /// <summary>The words of a label fill its width and height, instead of having the usual size.</summary>
     public bool FillsItsSize { get; init; }
 
-    /// <summary>The same drawing somewhere else: it keeps its id, so it is not drawn again.</summary>
-    public HUDDrawing MovedBy(double dx, double dy) => this with { X = X + dx, Y = Y + dy, EndX = EndX + dx, EndY = EndY + dy };
+    /// <summary>The picture it is part of: what was drawn together stays together when the user drags it.</summary>
+    public Guid? Sheet { get; init; }
+
+    /// <summary>How far the user has dragged it from where it was laid out.</summary>
+    public PointD Dragged { get; init; }
+
+    /// <summary>The user has seen how it was drawn: on another display it is there at once.</summary>
+    public bool IsDrawn { get; init; }
+
+    public Ink.InkMotion? Motion { get; init; }
+
+    /// <summary>The same drawing somewhere else, laid out for there: it keeps its id, so it is not drawn again.</summary>
+    public HUDDrawing MovedBy(double dx, double dy)
+    {
+        (dx, dy) = (dx + Dragged.X, dy + Dragged.Y);
+        return this with { X = X + dx, Y = Y + dy, EndX = EndX + dx, EndY = EndY + dy, Dragged = PointD.Zero };
+    }
+
+    /// <summary>With coordinates that say where it is now.</summary>
+    public HUDDrawing Placed => Dragged == PointD.Zero ? this : MovedBy(0, 0);
+
+    /// <summary>Dragged by the user, it keeps the look it has.</summary>
+    public HUDDrawing DraggedBy(double dx, double dy) => this with { Dragged = new PointD(Dragged.X + dx, Dragged.Y + dy) };
 }
 
 /// <param name="IsMessage">A message that is typed and waits to be sent.</param>
 /// <param name="Question">What Benson itself asks about the message, in the words of the model.</param>
+/// <param name="Leaves">The button this is about, when it leaves or closes something. Its name is a yes too: "leave".</param>
+/// <param name="Stays">The button that stays, when an app's own question is on the card.</param>
 public sealed record PendingConfirmation(
     string Summary,
     string Reason,
@@ -41,7 +65,30 @@ public sealed record PendingConfirmation(
     string? Purpose = null,
     string? Question = null,
     bool IsSensitive = false,
-    PlainWords? Plain = null);
+    PlainWords? Plain = null,
+    string? Leaves = null,
+    string? Stays = null)
+{
+    /// <summary>
+    /// One of its buttons by its name and nothing else, as "leave" or "yes, leave please": true for the one that goes on,
+    /// false for the one that stays.
+    /// </summary>
+    internal bool? ButtonNamedIn(string? heard, string wakeWord)
+    {
+        if (Leaves is null && Stays is null) return null;
+        var said = DialogConsequencePolicy.Words(heard);
+        var name = DialogConsequencePolicy.Words(wakeWord);
+        bool IsNamed(string? button) => button is not null && DialogConsequencePolicy.IsName(said, DialogConsequencePolicy.Words(button), name);
+        return IsNamed(Leaves) ? true : IsNamed(Stays) ? false : null;
+    }
+
+    /// <summary>Whether Benson may say this out loud while the card is open: the microphone may hear it, so no button is named in it.</summary>
+    internal bool NamesNoButton(string text)
+    {
+        var said = DialogConsequencePolicy.Words(text);
+        return new[] { Leaves, Stays }.All(button => button is null || !DialogConsequencePolicy.Words(button).Any(said.Contains));
+    }
+}
 
 /// <summary>What the card with a question, or the undo chip, shows of its answer.</summary>
 public enum QuestionAnswer
@@ -49,6 +96,8 @@ public enum QuestionAnswer
     None,
     /// <summary>A yes is heard and still being checked, or an undo is under way. The button looks pressed in.</summary>
     Heard,
+    /// <summary>A clear yes was said, and nothing has followed it so far. It looks like <see cref="Yes"/> already.</summary>
+    Coming,
     /// <summary>The button turns green and a tick is drawn on it.</summary>
     Yes,
     YesLeaving,
@@ -59,8 +108,10 @@ public enum QuestionAnswer
 
 public static class QuestionAnswers
 {
-    public static bool IsYes(this QuestionAnswer answer) => answer is QuestionAnswer.Yes or QuestionAnswer.YesLeaving;
+    public static bool IsYes(this QuestionAnswer answer) => answer is QuestionAnswer.Coming or QuestionAnswer.Yes or QuestionAnswer.YesLeaving;
     public static bool IsNo(this QuestionAnswer answer) => answer is QuestionAnswer.No or QuestionAnswer.NoLeaving;
+    /// <summary>It counts. Before that the other button still works.</summary>
+    public static bool IsGiven(this QuestionAnswer answer) => (answer.IsYes() || answer.IsNo()) && answer != QuestionAnswer.Coming;
     public static bool IsLeaving(this QuestionAnswer answer) => answer is QuestionAnswer.YesLeaving or QuestionAnswer.NoLeaving;
 }
 
@@ -101,10 +152,14 @@ public sealed record TokenUsageStats(
         : string.Format(CultureInfo.InvariantCulture, "${0:F3}", TotalEstimatedUsd);
 }
 
-public sealed record DailyUsageBucket(string DayKey, TokenUsageStats Stats);
+/// <param name="UsdByProvider">What each provider cost that day. Days that an earlier version kept have none.</param>
+public sealed record DailyUsageBucket(string DayKey, TokenUsageStats Stats, IReadOnlyDictionary<string, double>? UsdByProvider = null);
 
 public static class RollingUsageLedger
 {
+    /// <summary>How many days are kept. The number in the tray and the bar is that of the last 30.</summary>
+    public const int DaysKept = 90;
+
     public static string DayKey(DateTimeOffset date) =>
         date.LocalDateTime.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
 
@@ -115,7 +170,7 @@ public static class RollingUsageLedger
         return DayKey(current.AddDays(-(clamped - 1)));
     }
 
-    public static List<DailyUsageBucket> Pruned(IEnumerable<DailyUsageBucket> buckets, DateTimeOffset? now = null, int maxDays = 30)
+    public static List<DailyUsageBucket> Pruned(IEnumerable<DailyUsageBucket> buckets, DateTimeOffset? now = null, int maxDays = DaysKept)
     {
         var cutoff = CutoffDayKey(now, maxDays);
         return buckets
@@ -130,13 +185,17 @@ public static class RollingUsageLedger
         int cachedReadTokens,
         int outputTokens,
         double estimatedUsd,
+        string provider,
         DateTimeOffset? now = null,
-        int maxDays = 30)
+        int maxDays = DaysKept)
     {
         var current = now ?? DateTimeOffset.Now;
         var next = Pruned(buckets, current, maxDays);
         var today = DayKey(current);
         var idx = next.FindIndex(b => b.DayKey == today);
+        var paid = idx >= 0 ? next[idx].UsdByProvider : null;
+        if (estimatedUsd > 0 && provider.Length > 0)
+            paid = new Dictionary<string, double>(paid ?? new Dictionary<string, double>()) { [provider] = (paid?.GetValueOrDefault(provider) ?? 0) + estimatedUsd };
         if (idx >= 0)
         {
             var prev = next[idx].Stats;
@@ -144,13 +203,40 @@ public static class RollingUsageLedger
                 prev.TotalInputTokens + inputTokens,
                 prev.TotalCachedReadTokens + cachedReadTokens,
                 prev.TotalOutputTokens + outputTokens,
-                prev.TotalEstimatedUsd + estimatedUsd));
+                prev.TotalEstimatedUsd + estimatedUsd), paid);
         }
         else
         {
-            next.Add(new DailyUsageBucket(today, new TokenUsageStats(inputTokens, cachedReadTokens, outputTokens, estimatedUsd)));
+            next.Add(new DailyUsageBucket(today, new TokenUsageStats(inputTokens, cachedReadTokens, outputTokens, estimatedUsd), paid));
         }
         return next;
+    }
+
+    /// <summary>Anthropic and OpenAI stand in for each other when one of them is overloaded: the model that answered says who is paid.</summary>
+    internal static string Paid(string label, string? model) =>
+        label is not ("Anthropic" or "OpenAI") ? label : model?.StartsWith("claude", StringComparison.OrdinalIgnoreCase) == true ? "Anthropic" : "OpenAI";
+
+    /// <summary>Stands for what an earlier version counted without saying who was paid.</summary>
+    internal const string NotSplit = "Before this update";
+
+    /// <summary>What each provider cost, the most first, and what nobody can split up any more at the end. Empty when nothing is known.</summary>
+    internal static List<(string Name, double Usd)> ByProvider(IEnumerable<DailyUsageBucket> buckets, DateTimeOffset? now = null, int maxDays = 30)
+    {
+        var sums = new Dictionary<string, double>();
+        double rest = 0;
+        foreach (var bucket in Pruned(buckets, now, maxDays))
+        {
+            rest += bucket.Stats.TotalEstimatedUsd;
+            foreach (var (name, usd) in bucket.UsdByProvider ?? new Dictionary<string, double>())
+            {
+                sums[name] = sums.GetValueOrDefault(name) + usd;
+                rest -= usd;
+            }
+        }
+        if (sums.Count == 0) return [];
+        List<(string, double)> list = [.. sums.OrderByDescending(s => s.Value).ThenBy(s => s.Key, StringComparer.Ordinal).Select(s => (s.Key, s.Value))];
+        if (rest >= 0.0005) list.Add((NotSplit, rest));
+        return list;
     }
 
     /// <summary>Estimated spend recorded for one day, or 0.</summary>
@@ -199,6 +285,10 @@ public sealed record SafetyRisk(
     public string? Site { get; init; }
     /// <summary>The button or menu item that does it. After a yes, the app's own "Are you sure?" about it is no second question.</summary>
     public string? Control { get; init; }
+    /// <summary>An app's own question on Benson's card: the button that stays, next to the one in <see cref="Control"/> that goes on.</summary>
+    public string? Stays { get; init; }
+    /// <summary>The command only reads a page. After a yes, reading that page again in the same task is no second question.</summary>
+    internal PageRead? PageRead { get; init; }
     public double? AutoProceedSeconds { get; init; } = HardBlocked ? null : AutoProceedSeconds;
     /// <summary>What the user reads when it is not done. A reason for what is never allowed says "Blocked" itself.</summary>
     public string Refusal => HardBlocked ? Reason : $"Blocked: {Reason}";
@@ -228,6 +318,12 @@ public sealed record AXNodeSnapshot(
     /// </summary>
     public int Number { get => _number ?? Id; init => _number = value; }
     private readonly int? _number;
+
+    /// <summary>What it shows in grey while nothing is in it, see <see cref="Accessibility.FieldHint"/>. Null when there is no such hint.</summary>
+    public string? Hint { get; init; }
+
+    /// <summary>The list has not asked it what it holds, because a long form has too many fields for that. <see cref="Value"/> says nothing then.</summary>
+    public bool IsValueLeftOut { get; init; }
 
     /// <summary>In an open menu, list or dialog. Such controls go away on purpose, so losing them is no page loading.</summary>
     public bool InPopup { get; init; }
@@ -276,8 +372,7 @@ public sealed record AXNodeSnapshot(
 
     public string CompactLine(bool redactSecrets = true, RectD? imageLogicalBounds = null, SizeD? imageEncodedSize = null)
     {
-        var safeTitle = redactSecrets ? PrivacyRedactor.RedactText(Title) : Title;
-        if (safeTitle.Length > 60) safeTitle = safeTitle[..60];
+        var name = ControlList.Short(redactSecrets ? PrivacyRedactor.RedactText(Title) : Title);
         var valPart = string.Empty;
         if (Value is not null)
         {
@@ -285,6 +380,7 @@ public sealed record AXNodeSnapshot(
             if (safeV.Length > 40) safeV = safeV[..40];
             valPart = $" val=\"{safeV}\"";
         }
+        if (Hint is not null && string.IsNullOrEmpty(Value)) valPart += $" hint=\"{(redactSecrets ? PrivacyRedactor.RedactText(Hint) : Hint)}\"";
         var statePart = string.Empty;
         if (IsFocused) statePart += " *focused";
         if (IsEnabled == false) statePart += " [disabled]";
@@ -303,13 +399,13 @@ public sealed record AXNodeSnapshot(
                 var py = (int)Math.Round((cy - bounds.Y) * sy);
                 var pw = Math.Max(1, (int)Math.Round(W * sx));
                 var ph = Math.Max(1, (int)Math.Round(H * sy));
-                return $"[{Number}] {Role} \"{safeTitle}\"{valPart}{statePart} @({px},{py}) {pw}x{ph}";
+                return $"[{Number}] {Role} \"{name}\"{valPart}{statePart} @({px},{py}) {pw}x{ph}";
             }
-            return $"[{Number}] {Role} \"{safeTitle}\"{valPart}{statePart} [off-crop - use ax_press]";
+            return $"[{Number}] {Role} \"{name}\"{valPart}{statePart} [off-crop - use ax_press]";
         }
         var lcx = X + W / 2;
         var lcy = Y + H / 2;
-        return $"[{Number}] {Role} \"{safeTitle}\"{valPart}{statePart} @({lcx},{lcy}) {W}x{H}";
+        return $"[{Number}] {Role} \"{name}\"{valPart}{statePart} @({lcx},{lcy}) {W}x{H}";
     }
 }
 
@@ -447,6 +543,8 @@ public sealed record CapturedFrame(
 
 public sealed record ToolExecResult(bool Ok, string Output)
 {
+    /// <summary>No app has that name.</summary>
+    public bool IsMissing { get; init; }
     /// <summary>The app was open already and its window only had to come forward.</summary>
     public bool WasOpen { get; init; }
     /// <summary>Its window was in front already, so nothing changes on screen.</summary>
@@ -455,6 +553,15 @@ public sealed record ToolExecResult(bool Ok, string Output)
     public bool MenusUntold { get; init; }
     /// <summary>The command has not ended. The output is what it has written so far.</summary>
     public RunningCommand? StillRunning { get; init; }
+    /// <summary>The app that was told to close something. It can ask something first.</summary>
+    public int? ClosedIn { get; init; }
+    /// <summary>Nothing closed yet: the app asks something first, and nothing more was sent to it.</summary>
+    public bool IsAskedFirst { get; init; }
+
+    /// <param name="what">The tab, or the app itself.</param>
+    public static ToolExecResult AskedFirst(string what, string app, int pid) => new(false,
+        $"{what} is still open: {(what == app ? "it" : app)} is asking something first. {(what == app ? "What was not saved there may get lost" : "Leaving a page loses what was not sent or saved there")}, so ask the user, unless they have already said that it can go.")
+    { ClosedIn = pid, IsAskedFirst = true };
 }
 
 /// <summary>A command that goes on by itself.</summary>
@@ -466,7 +573,7 @@ public sealed record RunningCommand(Task<ToolExecResult> End, Func<string> SoFar
 public sealed record CdpTabInfo(string Id, string Title, string Url, string Type, string? WebSocketDebuggerUrl);
 
 /// <param name="CostUsd">What OpenRouter says the answer cost; null when the request went straight to TypeSafe.</param>
-public sealed record JevVoiceTriage(double AddressedToJarvisProb, double WantsSleepProb, int InputTokens, int LatencyMs, double? CostUsd = null)
+public sealed record JevVoiceTriage(double AddressedToJarvisProb, double WantsSleepProb, int InputTokens, int LatencyMs, double? CostUsd = null, string Provider = JevAccess.OwnKey)
 {
     public bool IsLikelySideChatter => AddressedToJarvisProb < 0.25 && WantsSleepProb < 0.5;
     public bool WantsSleep => WantsSleepProb >= 0.78;

@@ -385,7 +385,7 @@ public sealed class JarvisMcpServer
 
     private string? JevKeyIfInUse() =>
         _secrets.Load(SecretAccount.Jev) is { Length: > 0 } key &&
-        HelperModels.InUse(SettingsStore.Load().HelperModel, _secrets.Exists(SecretAccount.GeminiDecision), hasJevKey: true) == HelperModelChoice.Jev
+        HelperModels.InUse(SettingsStore.Load().HelperModel, _secrets.Exists(SecretAccount.GeminiDecision), hasJevKey: true, SettingsStore.Load().ProviderChoice) == HelperModelChoice.Jev
             ? key
             : null;
 
@@ -676,7 +676,7 @@ public sealed class JarvisMcpServer
                 var step = new ActionStep { Op = "type_text", Text = text };
                 var risk = SafetyGate.EvaluateRisk(step, front.AppName, front.ProcessName, excludedAppNames: prefs.ExcludedApps, webTainted: true, frontmostPid: front.Pid, privacyShieldEnabled: prefs.Enabled, outbound: DialogContext(step));
                 if (risk is not null) return TextContent($"Blocked by Benson SafetyGate: {risk.Reason}", isError: true);
-                if (await DateWriter.TypeAsync(_accessibility, _input, text, ct).ConfigureAwait(false) is { } date) return TextContent(date.Output, isError: !date.Ok);
+                if (await DateTyper.TypeAsync(_accessibility, _input, text, ct).ConfigureAwait(false) is { } date) return TextContent(date.Detail, isError: !date.Ok);
                 await _input.TypeTextAsync(text, ct).ConfigureAwait(false);
                 return TextContent($"Typed {text.Length} chars");
             }
@@ -806,7 +806,7 @@ public sealed class JarvisMcpServer
     }
 
     /// <summary>
-    /// The dialog a click on a plain "OK" would answer, and the line that a click starts in a run box. There is no card here,
+    /// The dialog a click on a plain "OK" or "Leave" would answer, and the line that a click starts in a run box. There is no card here,
     /// so agreeing to something hard to take back is refused.
     /// </summary>
     private SafetyOutboundContext DialogContext(PointD at, HitTestResult? hit, params ReadOnlySpan<string?> names)
@@ -814,7 +814,7 @@ public sealed class JarvisMcpServer
         var outbound = new SafetyOutboundContext(Clicked: hit is null ? null : new ClickedThing(hit.Title, TargetResolver.IsTextField(hit.Role)));
         foreach (string? name in names)
         {
-            if (!DialogConsequencePolicy.IsBareAssent(name)) continue;
+            if (!DialogConsequencePolicy.IsUnclear(name)) continue;
             outbound = outbound with { Dialog = _accessibility.DialogAt(at) };
             break;
         }

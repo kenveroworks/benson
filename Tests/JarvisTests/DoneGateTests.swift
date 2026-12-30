@@ -58,6 +58,50 @@ final class DoneGateTests: XCTestCase {
         XCTAssertNil(gate.stillOpen(seen: open, now: open, arrivedOnly: false))
     }
 
+    private func used(_ item: Item) -> AXNodeSnapshot {
+        AXNodeSnapshot(id: 1, role: item.role, title: item.title, value: nil, x: item.x, y: item.y, w: item.w, h: item.h)
+    }
+
+    /// The steps scrolled to "Send" and pressed it, and it still stands there. Told as news, it would be pressed twice.
+    func testTheButtonThatWasPressedIsNoNews() {
+        func why(_ pressed: Item, _ now: Item) -> String? {
+            var gate = gate(screen(photos))
+            gate.pressed([used(pressed)])
+            let after = screen(photos + [now]), why = gate.stillOpen(seen: screen(photos), now: after, arrivedOnly: false)
+            gate.saw(after)
+            return why ?? gate.leftUnpressed(after)
+        }
+        let send = button("Send", 100, 700)
+        XCTAssertNil(why(send, send))
+        XCTAssertNil(why(send, button("Send", 100, 730)), "the page has put a new one there")
+        XCTAssertEqual(why(photos[1], send)?.contains("'Send'"), true, "another one was pressed")
+        XCTAssertEqual(why(button("Delete all", 100, 700), send)?.contains("'Send'"), true, "it says something else now")
+    }
+
+    /// "Delete account" asks "Delete your account?", and the button for that is called the same.
+    func testWhatAPressAsksIsToldAlsoWhereItsButtonIsCalledLikeTheOneThatWasPressed() {
+        let delete = button("Delete account", 10, 700)
+        let now = photos + [text("Delete your account?", 300, 300), button("Cancel", 300, 360), button("Delete account", 400, 360), delete]
+        for dialogs in [[], [dialog("")]] {
+            var gate = gate(screen(photos))
+            gate.pressed([used(delete)])
+            let why = gate.stillOpen(seen: screen(photos), now: screen(now, dialogs), arrivedOnly: false)
+            XCTAssertEqual(why?.contains("Delete your account? [Cancel, Delete account]"), true, why ?? "")
+        }
+    }
+
+    func testAQuestionThatTheStepsHaveAnsweredIsNone() {
+        let yes = button("Yes", 300, 360, role: "RadioButton"), other = button("Full time", 300, 260, role: "RadioButton")
+        let now = photos + [other, text("Are you open to relocating?", 300, 300), yes, button("No", 400, 360, role: "RadioButton")]
+        func why(_ chosen: Item) -> String? {
+            var gate = gate(screen(photos))
+            gate.pressed([used(chosen)])
+            return gate.stillOpen(seen: screen(photos), now: screen(now), arrivedOnly: false)
+        }
+        XCTAssertNil(why(yes))
+        XCTAssertEqual(why(other)?.contains("Are you open to relocating? [Yes, No]"), true, "what was chosen stands above the question")
+    }
+
     func testAWholeAppIsNoNextStepOfAForm() {
         func more(_ count: Int) -> [Item] { (1...count).map { button("Tool \($0)", 10 + $0 * 90, 200) } + [button("Send", 10, 300)] }
         XCTAssertTrue(why(photos, photos + more(4))?.contains("'Send'") == true)
@@ -72,8 +116,33 @@ final class DoneGateTests: XCTestCase {
         }
     }
 
+    /// A chat shows the message that was just sent, and its "Send" button is new because something was typed.
+    func testWhatTheStepsWroteThemselvesIsNoQuestion() {
+        func why(_ wrote: [String], shows: String) -> String? {
+            var gate = gate(screen(photos))
+            gate.wrote(wrote)
+            return gate.stillOpen(seen: screen(photos), now: screen(photos + [text(shows, 300, 300), button("Attach", 300, 360)]), arrivedOnly: false)
+        }
+        XCTAssertNil(why(["How is my latest post doing?"], shows: "How is my latest post doing?"))
+        XCTAssertNil(why(["Hi Anna,\nare you free on Friday?\n"], shows: "are you free on Friday?"))
+        XCTAssertEqual(why(["How is my latest post doing?"], shows: "Send it without a picture?")?.contains("Send it without a picture?"), true, "the app asks that")
+        XCTAssertNotNil(why(["Delete"], shows: "Delete 3 photos?"), "one word of it was typed, the question is still the app's")
+    }
+
     func testAQuestionInOrdinaryTextIsNone() {
         XCTAssertNil(why(photos, photos + [text("Why is the sky blue?", 300, 300)]))
+    }
+
+    /// A post in a feed that ends in a question mark, with buttons elsewhere on the page.
+    func testAQuestionThatNothingNearCouldAnswerIsNone() {
+        let asked = text("Which one would you pick?", 300, 300)
+        XCTAssertNil(why(photos, photos + [asked, button("New tab", 300, 20)]), "above it")
+        XCTAssertNil(why(photos, photos + [asked, button("Scan free", 300, 700)]), "far below it")
+        XCTAssertNil(why(photos, photos + [asked, button("Open menu", 900, 320)]), "far beside it")
+        XCTAssertEqual(why(photos, photos + [asked, button("New tab", 300, 20), button("This one", 300, 360)])?.contains("[This one]"), true, "only what stands with it is told")
+        XCTAssertEqual(
+            why(photos, photos + [asked, text("Was it any good?", 300, 700), button("This one", 300, 340)])?.contains("Which one would you pick? [This one]"), true, "the question that can be answered"
+        )
     }
 
     /// The form went on to "Check your transfer". The model looks at that page and ends without a word.
@@ -215,6 +284,14 @@ final class DoneGateTests: XCTestCase {
         }
         XCTAssertFalse(StepRun.showsWhatWasBehind(after: ActionStep(op: "press", target: "Next"), seen: screen("Inbox"), now: screen("Benson")))
         XCTAssertFalse(StepRun.showsWhatWasBehind(after: nil, seen: screen("Inbox"), now: screen("Benson")))
+
+        // Going to a tab or a window that is open already.
+        func control(_ role: String) -> AXNodeSnapshot { AXNodeSnapshot(id: 1, role: role, title: "Benson", value: nil, x: 10, y: 10, w: 80, h: 24, isEnabled: true) }
+        let press = ActionStep(op: "press", target: "Benson"), tab = control("RadioButton/TabButton")
+        XCTAssertTrue(StepRun.showsWhatWasBehind(after: press, control: tab, seen: screen("Inbox"), now: screen("Benson")))
+        XCTAssertFalse(StepRun.showsWhatWasBehind(after: press, control: control("Button"), seen: screen("Inbox"), now: screen("Benson")))
+        XCTAssertFalse(StepRun.showsWhatWasBehind(after: press, control: tab, seen: screen("Inbox"), now: screen("Inbox")), "a tab inside the window")
+        for op in ["switch_tab", "focus_window"] { XCTAssertTrue(StepRun.showsWhatWasBehind(after: ActionStep(op: op, target: "Benson"), seen: screen("Inbox"), now: screen("Benson"))) }
     }
 
     func testWhichStepsCloseSomething() {

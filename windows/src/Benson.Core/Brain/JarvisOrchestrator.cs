@@ -51,7 +51,9 @@ public sealed partial class JarvisOrchestrator : IDisposable
     private readonly JarvisMemoryStore _memory;
     private readonly PersonaFile _personaFile = new();
     private string? PersonaPrompt() => Personas.Prompt(_state.Persona, _state.CallMe, _personaFile.Style);
-    private IReadOnlySet<string> SwitchedOffActions() => OfferedActions.SwitchedOff(_state.AllowShellCommands, _state.EnableBrowserCdp);
+    private IReadOnlySet<string> SwitchedOffActions() =>
+        OfferedActions.SwitchedOff(_state.AllowShellCommands, _state.EnableBrowserCdp, Skills?.Store.IsOn == true, HasMiniApps, HasBackgroundBrowser, hasImages: false);
+    private void LogAskedAgain(double seconds) => _state.AppendLog(string.Create(CultureInfo.InvariantCulture, $"AI: no answer had begun, so it was asked again ({seconds:0.0} s in all)"));
     private readonly GuideModeController _guide;
     private readonly IAccessibilityEngine _ax;
     private readonly IInputInjector _input;
@@ -129,6 +131,8 @@ public sealed partial class JarvisOrchestrator : IDisposable
         public string? Detail;
         /// <summary>A click whose words named another control than the one at its place. Meant like that when it comes again.</summary>
         public (string Words, string AtPoint)? Doubted;
+        /// <summary>A window name that fitted several. The model has seen since where it leads, so it is meant like that when it comes again.</summary>
+        public string? UnclearWindow;
         /// <summary>The words were for someone else, so the run was no use of Benson.</summary>
         public bool WasSideTalk;
         /// <summary>What is switched off for the rest of the task, because it was used for something that is never allowed.</summary>
@@ -143,8 +147,14 @@ public sealed partial class JarvisOrchestrator : IDisposable
         public bool HasMoreSteps;
         /// <summary>What the command was waiting for, and has happened.</summary>
         public WatchedTurn? Watched;
+        /// <summary>The words that a watch or a plan began this with. Nobody says them at that moment. Null when the user gave the command.</summary>
+        public string? Planned;
         /// <summary>What the task keeps an eye on from now on.</summary>
         public readonly List<Guid> StartedToWatch = [];
+        public readonly long Began = Stopwatch.GetTimestamp();
+        /// <summary>For the tip about the background.</summary>
+        public readonly WebTrail Trail = new();
+        public bool HasRoomForATip;
     }
 
     private RunTracker? _activeRun;
@@ -166,6 +176,10 @@ public sealed partial class JarvisOrchestrator : IDisposable
     private MessageField _typedInto;
     /// <summary>What the user said lately. Only their own words, never those of a command a page may have led to.</summary>
     private readonly List<(string Text, DateTimeOffset At)> _userWords = [];
+    /// <summary>What the user said before a watch or a plan began is about something else than the task it runs.</summary>
+    private DateTimeOffset _wordsCountFrom = DateTimeOffset.MinValue;
+    private List<string> WordsThatCountLocked(TimeSpan within) =>
+        [.. _userWords.Where(w => w.At > _wordsCountFrom && DateTimeOffset.UtcNow - w.At < within).Select(static w => w.Text)];
 
     /// <summary>Words taken as side talk a moment ago, in case the user meant Benson.</summary>
     private readonly HeardAside _heardAside = new();
@@ -188,6 +202,9 @@ public sealed partial class JarvisOrchestrator : IDisposable
     private DateTimeOffset _lastAssistantInvitedReplyAt = DateTimeOffset.MinValue;
     /// <summary>When Benson last asked the user something, until they say the next thing.</summary>
     private DateTimeOffset? _askedUserAt;
+    private string _askedUser = string.Empty;
+    /// <summary>The question that the user's command answers, for the task it started. Empty when it answers none.</summary>
+    private string _answeredQuestion = string.Empty;
     /// <summary>How long after its question the next words are the answer.</summary>
     private static readonly TimeSpan AnswerWindow = TimeSpan.FromSeconds(45);
     private bool _backgroundModeExplainedInSession;
@@ -342,6 +359,7 @@ public sealed partial class JarvisOrchestrator : IDisposable
         _safety = safety;
         _journal = journal;
         _memory = memory;
+        _journal.Forget = memory.Remove;
         _guide = guide;
         _ax = ax;
         _input = input;
@@ -363,6 +381,7 @@ public sealed partial class JarvisOrchestrator : IDisposable
         Opener = NewOpener();
         Arranger = NewArranger();
         _desk = NewDesk();
+        _questions = NewQuestionLook();
         _state.PropertyChanged += OnStateChanged;
         _state.IsHearingNewerWords = () => IsHearingNewerWords;
     }
@@ -537,7 +556,13 @@ public sealed partial class JarvisOrchestrator : IDisposable
             return;
         }
         // Untrusted origin: nothing is approved by itself, and it cannot be ignored.
-        void Run() => HandleLaterCommand(item.Command, item.FromUntrustedPlan);
+        void Run()
+        {
+            // The user said its name, so it starts as if they said it now. Its risky steps still ask.
+            if (item.Skill is { } skill && Skills is { } skills && SkillAssistant.CallIn(skill, [skill], skills.Store) is not null) HandleUserCommand(skill, fromOpenSession: true);
+            else if (item.Skill is not null) _state.ShowReply($"The skill for \u201C{item.Label}\u201D is gone or skills are off.", 60);
+            else HandleLaterCommand(item.Command, item.FromUntrustedPlan);
+        }
         if (isLate)
         {
             _state.AppendLog($"Timed command missed: {item.Label}");
@@ -654,7 +679,8 @@ public sealed partial class JarvisOrchestrator : IDisposable
         if (trimmed.Length == 0 || HasRunningTask || IsCurrentlyOrRecentlyScrolling()) return;
         if (OrchestratorHelpers.ShouldReadSelectionContext(trimmed) ||
             OrchestratorHelpers.ShouldReadClipboardContext(trimmed) ||
-            VoiceCommandParsers.ParseSystemAudioEarRequest(trimmed) is not null || Shortcuts?.Lookup(trimmed) is not null)
+            VoiceCommandParsers.ParseSystemAudioEarRequest(trimmed) is not null || Shortcuts?.Lookup(trimmed) is not null ||
+            Skills?.IsAboutSkills(trimmed, _state.WakeWord) == true)
             return;
 
         SpeculativeTarget? pendingPreOpen;
@@ -685,7 +711,7 @@ public sealed partial class JarvisOrchestrator : IDisposable
                 return;
             }
             mayBeSideTalk = IgnorePolicy.IgnoreCouldBeHonored(
-                fromOpenSession, turn: 1, untrustedOrigin: false, trimmed, _state.WakeWord, IsInConversation);
+                fromOpenSession, turn: 1, untrustedOrigin: false, trimmed, _state.WakeWord, IsInConversation, answersBenson: Skills?.IsBeingAnswered == true);
             oldDraft = _speculativeDraft;
             _speculativeDraft = null;
             oldPending = _pendingDraftCts;
@@ -746,9 +772,10 @@ public sealed partial class JarvisOrchestrator : IDisposable
                     _state.BackgroundModeEnabled, _state.EnablePrivacyShield, [menuText, ScreenReceipt.OutsideThePicture(look.FurtherDown), desktop.Grid], _memory.LoadPromptSnippet(),
                     coordinateSpace: route.CoordSpace, personaPrompt: PersonaPrompt(), openMic: mayBeSideTalk, heardAside: RecentAside(),
                     modelId: draftModelId, isNewSession: IsNewSession, previousApp: PreviousAppName(front, excluded),
-                    drawings: DrawingsOnScreen.Describe(_state.DrawingsInSight, frame, route.CoordSpace),
+                    drawings: DrawingsOnScreen.Describe(_state.Drawings, frame, route.CoordSpace),
                     openingNote: opening is null ? null : OpeningPagePolicy.Note(opening.Value),
-                    pauseNote: SpokenPause.MayGoOnNote);
+                    pauseNote: SpokenPause.MayGoOnNote,
+                    skillNote: Notes(Notes(SkillNote(trimmed), EffortNote(trimmed)), _memory.LearningNote()));
                 List<ConversationMessage> msgs;
                 lock (_lock) msgs = [.. _sessionMessages.Select(ActionJournal.WithoutPictures), new ConversationMessage(ConversationRole.User, turnText, imageBase64: b64, imageWidth: (int)frame.EncodedSize.Width, imageHeight: (int)frame.EncodedSize.Height)];
                 bool draftWebSearch = route.IsDirectAnthropic && _state.EnableAnthropicWebSearch;
@@ -764,7 +791,8 @@ public sealed partial class JarvisOrchestrator : IDisposable
                     EnableWebSearch: draftWebSearch,
                     OnServerSearchStarted: draftWebSearch ? () => { lock (_lock) _sessionWebTainted = true; } : null,
                     ActsAtOnce: TurnReasoningPolicy.ActsAtOnce(trimmed, look: 1),
-                    SwitchedOff: SwitchedOffActions());
+                    SwitchedOff: SwitchedOffActions(),
+                    OnAskedAgain: LogAskedAgain);
                 var llmTask = Task.Run<LLMResponseResult?>(async () =>
                 {
                     try
@@ -883,7 +911,7 @@ public sealed partial class JarvisOrchestrator : IDisposable
             SleepListening();
             return;
         }
-        if (!preserveTaintSkipHostSeed && (MutesItself(command) || StopsWatching(command))) return;
+        if (!preserveTaintSkipHostSeed && (MutesItself(command) || MovesGuide(command) || StopsWatching(command))) return;
         if (IsPausedByUser && PausePolicy.IsResumeCommand(command, _state.WakeWord))
         {
             ResumeFromUserPause();
@@ -934,7 +962,7 @@ public sealed partial class JarvisOrchestrator : IDisposable
         Guid taskId = Guid.NewGuid();
         var cts = new CancellationTokenSource();
         var taskToken = cts.Token;
-        var run = new RunTracker(taskId) { Watched = watched };
+        var run = new RunTracker(taskId) { Watched = watched, Planned = preserveTaintSkipHostSeed ? command : null };
         double spentBefore = _state.UsageStats.TotalEstimatedUsd;
         string? clipboard = _tools.ClipboardMark();
         if (!preserveTaintSkipHostSeed && SecondsSinceLastWord?.Invoke() is { } quiet) run.LastWordAt = DateTimeOffset.UtcNow.AddSeconds(-quiet);
@@ -946,15 +974,13 @@ public sealed partial class JarvisOrchestrator : IDisposable
             _steeringQueue.Clear();
             _taskExecutedAnyAction = false;
             _wantsNewSession = false;
+            _skillReply = null;
             _taskActed = false;
             _messagesAtTaskStart = _sessionMessages.Count;
             _continuationHold = null;
             _waitsForMore = null;
-            if (preserveTaintSkipHostSeed)
-            {
-                _sessionWebTainted = true;
-                _userWords.Clear();
-            }
+            _wordsCountFrom = preserveTaintSkipHostSeed ? DateTimeOffset.UtcNow : DateTimeOffset.MinValue;
+            if (preserveTaintSkipHostSeed) _sessionWebTainted = true;
             else
             {
                 NoteNamedSitesLocked(command);
@@ -970,6 +996,7 @@ public sealed partial class JarvisOrchestrator : IDisposable
             _hasRunningTask = true;
         }
 
+        _safety.ForgetPages();
         _input.StartHardwareMonitor();
         _ = Task.Run(async () =>
         {
@@ -1045,8 +1072,12 @@ public sealed partial class JarvisOrchestrator : IDisposable
                     if (isCurrentTask)
                     {
                         _hasRunningTask = false;
+                        _endingTaskId = taskId;
                     }
                 }
+                if (isCurrentTask) _input.ScreenIsAtRest();
+                // A task that got this far without finishing is not part of a skill.
+                if (isCurrentTask) Skills?.Recorder.Finish(completed: false);
                 try { cts.Dispose(); } catch { }
                 lock (_lock)
                 {
@@ -1063,9 +1094,10 @@ public sealed partial class JarvisOrchestrator : IDisposable
                 if (startsAfresh)
                 {
                     ClearSession();
-                    _state.ShowReply(NewSessionReply, 2.2);
+                    _state.ShowBarNote(NewSessionReply, 2);
                 }
                 if (run.SaidNext is { } next && IsActiveTask(taskId)) HandleUserCommand(next, fromOpenSession: true);
+                lock (_lock) if (_endingTaskId == taskId) _endingTaskId = null;
             }
         }, CancellationToken.None);
     }
@@ -1157,6 +1189,18 @@ public sealed partial class JarvisOrchestrator : IDisposable
         mute();
         return true;
     }
+
+    /// <summary>"Next", "back" and "done" while a guide is on the screen: the same as its buttons. A task goes on.</summary>
+    private bool MovesGuide(string said)
+    {
+        if (ReadGuideOrder(said) is not { } order) return false;
+        if (!HasRunningTask && _state.Phase == JarvisPhase.Listening) _state.Phase = JarvisPhase.Sleeping;
+        _guide.Take(order);
+        return true;
+    }
+
+    /// <summary>What it tells the guide that is on the screen, null when there is none or when it says something else.</summary>
+    internal GuideOrder? ReadGuideOrder(string said) => _guide.IsActive ? GuideOrders.Read(said, _state.WakeWord) : null;
 
     // Joining a command with speech that goes on right after it
 
@@ -1250,9 +1294,22 @@ public sealed partial class JarvisOrchestrator : IDisposable
         {
             if (_activeTaskId != taskId) return false;
             _taskActed = true;
+            _lastTaskOnScreen = taskId;
             return true;
         }
     }
+
+    /// <summary>The next request to the model has the new level.</summary>
+    /// <returns>What the user sees of it. Null when the words are not about that.</returns>
+    private string? SetsEffort(string said)
+    {
+        if (VoiceCommandParsers.ParseEffortVoiceCommand(said) is not { } asked) return null;
+        var next = (asked.Kind == EffortCommandKind.Absolute ? asked.Level!.Value : _state.ReasoningEffort.Stepped(asked.Delta)).Folded();
+        _state.ReasoningEffort = next;
+        return StatusPillPolicy.EffortLabel(next);
+    }
+
+    private string? EffortNote(string words) => VoiceCommandParsers.EffortNote(words, _state.ReasoningEffort);
 
     public void InjectSteeringNote(string raw, bool fromOpenSession = false)
     {
@@ -1261,7 +1318,7 @@ public sealed partial class JarvisOrchestrator : IDisposable
         if (text.Length == 0) return;
         if (VoiceCommandParsers.IsDirectSleepCommand(text)) { SleepListening(); return; }
         if (VoiceCommandParsers.IsExplicitStopIntent(text)) { EmergencyStop(); return; }
-        if (MutesItself(text) || StopsWatching(text)) return;
+        if (MutesItself(text) || MovesGuide(text) || StopsWatching(text)) return;
         if (HasRunningTask && _state.PendingConfirmation is { IsMessage: true })
         {
             var answer = MessageAnswer.Read(text, _state.WakeWord, VoiceLexicon.Active, filterSideTalk: false);
@@ -1271,15 +1328,23 @@ public sealed partial class JarvisOrchestrator : IDisposable
             return;
         }
         // Typed words never allow the step on a card: the button does, or saying it.
-        if (HasRunningTask && _state.PendingConfirmation is { IsMessage: false })
+        if (_state.PendingConfirmation is { IsMessage: false } card)
         {
-            if (VoiceTurnPolicy.IsPlainNo(text, _state.WakeWord, VoiceLexicon.Active))
+            if (VoiceTurnPolicy.IsPlainNo(text, _state.WakeWord, VoiceLexicon.Active, card))
                 _safety.Answer(false, p => _state.PendingConfirmation = p, _tts.Stop);
             else TakeCardWords(text, soundsLikeNo: false);
             return;
         }
         if (IsPausedByUser && PausePolicy.IsResumeCommand(text, _state.WakeWord)) { ResumeFromUserPause(); return; }
         if (!HasRunningTask) { StartUserCommand(text, fromOpenSession, preserveTaintSkipHostSeed: false, address); return; }
+        // "Lower your effort" is about Benson. The task goes on, and what is being planned is not planned again.
+        if (SetsEffort(WakeWordMatcher.StripLeadingWakeWord(text, _state.WakeWord) ?? text) is { } effort)
+        {
+            _state.FlashNoted(2, effort);
+            _state.AppendLog($"{effort}, said while working");
+            EndVoiceHold("carried on (effort)");
+            return;
+        }
         // "Scroll down" moves the page and changes nothing about the task.
         if (VoiceCommandParsers.ParseLiveScrollSteps(text) is { IsPureScroll: true, Steps.Count: > 0 } scroll)
         {
@@ -1428,13 +1493,13 @@ public sealed partial class JarvisOrchestrator : IDisposable
     private void RecordJevUsage(JevVoiceTriage triage)
     {
         _state.JevCallsCount++;
-        _state.RecordUsage(triage.InputTokens, 0, 0, triage.CostUsd ?? JevClient.EstimatedCostUsd(triage.InputTokens));
+        _state.RecordUsage(triage.InputTokens, 0, 0, triage.CostUsd ?? JevClient.EstimatedCostUsd(triage.InputTokens), triage.Provider);
     }
 
     private void RecordGeminiUsage(int inputTokens)
     {
         _state.GeminiDecisionCallsCount++;
-        _state.RecordUsage(inputTokens, 0, 0, GeminiDecisionClient.EstimatedCostUsd(inputTokens));
+        _state.RecordUsage(inputTokens, 0, 0, GeminiDecisionClient.EstimatedCostUsd(inputTokens), "Google");
     }
 
     private void EnqueueSteeringNoteNow(string text)
@@ -1508,19 +1573,23 @@ public sealed partial class JarvisOrchestrator : IDisposable
 
     /// <summary>
     /// Stops everything Benson does, with what the task began to keep an eye on. With nothing else to stop, it is about all
-    /// that is being watched.
+    /// that is being watched and what is done in the background.
     /// </summary>
     public void EmergencyStop()
     {
-        bool isOnlyWatching = !_tts.IsSpeaking && _state.PendingConfirmation is null;
+        bool isNothingElse = !_tts.IsSpeaking && _state.PendingConfirmation is null;
         Guid[] begun = [];
+        bool wasHalfway;
         lock (_lock)
         {
-            if (_hasRunningTask) (isOnlyWatching, begun) = (false, [.. _activeRun?.StartedToWatch ?? []]);
+            wasHalfway = _hasRunningTask && _taskActed;
+            if (_hasRunningTask) (isNothingElse, begun) = (false, [.. _activeRun?.StartedToWatch ?? []]);
         }
-        var ended = _desk.End(o => isOnlyWatching || begun.Contains(o.Id));
+        _desk.End(o => begun.Contains(o.Id));
+        string? ended = isNothingElse ? EndWhatGoesOn() : null;
         StopEverything();
-        if (isOnlyWatching && ended.Count > 0) _state.ShowBarNote("Stopped watching");
+        if (ended is not null) _state.ShowBarNote(ended);
+        if (wasHalfway) OfferTip(HowTaskEnded.Stopped);
     }
 
     private void StopEverything()
@@ -1578,10 +1647,12 @@ public sealed partial class JarvisOrchestrator : IDisposable
     private void OnStateChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName == nameof(AppState.RemembersConversation) && !_state.RemembersConversation) Conversation?.Forget();
+        if (e.PropertyName == nameof(AppState.UsesSkills) && !_state.UsesSkills) Skills?.Recorder.Clear();
+        if (e.PropertyName is nameof(AppState.UsesSkills) or nameof(AppState.SuggestsSkills) && !(_state.UsesSkills && _state.SuggestsSkills)) Skills?.Habits?.Clear();
         if (e.PropertyName == nameof(AppState.PendingConfirmation) && _state.PendingConfirmation is null) EndCardTalk();
     }
 
-    public const string NewSessionReply = "Started a fresh session.";
+    public const string NewSessionReply = "New session started";
 
     /// <summary>The user asked for a new session in their own words. It begins once the rest of what they asked for is done.</summary>
     private bool _wantsNewSession;
@@ -1614,6 +1685,8 @@ public sealed partial class JarvisOrchestrator : IDisposable
             _openingPage = null;
         }
         Conversation?.Forget();
+        Skills?.Recorder.Clear();
+        Skills?.StopTalking();
         _journal.Clear();
         _state.DismissErrorPill();
         _state.ClearDrawings();
@@ -1639,6 +1712,7 @@ public sealed partial class JarvisOrchestrator : IDisposable
 
     public async Task UndoLastTaskAsync()
     {
+        Skills?.Recorder.Forget(_journal.LastCompletedTask?.Command);
         var undone = await _state.UndoingAsync(() =>
             _journal.RewindLastTaskAsync(_tools, _input, _ax, allowScriptReuse: true, _state.EnableBrowserCdp ? _state.CdpPort : null)).ConfigureAwait(false);
         if (undone is null) return;
@@ -1690,7 +1764,7 @@ public sealed partial class JarvisOrchestrator : IDisposable
                         ? IsAppProtectedOrPrivacyBlocked(hit.AppName, hit.ProcessName, hit.Pid, excluded)
                         : IsFrontmostProtectedOrPrivacyBlocked(out RunningAppInfo _, excluded);
                     Task<bool> Scrolls(PointD? at) =>
-                        MovesAsync(() => _input.ScrollSmoothAsync(dx, dy, steps, at, preserveCursor: at.HasValue, scrollCt), scrollCt);
+                        MovesAsync(() => _input.ScrollSmoothAsync(dx, dy, steps, at, preserveCursor: at.HasValue, scrollCt), at ?? cursor, scrollCt);
 
                     if (IsOffLimits(fallbackPt ?? cursor))
                     {
@@ -1700,10 +1774,11 @@ public sealed partial class JarvisOrchestrator : IDisposable
                     _vision.InvalidateBuffer();
                     bool moved = await Scrolls(fallbackPt).ConfigureAwait(false);
                     // The pointer rests on something that does not scroll, such as a tab.
-                    if (!moved && fallbackPt is null && MiddleOfFrontWindow() is { } middle && !IsOffLimits(middle))
+                    foreach (var place in moved || fallbackPt is not null ? [] : OtherPlacesToScroll())
                     {
-                        _state.AppendLog("Scrolling moved nothing under the pointer: scrolled the middle of the window");
-                        await Scrolls(middle).ConfigureAwait(false);
+                        if (IsOffLimits(place)) continue;
+                        _state.AppendLog("Scrolling moved nothing under the pointer: scrolled another place in the window");
+                        if (await Scrolls(place).ConfigureAwait(false)) break;
                     }
                     _vision.InvalidateBuffer();
                 }
@@ -1734,22 +1809,14 @@ public sealed partial class JarvisOrchestrator : IDisposable
     }
 
     private Task<bool> ScrollsAsync(int dx, int dy, PointD? at, bool preserve, CancellationToken ct) =>
-        MovesAsync(() => { _input.Scroll(dx, dy, at, preserve); return Task.CompletedTask; }, ct);
+        MovesAsync(() => { _input.Scroll(dx, dy, at, preserve); return Task.CompletedTask; }, at ?? _input.CurrentMouseLocation(), ct);
 
-    /// <summary>Scrolls and says whether anything moved. Without a picture there is no telling, and that counts as moved.</summary>
-    private async Task<bool> MovesAsync(Func<Task> scroll, CancellationToken ct)
+    /// <summary>Scrolls and says whether anything moved.</summary>
+    private async Task<bool> MovesAsync(Func<Task> scroll, PointD at, CancellationToken ct)
     {
         var before = TakePrint();
         await scroll().ConfigureAwait(false);
-        if (before is null) return true;
-        long began = Environment.TickCount64;
-        do
-        {
-            await Task.Delay(30, ct).ConfigureAwait(false);
-            if (TakePrint() is not { } now || now.MovedSince(before).Count > 0) return true;
-        }
-        while (Environment.TickCount64 - began < ScrollAim.AnswerMs);
-        return false;
+        return await ScrollAim.MovedAsync(before, at, TakePrint, ct).ConfigureAwait(false);
     }
 
     private ScrollDirection? _lastScrollDirection;
@@ -1762,7 +1829,7 @@ public sealed partial class JarvisOrchestrator : IDisposable
         // "Scroll up" while it goes down is a new wish too.
         bool ScrolledByWords() { lock (_lock) return _userScrolledAt > began; }
         string end = await new SteadyScroll(lines).RunAsync(
-            _input, at ?? _ax.ResolveScrollFallbackPoint(_input.CurrentMouseLocation()), MiddleOfFrontWindow, () => _ax.GetFrontmostApp().Pid, TakePrint,
+            _input, at ?? _ax.ResolveScrollFallbackPoint(_input.CurrentMouseLocation()), OtherPlacesToScroll, () => _ax.GetFrontmostApp().Pid, TakePrint,
             () => IsInterrupted || ScrolledByWords() ? SteadyScroll.Spoke : null, ct).ConfigureAwait(false);
         _vision.InvalidateBuffer();
         _state.AppendLog($"Scrolling: {end} ({Stopwatch.GetElapsedTime(began).TotalSeconds:0} s)");
@@ -1786,12 +1853,12 @@ public sealed partial class JarvisOrchestrator : IDisposable
         }
     }
 
-    /// <summary>The middle of the window in front, when the pointer is somewhere in that window.</summary>
-    private PointD? MiddleOfFrontWindow()
+    /// <summary>Other places in the window in front, when the pointer is somewhere in that window.</summary>
+    private PointD[] OtherPlacesToScroll()
     {
         int pid = _ax.GetFrontmostApp().Pid;
         var cursor = _input.CurrentMouseLocation();
-        return _ax.WindowsFromTop().FirstOrDefault(w => w.App.Pid == pid) is { Frame: var frame } && frame.Contains(cursor) ? frame.Center : null;
+        return _ax.WindowsFromTop().FirstOrDefault(w => w.App.Pid == pid) is { Frame: var frame } && frame.Contains(cursor) ? ScrollAim.OtherPlaces(frame, cursor) : [];
     }
 
     /// <summary>The user had the page moved after the picture of this turn. Waits for a scroll that is still running.</summary>
@@ -1981,6 +2048,7 @@ public sealed partial class JarvisOrchestrator : IDisposable
     /// <param name="andItsCommands">The user said stop, so what the task has started and what still goes on is stopped as well.</param>
     private void CancelActiveWork(bool andItsCommands = false)
     {
+        _questions.End();
         CancellationTokenSource? cts, waitCts;
         Guid? stopped = null;
         lock (_lock)
@@ -2004,11 +2072,15 @@ public sealed partial class JarvisOrchestrator : IDisposable
         ClearPauseState();
         EndVoiceHold(null);
         _safety.ForgetAgreement();
+        _safety.ForgetPages();
+        Skills?.Recorder.Finish(completed: false);
         if (stopped is { } task) _commands.StopOf(task);
     }
 
-    private async Task RunCommandPipelineAsync(Guid taskId, string command, bool fromOpenSession, byte[]? openWav, ActiveDraft? matchingDraft, bool skipTier0, bool shouldSettleScroll, SpokenAddress? address, NameCheck? startedNameCheck, RunTracker run, CancellationToken ct, bool isShortcutStep = false, string? windowsNote = null)
+    private async Task RunCommandPipelineAsync(Guid taskId, string command, bool fromOpenSession, byte[]? openWav, ActiveDraft? matchingDraft, bool skipTier0, bool shouldSettleScroll, SpokenAddress? address, NameCheck? startedNameCheck, RunTracker run, CancellationToken ct, bool isShortcutStep = false, string? windowsNote = null, SkillHandoff? handoff = null)
     {
+        // The rest of a saved skill is put to the model in Benson's words.
+        bool isOwnWords = !skipTier0 && handoff is null;
         bool ranShortcut = false;
         async Task RunShortcut(VoiceShortcut shortcut)
         {
@@ -2016,12 +2088,17 @@ public sealed partial class JarvisOrchestrator : IDisposable
             matchingDraft?.Bridge.Cancel();
             await RunShortcutAsync(shortcut, taskId, fromOpenSession, run, ct).ConfigureAwait(false);
         }
-        if (!skipTier0)
+        if (isOwnWords)
         {
             // An instant command acts at once, so nothing is joined to it any more.
             lock (_lock) { if (_activeTaskId == taskId) _taskActed = true; }
+            if (await AnsweredAboutSkillsAsync(command, fromOpenSession, run, ct).ConfigureAwait(false))
+            {
+                matchingDraft?.Bridge.Cancel();
+                return;
+            }
             // A shortcut starts no other one, and what a schedule or a page brings starts none.
-            if (await RanAtOnceAsync(command, fromOpenSession, isShortcutStep ? null : RunShortcut, ct).ConfigureAwait(false))
+            if (!LeavesToSkillTalk(command) && await RanAtOnceAsync(command, fromOpenSession, isShortcutStep ? null : RunShortcut, ct).ConfigureAwait(false))
             {
                 matchingDraft?.Bridge.Cancel();
                 if (ranShortcut) return;
@@ -2030,28 +2107,35 @@ public sealed partial class JarvisOrchestrator : IDisposable
                 return;
             }
             lock (_lock) { if (_activeTaskId == taskId) _taskActed = false; }
+            Skills?.Heard(command);
         }
 
         var route = ResolveProviderRoute();
         if (route is null)
         {
             run.Outcome = TaskRunOutcome.NoProvider;
-            var missingKeyMsg = _state.ProviderChoice == LLMProviderChoice.OpenRouter
+            bool wantsSignIn = _state.ProviderChoice == LLMProviderChoice.ChatGPT;
+            var missingKeyMsg = wantsSignIn
+                ? "Sign in to ChatGPT in Benson to continue."
+                : _state.ProviderChoice == LLMProviderChoice.OpenRouter
                 ? $"Add an OpenRouter API key in Settings before {AssistantName.Current} can act."
+                : _state.ProviderChoice == LLMProviderChoice.DeepSeek
+                ? $"Add a DeepSeek API key in Settings before {AssistantName.Current} can act."
                 : "Add an Anthropic, OpenAI, OpenRouter, or Custom API key in Settings first.";
-            _state.ErrorPillLabel = "No API key";
+            _state.ErrorPillLabel = wantsSignIn ? "Not signed in" : "No API key";
             _state.Phase = JarvisPhase.Error;
             _overlay.SyncStatusPillNow();
-            _state.ShowReply(missingKeyMsg, 8.0, speak: true, isError: true, actionLabel: "Add Key", action: _overlay.ShowSettingsWindow);
+            _state.ShowReply(missingKeyMsg, 8.0, speak: true, isError: true, actionLabel: wantsSignIn ? "Sign In" : "Add Key", action: _overlay.ShowSettingsWindow);
             return;
         }
 
         // Not a command this computer could run by itself, so a model is about to be asked. Was it said to Benson at all?
         var nameCheck = startedNameCheck ?? StartNameCheck(command, address);
-        // What a schedule or a page brings is no answer of the user's.
-        if (!skipTier0)
+        lock (_lock)
         {
-            lock (_lock) _askedUserAt = null;
+            // What a schedule or a page brings is no answer of the user's.
+            _answeredQuestion = !skipTier0 && IsAnswer(_askedUserAt, DateTimeOffset.UtcNow) ? _askedUser : string.Empty;
+            if (!skipTier0) _askedUserAt = null;
         }
 
         // The refusal is a reply too, and words about Benson get none.
@@ -2070,7 +2154,9 @@ public sealed partial class JarvisOrchestrator : IDisposable
         }
 
         var front = _ax.GetFrontmostApp();
-        _journal.BeginTask(command, front.ProcessName, front.AppName, front.MainWindowHandle);
+        // Finishing a skill is one task with the part it did itself, so "undo all of that" takes back both.
+        if (handoff is null) _journal.BeginTask(command, front.ProcessName, front.AppName, front.MainWindowHandle);
+        Skills?.Recorder.Begin(handoff?.Said ?? command, fromUser: !skipTier0, handoff?.Name, handoff?.Done);
         _state.Phase = JarvisPhase.Thinking;
         _state.LiveStatusText = OrchestratorHelpers.ThinkingStatusLabel(command);
         _overlay.SyncStatusPillNow();
@@ -2078,8 +2164,9 @@ public sealed partial class JarvisOrchestrator : IDisposable
 
         string? preOpenedNote = null;
         _openingPage = null;
-        if (!skipTier0 && TakeMatchingPreOpen(command) is { } pre)
+        if (isOwnWords && TakeMatchingPreOpen(command) is { } pre)
         {
+            NoteOpened(pre.Target);
             // A site that is still opening never holds up the command: the model gets it at once, and the loop waits
             // for the page before the first step or look that needs it. An app has to be there first.
             if (pre.Target.Kind == SpeculativeTargetKind.Url && !IsPreOpenedPageThere(pre.Task))
@@ -2093,14 +2180,16 @@ public sealed partial class JarvisOrchestrator : IDisposable
             }
         }
         string? nameNote = null;
-        if (!skipTier0) lock (_lock) (nameNote, _nameNote) = (_nameNote, null);
-        if (!skipTier0 && preOpenedNote is null && _openingPage is null)
+        if (isOwnWords) lock (_lock) (nameNote, _nameNote) = (_nameNote, null);
+        // While a skill is being described, going to a window is one of its steps, not something to do now.
+        if (isOwnWords && preOpenedNote is null && _openingPage is null && Skills?.IsDescribing(command) != true)
         {
             var (there, note) = await SwitchWindowAsync(command, _state.ExcludedAppNameSet(), ct).ConfigureAwait(false);
             nameNote ??= note;
             if (there is not null)
             {
                 preOpenedNote = there.Label;
+                NoteOpened(new(SpeculativeTargetKind.Window, there.Name));
                 front = _ax.GetFrontmostApp();
                 // What was seen of the window before is no longer in front, even when the app is the same.
                 if (matchingDraft is not null) GiveUp(matchingDraft);
@@ -2108,7 +2197,7 @@ public sealed partial class JarvisOrchestrator : IDisposable
             }
         }
         // Looked up beside the first look at the screen, and told once.
-        var nameNotes = skipTier0 || nameNote is not null ? Task.FromResult(nameNote) : Task.Run(() => MisheardNote(command), ct);
+        var nameNotes = !isOwnWords || nameNote is not null ? Task.FromResult(nameNote) : Task.Run(() => MisheardNote(command), ct);
         // Told with a look, and told for good once an answer to it is used.
         bool toldName = false, hasToldName = false;
         bool webTaintedBefore;
@@ -2136,7 +2225,7 @@ public sealed partial class JarvisOrchestrator : IDisposable
         int lastLooks = 0;
         // What fresh eyes get to see then, and what the user heard at the end.
         List<string> saidBefore;
-        lock (_lock) saidBefore = [.. _userWords.Where(w => DateTimeOffset.UtcNow - w.At < UserWordsLifetime).Select(w => w.Text)];
+        lock (_lock) saidBefore = WordsThatCountLocked(UserWordsLifetime);
         if (saidBefore is [.., var newest] && newest == AsRemembered(command)) saidBefore.RemoveAt(saidBefore.Count - 1);
         string? screenBefore = null, heardAtTheEnd = null;
         List<(StepRun Steps, List<string> Back)> work = [];
@@ -2147,6 +2236,9 @@ public sealed partial class JarvisOrchestrator : IDisposable
         (StepRun Steps, LLMResponseResult Reply, string Plan)? leftOver = null;
         bool leftOverHasCome = false;
         bool triaged = false;
+        // The name stood in the middle of the sentence and the helper took it for talk about Benson. It is an order if the
+        // model finds something to do in it, and else nothing was said to Benson.
+        bool isInDoubt = false;
         bool retriedDeadClick = false;
         bool lookedOnArrival = false;
         bool severalParts = !VoiceCommandParsers.IsSingleStepCommand(command);
@@ -2158,10 +2250,14 @@ public sealed partial class JarvisOrchestrator : IDisposable
         bool leftScreenAlone = false;
         int observeOnlyStreak = 0;
         int toolNudgeCount = 0;
-        bool hasAskedForSteps = false;
+        bool hasAskedForSteps = false, hasAskedForAnswer = false;
+        // Something Benson said in this task was shown to the user.
+        bool hasHeard = false;
         int consecutiveFailedTurns = 0;
         int mostRepeats = 3;
         bool hadTrouble = false, thinksHarder = false;
+        // What the bar says while the model thinks.
+        string Label(string usual) => thinksHarder && TurnReasoningPolicy.ThinksHarderInTrouble(_state.ReasoningEffort) ? StatusPillPolicy.ThinkingHarderLabel : usual;
         // The reply that only told how it is done, while it is thought about.
         LLMResponseResult? toldHow = null;
         bool thoughtAboutTelling = false;
@@ -2177,7 +2273,8 @@ public sealed partial class JarvisOrchestrator : IDisposable
         List<string> previousResults = [];
         // What the last reply drew, also in words for the model. Null when it drew nothing.
         List<HUDDrawing> drawings = [];
-        string? drawn = null;
+        string? drawn = null, notDrawn = null;
+        int timesNotDrawn = 0;
         List<string> recentSignatures = [];
         string activeUserCommand = command;
         var goal = new TaskGoal(command);
@@ -2188,7 +2285,7 @@ public sealed partial class JarvisOrchestrator : IDisposable
         bool taskRanInfoTool = false;
         string? lastUnsentSay = null;
         // What the model may miss: that the word can be a part of the page in front.
-        string? extraTrustedNoteForNextTurn = !skipTier0 && SpokenPlaces.PartOfPage(command) is { } place &&
+        string? extraTrustedNoteForNextTurn = isOwnWords && SpokenPlaces.PartOfPage(command) is { } place &&
             (SafetyGate.IsBrowserApp(front.AppName) || SafetyGate.IsBrowserApp(front.ProcessName))
             ? SpokenPlaces.PartOfPageNote(place) : null;
         extraTrustedNoteForNextTurn = Notes(windowsNote, extraTrustedNoteForNextTurn);
@@ -2226,7 +2323,7 @@ public sealed partial class JarvisOrchestrator : IDisposable
         {
             if (text.Contains('?'))
             {
-                lock (_lock) _askedUserAt = DateTimeOffset.UtcNow;
+                lock (_lock) (_askedUserAt, _askedUser) = (DateTimeOffset.UtcNow, text);
             }
             if (IgnorePolicy.AssistantInvitedAReply(text))
             {
@@ -2246,7 +2343,7 @@ public sealed partial class JarvisOrchestrator : IDisposable
         // Heard without the name: only now it is known that the words were for Benson. A failure and its button stay.
         void DismissReplyBefore()
         {
-            if (_state is { ReplyText.Length: > 0, IsReplyStreaming: false, IsReplyError: false, ReplyActionLabel: null }) _state.DismissReplyOnceRead();
+            if (_state is { ReplyText.Length: > 0, IsReplyStreaming: false, IsReplyError: false } && (_state.ReplyActionLabel is null || _state.IsReplyButtonATips)) _state.DismissReplyOnceRead();
         }
 
         void EndSideTalk()
@@ -2280,6 +2377,7 @@ public sealed partial class JarvisOrchestrator : IDisposable
             NoteReplyShown(stallMsg);
             _state.AppendLog($"Jarvis: {stallMsg}");
             _state.ShowReply(stallMsg, 10.0, speak: true, avoidRect: ResolveCurrentReplyAvoidRect(lastActionLogical, new SizeD(1920, 1080)));
+            OfferTip(HowTaskEnded.Stuck);
             finishedWithOutcome = true;
             return true;
         }
@@ -2318,10 +2416,14 @@ public sealed partial class JarvisOrchestrator : IDisposable
 
         void EndForUser()
         {
+            Skills?.Recorder.Finish(completed: run.Outcome == TaskRunOutcome.Completed);
             var undo = _journal.FinishTask();
             undoIsOffered = undo is not null;
-            if (undo is not null) _state.ShowUndoChip(undo);
+            // What was remembered without being asked is there to be read, and to be taken back.
+            if (undo is not null && undo.StartsWith(ActionJournal.RememberedStart, StringComparison.Ordinal)) _state.ShowUndoChip(undo, 9);
+            else if (undo is not null) _state.ShowUndoChip(undo);
             _cues.Play(SoundCue.Done);
+            if (run.Outcome == TaskRunOutcome.Completed && run.Actions > 0 && !hadTrouble) _state.Smile();
         }
 
         // The last look has found something to do. False when the user is at something else by now.
@@ -2343,6 +2445,7 @@ public sealed partial class JarvisOrchestrator : IDisposable
             _state.HideUndoChip();
             if (undoIsOffered) _journal.GoOn();
             else _journal.BeginTask(command, front.ProcessName, front.AppName, front.MainWindowHandle);
+            Skills?.Recorder.GoOn(handoff?.Said ?? command);
             _state.Phase = JarvisPhase.Acting;
             _overlay.SyncStatusPillNow();
             Trace?.Invoke("goes on", "the last look found something to do");
@@ -2434,6 +2537,9 @@ public sealed partial class JarvisOrchestrator : IDisposable
                     _spokenCommand = string.Join(" ", newSteering);
                     _saidThisTask.Add(_spokenCommand);
                 }
+                // From here on the user says what to do, not the skill.
+                if (TakeoverNow is { } takeover) takeover.UserSteered = true;
+                if (!skipTier0) Skills?.Heard(string.Join("; ", newSteering));
                 unansweredSteering.AddRange(newSteering);
             }
 
@@ -2486,7 +2592,8 @@ public sealed partial class JarvisOrchestrator : IDisposable
                 command,
                 _state.WakeWord,
                 engagedRecently,
-                actionsAlreadyRan: anyActionsExecutedInTask);
+                actionsAlreadyRan: anyActionsExecutedInTask,
+                answersBenson: Skills?.IsBeingAnswered == true);
 
             ModelTier turnTier;
             var turnEffort = _state.ReasoningEffort;
@@ -2683,13 +2790,15 @@ public sealed partial class JarvisOrchestrator : IDisposable
                 if (triage is not null)
                 {
                     if (triage.WantsSleep) { SleepListening(); return; }
-                    if (triage.IsLikelySideChatter)
+                    isInDoubt = triage.IsLikelySideChatter && VoiceTurnPolicy.FindWakeMatchRanges(command, _state.WakeWord).Count > 0;
+                    if (isInDoubt) _state.AppendLog("Triage: maybe only about Benson.");
+                    else if (triage.IsLikelySideChatter)
                     {
                         _state.AppendLog("Triage: side chatter ignored.");
                         EndSideTalk();
                         return;
                     }
-                    DismissReplyBefore();
+                    else DismissReplyBefore();
                 }
 
                 // Judged already: words about Benson never reach the model.
@@ -2784,6 +2893,7 @@ public sealed partial class JarvisOrchestrator : IDisposable
                     ? new SizeD(activeFrame.LogicalBounds.Width, activeFrame.LogicalBounds.Height)
                     : new SizeD(1920, 1080);
 
+                _seenInFront.Note(IsBrowser(front), desktop.WindowTitle);
                 previousResults.AddRange(_commands.TakeEnded().Select(RedactIfEnabled));
                 List<string> told = [.. previousResults, .. _commands.GoingOn().Select(RedactIfEnabled)];
                 if (turn > 1) told.Add(watch.Receipt(desktop));
@@ -2829,9 +2939,11 @@ public sealed partial class JarvisOrchestrator : IDisposable
                     isNewSession: turn == 1 && IsNewSession,
                     previousApp: previousApp,
                     drawings: onScreen,
-                    scheduledNote: turn == 1 ? Notes(Scheduler.Note(), WatchOrder.Note(_desk.Orders)) : null,
+                    scheduledNote: turn == 1 ? Besides() : null,
                     openingNote: _openingPage is { } openingPage ? OpeningPagePolicy.Note(openingPage.Label) : null,
-                    pauseNote: SpokenPause.Note(isSpoken: run.LastWordAt is not null, saidAll, run.HeardAfter));
+                    pauseNote: SpokenPause.Note(isSpoken: run.LastWordAt is not null, saidAll, run.HeardAfter),
+                    skillNote: !isOwnWords || (turn == 1 ? command : newSteering.LastOrDefault()) is not { } newest ? null
+                        : Notes(Notes(SkillNote(newest), EffortNote(newest)), turn == 1 ? _memory.LearningNote() : null));
                 string turnText = Compose(extraTrustedNoteForTurn);
                 if (turn == 1) screenBefore = EndCheck.ScreenIn(turnText);
 
@@ -2841,6 +2953,7 @@ public sealed partial class JarvisOrchestrator : IDisposable
                 {
                     thinksHarder = true;
                     _state.AppendLog("Stuck: thinking harder from here on.");
+                    if (_state.Phase == JarvisPhase.Thinking) _state.LiveStatusText = Label(_state.LiveStatusText);
                 }
                 turnEffort = TurnReasoningPolicy.ResolveTurnEffort(_state.ReasoningEffort, hadTrouble || thinksHarder);
                 if (isLastLook && turnEffort < ReasoningEffortLevel.Medium) turnEffort = ReasoningEffortLevel.Medium;
@@ -2876,8 +2989,10 @@ public sealed partial class JarvisOrchestrator : IDisposable
                         route.CustomBaseUrl,
                         route.IsLocal,
                         ToolChoiceAuto: route.PrimaryClient is AnthropicClient ? true : null,
-                        SwitchedOff: SwitchedOffActions()), static _ => { }, ct).ConfigureAwait(false);
-                    _state.RecordUsage(freshEyes.Usage.InputTokens, freshEyes.Usage.CachedReadTokens, freshEyes.Usage.OutputTokens, freshEyes.Usage.EstimatedUsd);
+                        SwitchedOff: SwitchedOffActions(),
+                        OnAskedAgain: LogAskedAgain), static _ => { }, ct).ConfigureAwait(false);
+                    _state.RecordUsage(freshEyes.Usage.InputTokens, freshEyes.Usage.CachedReadTokens, freshEyes.Usage.OutputTokens, freshEyes.Usage.EstimatedUsd,
+                        RollingUsageLedger.Paid(route.Label, freshEyes.ModelUsed));
                     // Only the plan counts. In `say` they mostly confirm that all is well: 89 of 192 times when it was.
                     string gap = (freshEyes.Plan.Outline ?? string.Empty).Trim();
                     Trace?.Invoke("second look", gap.Length == 0 ? "nothing is missing" : gap);
@@ -2927,11 +3042,15 @@ public sealed partial class JarvisOrchestrator : IDisposable
                     HoldsHowTo: !thoughtAboutTelling && turnEffort < ReasoningEffortLevel.Medium,
                     MoreRoom: needsRoom,
                     ActsAtOnce: actsAtOnce,
-                    SwitchedOff: SwitchedOffActions());
+                    SwitchedOff: SwitchedOffActions(),
+                    OnAskedAgain: LogAskedAgain);
 
                 watch.Show(desktop, look.FurtherDown, ControlList.Most, Environment.TickCount64 - look.At);
                 if (pageUnseen) watch.BeforeInput(Expected.Nothing);
                 doneGate.Saw(desktop);
+                bool hasActed;
+                lock (_lock) hasActed = _taskActed;
+                if (hasActed && turn > 1) NoteOnTheWay(run, desktop, turnBrowserUrl);
                 steps = new StepRun(watch, run, activeFrame, route.CoordSpace, activeUserCommand, turnBrowserUrl) { PictureTexts = pictureTexts, Windows = look.Windows, Points = givenPoints };
 
                 // While the name check has not answered, the steps and words of the plan are held back.
@@ -2942,6 +3061,12 @@ public sealed partial class JarvisOrchestrator : IDisposable
                 bool suppressActionTurnSay = taskChangedSomething && !taskRanInfoTool && !OrchestratorHelpers.CommandAsksForAnswer(activeUserCommand);
                 bool sayStartsOpen = !ignoreCouldBeHonored && !pageUnseen && !OrchestratorHelpers.LooksLikeAnnotateCommand(activeUserCommand) && !suppressActionTurnSay;
                 var sayGate = new OpenMicSayGate(open: sayStartsOpen && !heldForName);
+                if (isInDoubt)
+                {
+                    // The whole answer is waited for: with nothing to do in it, it is dropped without a trace.
+                    actionGate.Seal();
+                    sayGate.Seal();
+                }
                 using var answer = OpenAnswer(ct, isWaitedFor: asksForThisLook > 0);
                 Exception? brokeOff = null;
                 llmResult = null;
@@ -3141,11 +3266,12 @@ public sealed partial class JarvisOrchestrator : IDisposable
             }
 
             if (isAnswer) _state.LastLatencyMs = llmResult.LatencyMs;
-            if (isAnswer) _state.RecordUsage(llmResult.Usage.InputTokens * paidFor, llmResult.Usage.CachedReadTokens * paidFor, llmResult.Usage.OutputTokens, llmResult.Usage.EstimatedUsd * paidFor);
+            if (isAnswer) _state.RecordUsage(llmResult.Usage.InputTokens * paidFor, llmResult.Usage.CachedReadTokens * paidFor, llmResult.Usage.OutputTokens, llmResult.Usage.EstimatedUsd * paidFor,
+                RollingUsageLedger.Paid(route.Label, llmResult.ModelUsed));
             var plan = pageUnseen ? OpeningPagePolicy.Runnable(llmResult.Plan) : llmResult.Plan;
             Trace?.Invoke("reply", $"{string.Join("; ", plan.Actions.Select(StepStory.InWords))} | done: {plan.Done}, say: {plan.Say}, plan: {plan.Outline}");
 
-            bool shouldHonorIgnore = IgnorePolicy.ShouldHonorIgnore(
+            bool shouldHonorIgnore = (isInDoubt && steps.Executed == 0 && !anyActionsExecutedInTask && IgnorePolicy.HasNothingToDo(plan)) || IgnorePolicy.ShouldHonorIgnore(
                 plan.Ignore,
                 fromOpenSession,
                 turn,
@@ -3153,7 +3279,9 @@ public sealed partial class JarvisOrchestrator : IDisposable
                 command,
                 _state.WakeWord,
                 engagedRecently,
-                actionsAlreadyRan: steps.Executed > 0 || anyActionsExecutedInTask);
+                actionsAlreadyRan: steps.Executed > 0 || anyActionsExecutedInTask,
+                answersBenson: Skills?.IsBeingAnswered == true);
+            isInDoubt = false;
             if (shouldHonorIgnore)
             {
                 EndSideTalk();
@@ -3213,7 +3341,7 @@ public sealed partial class JarvisOrchestrator : IDisposable
             {
                 memo = null;
                 drawings = [];
-                drawn = null;
+                drawn = notDrawn = null;
             }
             actionsMemo = DidInReply(steps, drawn);
             Remember(TurnBudgetPolicy.Memo(actionsMemo, outline));
@@ -3234,16 +3362,29 @@ public sealed partial class JarvisOrchestrator : IDisposable
             // Behind steps that change the screen, so that it lies over what they bring. Also behind one that clears or moves
             // what was drawn before, which would take the new drawing with it.
             bool drawsLast = plan.Actions.Any(a => TouchesScreen(a.Op) || a.Op is "clear_drawings" or "move_drawings");
-            if (!drawsLast && drawn is null)
+            if (!drawsLast && drawn is null && notDrawn is null)
             {
-                (drawings, drawn) = await DrawAsync(plan.Annotate, activeFrame, route.CoordSpace, watch.Seen, taskId, ct).ConfigureAwait(false);
+                (drawings, drawn, notDrawn) = await DrawAsync(plan.Annotate, activeFrame, route.CoordSpace, watch.Seen, taskId, ct).ConfigureAwait(false);
                 if (drawn is not null && plan.Actions.Count == 0)
                 {
                     actionsMemo = DidInReply(steps, drawn);
                     Remember(TurnBudgetPolicy.Memo(actionsMemo, outline));
-                    previousResults = [BatchExecutionPolicy.ResultLine("annotate", drawn, failed: false)];
+                    previousResults = [BatchExecutionPolicy.ResultLine("draw", drawn, failed: false)];
                     unchangedStreak = 0;
                 }
+            }
+
+            // Why a question does not end without a word: only the last reply is shown, and the answer may have been in one
+            // before it, or in none. Asked about once. What is said later, by a background task or at a set time, is not missing.
+            bool isSaidOnCard = false;
+            string? LeftUnanswered()
+            {
+                if (hasAskedForAnswer || hasHeard || isSaidOnCard || turn >= turnLimit || run.Declined > 0 || run.StartedToWatch.Count > 0
+                    || drawings.Count > 0 || _state.Drawings.Count > 0 || !string.IsNullOrWhiteSpace(plan.Say)
+                    || work.Any(static w => w.Steps.Story.Any(AnswersLater)) || !OrchestratorHelpers.AsksForWords(activeUserCommand)) return null;
+                lock (_lock) if (_doneOutOfSight.Count > 0) return null;
+                hasAskedForAnswer = true;
+                return TurnReasoningPolicy.UnansweredNote;
             }
 
             // Says it to the user when it is something they need to hear, and what was done out of sight in any case.
@@ -3263,6 +3404,8 @@ public sealed partial class JarvisOrchestrator : IDisposable
                         ? ResolveCurrentReplyAvoidRect(lastActionLogical, activeFrame?.LogicalBounds is { IsEmpty: false } b ? new SizeD(b.Width, b.Height) : new SizeD(1920, 1080))
                         : null;
                     _state.ShowReply(say, hideAfter, speak: true, anchor: anchor, avoidRect: avoid);
+                    run.HasRoomForATip = anchor is null && !say.Contains('?');
+                    hasHeard = true;
                     return say;
                 }
                 if (say.Length > 0) _state.AppendLog($"Jarvis (hidden): {OrchestratorHelpers.TrimDrawingLabel(say, 120)}");
@@ -3283,8 +3426,19 @@ public sealed partial class JarvisOrchestrator : IDisposable
                 break;
             }
 
+            // The words alone would say "here" and show nothing.
+            bool HasToDrawAgain() => notDrawn is not null && turn < turnLimit && ++timesNotDrawn <= 2;
+
             if (plan.Actions.Count == 0 && steps.Taken == 0)
             {
+                if (HasToDrawAgain())
+                {
+                    if (didStreamSay || _state.IsReplyStreaming) _state.HideReply();
+                    previousResults = [.. drawn is null ? [] : previousResults, BatchExecutionPolicy.ResultLine("draw", notDrawn!, failed: true)];
+                    Trace?.Invoke("not done", notDrawn!);
+                    hadTrouble = true;
+                    continue;
+                }
                 if (plan.NeedScreenshot)
                 {
                     if (didStreamSay || _state.IsReplyStreaming) _state.HideReply();
@@ -3306,6 +3460,12 @@ public sealed partial class JarvisOrchestrator : IDisposable
                     Trace?.Invoke("not done", "a plan without steps");
                     extraTrustedNoteForNextTurn = Notes(extraTrustedNoteForNextTurn, TurnReasoningPolicy.NoStepsNote);
                     hadTrouble = true;
+                    continue;
+                }
+                if (plan.Done && LeftUnanswered() is { } unanswered)
+                {
+                    Trace?.Invoke("not done", "the question has no answer");
+                    extraTrustedNoteForNextTurn = Notes(extraTrustedNoteForNextTurn, unanswered);
                     continue;
                 }
                 bool isEnd = plan.Done || IdleTurnPolicy.IdlePlanEndsTaskNow(plan, anyActionsExecutedInTask);
@@ -3336,8 +3496,9 @@ public sealed partial class JarvisOrchestrator : IDisposable
             _safety.OwnQuestion = question;
             await TakeRestAsync(steps, plan.Actions, ct).ConfigureAwait(false);
             // The question about a message was asked on its card, or the message is gone by now: it is not said again.
-            if (question is not null && (_safety.OwnQuestion is null || steps.SentMessage)) plan = plan with { Say = null };
+            if (question is not null && (_safety.OwnQuestion is null || steps.SentMessage)) (plan, isSaidOnCard) = (plan with { Say = null }, true);
             _safety.OwnQuestion = null;
+            if (steps.End == StepEnd.Next && steps.Taken == plan.Actions.Count) TakeBackWait(steps, goesOn: !plan.Done);
 
             actionsMemo = DidInReply(steps, drawn);
             Remember(TurnBudgetPolicy.Memo(actionsMemo, outline));
@@ -3360,10 +3521,22 @@ public sealed partial class JarvisOrchestrator : IDisposable
                 return;
             }
 
+            if (TakeSkillReply(plan.Actions) is { } aboutSkill)
+            {
+                run.Outcome = TaskRunOutcome.Completed;
+                NoteReplyShown(aboutSkill);
+                Skills?.Recorder.Finish(completed: true);
+                _cues.Play(SoundCue.Done);
+                _state.AppendLog($"Jarvis: {aboutSkill}");
+                _state.ShowReply(aboutSkill);
+                return;
+            }
+
             var results = steps.Results;
             if (work.Count == 0 || work[^1].Steps != steps) work.Add((steps, []));
             anyActionsExecutedInTask |= steps.Executed > 0;
             taskChangedSomething |= steps.ChangedSomething;
+            if (steps.TouchedScreen) Skills?.StopTalking();
             taskRanInfoTool |= steps.RanInfo;
             if (steps.Zoom is { } zoomed) requestedZoomRect = zoomed;
             if (steps.HistorySeconds is { } wanted) requestedScreenHistorySeconds = wanted;
@@ -3401,6 +3574,7 @@ public sealed partial class JarvisOrchestrator : IDisposable
             }
 
             doneGate.Pressed(watch.Used);
+            doneGate.Wrote(steps.Story.Where(s => s.Ok && s.Step.Op is "type_text" or "replace_selection" or "ax_set_value").Select(s => s.Step.Text ?? ""));
             // The results are data to the model. This is Benson speaking, so it goes next to what the user said.
             if (steps.AnsweredInWords) extraTrustedNoteForNextTurn = Notes(extraTrustedNoteForNextTurn, OutboundSendPolicy.NotSentYetNote);
             if (steps.WantsSomethingElse) extraTrustedNoteForNextTurn = Notes(extraTrustedNoteForNextTurn, DeclinedStep.SomethingElseNote);
@@ -3426,13 +3600,14 @@ public sealed partial class JarvisOrchestrator : IDisposable
                 using var isOver = new CancellationTokenSource();
                 if (plan.Done && !steps.Failed) _ = SayDoneSoonAsync(taskId, isOver.Token);
                 await watch.SettleAsync(ct, plan.Done ? DoneSettleMs : ScreenWatch.SettleMs, isEnd: plan.Done, saves: saves).ConfigureAwait(false);
+                _input.ScreenIsAtRest(broughtMore: !plan.Done && watch.BroughtMore);
                 if (saves && save is not null) await SaveFromMenuAsync(steps, save, ct).ConfigureAwait(false);
                 isOver.Cancel();
                 Trace?.Invoke("rest", $"{Environment.TickCount64 - from} ms, answered: {watch.Answered}, {watch.Brought}");
             }
-            if (drawsLast && drawn is null && !IsInterrupted)
+            if (drawsLast && drawn is null && notDrawn is null && !IsInterrupted)
             {
-                (drawings, drawn) = await DrawAsync(plan.Annotate, activeFrame, route.CoordSpace, watch.Seen, taskId, ct).ConfigureAwait(false);
+                (drawings, drawn, notDrawn) = await DrawAsync(plan.Annotate, activeFrame, route.CoordSpace, watch.Seen, taskId, ct).ConfigureAwait(false);
                 if (drawn is not null)
                 {
                     actionsMemo = DidInReply(steps, drawn);
@@ -3441,10 +3616,11 @@ public sealed partial class JarvisOrchestrator : IDisposable
             }
             if (drawn is not null)
             {
-                results.Add(BatchExecutionPolicy.ResultLine("annotate", drawn, failed: false));
+                results.Add(BatchExecutionPolicy.ResultLine("draw", drawn, failed: false));
                 // A drawing changes nothing in the picture of the screen, and that is no sign that something went wrong.
                 unchangedStreak = 0;
             }
+            if (notDrawn is not null) results.Add(BatchExecutionPolicy.ResultLine("draw", notDrawn, failed: true));
             lastClickLogical = steps.EndedWithPress ? steps.LastClick : null;
             lastClickMissed = steps.EndedWithPress && watch.Answered == false;
             if (lastClickMissed)
@@ -3504,9 +3680,16 @@ public sealed partial class JarvisOrchestrator : IDisposable
                     finished = false;
                 }
             }
+            if (finished && HasToDrawAgain()) finished = false;
+            if (finished && !isLastTurn && LeftUnanswered() is { } noAnswer)
+            {
+                results.Add(noAnswer);
+                finished = false;
+            }
             // The rest was for a question or window that never came. Without this the model goes on looking for it.
             if (plan.Done && !finished && steps.Failed && watch.WaitedForNothing)
                 results.Add("NOT DONE YET: the steps before that one worked. If the request is complete without it, reply more_steps:false with no actions.");
+            if (steps.Story.Count > 0) _state.AppendLog($"Steps: {StepStory.Names(steps.Story.Select(s => s.Step))}");
             previousResults = [.. await NotesOnWindowsSaidFirstAsync(steps).ConfigureAwait(false), .. results];
             hadTrouble = lastClickMissed || (plan.Done && !finished && !steps.AwaitedCommand) || (steps.Failed && !MovedPage.WasSkipped(steps.Results));
             if (steps.MayGoOn && !finished) leftOver = (steps, llmResult, outline);
@@ -3541,6 +3724,7 @@ public sealed partial class JarvisOrchestrator : IDisposable
                 NoteReplyShown(givesUp);
                 _state.AppendLog($"Stopped after {consecutiveFailedTurns} failed tries in a row: {givesUp}");
                 _state.ShowReply(givesUp, 20.0, speak: true, avoidRect: ResolveCurrentReplyAvoidRect(lastActionLogical, new SizeD(1920, 1080)));
+                OfferTip(HowTaskEnded.Stuck);
                 finishedWithOutcome = true;
                 break;
             }
@@ -3562,6 +3746,7 @@ public sealed partial class JarvisOrchestrator : IDisposable
                 NoteReplyShown(theirAnswer);
                 _state.AppendLog($"Jarvis (while working): {theirAnswer}");
                 _state.ShowReply(theirAnswer, ReadingTime.Shortest, speak: true, avoidRect: ResolveCurrentReplyAvoidRect(lastActionLogical, new SizeD(1920, 1080)));
+                hasHeard = true;
             }
             else if (didStreamSay || _state.IsReplyStreaming)
                 _state.HideReply();
@@ -3569,7 +3754,7 @@ public sealed partial class JarvisOrchestrator : IDisposable
             if (!IsPausedByUser)
             {
                 _state.Phase = JarvisPhase.Thinking;
-                _state.LiveStatusText = "Checking screen";
+                _state.LiveStatusText = Label("Checking screen");
             }
         }
 
@@ -3595,9 +3780,11 @@ public sealed partial class JarvisOrchestrator : IDisposable
                 avoidRect: ResolveCurrentReplyAvoidRect(lastActionLogical, new SizeD(1920, 1080)),
                 actionLabel: hitTurnLimit ? "Continue" : null,
                 action: hitTurnLimit ? () => HandleUserCommand(TurnBudgetPolicy.ContinueCommand) : null);
+            if (hitTurnLimit) OfferTip(HowTaskEnded.Stuck);
         }
 
         if (!isLastLook) EndForUser();
+        if (run.Outcome == TaskRunOutcome.Completed && !OfferSkill(run, NoteReplyDisplayed)) OfferTipAfter(run);
     }
 
     private const int LooksDoneMs = 350;
@@ -3623,6 +3810,8 @@ public sealed partial class JarvisOrchestrator : IDisposable
 
     /// <param name="Instead">What to wait for on screen, when that turned out to be something else than the step promises.</param>
     /// <param name="IsUnfinished">What it began goes on, and the steps behind it may need the end of that.</param>
+    /// <param name="IsUnclear">It went to a window whose name fits others as well.</param>
+    /// <param name="ClosedIn">The app it told to close something, which can ask something first.</param>
     private sealed record SingleExecResult(
         bool Ok,
         string Output,
@@ -3632,7 +3821,9 @@ public sealed partial class JarvisOrchestrator : IDisposable
         bool AbortedPipeline = false,
         Expected? Instead = null,
         bool IsInCells = false,
-        bool IsUnfinished = false);
+        bool IsUnfinished = false,
+        bool IsUnclear = false,
+        int? ClosedIn = null);
 
     private const string NotSentYetResult = "not sent: the user said what to change";
 
@@ -3737,6 +3928,8 @@ public sealed partial class JarvisOrchestrator : IDisposable
             case "ax_set_value":
             {
                 if (target.Control is not { } control) return new(false, "missing `id` or `target`");
+                // Left out by mistake, it would take out what is there.
+                if (step.Text is null) return new(false, "missing `text`");
                 return await SetControlAsync(run, step, control, bg, ct).ConfigureAwait(false);
             }
             case "ax_menu":
@@ -3766,7 +3959,8 @@ public sealed partial class JarvisOrchestrator : IDisposable
             {
                 if (target is not { At: { } from, EndAt: { } to }) return new(false, "missing or invalid drag coordinates");
                 var tok = _input.BeginAgentActing();
-                try { await _overlay.WithStatusPillDodgeAsync(from, async () => { await _input.DragAsync(from, to, bg, ct).ConfigureAwait(false); return true; }).ConfigureAwait(false); }
+                // Where it ends is pressed too.
+                try { await _overlay.WithStatusPillDodgeAsync(from, () => _overlay.WithStatusPillDodgeAsync(to, async () => { await _input.DragAsync(from, to, bg, ct).ConfigureAwait(false); return true; })).ConfigureAwait(false); }
                 catch (InvalidOperationException dodgeEx) { return new(false, dodgeEx.Message, AbortedPipeline: true); }
                 finally { _input.EndAgentActing(tok); }
                 return new(true, $"Dragged from {run.PlaceInWords(from)} to {run.PlaceInWords(to)}");
@@ -3789,8 +3983,8 @@ public sealed partial class JarvisOrchestrator : IDisposable
                 }
                 bool moved = await ScrollsAsync(step.Dx ?? 0, step.Dy ?? -6, at, preserve, ct).ConfigureAwait(false);
                 // The pointer rests on something that does not scroll, such as a tab.
-                if (!moved && at is null && MiddleOfFrontWindow() is { } middle)
-                    moved = await ScrollsAsync(step.Dx ?? 0, step.Dy ?? -6, middle, preserve: true, ct).ConfigureAwait(false);
+                foreach (var place in moved || at is not null ? [] : OtherPlacesToScroll())
+                    if (moved = await ScrollsAsync(step.Dx ?? 0, step.Dy ?? -6, place, preserve: true, ct).ConfigureAwait(false)) break;
                 return new(true, ScrollAim.Result(moved));
             }
             case "zoom":
@@ -3804,8 +3998,11 @@ public sealed partial class JarvisOrchestrator : IDisposable
                 return new(true, $"Attaching recent {secs}s screen filmstrip", ScreenHistorySeconds: secs);
             }
             case "type_text":
-                if (DateField.IsOne(target.Control?.Role)) return await WriteDateAsync(run, target.Control!, step.Text ?? string.Empty, ct).ConfigureAwait(false);
-                if (NumberFieldFor(run, step, target.Control) is { } number) return await SetControlAsync(run, step, number, bg, ct).ConfigureAwait(false);
+                if (DateField.IsOne(target.Control?.Role)) return await WriteDateAsync(run, target.Control!, step.Text ?? string.Empty, ct, isTyped: true, isAtCursor: GoesToTheCursor(step)).ConfigureAwait(false);
+                if (NumberFieldFor(run, step, target.Control) is { } number)
+                    // A value that is only set has no Tab or line break behind it.
+                    return NumberText.Split(step.Text) is { Behind.Length: > 0 } ? await TypeAsync(run, number, step.Text!, replaceAll: true, bg, ct).ConfigureAwait(false)
+                        : await SetControlAsync(run, step, number, bg, ct).ConfigureAwait(false);
                 return await TypeAsync(run, target.Control, step.Text ?? string.Empty, replaceAll: false, bg, ct).ConfigureAwait(false);
             case "replace_selection":
             {
@@ -3821,15 +4018,19 @@ public sealed partial class JarvisOrchestrator : IDisposable
                 var keys = step.Keys ?? (step.Key is not null ? [step.Key] : []);
                 if (keys.Count == 0) return new(false, "Missing keys");
                 if (CopyResult.IsCopy(step, IsTerminalInFront())) return await CopyWithKeysAsync(keys, ct).ConfigureAwait(false);
+                string? sent = TextForEnter(step);
                 _input.PressHotkey(keys);
                 NoteKeys(run, step);
+                if (sent is not null) await SendAgainIfItStaysAsync(run, sent, ct).ConfigureAwait(false);
                 return new(true, $"Pressed {string.Join("+", keys)}");
             }
             case "key":
             {
                 if (string.IsNullOrEmpty(step.Key)) return new(false, "Missing key");
+                string? sent = TextForEnter(step);
                 _input.PressKey(step.Key);
                 NoteKeys(run, step);
+                if (sent is not null) await SendAgainIfItStaysAsync(run, sent, ct).ConfigureAwait(false);
                 return new(true, $"Pressed {step.Key}");
             }
             case "close_app":
@@ -3844,7 +4045,7 @@ public sealed partial class JarvisOrchestrator : IDisposable
                 }
                 if (IsAppProtectedOrPrivacyBlocked(name, name, 0, excluded)) return new(false, $"{name} is protected and stays open");
                 var closed = await _tools.CloseAppAsync(name, excluded, ct).ConfigureAwait(false);
-                return new(closed.Ok, closed.Output);
+                return new(closed.Ok, closed.Output, ClosedIn: closed.ClosedIn);
             }
 
             case "open_app":
@@ -3854,8 +4055,23 @@ public sealed partial class JarvisOrchestrator : IDisposable
                     var outcome = await GoToDesktopAsync(ct).ConfigureAwait(false);
                     return new(outcome.Worked, outcome.Detail, Instead: Expected.Nothing);
                 }
+                // A skill goes on opening what it opened when it was made.
+                if (!SkillIsRunning && OpenedOwnApp(step.Target) is { } own) return own;
                 var app = BrowserUrlHelpers.CanonicalAppName(step.Target ?? string.Empty);
                 var r = await _tools.OpenAppAsync(app, excluded, ct).ConfigureAwait(false);
+                if (r.IsMissing && OpenedOwnApp(step.Target) is { } instead) return instead;
+                // "Open X" is the website where no app is called that. Only a site that is known by name: an address goes through `open_url`.
+                if (r.IsMissing && !app.Contains('.') && VoiceCommandParsers.ResolveSiteOrAppTarget(app) is { Kind: SpeculativeTargetKind.Url } site)
+                {
+                    lock (_lock) _sessionWebTainted = true;
+                    var shown = await _tools.OpenUrlAsync(site.Value, !bg, allowTabReuse: true, cdpPort, ct).ConfigureAwait(false);
+                    if (shown.Ok)
+                    {
+                        lock (_lock) _unsent.OpenedPage();
+                        if (!shown.ReusedTab) _journal.Record(ReversibleEntry.OpenedUrl(site.Value));
+                    }
+                    return new(shown.Ok, $"No app is called {app}, so its website: {shown.Detail}", Instead: shown.ReusedTab ? Expected.Change : null);
+                }
                 if (!r.Ok) return new(false, r.Output);
                 lock (_lock) _unsent.OpenedApp();
                 if (!OrchestratorHelpers.BrowserAppNames.Contains(app) &&
@@ -3884,7 +4100,7 @@ public sealed partial class JarvisOrchestrator : IDisposable
                 return new(true, RedactIfEnabled(OpenWindows.Listed([.. _ax.SwitchableWindows().Where(w => !IsHidden(w, excluded))], _ax.GetFrontmostApp().MainWindowHandle, _ax.PlacementOf)));
             case "focus_window":
                 return (step.Target ?? step.Label ?? step.Query)?.Trim() is { Length: > 0 } wanted
-                    ? await FocusWindowAsync(wanted, excluded, ct).ConfigureAwait(false)
+                    ? await FocusWindowAsync(wanted, run.Tracker, excluded, ct).ConfigureAwait(false)
                     : new(false, "missing `target`: the title of the window or its app");
             case "arrange_window":
             {
@@ -3892,10 +4108,10 @@ public sealed partial class JarvisOrchestrator : IDisposable
                 string? named = step.Target?.Trim() is { Length: > 0 } given ? given : null;
                 bool isSide = step.Layout is null && WindowArranger.IsOnlyAPlace(named);
                 if (WindowArranger.LayoutOf(step.Layout ?? (isSide ? named : "maximize")) is not { } layout)
-                    return new(false, $"Unsupported window layout \"{step.Layout}\". Use left, right, top, bottom, a corner such as top_left, or maximize.");
+                    return new(false, $"Unsupported window layout \"{step.Layout}\". Use left, right, top, bottom, a corner such as top_left, maximize or full_screen.");
                 run.FillNewWindow = false;
                 bool wentFirst = run.SaidFirst.TryRemove(NameOfApp(isSide ? null : named), out _);
-                var placed = await ArrangeWindowAsync(layout, isSide ? null : named, ct, isAgain: wentFirst).ConfigureAwait(false);
+                var placed = await ArrangeWindowAsync(layout, isSide ? null : named, ct, isAgain: wentFirst, leavesFullScreen: true).ConfigureAwait(false);
                 return new(placed.Worked, RedactIfEnabled(placed.Detail));
             }
             case "open_url":
@@ -4081,11 +4297,17 @@ public sealed partial class JarvisOrchestrator : IDisposable
             {
                 var query = step.Query ?? step.Target ?? step.Text ?? string.Empty;
                 var kind = step.Kind;
+                var (folder, why) = FileTools.SearchFolder(step.Path);
+                if (why is not null) return new(false, why);
                 if (string.IsNullOrWhiteSpace(query) && string.IsNullOrWhiteSpace(kind))
-                    return new(false, "Missing query or kind for find_files");
-                var found = await FileTools.FindFilesAsync(query, kind, FileTools.DefaultResultLimit, ct: ct).ConfigureAwait(false);
-                var label = string.IsNullOrWhiteSpace(query) ? (kind ?? string.Empty) : query;
-                return new(true, RedactIfEnabled(FileTools.FormatResults(found, label)));
+                {
+                    if (folder is null) return new(false, "Missing query or kind for find_files");
+                    kind = "any";
+                }
+                var found = await FileTools.FindFilesAsync(query, kind, FileTools.DefaultResultLimit, searchRoots: folder is null ? null : [folder],
+                    homeDirectory: folder is null ? null : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ct: ct).ConfigureAwait(false);
+                var label = string.IsNullOrWhiteSpace(query) ? kind! : query;
+                return new(true, RedactIfEnabled(FileTools.FormatResults(found, label, folder: folder)));
             }
             case "read_file":
             {
@@ -4144,7 +4366,9 @@ public sealed partial class JarvisOrchestrator : IDisposable
                     if (repeats is null)
                         return new(false, "repeats must be daily, weekdays, weekends, days such as mon,thu, or interval with delay_s of at least 300");
                 }
-                var made = Scheduler.Schedule(label, later, fireAt, now, fromUntrustedPlan: true, repeats);
+                string? skillCall;
+                lock (_lock) skillCall = Skills is { } skills ? SkillAssistant.CallIn(later, _saidThisTask, skills.Store) : null;
+                var made = Scheduler.Schedule(label, later, fireAt, now, fromUntrustedPlan: true, repeats, skillCall);
                 if (made.Item is not { } item)
                     return new(false, made.Error == ScheduleError.TooMany
                         ? $"already {LocalScheduler.MaxPending} items scheduled: cancel one first"
@@ -4163,6 +4387,7 @@ public sealed partial class JarvisOrchestrator : IDisposable
                 lock (_lock) _doneOutOfSight.AddRange(cancelled.Select(i => $"Cancelled: {i.Label}"));
                 return new(true, cancelled.Count == 0 ? "nothing was scheduled" : $"cancelled {cancelled.Count} scheduled item{(cancelled.Count == 1 ? "" : "s")}");
             }
+            case "save_skill": return await SaveDescribedSkillAsync(step).ConfigureAwait(false);
             case "new_session":
                 lock (_lock)
                 {
@@ -4175,35 +4400,56 @@ public sealed partial class JarvisOrchestrator : IDisposable
                 if (MuteMicrophone is null) return new(false, "there is no microphone here");
                 MuteMicrophone();
                 return new(true, $"your microphone is off. The user turns it on again with a click on the bar{(_state.MuteKeys is { } muteKeys ? $" or with {muteKeys.Name}" : "")}");
+            case "mini_app":
+                return MiniApp(step);
+            case "background":
+                return Background(step);
             case "annotate":
             case "draw":
             {
-                if (step.X is not { } ax || step.Y is not { } ay || !double.IsFinite(ax) || !double.IsFinite(ay))
-                    return new(false, "Missing or invalid x/y; prefer top-level 'annotate' array");
-                var ann = new PlanAnnotation(
-                    string.IsNullOrWhiteSpace(step.Kind) ? "circle" : step.Kind!,
-                    ax,
-                    ay,
-                    step.EndX,
-                    step.EndY,
-                    step.Width,
-                    step.Height,
-                    step.Label ?? step.Text,
-                    step.Color,
-                    step.Persist,
-                    step.AxId,
-                    step.TargetText,
-                    step.EndTargetText);
-                return await DrawStepAsync(ann, run, frame, coordSpace, ct).ConfigureAwait(false);
+                if (!JarvisPrompts.IsDrawing(step)) return new(false, NoPlaceToDraw);
+                return await DrawStepAsync(JarvisPrompts.ShapeOf(step), run, frame, coordSpace, ct).ConfigureAwait(false);
             }
+            case "animate":
+                return await AnimateAsync(step, frame, coordSpace, ct).ConfigureAwait(false);
             case "clear_drawings":
-                _state.ClearDrawings();
-                return new(true, "Cleared drawings");
+                _state.RemoveDrawings(DrawingsOnScreen.Cleared(_state.Drawings, run.Story.LastOrDefault()));
+                return new(true, _state.Drawings.Count == 0 ? "Cleared drawings" : "cleared the drawings from before, and the new animation stays");
             case "move_drawings":
                 return MoveDrawings(step, run, frame, coordSpace);
+            case "remember":
+            {
+                lock (_lock)
+                    if (_spokenCommand.Length == 0) return new(false, "only the user can ask for that");
+                string fact = (step.Text ?? step.Target ?? step.Label ?? "").Trim();
+                if (string.Equals(step.Kind, "noticed", StringComparison.OrdinalIgnoreCase)) return Notice(fact);
+                if (fact.Length == 0) return new(false, "not saved: `text` is what to remember");
+                return _memory.AppendBullet(fact) is { } kept
+                    ? new(true, $"Remembered: {(kept.StartsWith("- ", StringComparison.Ordinal) ? kept[2..] : kept)}")
+                    : new(false, "Nothing was saved.");
+            }
+            case "forget":
+                return Forget(step);
+            case "reply_voice":
+            {
+                lock (_lock)
+                    if (_spokenCommand.Length == 0) return new(false, "only the user can change your voice");
+                DarianVoiceChoice[] offered = [.. CoreEnumExtensions.OfferedVoices, .. new[] { DarianVoiceChoice.Nano, DarianVoiceChoice.Clear }.Where(_tts.IsDarianBinaryAvailable)];
+                if (CoreEnumExtensions.AskedVoice(step.Text ?? step.Target, _state.VoiceToTurnOn(_tts.IsDarianBinaryAvailable), offered) is not { } voice)
+                    return new(false, $"no voice has that name. `text` is on, {string.Join(", ", offered.Select(v => v == DarianVoiceChoice.Off ? "off" : v.ShortName()))}");
+                _state.VoiceReplyChoice = voice;
+                return new(true, voice == DarianVoiceChoice.Off
+                    ? "your replies are only written from now on. Your microphone stays on"
+                    : $"you speak your replies from now on, with the voice {voice.ShortName()}");
+            }
             case "guide_steps":
             {
-                if (!OrchestratorHelpers.CommandExplicitlyRequestedGuide(run.Command))
+                if (step.Steps is not { Count: > 0 } && ReadGuideOrder(step.Text ?? step.Label ?? step.Kind ?? string.Empty) is { } order)
+                {
+                    _guide.Take(order);
+                    return new(true, _guide.IsActive ? $"the guide is at step {_guide.StepProgressLabel} now, and the user sees it" : "the guide is over");
+                }
+                if (!_guide.IsActive && !OrchestratorHelpers.CommandExplicitlyRequestedGuide(run.Command))
                     return new(false, "Guide mode only runs when explicitly requested");
                 var (msxG, msyG) = OrchestratorHelpers.ModelScaleFactors(frame, coordSpace);
                 var items = (step.Steps ?? []).Take(12).Select(s =>
@@ -4220,7 +4466,7 @@ public sealed partial class JarvisOrchestrator : IDisposable
                 return await WatchAsync(run, step, ct).ConfigureAwait(false);
             default:
                 if (JarvisPrompts.IsSaying(step)) return new(false, "nothing was said: `say` had no `text`");
-                return new(false, $"Unknown op: {step.Op} (use top-level 'annotate' array for drawings)");
+                return new(false, $"Unknown op: {step.Op}");
         }
     }
 
@@ -4282,9 +4528,12 @@ public sealed partial class JarvisOrchestrator : IDisposable
         "ax_press" or "ax_set_value" or "ax_menu" or
         "open_app" or "close_app" or "open_url" or "arrange_window" or "focus_window" or "open_system_settings" or "shell" or "applescript" or "cdp_eval" or "show_in_folder";
 
+    /// <summary>What came of it is told when it has happened.</summary>
+    private static bool AnswersLater(StepOutcome s) => s is { Ok: true, Step.Op: "background" or "schedule" };
+
     /// <summary>A step that was taken to find something out. A command that worked and wrote nothing leaves nothing to read.</summary>
     private static bool HasToBeRead(StepOutcome s) =>
-        OrchestratorHelpers.ObserveRequiredOps.Contains(s.Step.Op) && !(s.Ok && s.Step.Op is "shell" or "applescript" && s.Detail == CommandRun.Nothing);
+        s.Step is { Op: "background", Kind: "show" } || OrchestratorHelpers.ObserveRequiredOps.Contains(s.Step.Op) && !(s.Ok && s.Step.Op is "shell" or "applescript" && s.Detail == CommandRun.Nothing);
 
     private const string WordInsideTextNote =
         " (found only as a word inside a longer text, so check that it was the right control)";
@@ -4379,7 +4628,8 @@ public sealed partial class JarvisOrchestrator : IDisposable
         // The name of a hidden app stays here, like everything else about it.
         string? app = IsFrontmostProtectedOrPrivacyBlocked(out var front, _state.ExcludedAppNameSet()) ? null : front.AppName;
         var (shown, last) = (_state.RepliesShown, _state.LastReplyText);
-        _instantIsTold = _instantDidNothing = false;
+        _instantIsTold = _instantDidNothing = _instantIsUncertain = false;
+        _instantSteps.Clear();
         bool ranShortcut = false;
         async Task RunShortcut(VoiceShortcut shortcut)
         {
@@ -4387,9 +4637,12 @@ public sealed partial class JarvisOrchestrator : IDisposable
             await runShortcut!(shortcut).ConfigureAwait(false);
         }
         if (!await TryLocalFastPathAsync(command, fromOpenSession, runShortcut is null ? null : RunShortcut, ct).ConfigureAwait(false)) return false;
+        // "Make it full screen" was done with a key. A window that moved for the same words after it would undo that.
+        Arranger.WasDoneOtherwise();
+        string? reply = _state.RepliesShown == shown ? null : _state.LastReplyText;
+        if (!_instantDidNothing && !ranShortcut) NoteInstant(command, reply, app);
         // The steps of a shortcut have told themselves.
         if (_instantIsTold || _instantDidNothing || ranShortcut) return true;
-        string? reply = _state.RepliesShown == shown ? null : _state.LastReplyText;
         if (reply is null) TellInConversation(command, $"Ran: {InstantSummary(command, app)}");
         else if (reply != NewSessionReply && reply != last) TellInConversation(command, $"Replied: {reply}");
         return true;
@@ -4415,13 +4668,12 @@ public sealed partial class JarvisOrchestrator : IDisposable
         var stripped = WakeWordMatcher.StripPoliteLead(trimmed);
         var low = stripped.ToLowerInvariant();
         if (low.Length == 0) return false;
+        if (OpenedMiniApp(raw, stripped) is { } isMiniAppOpen) return isMiniAppOpen;
         if (fromOpenSession && OrchestratorHelpers.ExplicitOnlySingleWordTier0.Contains(low)) return false;
 
-        if (VoiceCommandParsers.ParseEffortVoiceCommand(low) is { } eff)
+        if (SetsEffort(low) is { } effort)
         {
-            var next = (eff.Kind == EffortCommandKind.Absolute ? eff.Level!.Value : _state.ReasoningEffort.Stepped(eff.Delta)).Folded();
-            _state.ReasoningEffort = next;
-            _state.ShowReply($"Effort: {next.DisplayName()}", 2.5);
+            _state.ShowReply(effort, 2.5);
             return true;
         }
         if (VoiceCommandParsers.ParseScreenRecordingCommand(raw) is { } rec)
@@ -4483,12 +4735,24 @@ public sealed partial class JarvisOrchestrator : IDisposable
         if (low is "voice pico" or "voice system" or "use system voice") { _state.VoiceReplyChoice = DarianVoiceChoice.Pico; _state.ShowReply("Voice: System.", 2.0); return true; }
         if (low is "voice nano") { _state.VoiceReplyChoice = DarianVoiceChoice.Nano; _state.ShowReply("Voice: Nano.", 2.0); return true; }
         if (low is "voice clear") { _state.VoiceReplyChoice = DarianVoiceChoice.Clear; _state.ShowReply("Voice: Clear.", 2.0); return true; }
-        if (low is "new session" or "fresh start" or "reset session" or "clear session" or "forget everything" or "clear memory") { ClearSession(); _state.ShowReply(NewSessionReply, 2.2); return true; }
+        if (low is "new session" or "fresh start" or "reset session" or "clear session" or "forget everything" or "clear memory") { ClearSession(); _state.ShowBarNote(NewSessionReply, 2); return true; }
         if (low is "clear screen" or "clear drawings" or "erase drawings" or "hide drawings" or "clear annotations") { _state.ClearDrawings(); return true; }
 
         var excluded = _state.ExcludedAppNameSet();
         bool InjectBlocked() => _instantDidNothing = IsFrontmostProtectedOrPrivacyBlocked(out _, excluded);
         bool DidNothing() => _instantDidNothing = true;
+        // Keys that close or leave something. What the app may want answered first is looked for beside the next command.
+        bool Leaves(params string[] keys)
+        {
+            if (InjectBlocked()) return true;
+            int pid = _ax.GetFrontmostApp().Pid;
+            // Told to close once more while it asks, a browser may close the page with all that was written there. Where it draws
+            // the question in its own window, only a longer look finds it, and that is worth it when there was one before.
+            if (_ax.IsAsking(pid) || (_questions.WasAsking(pid) && _ax.QuestionOf(pid) is not null)) DidNothing();
+            else _input.PressHotkey(keys);
+            LookForQuestion(pid);
+            return true;
+        }
         async Task<bool> ArrangedAsync(WindowTileLayout layout)
         {
             if (!InjectBlocked() && await ArrangeWindowAsync(layout, null, ct).ConfigureAwait(false) is { Reply: { Length: > 0 } reply }) _state.ShowReply(reply, 4.0);
@@ -4534,18 +4798,22 @@ public sealed partial class JarvisOrchestrator : IDisposable
                 await _tools.OpenAppAsync(HostPlatform.TerminalAppName, excluded, ct).ConfigureAwait(false);
                 return true;
             }
-            case "close tab" or "close this tab": if (InjectBlocked()) return true; _input.PressHotkey(["ctrl", "w"]); return true;
+            case "close tab" or "close this tab": return Leaves("ctrl", "w");
             case "next tab": if (InjectBlocked()) return true; _input.PressHotkey(["ctrl", "tab"]); return true;
-            case "previous tab" or "prev tab" or "last tab": if (InjectBlocked()) return true; _input.PressHotkey(["ctrl", "shift", "tab"]); return true;
+            case "previous tab" or "prev tab": if (InjectBlocked()) return true; _input.PressHotkey(["ctrl", "shift", "tab"]); return true;
             case "reopen tab" or "reopen closed tab": if (InjectBlocked()) return true; _input.PressHotkey(["ctrl", "shift", "t"]); return true;
             case "zoom in": if (InjectBlocked()) return true; _input.PressHotkey(["ctrl", "+"]); return true;
             case "zoom out": if (InjectBlocked()) return true; _input.PressHotkey(["ctrl", "-"]); return true;
             case "reset zoom": if (InjectBlocked()) return true; _input.PressHotkey(["ctrl", "0"]); return true;
-            case "refresh" or "reload" or "refresh page" or "reload page": if (InjectBlocked()) return true; _input.PressHotkey(["ctrl", "r"]); return true;
-            case "go back" or "back": if (InjectBlocked()) return true; _input.PressHotkey(["alt", "left"]); return true;
-            case "go forward" or "forward": if (InjectBlocked()) return true; _input.PressHotkey(["alt", "right"]); return true;
+            case "refresh" or "reload" or "refresh page" or "reload page": return Leaves("ctrl", "r");
+            case "go back" or "back": return Leaves("alt", "left");
+            case "go forward" or "forward": return Leaves("alt", "right");
             case "incognito" or "incognito window" or "private window" or "new incognito window": if (InjectBlocked()) return true; _input.PressHotkey(["ctrl", "shift", "n"]); return true;
-            case "enter" or "return" or "press enter": if (InjectBlocked()) return true; _input.PressKey("enter"); return true;
+            // A message waits for a yes, so there the step goes past the question.
+            case "enter" or "return" or "press enter" when !EnterMaySend():
+                if (InjectBlocked()) return true;
+                _input.PressKey("enter");
+                return true;
             case "escape" or "press escape": if (InjectBlocked()) return true; _input.PressKey("escape"); return true;
             case "switch app" or "switch window" or "alt tab": if (InjectBlocked()) return true; _input.PressHotkey(["alt", "tab"]); return true;
             case "minimize" or "minimize window": if (InjectBlocked()) return true; _input.PressHotkey(["win", "down"]); return true;
@@ -4571,14 +4839,11 @@ public sealed partial class JarvisOrchestrator : IDisposable
                 if (InjectBlocked()) return true;
                 if (IsBrowserFrontmost()) { _input.PressHotkey(["ctrl", "l"]); await Task.Delay(50, ct).ConfigureAwait(false); _input.PressHotkey(["ctrl", "c"]); _input.PressKey("escape"); return true; }
                 break;
-            case "full screen" or "fullscreen" or "toggle full screen":
+            case var said when IntoFullScreen(said) is not null || said == "toggle full screen":
             {
                 if (InjectBlocked()) return true;
-                var hint = _ax.FocusedWindowHint(_ax.GetFrontmostApp().Pid).ToLowerInvariant();
-                if (hint.Contains("youtube") || hint.Contains("twitch") || hint.Contains("netflix") || hint.Contains("vimeo") || hint.Contains("prime video") || hint.Contains("disney"))
-                    _input.PressKey("f");
-                else
-                    _input.PressKey("f11");
+                bool isInto = IntoFullScreen(said) ?? _ax.PlacementOf(_ax.GetFrontmostApp().MainWindowHandle) is not { IsFullScreen: true };
+                if (await FullScreenAsync(isInto, ct).ConfigureAwait(false) is { Length: > 0 } reply) _state.ShowReply(reply, 4.0);
                 return true;
             }
         }
@@ -4622,11 +4887,12 @@ public sealed partial class JarvisOrchestrator : IDisposable
         if (DesktopCommand.Matches(raw))
         {
             var outcome = await GoToDesktopAsync(ct).ConfigureAwait(false);
-            if (outcome.Worked) RecordTier0(raw, $"desktop: {outcome.Detail}");
+            if (outcome.Worked) RecordTier0(raw, $"desktop: {outcome.Detail}", new() { Op = "open_app", Target = "desktop" });
             else _state.ShowReply(outcome.Reply, 4.0);
             return true;
         }
 
+        if (await WentToTabAsync(raw, excluded, ct).ConfigureAwait(false)) return true;
         if (await SwitchedBackAsync(raw, excluded, ct).ConfigureAwait(false)) return true;
         if (await SwitchedToWindowAsync(raw, excluded, ct).ConfigureAwait(false)) return true;
 
@@ -4661,6 +4927,7 @@ public sealed partial class JarvisOrchestrator : IDisposable
                     await _input.TypeTextAsync(toType, ct).ConfigureAwait(false);
                     if (IsBrowser(typeFront)) await AddressBar.KeepOnlyAsync(_ax, _input, toType, ct).ConfigureAwait(false);
                     NoteTypedText(toType);
+                    _instantSteps.Add(new() { Op = "type_text", Text = toType });
                     return true;
                 }
             }
@@ -4709,11 +4976,13 @@ public sealed partial class JarvisOrchestrator : IDisposable
                     {
                         if (PressCheck.IsUncertain(clicked.Output))
                         {
+                            _instantIsUncertain = true;
                             RecordTier0(raw, $"pressed {target}, not confirmed by the app");
                             _state.ShowReply($"Pressed {target}, but the app didn't confirm it.", 5.0);
                             return true;
                         }
-                        RecordTier0(raw, $"clicked {target}");
+                        RecordTier0(raw, $"clicked {target}", matchedNode is not null
+                            ? new() { Op = "press", Label = matchedNode.Title, Role = matchedNode.Role } : new() { Op = "ocr_click", Target = resolvedText ?? target });
                         return true;
                     }
                 }
@@ -4734,7 +5003,11 @@ public sealed partial class JarvisOrchestrator : IDisposable
                     VoiceCommandParsers.ResolveSiteOrAppTarget(target) is { } resolved)
                 {
                     var pre = await ConsumeMatchingPreOpenAsync(raw).ConfigureAwait(false);
-                    if (pre is not null) { RecordTier0(raw, $"opened {pre}"); return true; }
+                    if (pre is not null)
+                    {
+                        RecordTier0(raw, $"opened {pre}", resolved.Kind == SpeculativeTargetKind.Url ? new() { Op = "open_url", Url = resolved.Value } : new() { Op = "open_app", Target = resolved.Value });
+                        return true;
+                    }
                     var front = _ax.GetFrontmostApp();
                     var (tainted, allowed) = SnapshotWebTaint();
                     bool privacyEnabled = _state.EnablePrivacyShield;
@@ -4761,7 +5034,7 @@ public sealed partial class JarvisOrchestrator : IDisposable
                         lock (_lock) _sessionWebTainted = true;
                         WillOpenPage();
                         var r = await OpenPageAsync(normUri.AbsoluteUri, ct).ConfigureAwait(false);
-                        if (r.Ok) { RecordTier0(raw, $"opened {normUri.AbsoluteUri}"); return true; }
+                        if (r.Ok) { RecordTier0(raw, $"opened {normUri.AbsoluteUri}", new() { Op = "open_url", Url = normUri.AbsoluteUri }); return true; }
                     }
                     else
                     {
@@ -4786,7 +5059,7 @@ public sealed partial class JarvisOrchestrator : IDisposable
                             break;
                         }
                         var r = await _tools.OpenAppAsync(canonical, excluded, ct).ConfigureAwait(false);
-                        if (r.Ok) { RecordTier0(raw, $"opened {canonical}"); return true; }
+                        if (r.Ok) { RecordTier0(raw, $"opened {canonical}", new() { Op = "open_app", Target = canonical }); return true; }
                     }
                 }
                 break;
@@ -4829,7 +5102,12 @@ public sealed partial class JarvisOrchestrator : IDisposable
                             break;
                         }
                         var r = await _tools.CloseBrowserTabAsync(normUri.AbsoluteUri, allowScriptReuse: true, _state.EnableBrowserCdp ? _state.CdpPort : null, ct).ConfigureAwait(false);
-                        if (r.Ok) { RecordTier0(raw, $"closed {normUri.AbsoluteUri}"); return true; }
+                        if (r.Ok || r.IsAskedFirst)
+                        {
+                            RecordTier0(raw, r.Ok ? $"closed {normUri.AbsoluteUri}" : r.Output);
+                            LookForQuestion(r.ClosedIn);
+                            return true;
+                        }
                     }
                     else
                     {
@@ -4854,7 +5132,7 @@ public sealed partial class JarvisOrchestrator : IDisposable
                             break;
                         }
                         var r = await _tools.CloseAppAsync(canonical, excluded, ct).ConfigureAwait(false);
-                        if (r.Ok) { RecordTier0(raw, $"closed {canonical}"); return true; }
+                        if (r.Ok || r.IsAskedFirst) { RecordTier0(raw, r.Ok ? $"closed {canonical}" : r.Output); LookForQuestion(r.ClosedIn); return true; }
                     }
                 }
                 break;
@@ -4864,14 +5142,24 @@ public sealed partial class JarvisOrchestrator : IDisposable
         return false;
     }
 
-    private void RecordTier0(string command, string summary)
+    /// <param name="step">Its exact step, where the words alone would not do the same again.</param>
+    private void RecordTier0(string command, string summary, ActionStep? step = null)
     {
+        // A step of a saved skill, which tells of itself when it is through.
+        if (SkillIsRunning) return;
+        if (step is not null) _instantSteps.Add(step);
         TellInConversation(command, $"Ran: {summary}");
         _cues.Play(SoundCue.Done);
     }
 
     /// <summary>Something that Benson did or said without the model, for the model's next look at the conversation.</summary>
     private void TellInConversation(string command, string did)
+    {
+        AddToConversation(command, did);
+        _cues.Play(SoundCue.Done);
+    }
+
+    private void AddToConversation(string command, string did)
     {
         _instantIsTold = true;
         lock (_lock)
@@ -4883,7 +5171,6 @@ public sealed partial class JarvisOrchestrator : IDisposable
             _sessionMessages.AddRange(compacted);
             SessionChangedLocked();
         }
-        _cues.Play(SoundCue.Done);
     }
 
     private static string CleanOpenCloseTarget(string s, bool isClose)
@@ -5008,7 +5295,7 @@ public sealed partial class JarvisOrchestrator : IDisposable
             if (check is not null)
             {
                 _state.JevCallsCount++;
-                _state.RecordUsage(check.InputTokens, 0, 0, JevClient.EstimatedCostUsd(check.InputTokens));
+                _state.RecordUsage(check.InputTokens, 0, 0, JevClient.EstimatedCostUsd(check.InputTokens), JevAccess.OwnKey);
             }
         }
         if (check is { IsSuspicious: true })
@@ -5068,7 +5355,7 @@ public sealed partial class JarvisOrchestrator : IDisposable
 
     private bool IsBrowserFrontmost() => IsBrowser(_ax.GetFrontmostApp());
 
-    private static bool IsBrowser(RunningAppInfo app) =>
+    internal static bool IsBrowser(RunningAppInfo app) =>
         SafetyGate.BrowserApps.Contains(PrivacyAppPolicy.NormalizeProcessName(app.AppName)) ||
         SafetyGate.BrowserApps.Contains(PrivacyAppPolicy.NormalizeProcessName(app.ProcessName));
 
@@ -5143,7 +5430,7 @@ public sealed partial class JarvisOrchestrator : IDisposable
     {
         if (string.IsNullOrEmpty(message)) return string.Empty;
         var cleaned = message;
-        SecretAccount[] accounts = [SecretAccount.Anthropic, SecretAccount.OpenAI, SecretAccount.OpenRouter, SecretAccount.Custom, SecretAccount.Jev, SecretAccount.GeminiDecision];
+        SecretAccount[] accounts = [SecretAccount.Anthropic, SecretAccount.OpenAI, SecretAccount.OpenRouter, SecretAccount.DeepSeek, SecretAccount.Custom, SecretAccount.Jev, SecretAccount.GeminiDecision];
         foreach (var acct in accounts)
         {
             try
@@ -5154,6 +5441,12 @@ public sealed partial class JarvisOrchestrator : IDisposable
             }
             catch { }
         }
+        try
+        {
+            if (new ChatGPTVault(_secrets).Credential() is { } signedIn)
+                cleaned = cleaned.Replace(signedIn.AccessToken, "[REDACTED_KEY]", StringComparison.Ordinal).Replace(signedIn.RefreshToken, "[REDACTED_KEY]", StringComparison.Ordinal);
+        }
+        catch { }
         return LlmNetworking.ScrubErrorBody(cleaned, null);
     }
 
@@ -5164,14 +5457,10 @@ public sealed partial class JarvisOrchestrator : IDisposable
     private async Task TypeWithoutSendingAsync(
         string text, RunningAppInfo front, string? windowTitle, string? browserUrl, CancellationToken ct, bool replacesSelection = false)
     {
-        string title = windowTitle ?? string.Empty;
-        bool isChatByAddress = SafetyGate.IsMessagingContext(front.AppName, title, browserUrl) &&
-                               SafetyGate.IsBrowserApp(front.AppName) &&
-                               !ChatNewlinePolicy.ShouldRemapNewlineToShiftEnter(front.AppName, front.ProcessName, title);
-        string[] lines = isChatByAddress ? text.ReplaceLineEndings("\n").Split('\n') : [text];
+        string[] lines = IsChatByAddress(front, windowTitle, browserUrl) ? text.ReplaceLineEndings("\n").Split('\n') : [text];
         if (lines.Length == 1)
         {
-            if (replacesSelection || !IsBrowser(front))
+            if (replacesSelection || SafetyGate.IsTerminalOrScriptingApp(front.AppName, front.ProcessName))
             {
                 await (replacesSelection ? _input.PasteReplacingSelectionAsync(text, ct) : _input.TypeTextAsync(text, ct)).ConfigureAwait(false);
                 return;
@@ -5180,8 +5469,13 @@ public sealed partial class JarvisOrchestrator : IDisposable
             string line = text.TrimEnd('\r', '\n');
             bool enters = line.Length > 0 && line.Length < text.Length && !line.Contains('\n');
             await _input.TypeTextAsync(enters ? line : text, ct).ConfigureAwait(false);
-            await AddressBar.KeepOnlyAsync(_ax, _input, line, ct).ConfigureAwait(false);
-            if (enters) await _input.TypeTextAsync(text[line.Length..], ct).ConfigureAwait(false);
+            if (IsBrowser(front)) await AddressBar.KeepOnlyAsync(_ax, _input, line, ct).ConfigureAwait(false);
+            if (!enters) return;
+            // Where Enter sends to people it is a step of its own, which is asked about.
+            if (!IsChat(front, windowTitle, browserUrl) && !OutboundSendPolicy.IsAssistantDestination(front.AppName, windowTitle, browserUrl) &&
+                await Task.Run(() => SendButtonBesideField(line, isEnterAlone: true), ct).ConfigureAwait(false) is { Length: > 0 })
+                _input.PressHotkey(["shift", "enter"]);
+            else await _input.TypeTextAsync(text[line.Length..], ct).ConfigureAwait(false);
             return;
         }
         for (int i = 0; i < lines.Length; i++)
@@ -5189,6 +5483,18 @@ public sealed partial class JarvisOrchestrator : IDisposable
             if (i > 0) _input.PressHotkey(["shift", "enter"]);
             if (lines[i].Length > 0) await _input.TypeTextAsync(lines[i], ct).ConfigureAwait(false);
         }
+    }
+
+    /// <summary>The keyboard side does not know that it is a chat.</summary>
+    private static bool IsChatByAddress(RunningAppInfo front, string? windowTitle, string? browserUrl) =>
+        SafetyGate.IsMessagingContext(front.AppName, windowTitle ?? string.Empty, browserUrl) && SafetyGate.IsBrowserApp(front.AppName) &&
+        !ChatNewlinePolicy.ShouldRemapNewlineToShiftEnter(front.AppName, front.ProcessName, windowTitle ?? string.Empty);
+
+    /// <summary>A line break by itself, behind a text that got into its field in another way.</summary>
+    private async Task TypeLineBreakAsync(RunningAppInfo front, string? windowTitle, string? browserUrl, CancellationToken ct)
+    {
+        if (IsChatByAddress(front, windowTitle, browserUrl)) _input.PressHotkey(["shift", "enter"]);
+        else await _input.TypeTextAsync("\n", ct).ConfigureAwait(false);
     }
 
     private static string UnsentKey(RunningAppInfo app) => $"{app.AppName}|{app.ProcessName}".ToLowerInvariant();
@@ -5335,7 +5641,7 @@ public sealed partial class JarvisOrchestrator : IDisposable
 
     private string JustSaid()
     {
-        lock (_lock) return string.Join('\n', _userWords.Where(w => DateTimeOffset.UtcNow - w.At <= JustNow).Select(w => w.Text.ReplaceLineEndings(" ")));
+        lock (_lock) return string.Join('\n', WordsThatCountLocked(JustNow).Select(static said => said.ReplaceLineEndings(" ")));
     }
 
     /// <summary>"Make it just once", "same time": the time may be in what they said right before this task.</summary>
@@ -5380,15 +5686,17 @@ public sealed partial class JarvisOrchestrator : IDisposable
         HashSet<string> urls;
         lock (_lock)
         {
-            askedToSend = _saidThisTask.Any(OutboundSendPolicy.CommandAsksToSend);
+            // A skill's texts and sends were not said just now, so the card asks about each of them, every time.
+            bool isTheirs = !IsDoingSkillSteps;
+            askedToSend = isTheirs && _saidThisTask.Any(OutboundSendPolicy.CommandAsksToSend);
             mayPassOn = askedToSend && (_saidThisTask.Count == 1 || OutboundSendPolicy.MayMeanYes(_saidThisTask[^1]));
             _checkedApp = UnsentKey(front);
             typed = _unsent.In(_checkedApp);
             went = _unsent.WentWithBreak(_checkedApp);
             isAllowed = _allowedTerminalText is { } allowed && allowed.App == _checkedApp && allowed.Text == typed &&
                         DateTimeOffset.UtcNow - allowed.At < TimeSpan.FromSeconds(60);
-            spoken = _spokenCommand;
-            words = string.Join('\n', _userWords.Where(w => DateTimeOffset.UtcNow - w.At < UserWordsLifetime).Select(w => w.Text));
+            spoken = isTheirs ? _spokenCommand : string.Empty;
+            words = !isTheirs ? string.Empty : string.Join('\n', WordsThatCountLocked(UserWordsLifetime));
             urls = new HashSet<string>(_searchResultUrls, StringComparer.OrdinalIgnoreCase);
         }
         return new SafetyOutboundContext(
@@ -5421,7 +5729,10 @@ public sealed partial class JarvisOrchestrator : IDisposable
         string? name = isTerminal
             ? TerminalInputPolicy.UnknownProgram(outbound.WindowTitle) is { } program ? $"the command line program {program}" : null
             : SafetyGate.IsBrowserApp(front.AppName)
-                ? SafetyGate.TryNormalizeHttpUrl(outbound.BrowserUrl.Trim(), out var page) && page is not null ? $"the website {SafetyGate.CanonicalHost(page.Host)}" : null
+                ? SafetyGate.TryNormalizeHttpUrl(outbound.BrowserUrl.Trim(), out var page) && page is not null ? $"the website {SafetyGate.CanonicalHost(page.Host)}"
+                    // The address is not always known. Then its title counts, where Enter is about to send.
+                    : outbound.SendButton.Length > 0 && outbound.WindowTitle.Length > 0
+                        ? $"the website with the title \"{(outbound.WindowTitle.Length > 60 ? outbound.WindowTitle[..60] : outbound.WindowTitle)}\"" : null
                 : front.AppName.Length > 0 ? $"the app {front.AppName}" : null;
         if (name is null) return outbound;
         bool isAssistant = await _assistants.IsAssistantAsync(name, async () =>
@@ -5436,28 +5747,67 @@ public sealed partial class JarvisOrchestrator : IDisposable
     /// <summary>
     /// Adds the message as it stands in its field, and what that field is for, to a step that may send it. It is only
     /// read when something was typed, so ordinary steps pay nothing. The text is never logged.
+    /// A message to people waits for a yes also when the user wrote it themselves, or a link filled it in.
     /// </summary>
     /// <param name="starts">Enter starts what stands in the field, whoever put it there, and nothing else.</param>
-    private SafetyOutboundContext WithMessage(SafetyOutboundContext outbound, ActionStep step, bool starts, params ReadOnlySpan<string?> names)
+    private SafetyOutboundContext WithMessage(SafetyOutboundContext outbound, ActionStep step, RunningAppInfo front, bool starts, params ReadOnlySpan<string?> names)
     {
-        bool isKey = SafetyGate.IsSendKeyAction(step);
+        bool isKey = SafetyGate.IsSendKeyAction(step, front.AppName) || SafetyGate.IsSendKeyAction(step, front.ProcessName);
         bool sends = isKey;
+        string? reply = null;
         if (step.Op is "click" or "double_click" or "ax_press" or "ocr_click" or "press" or "ax_menu")
         {
             sends = IsSendLabel(step.Label) || IsSendLabel(step.Target);
-            foreach (string? name in names) sends |= IsSendLabel(name);
+            foreach (string? name in names)
+            {
+                sends |= IsSendLabel(name);
+                if (name is not null && SafetyGate.IsReplyButton(name.Trim().ToLowerInvariant())) reply = name.Trim();
+            }
         }
         lock (_lock) _typedInto = MessageField.Message;
-        if (!starts && (!sends || outbound.RecentTypedText.Length == 0)) return outbound;
+        if (!starts && !sends && reply is null) return outbound;
+        bool isOwn = !starts && outbound.RecentTypedText.Length == 0;
+        bool isTerminal = SafetyGate.IsTerminalOrScriptingApp(front.AppName, front.ProcessName);
+        if (isOwn && (isTerminal || SafetyGate.IsForAssistant(front.AppName, front.ProcessName, outbound))) return outbound;
+        // In a letter it is only a new line.
+        if (isOwn && isKey && SafetyGate.KeyTokens(step).Count == 1 && IsMail(front, outbound.WindowTitle, outbound.BrowserUrl)) return outbound;
         var focused = ReadFocusedField();
         var field = OutboundSendPolicy.Field(focused?.Label, focused?.IsSearchField ?? false);
+        string text = (focused?.Value ?? string.Empty).Trim();
+        // An empty field can give its hint as what stands in it.
+        bool hasText = text.Length > 0 && text != focused!.Label.Trim();
+        // "Reply" with nothing written only opens the field for it.
+        if (!starts && !sends && (!hasText || field != MessageField.Message)) return outbound;
+        // Whether Enter sends is known for the big chat apps. Anywhere else the button beside the field tells.
+        bool isChat = IsChat(front, outbound.WindowTitle, outbound.BrowserUrl);
+        string button = !isKey ? reply ?? string.Empty
+            : !starts && !isTerminal && !isChat && hasText && field == MessageField.Message ? SendButtonBesideField(focused!.Value, isEnterAlone: SafetyGate.KeyTokens(step).Count == 1) : string.Empty;
+        if (isOwn)
+        {
+            if (!hasText || (isKey ? !isChat && button.Length == 0 : field != MessageField.Message)) return outbound;
+            lock (_lock) if (isKey) _typedInto = field;
+            return outbound with { RecentTypedText = text, Message = text, Field = field, SendButton = button };
+        }
         lock (_lock)
         {
             if (isKey) _typedInto = field;
-            string message = _unsent.MessageIn(_checkedApp, focused?.Value);
-            bool saidSend = !starts && _saidThisTask.Count > 0 && OutboundSendPolicy.SaysSend(_saidThisTask[^1]) && _unsent.WasSeen(_checkedApp);
-            return outbound with { Message = starts ? focused?.Value ?? string.Empty : message, Field = field, UserSaidSend = saidSend };
+            string message = _unsent.MessageIn(_checkedApp, focused?.Value, focused?.Label ?? string.Empty);
+            bool saidSend = !starts && !IsDoingSkillSteps && _saidThisTask.Count > 0 && OutboundSendPolicy.SaysSend(_saidThisTask[^1]) && _unsent.WasSeen(_checkedApp);
+            return outbound with { Message = starts ? focused?.Value ?? string.Empty : message, Field = field, UserSaidSend = saidSend, SendButton = button };
         }
+    }
+
+    /// <summary>Whether Enter would send a message to people now. In a chat app it is taken for that, as it may not tell what stands in its field.</summary>
+    private bool EnterMaySend()
+    {
+        var front = _ax.GetFrontmostApp();
+        if (SafetyGate.IsTerminalOrScriptingApp(front.AppName, front.ProcessName)) return false;
+        string title = _ax.FocusedWindowHint(front.Pid);
+        if (IsMail(front, title, null)) return false;
+        if (IsChat(front, title, null)) return true;
+        return !SafetyGate.IsForAssistant(front.AppName, front.ProcessName, new SafetyOutboundContext(WindowTitle: title)) &&
+               ReadFocusedField() is { Value.Length: > 0 } focused && OutboundSendPolicy.Field(focused.Label, focused.IsSearchField) == MessageField.Message &&
+               SendButtonBesideField(focused.Value, isEnterAlone: true).Length > 0;
     }
 
     /// <summary>An app that does not answer must not hold up the question: what Benson typed is shown then.</summary>
@@ -5473,17 +5823,33 @@ public sealed partial class JarvisOrchestrator : IDisposable
 
     private static readonly TimeSpan FieldReadLimit = TimeSpan.FromSeconds(1);
 
+    private static bool IsChat(RunningAppInfo front, string? windowTitle, string? browserUrl) =>
+        SafetyGate.IsMessagingContext(front.AppName, windowTitle, browserUrl) || SafetyGate.IsMessagingContext(front.ProcessName, windowTitle, browserUrl);
+
+    private static bool IsMail(RunningAppInfo front, string? windowTitle, string? browserUrl) =>
+        SafetyGate.IsMail(front.AppName, windowTitle, browserUrl) || SafetyGate.IsMail(front.ProcessName, windowTitle, browserUrl);
+
+    private string SendButtonBesideField(string text, bool isEnterAlone)
+    {
+        try
+        {
+            var reading = Task.Run(() => _ax.SendButtonBesideField(text, isEnterAlone));
+            return reading.Wait(FieldReadLimit) ? reading.Result ?? string.Empty : string.Empty;
+        }
+        catch { return string.Empty; }
+    }
+
     /// <summary>
-    /// Adds the dialog a step would answer, so that a plain "OK" is judged by what the dialog says. It is only read for
-    /// a button that says nothing itself and for Enter, so ordinary steps pay nothing.
+    /// Adds the dialog a step would answer, so that a plain "OK" or "Leave" is judged by what the dialog says. It is only read
+    /// for a button that says nothing itself and for Enter, so ordinary steps pay nothing.
     /// </summary>
     private SafetyOutboundContext WithDialog(SafetyOutboundContext outbound, ActionStep step, PointD? at, params ReadOnlySpan<string?> names)
     {
         DialogFacts? dialog = null;
         if (step.Op is "click" or "double_click" or "ax_press" or "ocr_click" or "press")
         {
-            bool agrees = DialogConsequencePolicy.IsBareAssent(step.Label) || DialogConsequencePolicy.IsBareAssent(step.Target);
-            foreach (string? name in names) agrees |= DialogConsequencePolicy.IsBareAssent(name);
+            bool agrees = DialogConsequencePolicy.IsUnclear(step.Label) || DialogConsequencePolicy.IsUnclear(step.Target);
+            foreach (string? name in names) agrees |= DialogConsequencePolicy.IsUnclear(name);
             if (agrees && at is { } point) dialog = _ax.DialogAt(point);
         }
         else if (SafetyGate.AnswersDialog(step))
@@ -5491,7 +5857,15 @@ public sealed partial class JarvisOrchestrator : IDisposable
             dialog = _ax.DialogWithKeyboard(SafetyGate.IsSpaceAction(step));
         }
         if (dialog is null) return outbound;
-        lock (_lock) return outbound with { Dialog = dialog, UserCommand = _spokenCommand };
+        lock (_lock)
+        {
+            string said = OwnCommandLocked;
+            return outbound with
+            {
+                Dialog = dialog, UserCommand = said, AnsweredQuestion = said.Length == 0 ? string.Empty : _answeredQuestion,
+                DialogWasThere = said.Length > 0 && _lastTaskOnScreen != _activeTaskId
+            };
+        }
     }
 
     private static string ExtractBrowserUrlFromCdp(string? cdpInfo)
@@ -5625,6 +5999,7 @@ public sealed partial class JarvisOrchestrator : IDisposable
         var antKey = _secrets.Load(SecretAccount.Anthropic);
         var oaiKey = _secrets.Load(SecretAccount.OpenAI);
         var orKey = _secrets.Load(SecretAccount.OpenRouter);
+        var dsKey = _secrets.Load(SecretAccount.DeepSeek);
         var cusKey = _secrets.Load(SecretAccount.Custom);
 
         bool isLocalCustom = CustomOpenAIClient.ResolvedEndpointUrl(_state.CustomBaseUrl) is { } cu &&
@@ -5659,6 +6034,25 @@ public sealed partial class JarvisOrchestrator : IDisposable
                 IsLocal: false,
                 CoordSpace: coordSpace,
                 Choice: LLMProviderChoice.OpenRouter,
+                IsDirectAnthropic: false);
+        }
+
+        ProviderRoute? DeepSeekRoute()
+        {
+            if (string.IsNullOrEmpty(dsKey)) return null;
+            var model = _state.DeepSeekModelId;
+            var resilient = new ResilientLlmClient(CustomOpenAIClient.Shared, "DeepSeek", fallback: null, onNotice: _state.AppendLog);
+            return new ProviderRoute(
+                Client: resilient,
+                PrimaryClient: CustomOpenAIClient.Shared,
+                ApiKey: dsKey,
+                ModelId: model,
+                VisionModelId: DeepSeekCatalog.ResolveVisionModelId(model),
+                Label: "DeepSeek",
+                CustomBaseUrl: DeepSeekCatalog.BaseUrl,
+                IsLocal: false,
+                CoordSpace: ModelCoordinateSpace.Auto.Resolve(model, DeepSeekCatalog.BaseUrl),
+                Choice: LLMProviderChoice.DeepSeek,
                 IsDirectAnthropic: false);
         }
 
@@ -5725,6 +6119,9 @@ public sealed partial class JarvisOrchestrator : IDisposable
         return _state.ProviderChoice switch
         {
             LLMProviderChoice.OpenRouter => OpenRouterRoute(),
+            // Alone, so that a used-up plan never turns into spending on a saved API key.
+            LLMProviderChoice.ChatGPT => ChatGPTRoute(),
+            LLMProviderChoice.DeepSeek => DeepSeekRoute(),
             LLMProviderChoice.OpenAI => OpenAiRoute() ?? AnthropicRoute() ?? CustomRoute(),
             LLMProviderChoice.Custom => CustomRoute() ?? AnthropicRoute() ?? OpenAiRoute(),
             _ => AnthropicRoute() ?? OpenAiRoute() ?? CustomRoute()

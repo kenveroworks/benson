@@ -43,6 +43,9 @@ public static class LlmNetworking
     /// </summary>
     public static HttpClient SharedStreamClient { get; } = CreateHardenedClient(TimeSpan.FromSeconds(70));
 
+    /// <summary>The same over other connections, for a request that is sent once more. See <see cref="StuckRequest"/>.</summary>
+    internal static HttpClient SpareStreamClient { get; } = CreateHardenedClient(TimeSpan.FromSeconds(70));
+
     /// <summary>
     /// Creates a hardened <see cref="HttpClient"/> backed by <see cref="SocketsHttpHandler"/> with
     /// redirects disabled, cookies disabled, TLS 1.2/1.3 only, max 4 connections per server, and decompression enabled.

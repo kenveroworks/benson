@@ -170,6 +170,17 @@ public sealed class WindowSwitchTests
     [TestCase("switch to the garden plant", 5)]
     public void ANameThatWasHeardWrongIsFoundByItsSound(string said, int id) => Assert.That((int?)Sounding(said)?.Window.App.MainWindowHandle, Is.EqualTo(id));
 
+    /// <summary>The name was heard right, and the word before it says which one.</summary>
+    [TestCase("Switch to my first terminal.")]
+    [TestCase("switch to the second terminal")]
+    [TestCase("switch to my third claude")]
+    [TestCase("switch back to the last claude code window")]
+    public void AWordThatSaysWhichOneIsLeftToTheModel(string said)
+    {
+        Assert.That(Sounding(said), Is.Null);
+        Assert.That(Meant(said), Is.Null);
+    }
+
     [TestCase("switch to dark mode")]
     [TestCase("switch back to English")]
     [TestCase("switch to full screen")]
@@ -204,6 +215,38 @@ public sealed class WindowSwitchTests
     }
 
     // ---------------- titles ----------------
+
+    // ---------------- a tab of that name ----------------
+
+    private static readonly BrowserTab[] Tabs = [new("Weather in Oslo", true), new("Claude", false), new("Lighthouse | Fares and times", false), new("Obsidian forum", false)];
+
+    private static int? Tab(string command, SeenInFront? seen = null, BrowserTab[]? tabs = null) =>
+        (Match(command) ?? WindowSwitch.Closest(command, Open, Open[0].App.Pid, Known)) is { } window ? WindowSwitch.Tab(command, window, tabs ?? Tabs, seen ?? new()) : null;
+
+    [TestCase("switch back to Claude", 1)]
+    [TestCase("switch back to clawed", 1)]
+    [TestCase("switch back to light house", 2)]
+    [TestCase("switch back to Claude and ask it how far it is", 1)]
+    [TestCase("switch back to the garden plan", null)]
+    [TestCase("switch to the terminal", null)]
+    public void ATabOfTheBrowserInFrontIsNearerThanAWindow(string said, int? at) => Assert.That(Tab(said), Is.EqualTo(at));
+
+    [Test]
+    public void OfAWindowAndATabTheLaterOneIsMeant()
+    {
+        var seen = new SeenInFront();
+        seen.Note(true, "Claude");
+        seen.Note(false, "atlas — ◐ Slower search — claude — 82×41");
+        Assert.That(Tab("switch back to Claude", seen), Is.Null, "the terminal was used after the page");
+        Assert.That(Tab("switch back to lighthouse", seen), Is.EqualTo(2), "neither was seen");
+        seen.Note(true, "Claude");
+        seen.Note(true, "Weather in Oslo");
+        Assert.That(Tab("switch back to Claude", seen), Is.EqualTo(1));
+    }
+
+    [Test]
+    public void SomebodyWhoLooksAtThePageWantsTheWindow() =>
+        Assert.That(Tab("switch back to Claude", tabs: [new("Claude", true), new("New chat | Claude", false)]), Is.Null);
 
     [Test]
     public void TheNamesInATitle()

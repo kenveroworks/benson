@@ -122,19 +122,14 @@ public sealed class OrchestratorUpgradeTests
         Assert.That(props.EnumerateObject().Select(p => p.Name).TakeWhile(n => n != "actions"), Does.Contain("plan"), "what is written first can guide the steps");
         Assert.That(props.TryGetProperty("expect", out _), Is.False, "what the model expected at the end was wrong 28 times in 29");
 
-        var annotateProps = props.GetProperty("annotate").GetProperty("items").GetProperty("properties");
-        var annotateKinds = annotateProps.GetProperty("kind").GetProperty("enum")
-            .EnumerateArray().Select(e => e.GetString()).ToHashSet(StringComparer.Ordinal);
-        Assert.That(annotateKinds, Does.Contain("underline"));
-        Assert.That(annotateProps.TryGetProperty("ax_id", out _), Is.True);
-        Assert.That(annotateProps.TryGetProperty("target_text", out _), Is.True);
-        Assert.That(annotateProps.TryGetProperty("end_target_text", out _), Is.True);
-
+        Assert.That(props.TryGetProperty("annotate", out _), Is.False, "drawing is a step like any other: with a section of its own, two marks in five were in the wrong place");
         var actionProps = props.GetProperty("actions").GetProperty("items").GetProperty("properties");
         var ops = actionProps.GetProperty("op").GetProperty("enum")
             .EnumerateArray().Select(e => e.GetString()).ToHashSet(StringComparer.Ordinal);
 
-        string[] expectedOps = ["press", "pause", "read_text", "find_files", "read_file", "schedule", "cancel_scheduled"];
+        Assert.That(new[] { "kind", "persist", "asked_color" }.All(name => actionProps.TryGetProperty(name, out _)), Is.True);
+
+        string[] expectedOps = ["draw", "press", "pause", "read_text", "find_files", "read_file", "schedule", "cancel_scheduled"];
         foreach (var op in expectedOps)
             Assert.That(ops, Does.Contain(op), $"Missing schema op: {op}");
 

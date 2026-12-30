@@ -69,7 +69,9 @@ final class TopBarSnapshotTests: XCTestCase {
             controller.isRenderingSnapshot = false
             controller.hide()
             NSApp.appearance = nil
+            NSWindow.showsBenson = false
         }
+        NSWindow.showsBenson = true
         controller.isRenderingSnapshot = true
         reset(state)
         controller.start(appState: state)
@@ -88,9 +90,6 @@ final class TopBarSnapshotTests: XCTestCase {
             Scenario(name: "open-mic", expectedForm: .full) { s in
                 s.isWakeListeningEnabled = true
                 s.isSessionAwake = true
-            },
-            Scenario(name: "mic-off", display: .plain, hovered: true, expectedForm: .full) { s in
-                s.isWakeListeningEnabled = false
             },
             Scenario(name: "listening", display: .plain, expectedForm: .full) { s in
                 s.phase = .listening
@@ -132,6 +131,21 @@ final class TopBarSnapshotTests: XCTestCase {
                 s.isMuted = true
             },
             Scenario(name: "muted", expectedForm: .full) { s in s.isMuted = true },
+            Scenario(name: "muted-no-notch", display: .plain, expectedForm: .full) { s in s.isMuted = true },
+            Scenario(name: "open-mic-no-notch", display: .plain, expectedForm: .full) { s in
+                s.isWakeListeningEnabled = true
+                s.isSessionAwake = true
+            },
+            // Something plays: the name is needed again.
+            Scenario(name: "name-first", expectedForm: .full) { s in
+                s.isWakeListeningEnabled = true
+                s.isSessionAwake = true
+                s.isOpenMicHeldForMedia = true
+            },
+            Scenario(name: "listening-notch", expectedForm: .full) { s in
+                s.phase = .listening
+                VoiceMeterState.shared.update(0.5)
+            },
             // Keeping an eye on a window, with the ✕ that ends it.
             Scenario(name: "watching", expectedForm: .full) { s in s.activeWatcherSummary = "Watching until there is a new O on the board" },
             Scenario(name: "watching-no-notch", display: .plain, expectedForm: .full) { s in s.activeWatcherSummary = "Watching until there is a new O on the board" },
@@ -183,6 +197,25 @@ final class TopBarSnapshotTests: XCTestCase {
                     summary: "MCP linear: create_issue", reason: "", commandPreview: "Team: Website\nTitle: Broken link on the home page", plain: PlainWords(isClear: true)
                 )
             },
+            Scenario(name: "page-asks", barOnly: false, expectedForm: .full) { s in
+                s.phase = .confirming
+                s.pendingConfirmation = PendingConfirmation(
+                    summary: "Leave site?", reason: "Agrees to a dialog that loses what was not saved", commandPreview: "Changes you made may not be saved.", leaves: "Leave", stays: "Cancel"
+                )
+            },
+            Scenario(name: "page-asks-safari", barOnly: false, expectedForm: .full) { s in
+                s.phase = .confirming
+                s.pendingConfirmation = PendingConfirmation(
+                    summary: "Are you sure you want to leave this page?", reason: "Agrees to a dialog that loses what was not saved", commandPreview: "", leaves: "Leave Page", stays: "Stay on Page"
+                )
+            },
+            Scenario(name: "app-asks-long", barOnly: false, expectedForm: .full) { s in
+                s.phase = .confirming
+                s.pendingConfirmation = PendingConfirmation(
+                    summary: "Do you want to terminate running processes in this window?", reason: "Agrees to a dialog that loses what was not saved",
+                    commandPreview: "Closing this window will terminate the running processes: zsh, make.", leaves: "Terminate Everything", stays: "Cancel"
+                )
+            },
             Scenario(name: "message", barOnly: false, expectedForm: .full) { s in
                 s.phase = .confirming
                 s.pendingConfirmation = PendingConfirmation(
@@ -206,6 +239,14 @@ final class TopBarSnapshotTests: XCTestCase {
             },
             Scenario(name: "update-important", barOnly: false, expectedForm: .full) { s in
                 s.updateCard = UpdateCard(kind: .isOut, notes: UpdateNotes(version: "1.2.1", important: "It fixes a bug that could delete files."))
+            },
+            Scenario(name: "other-model", barOnly: false, expectedForm: .full) { s in
+                s.updateCard = UpdateCard(kind: .otherModel, notes: UpdateNotes(version: ""))
+            },
+            Scenario(name: "other-model-computer", barOnly: false, expectedForm: .full) { s in
+                s.updateCard = UpdateCard(
+                    kind: .otherModel, notes: UpdateNotes(version: ""), model: OtherModel(kind: .ownComputer, needsSignIn: true)
+                )
             },
             Scenario(name: "update-getting", barOnly: false, expectedForm: .full) { s in
                 s.updateCard = UpdateCard(kind: .updating, notes: UpdateNotes(version: "1.2.1"))
@@ -332,6 +373,7 @@ final class TopBarSnapshotTests: XCTestCase {
         state.isScreenRecording = false
         state.isWakeListeningEnabled = true
         state.isMuted = false
+        state.isOpenMicHeldForMedia = false
         state.activeWatcherSummary = nil
         state.updateCard = nil
         VoiceMeterState.shared.update(0)

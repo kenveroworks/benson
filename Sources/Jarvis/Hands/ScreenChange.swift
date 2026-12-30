@@ -220,10 +220,18 @@ public enum ScreenChange {
         guard !now.isPartial else { return false }
         if now.app != seen.app || now.popups.count > seen.popups.count { return true }
         let change = between(seen, now, ignoring: ignoring).withoutOtherSigns
-        if !(change.appeared.isEmpty && change.gone.isEmpty), !change.isOnlyRenamed(byItself: sinceInputMs > untouchedMs) { return true }
+        if !(change.appeared.isEmpty && change.gone.isEmpty), !change.isOnlyRenamed(byItself: sinceInputMs > untouchedMs), !isOnlyInTheTabBar(change, seen, now) { return true }
         // Text that is new where there was none: a page that fills up. Text that changes in its place is not.
         let new = Set(change.newText)
         return now.items.filter { item in !item.isControl && new.contains(item.title) && !seen.items.contains { OwnMovement.sameSpot($0, item) } }.count >= 2
+    }
+
+    /// One button came or went beside the tabs of the window, such as the one for a new tab, which some apps show only while
+    /// the pointer is there. The tabs and what is under them are as they were.
+    private static func isOnlyInTheTabBar(_ change: ScreenDifference, _ seen: ScreenDigest, _ now: ScreenDigest) -> Bool {
+        let moved = change.appeared + change.gone
+        guard moved.count == 1, let button = moved.first, !button.inPage, !button.inPopup, TargetResolver.isPlainButton(role: button.role) else { return false }
+        return [seen, now].allSatisfy { screen in screen.items.contains { !$0.inPage && TargetResolver.isTab(role: $0.role) && abs($0.center.y - button.center.y) <= 6 } }
     }
 
     /// Whether the screen has answered a step. After a press, the pressed control taking the focus or the selection says

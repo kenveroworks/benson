@@ -51,6 +51,20 @@ final class VoiceCheckTests: XCTestCase {
         XCTAssertEqual(SpeakerVerifierController.approval(.init(answer: .failed)), .tooShort)
     }
 
+    /// One "allow" says little about a voice. What was said before at the same question is judged with it, by the same limits.
+    func testTriesAtOneQuestionAreJudgedTogether() {
+        XCTAssertEqual(SpeakerVerifierController.together([7], with: []), [])
+        XCTAssertEqual(SpeakerVerifierController.together([7], with: [[5]]), [[5, 7]])
+        XCTAssertEqual(SpeakerVerifierController.together([7], with: [[3], [5]]), [[5, 7], [3, 5, 7]])
+        XCTAssertTrue(SpeakerVerifierController.ApprovalCheck.tooShort.mayHaveBeenTheUser)
+        XCTAssertTrue(SpeakerVerifierController.ApprovalCheck.rejected(score: 0.40).mayHaveBeenTheUser)
+        XCTAssertFalse(SpeakerVerifierController.ApprovalCheck.rejected(score: 0.10).mayHaveBeenTheUser, "it helps nobody else that the user was heard before")
+        XCTAssertTrue(SpeakerVerifierController.ApprovalCheck.accepted(score: 0.5).isYes)
+        XCTAssertTrue(SpeakerVerifierController.ApprovalCheck.unavailable.isYes)
+        XCTAssertFalse(SpeakerVerifierController.ApprovalCheck.tooShort.isYes)
+        XCTAssertFalse(SpeakerVerifierController.ApprovalCheck.rejected(score: 0.9).isYes)
+    }
+
     /// Three quick answers were refused in a row on 26 December, for closing the Calculator.
     func testAQuickYesIsEnoughForASmallQuestion() {
         let quick = VoiceCheck(answer: .unsure, score: 0.31, speechSeconds: 0.4)

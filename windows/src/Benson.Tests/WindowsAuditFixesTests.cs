@@ -166,7 +166,7 @@ public sealed class WindowsAuditFixesTests
                     {
                         for (int i = 0; i < iterations; i++)
                         {
-                            state.RecordUsage(inputTokens: 100, cachedReadTokens: 25, outputTokens: 50, estimatedUsd: 0.01);
+                            state.RecordUsage(inputTokens: 100, cachedReadTokens: 25, outputTokens: 50, estimatedUsd: 0.01, provider: "OpenRouter");
                         }
                     }
                     catch (Exception ex)

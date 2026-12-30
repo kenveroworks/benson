@@ -217,21 +217,12 @@ public enum WindowArranger {
         for attempt in 1...tries {
             if window.isInterrupted() { return .interrupted }
             if attempt == tries, !layout.isCorner { await window.tileWithSystem(layout) } else { await window.place(wanted) }
-            guard let settled = await settle(on: wanted, window: window) else { return .noWindow }
+            guard let settled = await settle(layout, in: area, window: window) else { return .noWindow }
             now = settled
             if fits(now.frame, wanted) { return .arranged(leftFullScreen: wasFullScreen) }
-            // A window with a smallest size: against the edge of its side instead of over the end of the screen.
-            let isTooWide = layout.isRight && now.frame.width > wanted.width + tolerance
-            let isTooHigh = layout.isBottom && now.frame.height > wanted.height + tolerance
-            if isTooWide || isTooHigh {
-                var fitting = wanted
-                if isTooWide { (fitting.origin.x, fitting.size.width) = (max(area.minX, area.maxX - now.frame.width), now.frame.width) }
-                if isTooHigh { (fitting.origin.y, fitting.size.height) = (max(area.minY, area.maxY - now.frame.height), now.frame.height) }
-                await window.place(fitting)
-                await window.pause(seconds: 0.05)
-                now = await window.state() ?? now
-            }
-            if isInPlace(now.frame, layout, area: area), attempt > 1 { return .ownSize(now.frame) }
+            // One that went to the edge for its size was asked for the right size there as well.
+            let isAtTheEdge = corner(of: now.frame.size, layout, in: area) != wanted.origin
+            if isInPlace(now.frame, layout, area: area), attempt > 1 || isAtTheEdge { return .ownSize(now.frame) }
         }
         return .didNotMove(now.frame)
     }
@@ -253,16 +244,34 @@ public enum WindowArranger {
         return filled.worked ? .onlyFills : filled
     }
 
-    /// Reads the frame until it fits, and once more a moment later: some apps put their window back.
+    /// Where a window of this size begins. One that does not get smaller ends at the edge of its side, not beyond the screen.
+    private static func corner(of size: CGSize, _ layout: Layout, in area: CGRect) -> CGPoint {
+        let wanted = layout.frame(in: area)
+        return CGPoint(
+            x: layout.isRight && size.width > wanted.width + 1 ? max(area.minX, area.maxX - size.width) : wanted.minX,
+            y: layout.isBottom && size.height > wanted.height + 1 ? max(area.minY, area.maxY - size.height) : wanted.minY
+        )
+    }
+
+    /// Reads the frame until it fits, and once more a moment later: some apps put their window back. Meanwhile the place follows
+    /// the size that the window takes.
     @MainActor
-    private static func settle(on wanted: CGRect, window: WindowActing) async -> WindowState? {
+    private static func settle(_ layout: Layout, in area: CGRect, window: WindowActing) async -> WindowState? {
+        let wanted = layout.frame(in: area)
+        var asked = wanted.origin
         var last = await window.state()
         for _ in 0..<6 {
-            if let state = last, fits(state.frame, wanted) {
-                await window.pause(seconds: 0.12)
-                guard let again = await window.state() else { return state }
-                if fits(again.frame, wanted) { return again }
-                last = again
+            if let state = last {
+                let corner = corner(of: state.frame.size, layout, in: area)
+                if abs(corner.x - asked.x) > 1 || abs(corner.y - asked.y) > 1 {
+                    await window.place(CGRect(origin: corner, size: wanted.size))
+                    asked = corner
+                } else if fits(state.frame, wanted) {
+                    await window.pause(seconds: 0.12)
+                    guard let again = await window.state() else { return state }
+                    if fits(again.frame, wanted) { return again }
+                    last = again
+                }
             }
             await window.pause(seconds: 0.05)
             last = await window.state() ?? last

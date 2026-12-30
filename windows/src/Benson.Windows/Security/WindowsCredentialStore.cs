@@ -11,7 +11,8 @@ namespace Benson.Windows.Security;
 /// <summary>
 /// Thread-safe Windows Credential Manager store for BYOK API keys using <c>advapi32.dll</c>
 /// (<c>CredWriteW</c>/<c>CredReadW</c>/<c>CredDeleteW</c>/<c>CredFree</c>) with a read-through
-/// cache covering both hits and misses and legacy target-name fallback on read/delete.
+/// cache covering both hits and misses and legacy target-name fallback on read/delete. One entry holds at most 2,560 bytes;
+/// what is longer goes into several (<see cref="LongSecret"/>).
 /// </summary>
 public sealed class WindowsCredentialStore : ISecretStore
 {
@@ -37,7 +38,50 @@ public sealed class WindowsCredentialStore : ISecretStore
             return Delete(account);
         }
 
-        byte[] utf8 = Encoding.UTF8.GetBytes(trimmed);
+        var entries = new Entries(account);
+        bool ok = LongSecret.Save(entries, PrimaryPrefix + account.KeyName(), trimmed);
+        Volatile.Write(ref _lastWin32Error, ok ? 0 : entries.LastError);
+        lock (_lock)
+        {
+            BumpGenerationLocked(account);
+            if (ok)
+            {
+                _cache[account] = (true, trimmed);
+            }
+            else
+            {
+                _cache.Remove(account);
+            }
+        }
+        return ok;
+    }
+
+    /// <summary>The entries of one account, for a secret that needs more than one of them.</summary>
+    private sealed class Entries(SecretAccount account) : ISecretEntries
+    {
+        public int LastError { get; private set; }
+
+        public bool Write(string name, string value)
+        {
+            int error = WriteTarget(name, account, value);
+            if (error != 0) LastError = error;
+            return error == 0;
+        }
+
+        public string? Read(string name) => TryReadTarget(name, isTrimmed: false).Value;
+
+        public bool Delete(string name)
+        {
+            var (ok, error) = TryDeleteTarget(name);
+            if (!ok) LastError = error;
+            return ok;
+        }
+    }
+
+    /// <summary>Writes one entry. 0, or what Windows says went wrong.</summary>
+    private static int WriteTarget(string targetName, SecretAccount account, string value)
+    {
+        byte[] utf8 = Encoding.UTF8.GetBytes(value);
         IntPtr blobPtr = IntPtr.Zero;
         try
         {
@@ -48,7 +92,7 @@ public sealed class WindowsCredentialStore : ISecretStore
             {
                 Flags = 0,
                 Type = Win32.CRED_TYPE_GENERIC,
-                TargetName = PrimaryPrefix + account.KeyName(),
+                TargetName = targetName,
                 Comment = "Benson BYOK API credential",
                 CredentialBlobSize = (uint)utf8.Length,
                 CredentialBlob = blobPtr,
@@ -59,22 +103,9 @@ public sealed class WindowsCredentialStore : ISecretStore
                 UserName = account.KeyName()
             };
 
-            bool ok = Win32.CredWriteW(ref cred, 0);
-            int err = ok ? 0 : Marshal.GetLastWin32Error();
-            Volatile.Write(ref _lastWin32Error, err);
-            lock (_lock)
-            {
-                BumpGenerationLocked(account);
-                if (ok)
-                {
-                    _cache[account] = (true, trimmed);
-                }
-                else
-                {
-                    _cache.Remove(account);
-                }
-            }
-            return ok;
+            if (Win32.CredWriteW(ref cred, 0)) return 0;
+            int error = Marshal.GetLastWin32Error();
+            return error == 0 ? -1 : error;
         }
         finally
         {
@@ -118,7 +149,7 @@ public sealed class WindowsCredentialStore : ISecretStore
 
         string key = account.KeyName();
         var primary = TryReadTarget(PrimaryPrefix + key);
-        string? loaded = primary.Value;
+        string? loaded = LongSecret.Whole(new Entries(account), PrimaryPrefix + key, primary.Value);
         bool canCacheNull = false;
         if (loaded is null)
         {
@@ -140,7 +171,9 @@ public sealed class WindowsCredentialStore : ISecretStore
     public bool Delete(SecretAccount account)
     {
         string key = account.KeyName();
-        var primary = TryDeleteTarget(PrimaryPrefix + key);
+        var entries = new Entries(account);
+        bool isGone = LongSecret.Delete(entries, PrimaryPrefix + key);
+        (bool Ok, int Error) primary = (isGone, entries.LastError);
         var legacy = TryDeleteTarget(LegacyPrefix + key);
         bool allOk = primary.Ok && legacy.Ok;
         Volatile.Write(ref _lastWin32Error, allOk ? 0 : (!primary.Ok ? primary.Error : legacy.Error));
@@ -193,7 +226,7 @@ public sealed class WindowsCredentialStore : ISecretStore
         }
     }
 
-    private static (string? Value, bool DefiniteMiss) TryReadTarget(string targetName)
+    private static (string? Value, bool DefiniteMiss) TryReadTarget(string targetName, bool isTrimmed = true)
     {
         if (!Win32.CredReadW(targetName, Win32.CRED_TYPE_GENERIC, 0, out IntPtr credPtr))
         {
@@ -225,7 +258,8 @@ public sealed class WindowsCredentialStore : ISecretStore
             try
             {
                 Marshal.Copy(nativeBlob, bytes, 0, bytes.Length);
-                string decoded = Encoding.UTF8.GetString(bytes).Trim();
+                string decoded = Encoding.UTF8.GetString(bytes);
+                if (isTrimmed) decoded = decoded.Trim();
                 return decoded.Length > 0 ? (decoded, false) : (null, true);
             }
             finally

@@ -14,6 +14,8 @@ public enum StepExpectation: Sendable, Equatable {
 
     static let pressOps: Set<String> = ["click", "double_click", "right_click", "ocr_click", "press", "ax_press"]
     static let typeOps: Set<String> = ["type_text", "replace_selection", "ax_set_value"]
+    /// Benson's own ink. The pictures of the screen leave it out.
+    static let inkOps: Set<String> = ["annotate", "draw", "animate", "clear_drawings", "move_drawings"]
     private static let otherScreenOps: Set<String> = [
         "drag", "hover", "scroll", "hotkey", "key", "ax_menu", "open_app", "close_app", "open_url", "cdp_eval", "applescript", "shell", "switch_tab", "close_tab", "focus_window",
         "arrange_window", "run_shortcut", "open_system_settings", "reveal_in_finder"
@@ -94,11 +96,27 @@ public enum StepExpectation: Sendable, Equatable {
         return (last == "enter" || last == "return") && !keys.contains("shift")
     }
 
+    /// Tab, or the right arrow, which goes to the next box of a date or a code.
+    static func goesToTheNextField(_ step: ActionStep) -> Bool {
+        guard step.op == "key" || step.op == "hotkey", case let keys = keys(step), keys.count == 1 else { return false }
+        return ["tab", "right", "arrowright", "rightarrow"].contains(keys[0])
+    }
+
+    static let wentOnDetail = "not pressed, because the keyboard had gone on to the next field by itself"
+
     /// Closes a tab, a window or an app: what shows next is what was behind it.
     static func closes(_ step: ActionStep) -> Bool {
         if step.op == "close_tab" || step.op == "close_app" { return true }
         guard step.op == "key" || step.op == "hotkey", case let keys = keys(step), let last = keys.last else { return false }
         return (last == "w" || last == "q") && keys.contains { $0 == "cmd" || $0 == "command" }
+    }
+
+    /// Says itself which window or page it is about, whatever is in front.
+    static func goesToAWindow(_ op: String) -> Bool { ["focus_window", "switch_tab", "open_app", "open_url"].contains(op) }
+
+    /// Goes to a tab or a window that is open already.
+    static func goesToAnother(_ step: ActionStep, control: AXNodeSnapshot?) -> Bool {
+        step.op == "switch_tab" || step.op == "focus_window" || pressesSomething(step.op) && control.map { TargetResolver.isTab(role: $0.role) } == true
     }
 
     /// Keys that go on to another cell, or empty the chosen one.

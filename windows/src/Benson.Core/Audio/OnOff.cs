@@ -41,7 +41,7 @@ public sealed class OnOff
     {
         (_state, _voice, _brain, _around) = (state, voice, brain, around);
         (brain.MuteMicrophone, brain.UnmuteMicrophone, brain.IsSomethingPlaying) = (Mute, Unmute, around.IsSomethingPlaying);
-        (voice.MuteItself, voice.IsSomethingPlaying) = (Mute, around.IsSomethingPlaying);
+        (voice.MuteItself, voice.IsSomethingPlaying, voice.MovesGuide) = (Mute, around.IsSomethingPlaying, said => brain.ReadGuideOrder(said) is not null);
         state.PropertyChanged += (_, e) =>
         {
             if (e.PropertyName == nameof(AppState.IsWakeListeningEnabled)) _comesBackMuted = false;
@@ -115,6 +115,7 @@ public sealed class OnOff
         _state.AppendLog("Turned off with the keyboard");
         _brain.SleepListening();
         _brain.Desk.End();
+        _brain.Errands?.StopAll();
         bool wasMuted = _state.IsMuted;
         _state.IsMuted = false;
         _state.IsWakeListeningEnabled = false;

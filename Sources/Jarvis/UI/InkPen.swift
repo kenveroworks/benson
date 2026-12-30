@@ -14,6 +14,10 @@ struct InkLine: Sendable, Equatable {
         bounds = points.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }.insetBy(dx: -9, dy: -9)
     }
 
+    func moved(by d: CGVector) -> InkLine {
+        InkLine(points: points.map { CGPoint(x: $0.x + d.dx, y: $0.y + d.dy) }, halfWidths: halfWidths, length: length)
+    }
+
     /// The filled outline of the first part of the stroke, `grow` points thicker on each side.
     func outline(upTo progress: CGFloat = 1, grow: CGFloat = 0) -> Path {
         var path = Path()

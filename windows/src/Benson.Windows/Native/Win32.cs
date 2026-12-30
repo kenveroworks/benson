@@ -824,6 +824,13 @@ internal static class Win32
     [DllImport(Shcore)]
     internal static extern int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
 
+    /// <summary>How large the display under a point shows things: 1.5 at 150 %.</summary>
+    internal static double ScaleAt(double x, double y)
+    {
+        IntPtr display = MonitorFromPoint(new POINT((int)Math.Round(x), (int)Math.Round(y)), MONITOR_DEFAULTTONEAREST);
+        return display != IntPtr.Zero && GetDpiForMonitor(display, 0, out uint dpi, out _) == 0 && dpi >= 48 ? dpi / 96.0 : 1;
+    }
+
     // winmm.dll
     [DllImport(Winmm)]
     internal static extern uint timeBeginPeriod(uint uMilliseconds);
@@ -1046,6 +1053,19 @@ internal static class Win32
         {
             try { CloseClipboard(); } catch { }
         }
+    }
+
+    /// <summary>A click or a turn of the wheel, where the pointer is, that the user made and that goes on to the app below. The hook has counted it as theirs.</summary>
+    internal static void SendTaggedMouse(int data, params ReadOnlySpan<uint> flags)
+    {
+        var inputs = new INPUT[flags.Length];
+        for (int i = 0; i < flags.Length; i++)
+            inputs[i] = new INPUT
+            {
+                type = INPUT_MOUSE,
+                u = new INPUTUNION { mi = new MOUSEINPUT { mouseData = unchecked((uint)data), dwFlags = flags[i], dwExtraInfo = ProcessSyntheticEventTag } }
+            };
+        _ = SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>());
     }
 
     internal static void SendTaggedLeftClick(double x, double y, bool preserveCursor, long syntheticTag = 0)

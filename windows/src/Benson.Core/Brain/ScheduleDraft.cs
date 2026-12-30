@@ -148,7 +148,8 @@ public sealed class ScheduleDraft
     }
 
     /// <summary>The finished one. Its name stays unless the words changed.</summary>
-    public ScheduledItem Made(DateTimeOffset? now = null)
+    /// <param name="skills">The saved skills, so that one named here starts as if the user said it then.</param>
+    public ScheduledItem Made(DateTimeOffset? now = null, SkillStore? skills = null)
     {
         var current = now ?? DateTimeOffset.Now;
         var (hour, minute) = LocalScheduler.ClockTime(Time) ?? (0, 0);
@@ -175,15 +176,16 @@ public sealed class ScheduleDraft
             first,
             FromUntrustedPlan: true,
             repeats,
-            Item?.IsPaused ?? false);
+            Item?.IsPaused ?? false,
+            IsReminder || skills is null ? null : SkillAssistant.CallIn(Words, [Words], skills));
     }
 
     /// <summary>Puts it in the list. Null when that worked.</summary>
-    public ScheduleProblem? SaveTo(LocalScheduler scheduler, DateTimeOffset? now = null)
+    public ScheduleProblem? SaveTo(LocalScheduler scheduler, DateTimeOffset? now = null, SkillStore? skills = null)
     {
         var current = now ?? DateTimeOffset.Now;
         if (Problem(current) is { } problem) return problem;
-        return scheduler.Change(Made(current), current).Error switch
+        return scheduler.Change(Made(current, skills), current).Error switch
         {
             null => null,
             ScheduleError.TooMany => ScheduleProblem.TooMany,

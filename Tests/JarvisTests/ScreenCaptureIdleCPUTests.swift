@@ -19,6 +19,13 @@ final class ScreenCaptureIdleCPUTests: XCTestCase {
         XCTAssertEqual(ScreenCaptureResidency.decide(isSessionAwake: false, phase: .sleeping, hasRunningTask: true), .run)
     }
 
+    /// What moves on screen by itself can only be told at the fast pace, right before a step. So it lasts while the AI thinks.
+    func testTheFastPaceLastsWhileTheAIThinks() {
+        XCTAssertEqual(ScreenCaptureResidency.isFast(.acting), true)
+        for phase in [JarvisPhase.thinking, .confirming] { XCTAssertNil(ScreenCaptureResidency.isFast(phase), "as it was") }
+        for phase in [JarvisPhase.sleeping, .listening, .error] { XCTAssertEqual(ScreenCaptureResidency.isFast(phase), false) }
+    }
+
     /// Measures this process's CPU while the live stream runs on the real screen, the way the stream behaved while
     /// Benson was dormant before (frames handled and changed frames prepared with OCR for up to five minutes), the
     /// warm idle window now (frames, no background OCR, at most 30 s and only while the session is awake), and

@@ -50,6 +50,8 @@ public enum TypedTextPolicy {
         text?.range(of: "^[^@\\r\\n]{0,200}[\\p{L}\\p{N})\\]_-]\\.(?=[0-9]*[A-Za-z])[A-Za-z0-9]{1,5}$", options: .regularExpression) != nil
     }
 
+    static func insteadDetail(_ old: String) -> String { ", in place of \"\(old)\", which was in the field" }
+
     static func wentNowhereDetail(charCount: Int) -> String {
         "typed \(charCount) chars, but nothing on screen changed, so no field took them. Click into the right place first."
     }
@@ -73,23 +75,23 @@ public struct FieldText: @unchecked Sendable {
 
 extension AccessibilityEngine {
     /// The text field that has the keyboard. nil when none has, or the app does not say.
-    private func keyboardField() -> (element: AXUIElement, node: AXNodeSnapshot)? {
-        guard isTrusted(prompt: false), let front = NSWorkspace.shared.frontmostApplication else { return nil }
-        let app = AXUIElementCreateApplication(front.processIdentifier)
-        AXUIElementSetMessagingTimeout(app, 0.1)
-        var focusObj: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &focusObj) == .success, let field = Self.asAXElement(focusObj) else { return nil }
-        AXUIElementSetMessagingTimeout(field, 0.1)
+    func keyboardField() -> (element: AXUIElement, node: AXNodeSnapshot)? {
+        guard let field = focused(), let node = fieldNode(field) else { return nil }
+        return (field, node)
+    }
+
+    /// nil when it is no field to write in.
+    func fieldNode(_ field: AXUIElement) -> AXNodeSnapshot? {
         let raw = multiAttrs(field, [
             kAXRoleAttribute, kAXSubroleAttribute, kAXPositionAttribute, kAXSizeAttribute, kAXTitleAttribute, kAXDescriptionAttribute, "AXPlaceholderValue"
         ] as CFArray, count: 7)
         let role = [raw[0] as? String ?? "", raw[1] as? String ?? ""].filter { !$0.isEmpty }.map { $0.hasPrefix("AX") ? String($0.dropFirst(2)) : $0 }.joined(separator: "/")
         guard TargetResolver.isTextField(role: role) || TargetResolver.isNumberField(role: role) || role.hasPrefix("ComboBox"), !role.contains("Secure") else { return nil }
         let frame = Self.extractFrame(posRaw: raw[2], sizeRaw: raw[3]) ?? .zero
-        return (field, AXNodeSnapshot(
+        return AXNodeSnapshot(
             id: 0, role: role, title: Self.firstNonEmptyStrings(raw[4], raw[5], raw[6], nil) ?? "", value: nil,
             x: Int(frame.minX), y: Int(frame.minY), w: Int(frame.width), h: Int(frame.height)
-        ))
+        )
     }
 
     /// What has the keyboard in the app in front, or its window with `kAXFocusedWindowAttribute`.
@@ -201,6 +203,43 @@ extension AccessibilityEngine {
         return !nodes.contains { TypedTextPolicy.holds($0.value, typed.text) || NameMatching.fit(typed.text, $0.title) != .none }
     }
 
+    /// What a field holds: empty when nothing is in it, and nil when it does not tell.
+    private func held(in field: AXUIElement) -> String? {
+        var raw: CFTypeRef?
+        let error = AXUIElementCopyAttributeValue(field, kAXValueAttribute as CFString, &raw)
+        if error == .noValue { return "" }
+        guard error == .success else { return nil }
+        return raw as? String ?? (raw as? NSNumber)?.stringValue
+    }
+
+    /// Marks everything in a field, deletes it and says what is left. Anywhere else these keys would delete all files of a
+    /// folder or all mails of a list, so nothing is pressed until the field itself has the keyboard.
+    func empty(_ field: AXUIElement, what: String, isNumber: Bool, isSecret: Bool) -> (ok: Bool, detail: String) {
+        func hasKeyboard() -> Bool {
+            guard isFocusedElementTextInput() || keyboardField() != nil, let focused = focused() else { return false }
+            if CFEqual(focused, field) { return true }
+            // Some fields are made of several parts, and one of those has it.
+            var (mine, its): (pid_t, pid_t) = (0, 0)
+            guard AXUIElementGetPid(field, &mine) == .success, AXUIElementGetPid(focused, &its) == .success, mine == its, let place = frameAttr(field), let at = frameAttr(focused) else { return false }
+            return place.insetBy(dx: -4, dy: -4).contains(at)
+        }
+        guard waits(TypedTextPolicy.keyboardMs, for: hasKeyboard) else { return (false, "\(what) did not get the keyboard, so nothing was deleted.") }
+        if InputInjector.shared.isSecureInputActive() { return (false, "Paused: macOS Secure Input active") }
+        let was = isSecret ? nil : held(in: field)
+        InputInjector.shared.pressHotkey(["cmd", "a"])
+        usleep(20_000)
+        InputInjector.shared.pressHotkey(["delete"])
+        var left: String?
+        // What is secret is never read.
+        if !isSecret {
+            _ = waits(EmptiedField.waitMs) {
+                left = self.held(in: field)
+                return !EmptiedField.isOld(left ?? "", was: was, isNumber: isNumber)
+            }
+        }
+        return EmptiedField.told(what, was: was, left: left, isNumber: isNumber)
+    }
+
     /// Gives field `id` the keyboard: the app is asked first, and when that does not do it the field is clicked. The
     /// reason when it has not got it.
     public func enterField(id: Int, backgroundOnly: Bool = false, privacyShieldEnabled: Bool = true, excludedAppNames: Set<String> = []) -> String? {
@@ -214,6 +253,7 @@ extension AccessibilityEngine {
             // Editors in web pages and password fields are no plain text fields.
             return isFocusedElementTextInput() && focusFrame()?.intersects(node.frame) == true
         }
+        let notThere = "\(TargetResolver.describe(role: node.role, title: node.title, redactSecrets: privacyShieldEnabled)) did not get the keyboard, so nothing was typed."
         noteUsed(node)
         if hasIt() { return nil }
         if let element = lock.withLock({ elementCache[id] }) {
@@ -221,11 +261,15 @@ extension AccessibilityEngine {
             InputClock.noteInput()
             AXUIElementSetMessagingTimeout(element, 0.3)
             if AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success, waits(isInPage(id: id) ? TypedTextPolicy.keyboardMs : TypedTextPolicy.bringMs, for: hasIt) { return nil }
+            // A click on two arrows without a text beside them would change the number.
+            var length: CFTypeRef?
+            if TargetResolver.isNumberField(role: node.role), !isInPage(id: id),
+               AXUIElementCopyAttributeValue(element, kAXNumberOfCharactersAttribute as CFString, &length) == .attributeUnsupported { return notThere }
         }
         // A box that holds no text yet is only selected by one click, and opened for writing by two.
         let isBox = lock.withLock({ elementCache[id] }).map { stringAttr($0, kAXRoleAttribute) == kAXUnknownRole as String } == true
         let clicked = click(controlAt: node.center, id: id, backgroundOnly: backgroundOnly, clickCount: isBox ? 2 : 1)
         guard clicked.ok else { return clicked.detail }
-        return waits(TypedTextPolicy.gaveAwayMs, for: hasIt) ? nil : "\(TargetResolver.describe(role: node.role, title: node.title, redactSecrets: privacyShieldEnabled)) did not get the keyboard, so nothing was typed."
+        return waits(TypedTextPolicy.gaveAwayMs, for: hasIt) ? nil : notThere
     }
 }

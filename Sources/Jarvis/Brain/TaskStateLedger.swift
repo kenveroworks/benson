@@ -190,6 +190,8 @@ public struct TaskStateLedger: Sendable, Equatable {
         FinishGate.missedClickNote,
         FinishGate.onlyOpenedNote,
         FinishGate.stillOpenNote,
+        FinishGate.unansweredNote,
+        FinishGate.unguidedNote,
         FinishGate.unsentNote,
         FinishGate.stillWorkingNote,
         FinishGate.unsavedNote,
@@ -366,6 +368,9 @@ public struct TaskStateLedger: Sendable, Equatable {
         return "WHY EARLIER ATTEMPTS FAILED:\n" + lines.joined(separator: "\n")
     }
 
+    /// Stands before the user's words in `steeringPrompt`. The digest of an older conversation finds them by it.
+    static let saidMark = "user_said: "
+
     /// What the user just said while the task was running, next to the job it is about. The model decides whether it adds
     /// to the job, changes it or replaces it: only it knows what the words mean for this screen.
     public func steeringPrompt(_ note: String, privacyEnabled: Bool = false) -> String {
@@ -375,7 +380,7 @@ public struct TaskStateLedger: Sendable, Equatable {
         let completed = completedSteps.suffix(6).map { clean($0.summary) }
         return """
         LIVE USER STEERING (HIGHEST PRIORITY), said while you work:
-        user_said: \(clean(note))
+        \(Self.saidMark)\(clean(note))
         current_job: \(clean(currentGoal))
         completed_steps: \(completed.isEmpty ? "none" : completed.joined(separator: "; "))
         If `user_said` adds something, keep going with `current_job` and do this too, in whichever order is quickest. If it corrects or replaces part of the job, change that part at once. If it asks something, answer in `say` now and keep going. If it only thanks or praises, just keep going. Do not repeat completed steps. `more_steps: false` only when everything the user still wants is done or in this reply.

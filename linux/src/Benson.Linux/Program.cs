@@ -35,6 +35,7 @@ public static class Program
         "  benson --run \"<task>\"       run one task with no UI, then exit (see --run --help)\n" +
         "  benson --mcp                MCP server over stdio for coding agents\n" +
         "  benson --self-test          check screen capture, input, AT-SPI and more on this machine\n" +
+        "  benson --web-check          check the background browser and the seal of the mini apps on this desktop\n" +
         "  benson --voice-regression   run the offline voice regression harness\n" +
         "  benson --version";
 
@@ -87,6 +88,8 @@ public static class Program
             return RunHeadless(args);
         if (args.Contains("--self-test", StringComparer.Ordinal))
             return SelfTest.Run(args);
+        if (args.Contains("--web-check", StringComparer.Ordinal))
+            return WebCheck.Run(Console.WriteLine);
 
         if (InstanceChannel.CommandForArgs(args) is { } command)
         {

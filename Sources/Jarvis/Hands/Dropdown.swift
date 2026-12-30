@@ -17,7 +17,7 @@ public enum DropdownPolicy {
     /// with it or holds its words (rule 2.5). Nobody can know the exact words of a list that was closed.
     public static func option(for value: String, in names: [String]) -> Choice {
         for fit in [NameFit.same, .part, .longer, .inside] {
-            let found = names.indices.filter { NameMatching.fit(value, names[$0]) == fit }
+            let found = names.indices.filter { NameMatching.fits(value, names[$0], fit) }
             if !found.isEmpty { return found.count == 1 ? .one(found[0]) : .several(found) }
         }
         return .none
@@ -91,13 +91,13 @@ public enum DropdownPolicy {
         func words(_ text: String) -> Set<String> { Set(text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)) }
         let wanted = words(asked), shared = options.map { words($0).intersection(wanted).count }
         let closest = options.count > limit ? options.indices.sorted { (-shared[$0], $0) < (-shared[$1], $1) }.map { options[$0] } : options
-        let shown = closest.prefix(limit).map { "\"\($0.prefix(40))\"" }.joined(separator: ", ")
+        let shown = NamesOnly.toChoose(Array(closest.prefix(limit))).map { "\"\($0)\"" }.joined(separator: ", ")
         let more = options.count > limit ? " and \(options.count - limit) more" : ""
         return "the list has no option \"\(asked.prefix(60))\", so nothing was chosen. It has \(shown)\(more). \(isOpen ? "The list is open: `press` one by its name." : "Give one of these names.")"
     }
 
     public static func severalDetail(asked: String, options: [String], isOpen: Bool = true, limit: Int = 6) -> String {
-        "\(options.count) options match \"\(asked.prefix(60))\": \(options.prefix(limit).map { "\"\($0.prefix(40))\"" }.joined(separator: ", ")). "
+        "\(options.count) options match \"\(asked.prefix(60))\": \(NamesOnly.toChoose(Array(options.prefix(limit))).map { "\"\($0)\"" }.joined(separator: ", ")). "
             + "So nothing was chosen. " + (isOpen ? "The list is open: `press` one by its full name." : "Give the full name.")
     }
 
@@ -457,7 +457,7 @@ extension AccessibilityEngine {
             .compactMap { ($0 as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
     }
 
-    private func parent(of element: AXUIElement) -> AXUIElement? {
+    func parent(of element: AXUIElement) -> AXUIElement? {
         var obj: CFTypeRef?
         return AXUIElementCopyAttributeValue(element, kAXParentAttribute as CFString, &obj) == .success ? Self.asAXElement(obj) : nil
     }

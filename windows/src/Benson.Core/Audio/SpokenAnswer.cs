@@ -52,3 +52,76 @@ internal static class SpokenAnswer
                said.Skip(1).All(w => w is "it" or "that" or "this" or "please" or "now" || w == said[0]);
     }
 }
+
+/// <summary>
+/// When what is said at a question is heard, and when it counts. A short pause is enough to hear it, so that a yes shows at
+/// once; it counts after a longer one, when nothing has followed it. Times are in seconds.
+/// </summary>
+internal sealed class AnswerPause(double after)
+{
+    public enum Step { Wait, Hear, WentOn, Count, CountYes }
+
+    public const int HearMs = 100;
+    public const int CountMs = 350;
+    /// <summary>A click or a breath is shorter than any word.</summary>
+    public const double ShortestWordSeconds = 0.15;
+
+    /// <summary>The last loud moment that is answered, or came before the question.</summary>
+    private double _done = after;
+    private double? _wentOnAt;
+    private (double UpTo, string Live, bool IsYes)? _heard;
+
+    /// <summary>When the speech began that is not answered yet.</summary>
+    public double? Began { get; private set; }
+    public bool IsQuiet { get; private set; }
+
+    /// <param name="loudAt">When something was last loud enough for speech.</param>
+    /// <param name="live">The live words so far.</param>
+    public Step Next(double now, double loudAt, string live)
+    {
+        // A new session of the recognizer sets that clock back.
+        loudAt = Math.Max(loudAt, _heard?.UpTo ?? _done);
+        int silenceMs = (int)Math.Round((now - loudAt) * 1000);
+        IsQuiet = silenceMs > 1_000;
+        if (loudAt <= _done) return Step.Wait;
+        Began ??= now;
+        if (_heard is { } last)
+        {
+            if (last.UpTo != loudAt || last.Live != live)
+            {
+                _heard = null;
+                if (last.UpTo != loudAt) _wentOnAt = now;
+            }
+            else
+            {
+                if (silenceMs < CountMs) return Step.Wait;
+                Skip(loudAt);
+                return last.IsYes ? Step.CountYes : Step.Count;
+            }
+        }
+        if (silenceMs >= HearMs)
+        {
+            _heard = (loudAt, live, false);
+            _wentOnAt = null;
+            return Step.Hear;
+        }
+        if (_wentOnAt is { } since && loudAt - since > ShortestWordSeconds)
+        {
+            _wentOnAt = null;
+            return Step.WentOn;
+        }
+        return Step.Wait;
+    }
+
+    /// <summary>What was heard at the pause is a clear yes.</summary>
+    public void IsYes()
+    {
+        if (_heard is { } heard) _heard = heard with { IsYes = true };
+    }
+
+    public void Skip(double loudAt)
+    {
+        _done = Math.Max(loudAt, _done);
+        (_wentOnAt, _heard, Began, IsQuiet) = (null, null, null, false);
+    }
+}

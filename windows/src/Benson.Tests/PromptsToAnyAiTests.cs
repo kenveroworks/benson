@@ -118,16 +118,67 @@ public sealed class PromptsToAnyAiTests
         Risk(Context(typed, "ask him when his limits reset", title, url) with { UserSaidSend = saidSend }, app, "Send");
 
     [Test]
-    public void SendAfterReadingTheDraftIsTheYes()
+    public void AnAiStillGetsWhatTheUserSaidToSend()
+    {
+        var draft = Context("Oh cool, the invoice went out on Monday", "ask claude when the limits reset", "Claude", "https://claude.ai/new");
+        Assert.That(Risk(draft, "Brave Browser", "Send"), Is.Not.Null, "words the user did not say");
+        Assert.That(Risk(draft with { UserSaidSend = true }, "Brave Browser", "Send"), Is.Null, "they read it and said to send it");
+        Assert.That(Risk(draft with { UserSaidSend = true, RecentTypedText = "The code is 48291345" }, "Brave Browser", "Send"), Is.Not.Null, "a secret still has its card");
+    }
+
+    /// <summary>Alt+S sends a letter in Outlook, and Enter alone is a new line there.</summary>
+    [Test]
+    public void TheShortcutThatSendsALetterIsAskedAbout()
+    {
+        var send = new ActionStep { Op = "hotkey", Keys = ["alt", "s"] };
+        var letter = Context("Hello Anna, see you on Monday", "write to Anna that we meet on Monday", "New Message", "");
+        Assert.That(SafetyGate.EvaluateRisk(send, frontmostApp: "Outlook", outbound: letter)?.IsSensitive, Is.True);
+        Assert.That(SafetyGate.IsSendKeyAction(send, "Outlook"), Is.True);
+        foreach (string app in new[] { "Slack", "Brave Browser", "Notepad", "" })
+        {
+            Assert.That(SafetyGate.IsSendKeyAction(send, app), Is.False, app);
+            Assert.That(SafetyGate.EvaluateRisk(send, frontmostApp: app, outbound: letter), Is.Null, app);
+        }
+        Assert.That(SafetyGate.IsMail("Thunderbird"), Is.True);
+        Assert.That(SafetyGate.IsMail("Google Chrome", browserUrl: "https://mail.google.com/mail/u/0"), Is.True);
+        Assert.That(SafetyGate.IsMail("Google Chrome", "Inbox (3) - Gmail"), Is.True);
+        foreach (var (app, url) in new[] { ("Slack", ""), ("Google Chrome", "https://web.whatsapp.com/"), ("Google Chrome", "https://x.com/messages"), ("Notepad", "") })
+            Assert.That(SafetyGate.IsMail(app, "mail", url), Is.False, app);
+    }
+
+    /// <summary>Every message to a person gets Allow and Deny, in any app and on any page, also after "send it".</summary>
+    [TestCase("\u200EWhatsApp", "\u200EWhatsApp", "")]
+    [TestCase("WhatsApp.Root", "", "")]
+    [TestCase("Brave Browser", "(3) WhatsApp", "")]
+    [TestCase("Brave Browser", "Anna", "https://web.whatsapp.com/")]
+    [TestCase("Slack", "Slack", "")]
+    [TestCase("Discord", "#general", "")]
+    [TestCase("Outlook", "New Message", "")]
+    [TestCase("Brave Browser", "Inbox - Gmail", "https://mail.google.com/mail/u/0")]
+    [TestCase("Brave Browser", "Anna", "https://app.slack.com/client")]
+    public void EveryMessageToAPersonIsAskedAbout(string app, string title, string url)
+    {
+        var asked = ToAPerson("Oh cool, when do your limits reset?", saidSend: true, app, title, url);
+        Assert.That((asked?.IsSensitive, asked?.Message, asked?.Reason), Is.EqualTo((true, "Oh cool, when do your limits reset?", SafetyGate.EveryMessageReason)));
+        // Their own words, and the name of an assistant, change nothing.
+        var own = Context("ask him when his limits reset", "ask him when his limits reset", title, url) with { IsAssistant = true, MayPassOn = true, AskedToSend = true };
+        Assert.That(Risk(own, app, "Send")?.IsSensitive, Is.True);
+        Assert.That(SafetyGate.EvaluateRisk(new ActionStep { Op = "key", Key = "enter" }, app, "", outbound: own)?.IsSensitive, Is.True);
+        // Looking for a chat sends nothing.
+        Assert.That(SafetyGate.EvaluateRisk(new ActionStep { Op = "key", Key = "enter" }, app, "", outbound: own with { Field = MessageField.Search }), Is.Null);
+    }
+
+    /// <summary>Anywhere else a Send button is the same.</summary>
+    [Test]
+    public void ASendButtonAnywhereAsksAlsoAfterSendIt()
     {
         const string draft = "Oh cool, when do your limits reset?";
-        Assert.That(ToAPerson(draft, saidSend: true), Is.Null);
-        Assert.That(ToAPerson(draft, saidSend: true, "WhatsApp", "WhatsApp", ""), Is.Null);
-        // Without it the card shows the message itself, on any site.
-        Assert.That(ToAPerson(draft, saidSend: false)?.Message, Is.EqualTo(draft));
-        Assert.That(ToAPerson(draft, saidSend: false, title: "Support", url: "https://help.example.com/chat")?.Message, Is.EqualTo(draft));
-        // What holds a secret still has its card.
-        Assert.That(ToAPerson("The code is 48291345", saidSend: true), Is.Not.Null);
+        foreach (bool saidSend in new[] { true, false })
+        {
+            Assert.That(ToAPerson(draft, saidSend)?.Reason, Is.EqualTo(SafetyGate.EveryMessageReason));
+            Assert.That(ToAPerson(draft, saidSend, title: "Support", url: "https://help.example.com/chat")?.Message, Is.EqualTo(draft));
+        }
+        Assert.That(ToAPerson("The code is 48291345", saidSend: true)?.Reason, Does.Contain("private"));
     }
 
     [TestCase("Great send.", true)]

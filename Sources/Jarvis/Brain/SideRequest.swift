@@ -8,6 +8,8 @@ struct SideRequest: Sendable {
     enum API: Sendable, Equatable { case messages, responses, chat, chatGPTPlan }
 
     struct Route: Sendable {
+        /// Who is paid for it.
+        var label = ""
         let api: API
         let modelID: String
         let key: String
@@ -38,6 +40,8 @@ struct SideRequest: Sendable {
     let instructions: String
     let turns: [Turn]
     var maxTokens = 2_000
+    /// Off: it answers at once, where the model can.
+    var thinks = true
 
     func send() async throws -> Reply {
         let token = route.api == .chatGPTPlan ? try await ChatGPTSession.shared.accessToken() : route.key
@@ -76,8 +80,10 @@ struct SideRequest: Sendable {
             body["provider"] = route.routing.providerObject(endpointURL: url)
             if let tier = route.routing.serviceTier(endpointURL: url) {
                 body["service_tier"] = tier
-                body["reasoning_effort"] = "low"
+                if thinks { body["reasoning_effort"] = "low" } else { body["reasoning"] = OpenRouterReasoning.offValue }
             }
+            // Told nothing, it thinks at high effort.
+            if DeepSeekCatalog.isDeepSeek(url) { body["thinking"] = ["type": "disabled"] }
         case .responses, .chatGPTPlan:
             body["instructions"] = instructions
             body["input"] = said
@@ -120,6 +126,7 @@ struct SideRequest: Sendable {
             request.setValue(OpenRouterCatalog.appTitle, forHTTPHeaderField: "X-Title")
             request.setValue(OpenRouterCatalog.appReferer, forHTTPHeaderField: "HTTP-Referer")
         }
+        ProviderCachePolicy.introduce(&request)
         request.httpBody = try LLMNetworking.serializeRequestBody(body(url: url))
         return request
     }

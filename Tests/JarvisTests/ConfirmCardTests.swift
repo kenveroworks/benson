@@ -257,15 +257,15 @@ final class ConfirmCardTests: XCTestCase {
         let meter = VoiceMeterState.shared
         defer { meter.update(0) }
         meter.update(0)
-        XCTAssertEqual(meter.recent, [0, 0, 0])
+        XCTAssertEqual(meter.recent, VoiceMeterState.silence)
         for level: Float in [0.1, 0.4, 0.2] { meter.update(level) }
-        XCTAssertEqual(meter.recent, [0.2, 0.4, 0.1], "the newest first, so that the wave runs outwards")
+        XCTAssertEqual(meter.recent.prefix(4), [0.2, 0.4, 0.1, 0], "the newest first, so that the wave runs outwards")
         // Speech at a desk (0.1 to 0.3) is easy to see, a shout stays inside the line, and silence is a row of dots.
         XCTAssertGreaterThan(VoiceWave.barHeight(1, level: 0.12), 7)
         XCTAssertLessThanOrEqual(VoiceWave.barHeight(1, level: 1), VoiceWave.height)
         XCTAssertEqual(VoiceWave.barHeight(1, level: 0), 3)
         meter.update(0)
-        XCTAssertEqual(meter.recent, [0, 0, 0])
+        XCTAssertEqual(meter.recent, VoiceMeterState.silence)
     }
 
     /// Opening an app harms nothing, whoever asked for it. What is typed there is judged by itself.
@@ -305,6 +305,31 @@ final class ConfirmCardTests: XCTestCase {
         XCTAssertTrue(isAnswer("Deny", 0.004), "a guess may well refuse")
         XCTAssertTrue(SpokenAnswer.words(english).isSuperset(of: ["allow", "deny", "confirm", "cancel"]))
         XCTAssertTrue(SpokenAnswer.words(english).isDisjoint(with: ["yes", "no", "go ahead", "never mind"]))
+    }
+
+    /// Whose voice a yes is in is judged by the words of the yes alone, wherever they are in what was kept.
+    func testWhereTheWordsOfAnAnswerAre() {
+        func heard(_ words: [(String, Double, Double)]) -> HeardAnswer {
+            let words = words.map { RecognizedWord(text: $0.0, start: $0.1, end: $0.2, confidence: 1) }
+            return HeardAnswer(LocalTranscription(text: "", words: words, minTokenConfidence: nil, latencyMs: 0, engine: ""), start: 1_000, count: 64_000)
+        }
+        func said(_ words: [(String, Double, Double)]) -> [Range<Int64>] { heard(words).said }
+        XCTAssertEqual(said([]), [])
+        XCTAssertEqual(said([("Allow.", 2, 2.4)]), [1_000 + 28_800..<1_000 + 43_200], "a little more than the word on both sides")
+        XCTAssertEqual(said([("Go", 2, 2.1), ("ahead.", 2.5, 2.9)]), [1_000 + 28_800..<1_000 + 51_200])
+        XCTAssertEqual(said([("Yes.", 0.1, 0.3), ("Allow.", 3, 3.9)]), [1_000..<1_000 + 9_600, 1_000 + 44_800..<1_000 + 64_000], "others may talk in between, and it ends where the clip ends")
+        XCTAssertEqual(said([("Allow.", 5, 5.4)]), [], "no such place")
+
+        let english = VoiceLexicon.Resolved(.builtIn, preferredLanguages: ["en-US"])
+        func lastYes(_ words: [(String, Double, Double)]) -> [Range<Int64>] {
+            heard(words).lastYes { WakeAndSTTManager.isClearGoAhead($0, wakeWord: "Benson", lexicon: english) }
+        }
+        XCTAssertEqual(lastYes([("Benson,", 1, 1.4), ("go", 1.5, 1.6), ("ahead.", 1.6, 2)]), [1_000 + 12_800..<1_000 + 36_800], "all of the yes")
+        XCTAssertEqual(lastYes([("Is", 1, 1.2), ("it", 1.2, 1.3), ("okay?", 1.3, 1.6), ("Allow.", 1.7, 2.1)]), [1_000 + 25_600..<1_000 + 38_400],
+                       "somebody else may have asked that, so none of it is taken along")
+        XCTAssertEqual(lastYes([("Okay?", 1, 1.4)]), [1_000 + 12_800..<1_000 + 27_200], "one that is all there is counts")
+        XCTAssertEqual(lastYes([("What", 0.5, 0.7), ("now?", 0.7, 1), ("Into.", 2, 2.4)]), [1_000 + 28_800..<1_000 + 43_200], "the live words had it right, and it was the last thing said")
+        XCTAssertEqual(lastYes([]), [])
     }
 
     func testOnlyShortAnswersAreWrittenToTheLog() {

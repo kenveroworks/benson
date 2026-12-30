@@ -19,6 +19,8 @@ public sealed class InkLine
     public IReadOnlyList<double> HalfWidths { get; }
     public double Length { get; }
 
+    public InkLine MovedBy(double dx, double dy) => new([.. Points.Select(p => new PointD(p.X + dx, p.Y + dy))], HalfWidths, Length);
+
     /// <summary>
     /// The first part of the stroke as closed shapes to fill, <paramref name="grow"/> thicker on each side: its outline
     /// and two round ends. All of them turn the same way, so that they never cut a hole in each other.

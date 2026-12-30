@@ -114,7 +114,7 @@ public enum QuickAnswerPolicy {
         "rewind", "mute", "unmute", "turn", "set", "change", "adjust", "increase", "decrease", "raise", "lower",
         "enable", "disable", "toggle", "remind", "schedule", "book", "reserve", "buy", "order", "add", "create",
         "make", "new", "delete", "remove", "erase", "clear", "move", "copy", "paste", "cut", "undo", "redo",
-        "save", "rename", "print", "scroll", "zoom", "draw", "circle", "highlight", "underline", "annotate",
+        "save", "rename", "print", "scroll", "zoom", "draw", "animate", "generate", "circle", "highlight", "underline", "annotate",
         "point", "show", "display", "read", "compose", "draft", "edit", "fix", "record", "capture", "screenshot",
         "watch", "listen", "subscribe", "like", "follow", "unfollow", "log", "sign", "lock", "sleep", "restart",
         "shut", "wake", "connect", "disconnect", "pair", "run", "execute", "dictate", "keep", "let", "put",
@@ -301,6 +301,16 @@ public enum QuickAnswerPolicy {
         return false
     }
 
+    /// "Benson, can you hear me all right?", "do you still understand me?": whether Benson hears the user at all. `strippedLead`
+    /// takes the "can you" off it, and what is left looks like something to do.
+    static func asksWhetherHeard(_ words: [String]) -> Bool {
+        guard words.count <= 10, !words.contains(where: whWords.contains), let verb = words.firstIndex(where: { ["hear", "understand", "hearing", "understanding"].contains($0) }),
+              verb + 1 < words.count, words[verb + 1] == "me",
+              let you = words[..<verb].lastIndex(of: "you"), you > 0, auxiliaries.contains(words[you - 1]), verb - you <= 2 else { return false }
+        // Something else to do in the same breath keeps the normal path.
+        return !words[(verb + 2)...].contains { actionLeads.contains($0) || answerLeads.contains($0) }
+    }
+
     public static func classify(_ command: String, wakeWord: String = "") -> Kind {
         let raw = command.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty, raw.count <= 400 else { return .task }
@@ -312,10 +322,15 @@ public enum QuickAnswerPolicy {
         let padded = " " + words.joined(separator: " ") + " "
 
         if refersToScreen(words, raw: raw) { return .screenQuestion }
+        // "Where do I turn on dark mode?", "where's the export button?": what is asked for may be in front of the user, and then
+        // Benson points at it. "Where is Lisbon?" gets the same look, which costs it little. "Where we left off was ..." tells something.
+        let tells = words.count > 1 && subjects.contains(words[1]) && !raw.hasSuffix("?")
+        if ["where", "where's", "wheres"].contains(first), !needsUserData(words), !tells { return .screenQuestion }
         let fullPadded = " " + all.joined(separator: " ") + " "
         if chatPhrases.contains(where: { padded == " \($0) " || fullPadded == " \($0) " }) { return .answer }
         if needsUserData(words) { return .task }
         if laterClauseActs(words) { return .task }
+        if asksWhetherHeard(all) { return .answer }
 
         // "Could it be that I've used it all?", "Have I sent it?": about the user, and the answer may be on the screen.
         if words.contains("i've") || words.contains("ive") { return .task }

@@ -32,7 +32,8 @@ public sealed class HudOverlayManager : IDisposable
     /// streams in.
     /// </summary>
     private const double MaxReplyCardWidth = StatusPillWindow.ReadyBarWidth;
-    private const double MaxReplyCardHeight = 360.0;
+    /// <summary>A long text in its window, with a tip and a button under it.</summary>
+    private const double MaxReplyCardHeight = 420.0;
 
     private readonly AppState _appState;
     private readonly GuideModeController _guide;
@@ -40,6 +41,8 @@ public sealed class HudOverlayManager : IDisposable
     private readonly List<MonitorOverlay> _overlays = [];
     private readonly OverlayWindow _replyWindow;
     private readonly TypewriterReplyCard _replyCard;
+    private readonly InkHand _hand;
+    private readonly InkHandle _inkHandle;
 
     private IReadOnlyList<HUDDrawing>? _lastDrawings;
     private string? _lastReplyText;
@@ -48,17 +51,21 @@ public sealed class HudOverlayManager : IDisposable
     private bool _lastReplyLight;
     private bool _lastReplyStreaming;
     private string? _lastReplyActionLabel;
+    private string? _lastReplyTip;
     private bool _lastStatusWidgetActive;
     private TopBarPlace? _lastBarPlace;
     private bool _lastHasPip;
     private PendingConfirmation? _lastPending;
     private Guid? _lastGuideStepId;
     private string _lastGuideProgress = string.Empty;
+    /// <summary>Where the card was placed last, on its screen.</summary>
+    private RectD? _lastReplyCard;
     private bool _hasLockedReplySurface;
     private string _lockedReplyBaseText = string.Empty;
     private bool _disposed;
 
-    public HudOverlayManager(AppState appState, GuideModeController guide, WpfThreading.Dispatcher? dispatcher = null)
+    /// <param name="isActing">Benson uses the mouse itself.</param>
+    public HudOverlayManager(AppState appState, GuideModeController guide, WpfThreading.Dispatcher? dispatcher = null, Func<bool>? isActing = null)
     {
         _appState = appState;
         _guide = guide;
@@ -100,6 +107,9 @@ public sealed class HudOverlayManager : IDisposable
         WpfHelpers.ApplyOverlayWindowStyles(_replyWindow, clickThrough: false, noActivate: true);
         WpfHelpers.SetStealthExcludeFromCapture(_replyWindow, _appState.StealthOnScreenShare);
         WpfHelpers.EnsureWindowHandle(_replyWindow);
+        _hand = new InkHand(appState, InkSheetAt, InkView.TextSize, isActing ?? (() => false));
+        _hand.ChosenChanged += ShowChosen;
+        _inkHandle = new InkHandle(_hand, _dispatcher);
 
         _appState.PropertyChanged += OnAppStatePropertyChanged;
         _appState.DrawingsChanged += OnDrawingsChanged;
@@ -154,6 +164,7 @@ public sealed class HudOverlayManager : IDisposable
             case nameof(AppState.ReplyUseLightSurface):
             case nameof(AppState.IsReplyStreaming):
             case nameof(AppState.ReplyActionLabel):
+            case nameof(AppState.ReplyTip):
             case nameof(AppState.PendingConfirmation):
             case nameof(AppState.AnsweredQuestion):
             case nameof(AppState.Phase):
@@ -202,7 +213,7 @@ public sealed class HudOverlayManager : IDisposable
     {
         if (_disposed || _overlays.Count == 0) return;
 
-        var drawings = _appState.DrawingsInSight;
+        var drawings = _appState.Drawings;
         var pending = _appState.PendingConfirmation;
         var replyText = _appState.QuestionOnScreen is null ? _appState.ReplyCardText : null;
         var replyAnchor = _appState.ReplyAnchorPoint;
@@ -210,6 +221,7 @@ public sealed class HudOverlayManager : IDisposable
         var replyLight = _appState.ReplyUseLightSurface;
         var replyStreaming = _appState.IsReplyStreaming;
         var replyActionLabel = _appState.ReplyActionLabel;
+        var replyTip = _appState.ReplyTip;
         var guideStep = _guide.CurrentStep;
         var guideProgress = _guide.StepProgressLabel;
         var statusActive = IsStatusWidgetActive();
@@ -225,6 +237,7 @@ public sealed class HudOverlayManager : IDisposable
                           || replyLight != _lastReplyLight
                           || replyStreaming != _lastReplyStreaming
                           || !string.Equals(replyActionLabel, _lastReplyActionLabel, StringComparison.Ordinal)
+                          || !string.Equals(replyTip, _lastReplyTip, StringComparison.Ordinal)
                           || statusActive != _lastStatusWidgetActive
                           || _appState.TopBarPlace != _lastBarPlace
                           || hasPip != _lastHasPip;
@@ -239,6 +252,7 @@ public sealed class HudOverlayManager : IDisposable
         _lastReplyLight = replyLight;
         _lastReplyStreaming = replyStreaming;
         _lastReplyActionLabel = replyActionLabel;
+        _lastReplyTip = replyTip;
         _lastStatusWidgetActive = statusActive;
         _lastBarPlace = _appState.TopBarPlace;
         _lastHasPip = hasPip;
@@ -251,8 +265,27 @@ public sealed class HudOverlayManager : IDisposable
             ov.UpdateVisibility();
         }
 
+        _inkHandle.Follow(drawings.Count > 0);
+        if (drawingsDirty) ShowChosen();
+
         if (replyDirty)
-            UpdateReplyWindow(replyText, replyAnchor, replyAvoidRect, replyLight, replyStreaming, replyActionLabel, drawings, statusActive, hasPip);
+            UpdateReplyWindow(replyText, replyAnchor, replyAvoidRect, replyLight, replyStreaming, replyActionLabel, [.. drawings.Select(item => item.Placed)], statusActive, hasPip);
+    }
+
+    /// <summary>The outline and the X of the drawing that the user has clicked on.</summary>
+    private void ShowChosen()
+    {
+        foreach (var overlay in _overlays) overlay.Choose(_hand.ChosenOn(overlay.Screen.PhysicalBounds));
+    }
+
+    /// <summary>The ink on the display at a point, unless the bar or a reply is there.</summary>
+    private InkSheet? InkSheetAt(PointD p)
+    {
+        if (_appState.TopBarPlace is { } place && place.Bar.Contains(p)) return null;
+        if (_overlays.FirstOrDefault(overlay => overlay.Screen.PhysicalBounds.Contains(p)) is not { } here) return null;
+        double pad = ReplyShadowPad * here.Screen.DpiScale;
+        if (_replyWindow.IsVisible && WpfHelpers.GetWindowPhysicalBounds(_replyWindow).InsetBy(pad, pad).Contains(p)) return null;
+        return here.InkSheet;
     }
 
     private void UpdateReplyWindow(
@@ -323,13 +356,24 @@ public sealed class HudOverlayManager : IDisposable
             _hasLockedReplySurface = false;
         _lockedReplyBaseText = currentReply;
 
-        _replyCard.SetText(currentReply, useLightSurface, _appState.KeepsStill, actionLabel);
+        _replyCard.SetText(currentReply, useLightSurface, _appState.KeepsStill, actionLabel, _appState.ReplyTip);
         _replyCard.Root.Measure(new Wpf.Size(MaxReplyCardWidth, MaxReplyCardHeight));
         double cardW = MaxReplyCardWidth;
         double cardH = Math.Clamp(_replyCard.Root.DesiredSize.Height, 36.0, MaxReplyCardHeight);
 
         RectD? bar = statusActive && barPlace is { } place && place.Screen.Key == screen.Key ? screen.ToLocalDipRect(place.Bar) : null;
         var (localLeft, localTop) = ClampedReplyTopLeft(screen, drawings, anchor, avoidRect, cardW, cardH, bar, barPlace?.OpensAbove == true, hasPip);
+        // It is where people look for it, unless there is ink.
+        var ink = _overlays.FirstOrDefault(o => o.Screen.Key == screen.Key)?.InkAreas ?? [];
+        var card = new RectD(localLeft, localTop, cardW, cardH);
+        if (ink.Count > 0)
+        {
+            double workLeft = screen.DipWorkArea.X - screen.DipBounds.X, workTop = screen.DipWorkArea.Y - screen.DipBounds.Y;
+            var area = new RectD(workLeft + 16, workTop + 16, screen.DipWorkArea.Width - 32, screen.DipWorkArea.Height - 32);
+            (localLeft, localTop) = InkRoom.Near(card, bar is { } over ? [.. ink, over] : ink, area, isContinuation ? _lastReplyCard : null);
+            card = card with { X = localLeft, Y = localTop };
+        }
+        _lastReplyCard = card;
         double scale = screen.DpiScale;
         var cardPhys = new RectD(
             screen.PhysicalBounds.X + localLeft * scale,
@@ -347,7 +391,7 @@ public sealed class HudOverlayManager : IDisposable
             {
                 useLightSurface = lockedLight;
                 _lastReplyLight = lockedLight;
-                _replyCard.SetText(currentReply, useLightSurface, _appState.KeepsStill, actionLabel);
+                _replyCard.SetText(currentReply, useLightSurface, _appState.KeepsStill, actionLabel, _appState.ReplyTip);
             }
         }
 
@@ -384,7 +428,8 @@ public sealed class HudOverlayManager : IDisposable
             EndX = (item.EndX - bounds.X) / scale,
             EndY = (item.EndY - bounds.Y) / scale,
             Width = item.Width / scale,
-            Height = item.Height / scale
+            Height = item.Height / scale,
+            Dragged = new PointD(item.Dragged.X / scale, item.Dragged.Y / scale)
         };
     }
 
@@ -432,6 +477,7 @@ public sealed class HudOverlayManager : IDisposable
         foreach (var d in drawings)
         {
             if (!expanded.Contains(d.X, d.Y)) continue;
+            if (anchor is null) break; // under the bar, clear of the ink
             var r = DrawingRectLocal(d, screen);
             uMinX = Math.Min(uMinX, r.Left);
             uMinY = Math.Min(uMinY, r.Top);
@@ -554,6 +600,7 @@ public sealed class HudOverlayManager : IDisposable
         {
             void Cleanup()
             {
+                _inkHandle.Dispose();
                 _replyCard.Stop();
                 _replyWindow.DpiChangedCallback = null;
                 try { _replyWindow.Close(); } catch { }
@@ -697,14 +744,22 @@ public sealed class HudOverlayManager : IDisposable
             var bounds = Screen.PhysicalBounds;
             double scale = Screen.DpiScale;
             var around = bounds.InsetBy(-80 * scale, -80 * scale);
-            var here = drawings.Where(item => around.Contains(item.X, item.Y)).Select(item => OnScreen(item, Screen)).ToList();
+            var here = drawings.Where(item => around.Contains(item.X, item.Y) || around.Contains(item.Placed.X, item.Placed.Y)).Select(item => OnScreen(item, Screen)).ToList();
             double? Luminance(RectD r) => _appState.RegionLuminanceSampler?.Invoke(
                 new RectD(bounds.X + r.X * scale, bounds.Y + r.Y * scale, r.Width * scale, r.Height * scale));
 
             _hasDrawings = here.Count > 0;
-            if (_pages.Update(here, SizeOf(Screen), InkView.TextSize, Luminance))
+            RectD? bar = _appState.TopBarPlace is { } place && place.Screen.Key == Screen.Key ? Screen.ToLocalDipRect(place.Bar) : null;
+            if (_pages.Update(here, SizeOf(Screen), InkView.TextSize, Luminance, bar))
                 _ink.Show(_pages.Page, _pages.CameFrom, _appState.KeepsStill);
         }
+
+        public void Choose(IReadOnlySet<Guid> items) => _ink.Choose(items, SizeOf(Screen));
+
+        /// <summary>The room that the ink takes on this screen.</summary>
+        public IReadOnlyList<RectD> InkAreas => _pages.Page.Areas;
+
+        public InkSheet InkSheet => new(_pages.Page, Screen.PhysicalBounds, Screen.DpiScale, _ink.Drag);
 
         public void UpdateGuideStep(GuideStepItem? step, string progressLabel)
         {
@@ -1018,6 +1073,8 @@ public sealed class HudOverlayManager : IDisposable
         private readonly WpfControls.TextBlock _visibleText;
         private readonly WpfControls.ScrollViewer _scrollViewer;
         private readonly WpfControls.Button _actionBtn;
+        private readonly WpfControls.Border _tipLine;
+        private readonly WpfControls.TextBlock _tipText;
         private readonly WpfControls.Border _actionsPill;
         private readonly WpfControls.Button _copyBtn;
         private readonly WpfControls.Button _dismissBtn;
@@ -1032,6 +1089,7 @@ public sealed class HudOverlayManager : IDisposable
         private int _letters;
         private bool _useLight;
         private string? _actionLabel;
+        private string? _tip;
         private int _revealed;
         private bool _isHovered;
 
@@ -1148,8 +1206,26 @@ public sealed class HudOverlayManager : IDisposable
             _actionBtn.Margin = new Wpf.Thickness(0, 8, 0, 0);
             _actionBtn.Visibility = Wpf.Visibility.Collapsed;
 
+            // A hint stands small under the text, once that is there (AppState.ReplyTip).
+            _tipText = new WpfControls.TextBlock
+            {
+                FontSize = 12,
+                LineHeight = 17,
+                TextWrapping = Wpf.TextWrapping.Wrap,
+                Opacity = 0.62,
+                Margin = new Wpf.Thickness(0, 8, 0, 0)
+            };
+            _tipLine = new WpfControls.Border
+            {
+                BorderThickness = new Wpf.Thickness(0, 0.8, 0, 0),
+                Margin = new Wpf.Thickness(0, 10, 0, 0),
+                Visibility = Wpf.Visibility.Collapsed,
+                Child = _tipText
+            };
+
             var body = new WpfControls.StackPanel();
             body.Children.Add(_scrollViewer);
+            body.Children.Add(_tipLine);
             body.Children.Add(_actionBtn);
 
             var hostGrid = new WpfControls.Grid();
@@ -1210,13 +1286,14 @@ public sealed class HudOverlayManager : IDisposable
             };
         }
 
-        public void SetText(string fullText, bool useLightSurface, bool keepsStill, string? actionLabel)
+        public void SetText(string fullText, bool useLightSurface, bool keepsStill, string? actionLabel, string? tip)
         {
             string prevText = _fullText;
             bool textChanged = !string.Equals(fullText, prevText, StringComparison.Ordinal);
             bool surfaceChanged = useLightSurface != _useLight;
             bool actionChanged = !string.Equals(actionLabel, _actionLabel, StringComparison.Ordinal);
-            if (!textChanged && !surfaceChanged && !actionChanged)
+            bool tipChanged = !string.Equals(tip, _tip, StringComparison.Ordinal);
+            if (!textChanged && !surfaceChanged && !actionChanged && !tipChanged)
                 return;
 
             _fullText = fullText;
@@ -1224,6 +1301,7 @@ public sealed class HudOverlayManager : IDisposable
             _letters = _runs.Sum(run => run.Text.Length);
             _useLight = useLightSurface;
             _actionLabel = actionLabel;
+            _tip = tip;
 
             var bodyBrush = useLightSurface ? WpfHelpers.HexBrush("#FF0F1217") : WpfHelpers.WhiteBrush;
             Root.Background = useLightSurface ? WpfHelpers.HexBrush("#FFFAFAFC") : WpfHelpers.HexBrush("#F20A0A0D");
@@ -1237,13 +1315,17 @@ public sealed class HudOverlayManager : IDisposable
             _dismissBtn.Foreground = actionFg;
 
             _visibleText.Foreground = bodyBrush;
+            _tipText.Text = tip ?? string.Empty;
+            _tipText.Foreground = bodyBrush;
+            _tipLine.BorderBrush = WpfHelpers.HexBrush(useLightSurface ? "#24000000" : "#24FFFFFF");
+            _tipLine.Visibility = tip is null ? Wpf.Visibility.Collapsed : Wpf.Visibility.Visible;
 
             _actionBtn.Content = actionLabel ?? string.Empty;
             _actionBtn.Visibility = actionLabel is null ? Wpf.Visibility.Collapsed : Wpf.Visibility.Visible;
             _actionBtn.Background = WpfHelpers.HexBrush(useLightSurface ? "#FF006BD9" : "#FF63B3FF");
             _actionBtn.Foreground = useLightSurface ? WpfHelpers.WhiteBrush : WpfHelpers.HexBrush("#FF0F1217");
 
-            bool compact = actionLabel is null && _letters <= 44 && !fullText.Contains('\n');
+            bool compact = actionLabel is null && tip is null && _letters <= 44 && !fullText.Contains('\n');
             Root.CornerRadius = new Wpf.CornerRadius(compact ? 20 : 18);
             Root.Padding = compact ? new Wpf.Thickness(14, 8.5, 14, 8.5) : new Wpf.Thickness(16, 12, 16, 12);
 
@@ -1305,6 +1387,8 @@ public sealed class HudOverlayManager : IDisposable
             _runs = [];
             _letters = 0;
             _actionLabel = null;
+            _tip = null;
+            _tipLine.Visibility = Wpf.Visibility.Collapsed;
             _actionBtn.Visibility = Wpf.Visibility.Collapsed;
             _revealed = 0;
             _actionsPill.Visibility = Wpf.Visibility.Collapsed;
@@ -1312,8 +1396,11 @@ public sealed class HudOverlayManager : IDisposable
             _scrollViewer.ScrollToTop();
         }
 
-        private void ApplyVisibleSlice() =>
+        private void ApplyVisibleSlice()
+        {
             Write(_visibleText, _revealed >= _letters ? _runs : ReplyMarkup.Take(_runs, Math.Max(1, _revealed)));
+            _tipLine.Opacity = _revealed >= _letters ? 1 : 0;
+        }
 
         private static void Write(WpfControls.TextBlock block, IReadOnlyList<ReplyRun> runs)
         {

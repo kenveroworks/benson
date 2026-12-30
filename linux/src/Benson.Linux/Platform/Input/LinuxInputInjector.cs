@@ -315,8 +315,10 @@ internal sealed class LinuxInputInjector : IInputInjector
         // It stays there, for what only shows under it. The next click takes it home.
         _borrowed.Take();
         await GlideMouseInternalAsync(point, maxDurationMs: 38, ct).ConfigureAwait(false);
-        _borrowed.Leave(point);
+        _borrowed.Leave(point, stays: true);
     }
+
+    public void ScreenIsAtRest(bool broughtMore = false) => _borrowed.ScreenIsAtRest(broughtMore);
 
     public async Task DragAsync(PointD start, PointD end, bool preserveCursor = false, CancellationToken ct = default)
     {
@@ -628,6 +630,16 @@ internal sealed class LinuxInputInjector : IInputInjector
 
     public void PressHotkey(IReadOnlyList<string> keys)
     {
+        var shortcuts = InputChordParser.Shortcuts(keys ?? []);
+        for (int i = 0; i < shortcuts.Count; i++)
+        {
+            if (i > 0) Thread.Sleep(60);
+            PressShortcut(shortcuts[i]);
+        }
+    }
+
+    private void PressShortcut(List<string> keys)
+    {
         var (mods, regulars) = KeySyms.ParseChord(keys);
         if (mods.Count == 0 && regulars.Count == 0) return;
         LetGoOfHeldKeys();
@@ -813,6 +825,23 @@ internal sealed class LinuxInputInjector : IInputInjector
     }
 
     private void OnHumanWheel() => Volatile.Write(ref _lastHumanScrollAt, Environment.TickCount64);
+
+    /// <summary>A click with another button than the left one, made on a drawing, goes on to the app below. It was counted as the user's already.</summary>
+    public void PassOnClick(int button)
+    {
+        if (!_backend.IsAvailable) return;
+        _backend.Button(button, true);
+        Thread.Sleep(HoldMs);
+        _backend.Button(button, false);
+        _backend.Flush();
+    }
+
+    public void PassOnScroll(int vertical, int horizontal)
+    {
+        if (!_backend.IsAvailable) return;
+        _backend.Scroll(vertical, horizontal);
+        _backend.Flush();
+    }
 
     // ---- pointer helpers ----
 

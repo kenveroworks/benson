@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Text.RegularExpressions;
 using Benson.Core.Abstractions;
 using Benson.Linux.Platform.Tools;
@@ -46,13 +47,24 @@ internal sealed class PulseAudioDevices : IAudioInputDeviceProvider
 
     /// <summary>Whether another app plays something, also into headphones.</summary>
     public static bool IsAnotherAppPlaying() =>
-        PactlBinary is { } pactl && Run(pactl, ["list", "sink-inputs"]) is { } streams && PlaysSomething(streams, Environment.ProcessId);
+        PactlBinary is { } pactl && Run(pactl, ["list", "sink-inputs"]) is { } streams && PlaysSomething(streams, Environment.ProcessId) &&
+        PlaysSomething(streams, Environment.ProcessId, Run(pactl, ["list", "source-outputs"]) ?? string.Empty);
 
-    /// <summary>From `pactl list sink-inputs`. "Corked" is what the sound server calls a stream that is paused.</summary>
-    public static bool PlaysSomething(string streams, int ownPid) =>
-        Regex.Split(streams, @"^Sink Input #\d+", RegexOptions.Multiline).Skip(1).Any(stream =>
-            Regex.IsMatch(stream, @"^\s*Corked: no\s*$", RegexOptions.Multiline) &&
-            !Regex.IsMatch(stream, $@"^\s*application\.process\.id = ""{ownPid}""\s*$", RegexOptions.Multiline));
+    /// <summary>
+    /// From `pactl list sink-inputs`. "Corked" is what the sound server calls a stream that is paused. An app that is in
+    /// <paramref name="listening"/> too (`pactl list source-outputs`) is in a call, which plays nothing.
+    /// </summary>
+    public static bool PlaysSomething(string streams, int ownPid, string listening = "")
+    {
+        var inCall = Running(listening, "Source Output").Where(static pid => pid.Length > 0).ToHashSet();
+        return Running(streams, "Sink Input").Any(pid => pid != ownPid.ToString(CultureInfo.InvariantCulture) && !inCall.Contains(pid));
+    }
+
+    /// <summary>The process of every stream that runs. Empty for one that doesn't say.</summary>
+    private static IEnumerable<string> Running(string streams, string kind) =>
+        Regex.Split(streams, $@"^{kind} #\d+", RegexOptions.Multiline).Skip(1)
+            .Where(static stream => Regex.IsMatch(stream, @"^\s*Corked: no\s*$", RegexOptions.Multiline))
+            .Select(static stream => Regex.Match(stream, @"^\s*application\.process\.id = ""(\d+)""\s*$", RegexOptions.Multiline).Groups[1].Value);
 
     private static IReadOnlyList<AudioInputDeviceInfo> Query()
     {

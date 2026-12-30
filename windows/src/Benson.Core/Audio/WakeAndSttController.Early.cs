@@ -29,8 +29,10 @@ public sealed partial class WakeAndSttController
         _brain = brain;
         brain.IsStillHearingWords = IsStillHearingWords;
         brain.IsHearingUser = IsHearingUser;
-        OpenWindows = new(brain.WindowsNow);
+        brain.IsTakingWords = IsTakingWords;
+        OpenWindows = new(brain.WindowsAndTabsNow);
         Opener = brain.Opener;
+        Opener.IsForSomebodyElse = IsHearingSomebodyElse;
         Arranger = brain.Arranger;
     }
 
@@ -44,26 +46,65 @@ public sealed partial class WakeAndSttController
 
     internal static bool IsExchangeGoingOn(double? last, double now) => last is { } at && now - at <= ExchangeGoesOnSeconds;
 
+    /// <summary>The words Benson is listening to now are somebody else's.</summary>
+    private bool IsHearingSomebodyElse()
+    {
+        lock (_stateLock) return _isCommandActive && IsSomebodyElseTalkingLocked();
+    }
+
     /// <summary>Said to Benson, and something to do now. Whoever else is talking must not open anything.</summary>
-    private bool MayBeActedOnEarly(string words)
+    /// <param name="isSure">The voice pack heard them, which is right far more often than the small model that hears them first.</param>
+    private bool MayBeActedOnEarly(string words, bool isSure = false)
     {
         bool isAnswering = IsTtsSpeaking?.Invoke() == true;
         lock (_stateLock)
         {
             if (!_isCommandActive || _isCommittingCommand || _isSteeringCapture || _isLiveDictating || _isLiveScrollingPure || _liveScrolledStepCount > 0 ||
-                !VoiceCommandParsers.IsEarlybirdConfidentForSpeculativePreOpen(_latestEarlybirdUpdate)) return false;
+                !isSure && !VoiceCommandParsers.IsEarlybirdConfidentForSpeculativePreOpen(_latestEarlybirdUpdate)) return false;
             if (!_capturedViaWakeWord && !_capturedViaManualTrigger && !_capturedViaPushToTalk &&
                 (!(isAnswering && _lastExchangeAt is not null) && !IsExchangeGoingOn(_lastExchangeAt, NowSeconds()) ||
                  OpenMicAddressee.Assess(words) != OpenMicAddressee.Verdict.Addressed)) return false;
             if (IsSomebodyElseTalkingLocked()) return false;
         }
-        return !WakeWordMatcher.LooksLikeThirdPersonOrHypothetical(words);
+        return !WakeWordMatcher.LooksLikeThirdPersonOrHypothetical(words) && _brain?.Skills?.IsDescribing(words) != true;
+    }
+
+    /// <summary>What to open while the user is still speaking. "...then open chess.com" may be a step of the skill they are describing.</summary>
+    private SpeculativeTarget? TargetToPreOpen(string partial, WindowsNow? now) =>
+        _brain?.Skills?.IsDescribing(partial) == true ? null : SpokenPlaces.TargetToPreOpen(partial, now);
+
+    /// <summary>The user is thinking about what a skill should do.</summary>
+    private bool NeedsTimeForSkill(string words) => _brain?.Skills?.NeedsTime(words, _appState.WakeWord) == true;
+
+    /// <summary>The fallback timer for these words, longer while the user is thinking about what a skill should do.</summary>
+    private int FallbackWaitMs(string words, VoiceLexicon.Resolved? lexicon = null)
+    {
+        int usual = VoiceEndpointPolicy.FallbackSilenceMs(words, lexicon);
+        return NeedsTimeForSkill(words) ? Math.Max(usual, SkillAssistant.PauseWhileDescribingMs + 300) : usual;
+    }
+
+    /// <summary>The words in the bar, as the voice pack has heard them so far. The small model is often not sure enough of its own.</summary>
+    private void ActEarly(string words)
+    {
+        if (words.Length == 0 || !MayBeActedOnEarly(words, isSure: true)) return;
+        SpeculativeTarget? target = null;
+        lock (_stateLock)
+        {
+            if (!_isCommandActive || _isCommittingCommand || _capturedViaPushToTalk) return;
+            if (!_hasFiredSpeculativeTarget && (target = TargetToPreOpen(words, OpenWindows?.Current())) is not null)
+            {
+                _hasFiredSpeculativeTarget = true;
+                SyncEarlybirdGuessGateLocked();
+            }
+        }
+        if (target is not null) SpeculativeTargetDetected?.Invoke(target);
+        GetReadyEarly(words, isSure: true);
     }
 
     /// <summary>Any other way to ask for a site or an app, and the apps a sentence names further on.</summary>
-    private void GetReadyEarly(string words)
+    private void GetReadyEarly(string words, bool isSure = false)
     {
-        if (Opener is not { } opener || !MayBeActedOnEarly(words)) return;
+        if (Opener is not { } opener || !MayBeActedOnEarly(words, isSure)) return;
         var now = OpenWindows?.Current();
         // "My messages" with a website in front may be that site's own.
         if (SpokenPlaces.PartOfPage(words) is not null && now?.IsBrowserInFront != false) return;

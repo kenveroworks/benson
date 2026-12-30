@@ -400,6 +400,9 @@ public static class OrchestratorHelpers
         return best;
     }
 
+    /// <summary>A question, and one that wants words: "can you open Safari?" does not. "Read both offers" is an order and may end in silence.</summary>
+    public static bool AsksForWords(string? command) => command?.Contains('?') == true && CommandAsksForAnswer(command);
+
     public static bool CommandAsksForAnswer(string? command)
     {
         var low = (command ?? string.Empty).Replace('\u2019', '\'').Trim().ToLowerInvariant();
@@ -506,8 +509,8 @@ public static class OrchestratorHelpers
     }
 
     /// <summary>Reads, asks, looks closer or runs a command. That nothing on screen changed after it says nothing about it.</summary>
-    public static bool LeavesScreenAlone(string op) => InfoGatheringOps.Contains(op) || op is "zoom" or "say" or "pause" or "clipboard_set" or "copy_text" or "schedule" or "cancel_scheduled" or "new_session" or "mute_self" or
-        "annotate" or "draw" or "clear_drawings" or "move_drawings";
+    public static bool LeavesScreenAlone(string op) => InfoGatheringOps.Contains(op) || op is "zoom" or "say" or "pause" or "clipboard_set" or "copy_text" or "schedule" or "cancel_scheduled" or "remember" or "forget" or "new_session" or "reply_voice" or "mute_self" or "mini_app" or "background" or
+        "annotate" or "draw" or "animate" or "clear_drawings" or "move_drawings";
 
     /// <param name="most">How many times in a row the same thing may be done. More for scrolling on, see <see cref="ScrollAim.IsScrollingOn"/>.</param>
     public static string? DetectRepetition(IReadOnlyList<string> recentSignatures, int most = 3)
@@ -715,7 +718,8 @@ public static class OrchestratorHelpers
         DrawingsNote? drawings = null,
         string? scheduledNote = null,
         string? openingNote = null,
-        string? pauseNote = null)
+        string? pauseNote = null,
+        string? skillNote = null)
     {
         var parts = new List<string>();
         if (command is not null)
@@ -732,6 +736,7 @@ public static class OrchestratorHelpers
                 obsHeader = $"{obsHeader}\n{goalLine}";
             parts.Add(obsHeader);
         }
+        if (skillNote is not null) parts.Add(skillNote);
         if (!string.IsNullOrEmpty(preOpenedNote))
             parts.Add($"ALREADY PRE-OPENED WHILE USER WAS SPEAKING: {preOpenedNote}. IT IS ALREADY OPEN & FOCUSED ON SCREEN. DO NOT call open_url or open_app for it again; act directly on the visible page/app!");
         if (!string.IsNullOrEmpty(openingNote))
@@ -823,9 +828,9 @@ public static class OrchestratorHelpers
             var scope = frame.IsWindowCrop ? "FOCUSED CROP" : "FULL DISPLAY";
             var spaceNote = coordinateSpace switch
             {
-                ModelCoordinateSpace.Normalized1000 => "IMPORTANT: output normalized 0-1000 coordinates (0=left/top, 1000=right/bottom, x/y order) for click/hover/drag/zoom/annotate.",
-                ModelCoordinateSpace.Normalized1 => "IMPORTANT: output normalized 0.0-1.0 coordinates (0=left/top, 1=right/bottom, x/y order) for click/hover/drag/zoom/annotate (AX node coords remain in px; prefer ax_press by id).",
-                _ => "(use this exact pixel space for click/hover/drag/zoom/annotate)."
+                ModelCoordinateSpace.Normalized1000 => "IMPORTANT: output normalized 0-1000 coordinates (0=left/top, 1000=right/bottom, x/y order) for click/hover/drag/zoom/draw.",
+                ModelCoordinateSpace.Normalized1 => "IMPORTANT: output normalized 0.0-1.0 coordinates (0=left/top, 1=right/bottom, x/y order) for click/hover/drag/zoom/draw (AX node coords remain in px; prefer ax_press by id).",
+                _ => "(use this exact pixel space for click/hover/drag/zoom/draw)."
             };
             var shotLine = $"SCREENSHOT ATTACHED ({scope}): {(int)frame.EncodedSize.Width}x{(int)frame.EncodedSize.Height} px {spaceNote}";
             if (frame.RetryMarkerInImage is { } rm)
@@ -851,7 +856,7 @@ public static class OrchestratorHelpers
     /// </summary>
     public static readonly HashSet<string> AllowedActingStatusLabels = new(StringComparer.Ordinal)
     {
-        "Opening", "Closing", "Clicking", "Typing", "Scrolling", "Searching", "Reading", "Waiting", "Working", "Noted"
+        "Opening", "Closing", "Clicking", "Typing", "Scrolling", "Searching", "Reading", "Waiting", "Working", "Noted", "Loaded"
     };
 
     /// <summary>
@@ -899,6 +904,7 @@ public static class OrchestratorHelpers
         "web_search" => "Searching",
         "fetch_url" or "cdp_eval" or "zoom" or "screen_history" or "read_text" or "find_files" or "read_file" or "clipboard_get" or "copy_text" or "list_windows" => "Reading",
         "wait_ms" or "pause" or "wait_for" => "Waiting",
+        "annotate" or "draw" or "animate" => "Drawing",
         _ => "Working"
     };
 
@@ -922,9 +928,9 @@ public static class OrchestratorHelpers
         double sy = frame is not null && frame.EncodedSize.Height > 0 ? frame.LogicalBounds.Height / frame.EncodedSize.Height : 1.0;
         var (msx, msy) = ModelScaleFactors(frame, coordinateSpace);
 
-        foreach (var a in annotations.Take(16))
+        foreach (var a in annotations.Take(DrawingTargets.Most))
         {
-            if (!double.IsFinite(a.X) || !double.IsFinite(a.Y)) continue;
+            if (a is not { HasPlace: true, X: { } x, Y: { } y }) continue;
             var kind = (a.Kind ?? string.Empty).Trim().ToLowerInvariant() switch
             {
                 "circle" => HUDDrawingKind.Circle,
@@ -939,8 +945,8 @@ public static class OrchestratorHelpers
             };
 
             PointD pt = frame is not null && frame.EncodedSize is { Width: > 0, Height: > 0 }
-                ? ToLogicalPoint(frame, a.X, a.Y, coordinateSpace)
-                : new PointD(a.X, a.Y);
+                ? ToLogicalPoint(frame, x, y, coordinateSpace)
+                : new PointD(x, y);
             if (!double.IsFinite(pt.X) || !double.IsFinite(pt.Y)) continue;
 
             PointD? endPt = null;

@@ -14,6 +14,11 @@
     <ProjectReference Include="..\Benson.Linux\Benson.Linux.csproj" />
   </ItemGroup>
 
+  <!-- The shop that the shared tests use too. -->
+  <ItemGroup>
+    <Compile Include="..\..\..\windows\src\Benson.Tests\ScriptedPages.cs" Link="Shared\ScriptedPages.cs" />
+  </ItemGroup>
+
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.13.0" />
     <PackageReference Include="NUnit" Version="4.3.2" />

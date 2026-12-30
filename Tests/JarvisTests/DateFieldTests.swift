@@ -31,6 +31,27 @@ final class DateFieldTests: XCTestCase {
         }
     }
 
+    /// The same table as in `DateFieldTests.cs`.
+    func testAShortDateCountsOnlyWhenItIsClear() {
+        let orders: [[DatePart]] = [american, european, [.year, .month, .day]]
+        func short(_ text: String, _ order: [DatePart]) -> String? { WrittenDate(text, order: order, inField: true, thisYear: 2026)?.text }
+        for (text, date) in [
+            ("25122027", "2027-12-25"), ("12252027", "2027-12-25"), ("20271225", "2027-12-25"), ("20270705", "2027-07-05"), ("05052027", "2027-05-05"), ("31011999", "1999-01-31"),
+            ("20101112", "2010-11-12"), (" 25122027 14:30", "2027-12-25 14:30"), ("12/25/27", "2027-12-25"), ("7/13/27", "2027-07-13"), ("5/5/27", "2027-05-05"), ("12/25/36", "2036-12-25"),
+            ("2027-07-05", "2027-07-05"), ("July 5, 2027", "2027-07-05")
+        ] {
+            for order in orders { XCTAssertEqual(short(text, order), date, text) }
+        }
+        for text in [
+            "25/12/27", "25.12.27", "25-12-27", "05/05/27", "30/02/27", "25/12/7",
+            "07052027", "05/07/27", "5.7.27", "050727", "251227", "1430", "14.30", "12345678", "99999999", "01021213", "12/25/37", "12/25/85", "30/02/31", "7/27", "05", "2027", "5 July"
+        ] {
+            for order in orders { XCTAssertNil(short(text, order), text) }
+        }
+        // What is typed without a field that is named stays the keys that it is.
+        for text in ["25122027", "20271225", "05052027", "12/25/27", "25.12.27", "5/5/27"] { for order in orders { XCTAssertNil(WrittenDate(text, order: order), text) } }
+    }
+
     func testKnowsTheOrderOfALanguage() {
         XCTAssertEqual(DateField.order(in: "en-US"), american)
         XCTAssertEqual(DateField.order(in: "en-GB"), european)
@@ -150,6 +171,17 @@ final class DateFieldTests: XCTestCase {
         XCTAssertFalse(told("2027-07", "2027-08"))
     }
 
+    func testALineBreakBehindADateIsToldApart() {
+        func isBreak(_ text: String) -> Bool { DateField.isBreak(DateField.behind(text)) }
+        for text in ["2027-07-05\n", "2027-07-05\r\n", "2027-07-05 \n ", "14:30\r"] { XCTAssertTrue(isBreak(text), text) }
+        for text in ["2027-07-05", "\n2027-07-05", "2027-07-05 ", "", "2027-07-05\t", "2027-07-05\t\n"] { XCTAssertFalse(isBreak(text), text) }
+        XCTAssertEqual(read("2027-07-05\n"), "2027-07-05")
+        XCTAssertEqual(DateField.behindDetail("It is in", "\n", typed: true), "It is in, and the line break behind it was typed")
+        XCTAssertEqual(DateField.behindDetail("It is in", "\n", typed: false), "It is in, but it does not have the keyboard, so the line break behind it was not typed")
+        XCTAssertEqual(DateField.behindDetail("It is in", "\t", typed: true), "It is in, and the Tab behind it was typed")
+        XCTAssertEqual(DateField.behindDetail("It is in", "\tHotel", typed: false), "It is in, but it does not have the keyboard, so what comes behind it was not typed")
+    }
+
     func testATypedDateGoesToItsField() {
         func node(_ id: Int, _ role: String, _ title: String) -> AXNodeSnapshot { AXNodeSnapshot(id: id, role: role, title: title, value: nil, x: 0, y: id * 40, w: 120, h: 24) }
         let seen = [node(1, "TextField", "Name"), node(2, "DateTimeArea", "Arrival"), node(3, "DateTimeArea", "Departure"), node(4, "Incrementor", "Guests")]
@@ -164,7 +196,7 @@ final class DateFieldTests: XCTestCase {
         XCTAssertNil(field("2027-07-05", "Name"))
         XCTAssertNil(field("2027-07-05", pressed: seen[0]), "a text field takes any text")
         XCTAssertEqual(field("3", "Guests"), 4)
-        XCTAssertNil(field("2027-07-05", "Guests"))
+        XCTAssertEqual(field("2027-07-05", "Guests"), 4, "and nowhere else: the field tells what it made of it")
         for role in ["DateTimeArea", "DateField", "TimeField", "AXDateField"] { XCTAssertTrue(DateField.isOne(role: role), role) }
         for role in ["TextField", "Incrementor", "", "SearchField"] { XCTAssertFalse(DateField.isOne(role: role), role) }
     }

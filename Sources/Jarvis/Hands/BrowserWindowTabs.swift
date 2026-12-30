@@ -14,9 +14,13 @@ enum BrowserWindowTabs {
 
     enum Outcome: Equatable, Sendable {
         case done
-        /// The tab is not where it was, or its window is on another desktop.
+        /// The tab is no longer there, or its window is on another desktop.
         case notFound
-        /// It was pressed, and the tab is still there: the page may be asking whether to leave.
+        /// It has no close button and did not come to the front, or the browser took neither the button nor its own command.
+        case notClosable
+        /// The browser is asking something first, such as whether to leave a page with a form that was not sent.
+        case asks
+        /// It was pressed, and the tab is still there.
         case stillOpen
     }
 
@@ -55,6 +59,12 @@ enum BrowserWindowTabs {
 
     // MARK: - The real window
 
+    /// The tab's own element, which stays the same when its title changes ("(1) Inbox") or when it moves.
+    struct Handle: Equatable, @unchecked Sendable {
+        fileprivate let element: AXUIElement
+        static func == (a: Self, b: Self) -> Bool { CFEqual(a.element, b.element) }
+    }
+
     private struct Live {
         let window: AXUIElement
         let tabs: [AXUIElement]
@@ -64,7 +74,14 @@ enum BrowserWindowTabs {
     /// The tabs of every window in reach. `showing`: when none is, the browser comes to the front first, as its windows can be
     /// on another desktop or in full screen.
     static func read(_ bundleID: String, showing: Bool) async -> [BrowserTab] {
-        await onOwnThread { tabs(live(bundleID, showing: showing).map(\.strip)) }
+        await onOwnThread {
+            let found = live(bundleID, showing: showing)
+            return zip(tabs(found.map(\.strip)), found.flatMap(\.tabs)).map { tab, element in
+                var tab = tab
+                tab.handle = Handle(element: element)
+                return tab
+            }
+        }
     }
 
     static func select(_ tab: BrowserTab, in bundleID: String) async -> Outcome {
@@ -78,28 +95,41 @@ enum BrowserWindowTabs {
     }
 
     /// Presses the tab's own close button. A tab in the back often has none, so it is shown first, and the tab that was in
-    /// front comes back afterwards.
+    /// front comes back afterwards. Safari shows a button only under the pointer and a pinned tab has none: there the
+    /// browser's own command closes it, once it is in front.
     static func close(_ tab: BrowserTab, in bundleID: String) async -> Outcome {
         await onOwnThread {
+            // Pressed once more while it asks, Chrome closes the tab with all that was written there.
+            if isAsking(bundleID) { return .asks }
             let before = live(bundleID, showing: true)
             guard let place = find(tab, in: before) else { return .notFound }
             let inFront = before[place.strip].strip.active
             var button = closeButton(of: place.element)
-            if button == nil {
+            if button == nil, !isInFront(place.element) {
                 AXUIElementPerformAction(place.element, kAXPressAction as CFString)
-                _ = waitUntil(0.8) {
+                guard waitUntil(0.8, { isInFront(place.element) }) else { return .notClosable }
+                _ = waitUntil(0.15) {
                     button = closeButton(of: place.element)
                     return button != nil
                 }
             }
-            guard let button, AXUIElementPerformAction(button, kAXPressAction as CFString) == .success else { return .notFound }
-            let old = before.map(\.strip)
-            var now: [Live] = []
-            let isGone = waitUntil(1.5) {
-                now = live(bundleID, showing: false)
-                return isClosed(tab.title, before: old, after: now.map(\.strip))
+            let isPressed = button.map(press) ?? false
+            let old = before.map(\.strip), title = old[place.strip].titles[place.index]
+            func isGone(within seconds: TimeInterval) -> Bool {
+                var isGone = false
+                // While it asks, the tabs are slow to read.
+                _ = waitUntil(seconds) {
+                    guard !isAsking(bundleID) else { return true }
+                    isGone = isClosed(title, before: old, after: live(bundleID, showing: false).map(\.strip))
+                    return isGone
+                }
+                return isGone
             }
-            guard isGone else { return .stillOpen }
+            // The button can go with its tab before it has answered, so a tab that is gone counts, whatever it said.
+            if !isPressed, !(button != nil && isGone(within: 0.3)) {
+                guard closeByCommand(place.element, in: place.window, of: bundleID) else { return .notClosable }
+            }
+            guard isGone(within: 1.5) else { return isAsking(bundleID) ? .asks : .stillOpen }
             if inFront >= 0, inFront != place.index, before[place.strip].tabs.indices.contains(inFront) {
                 AXUIElementPerformAction(before[place.strip].tabs[inFront], kAXPressAction as CFString)
             }
@@ -107,7 +137,62 @@ enum BrowserWindowTabs {
         }
     }
 
+    /// The browser's own command closes whatever tab is in front, so the right one has to be, in the browser's main window.
+    private static func closeByCommand(_ tab: AXUIElement, in window: AXUIElement, of bundleID: String) -> Bool {
+        guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first else { return false }
+        AXUIElementPerformAction(window, kAXRaiseAction as CFString)
+        app.activate()
+        let browser = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(browser, 1)
+        // Asked of the browser itself: `isActive` of a running app can go on giving an old answer.
+        func isReady() -> Bool {
+            isInFront(tab) && (value(browser, kAXFrontmostAttribute) as? NSNumber)?.boolValue == true
+                && value(browser, kAXMainWindowAttribute).map { CFEqual($0, window) } == true
+        }
+        guard waitUntil(0.8, isReady), let command = closeTabCommand(of: browser), isReady() else { return false }
+        return press(command)
+    }
+
+    /// Whether it took the press. Safari gives no answer to it before the user has answered its question.
+    private static func press(_ element: AXUIElement) -> Bool {
+        AXUIElementSetMessagingTimeout(element, 0.5)
+        return [.success, .cannotComplete].contains(AXUIElementPerformAction(element, kAXPressAction as CFString))
+    }
+
+    /// A question of the browser's own waits for an answer. Until then nothing else can be done in it.
+    private static func isAsking(_ bundleID: String) -> Bool {
+        guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first else { return false }
+        let browser = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(browser, 1)
+        return (value(browser, kAXWindowsAttribute) as? [AXUIElement] ?? []).contains { window in
+            (value(window, kAXModalAttribute) as? NSNumber)?.boolValue == true
+                || (value(window, kAXChildrenAttribute) as? [AXUIElement] ?? []).contains { value($0, kAXRoleAttribute) as? String == kAXSheetRole }
+        }
+    }
+
+    /// The menu command with Command-W, in whatever language the menus are.
+    private static func closeTabCommand(of browser: AXUIElement) -> AXUIElement? {
+        guard let bar = value(browser, kAXMenuBarAttribute) else { return nil }
+        func children(_ element: AXUIElement) -> [AXUIElement] { value(element, kAXChildrenAttribute) as? [AXUIElement] ?? [] }
+        for menu in children(bar as! AXUIElement).dropFirst().flatMap(children) {
+            for item in children(menu) where isCloseTab(character: value(item, kAXMenuItemCmdCharAttribute) as? String,
+                                                        modifiers: (value(item, kAXMenuItemCmdModifiersAttribute) as? NSNumber)?.intValue) {
+                return (value(item, kAXEnabledAttribute) as? NSNumber)?.boolValue == false ? nil : item
+            }
+        }
+        return nil
+    }
+
+    /// Command-W alone. With Shift it closes the whole window, with Option every other tab.
+    static func isCloseTab(character: String?, modifiers: Int?) -> Bool { character?.uppercased() == "W" && modifiers == 0 }
+
+    /// By its element, else by its place and title.
     private static func find(_ tab: BrowserTab, in windows: [Live]) -> (strip: Int, index: Int, element: AXUIElement, window: AXUIElement)? {
+        if let element = tab.handle?.element {
+            for (w, window) in windows.enumerated() {
+                if let t = window.tabs.firstIndex(where: { CFEqual($0, element) }) { return (w, t, window.tabs[t], window.window) }
+            }
+        }
         let w = tab.window - 1, t = tab.index - 1
         guard windows.indices.contains(w), windows[w].tabs.indices.contains(t), windows[w].strip.titles[t] == tab.title else { return nil }
         return (w, t, windows[w].tabs[t], windows[w].window)

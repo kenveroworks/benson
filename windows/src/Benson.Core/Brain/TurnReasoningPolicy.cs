@@ -20,6 +20,9 @@ public static partial class TurnReasoningPolicy
     public const string CutOffNote =
         "Your last reply was longer than one reply can be. It was cut off, and nothing after the cut was done. Reply again and keep it short. Write a long text or script in parts, one in each reply.";
 
+    public const string UnansweredNote =
+        "NOT DONE YET: the user asked something and has heard no answer. Words from an earlier reply were not shown to them. Give the answer in `say`. If the screen shows it, or there is nothing to tell, reply more_steps:false with no actions.";
+
     public const string NoStepsNote =
         "Your last reply had a `plan` and no steps in `actions`, so nothing has been done. Send the steps now, or tell the user in `say` why there is nothing to do.";
 
@@ -204,4 +207,7 @@ public static partial class TurnReasoningPolicy
     /// <summary>The user's setting, and at least a thought when something went wrong.</summary>
     public static ReasoningEffortLevel ResolveTurnEffort(ReasoningEffortLevel configured, bool hadTrouble) =>
         hadTrouble && configured < ReasoningEffortLevel.Medium ? ReasoningEffortLevel.Medium : configured;
+
+    /// <summary>Whether trouble makes the model think harder than the user's setting says. Only then the bar says so.</summary>
+    public static bool ThinksHarderInTrouble(ReasoningEffortLevel configured) => ResolveTurnEffort(configured, hadTrouble: true) != configured;
 }

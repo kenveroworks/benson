@@ -15,12 +15,15 @@ enum Feedback: String, CaseIterable {
         case .openRouter: "\(MenuBarPanelContent.displayName(forModelID: openRouterModelID)) on OpenRouter"
         case .openAI: "OpenAI"
         case .chatGPT: "ChatGPT plan"
+        case .deepSeek: "DeepSeek"
         case .custom: "local or custom model"
         case .anthropic, .auto: "Anthropic"
         }
     }
 
     static let address = "support@usebenson.com"
+    /// Where people leave their address to hear of big updates, and take it off again. Benson itself passes nothing on.
+    static let emailList = URL(string: "https://usebenson.com/#email-list")!
 
     /// An empty mail to the people behind Benson. Only the version is in it, in the subject.
     static func mail(about version: String) -> URL {

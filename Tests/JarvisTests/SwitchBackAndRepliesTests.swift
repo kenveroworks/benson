@@ -136,6 +136,48 @@ final class SwitchBackAndRepliesTests: XCTestCase {
             RunLoop.main.run(until: Date().addingTimeInterval(0.05))
             XCTAssertNotEqual(bar.snapshotForm, .full, "Asleep: straight to the resting bar")
         }
+        // From here on it follows every test that comes after, on the real screen.
+        XCTAssertEqual(bar.snapshotWindow?.alphaValue, 0, "nobody who runs the tests gets to see a second bar")
+    }
+
+    /// At rest it sits in the notch, where nobody would see that Benson has started.
+    @MainActor
+    func testTheBarShowsItselfForAMomentWhenBensonStarts() async throws {
+        _ = NSApplication.shared
+        let state = AppState.shared
+        let bar = StatusPillController.shared
+        let saved = (state.isSessionAwake, state.phase, state.isWakeListeningEnabled, state.topBarPositions)
+        let frame = CGRect(x: -9_000, y: 4_000, width: 1512, height: 982)
+        bar.isRenderingSnapshot = true
+        bar.snapshotScreenOverride = (TopBarScreen(key: "greeting-test", frame: frame, visibleFrame: CGRect(x: frame.minX, y: frame.minY + 81, width: 1512, height: 868), safeAreaTop: 32), 185)
+        defer {
+            (state.isSessionAwake, state.phase, state.isWakeListeningEnabled, state.topBarPositions) = saved
+            bar.hide()
+            bar.snapshotScreenOverride = nil
+            bar.isRenderingSnapshot = false
+        }
+        state.topBarPositions = .standard
+        state.isWakeListeningEnabled = true
+        state.isSessionAwake = false
+        state.phase = .sleeping
+        bar.hide()
+        bar.start(appState: state)
+        bar.syncNow(appState: state)
+        XCTAssertEqual(bar.snapshotForm, .notch, "it rests in the notch")
+
+        bar.greet(for: 0.5)
+        try await until("it opens by itself") { bar.snapshotForm == .full }
+        try await until("it goes back into the notch") { bar.snapshotForm == .notch }
+        XCTAssertEqual(bar.snapshotWindow?.alphaValue, 0, "nobody who runs the tests gets to see a second bar")
+    }
+
+    @MainActor
+    private func until(_ what: String, _ isDone: () -> Bool) async throws {
+        for _ in 0..<400 {
+            if isDone() { return }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTFail("never happened: \(what)")
     }
 
     // MARK: Telling and asking

@@ -7,6 +7,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Styling;
 using Avalonia.Threading;
+using Benson.Core.Ink;
 using Benson.Core.Models;
 using Benson.Core.State;
 
@@ -23,6 +24,8 @@ internal sealed class ReplyCardWindow : Window
     private readonly Func<RectD?> _barRect;
     private readonly Border _card;
     private readonly TextBlock _text;
+    private readonly Border _tipLine;
+    private readonly TextBlock _tip;
     private readonly Button _action;
     private readonly Button _copy;
     private readonly Button _close;
@@ -50,6 +53,9 @@ internal sealed class ReplyCardWindow : Window
         WindowStartupLocation = WindowStartupLocation.Manual;
 
         _text = new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = 13.5, LineHeight = 19 };
+        // A hint stands small under the text (AppState.ReplyTip).
+        _tip = new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = 12, LineHeight = 17, Opacity = 0.62, Margin = new Thickness(0, 8, 0, 0) };
+        _tipLine = new Border { BorderThickness = new Thickness(0, 1, 0, 0), Margin = new Thickness(0, 10, 0, 0), Child = _tip, IsVisible = false };
         _action = UiKit.Button("Open", () =>
         {
             var a = _state.ReplyAction;
@@ -79,6 +85,7 @@ internal sealed class ReplyCardWindow : Window
                 Children =
                 {
                     _scroll,
+                    _tipLine,
                     buttons
                 }
             }
@@ -90,6 +97,7 @@ internal sealed class ReplyCardWindow : Window
         Content = _card;
         Closing += (_, e) => { if (!_disposed) e.Cancel = true; };
         WindowHints.SetWindowType(this, "NOTIFICATION");
+        WindowHints.TakeKeyboard(this, false);
         WindowHints.KeepOnEveryDesktop(this);
         _state.PropertyChanged += OnStateChanged;
     }
@@ -105,6 +113,7 @@ internal sealed class ReplyCardWindow : Window
             case nameof(AppState.ReplyUseLightSurface):
             case nameof(AppState.IsReplyError):
             case nameof(AppState.ReplyActionLabel):
+            case nameof(AppState.ReplyTip):
             case nameof(AppState.PendingConfirmation):
             case nameof(AppState.AnsweredQuestion):
                 Dispatcher.UIThread.Post(Sync);
@@ -137,6 +146,10 @@ internal sealed class ReplyCardWindow : Window
             button.Background = UiKit.Hex(light ? "#14000000" : "#22FFFFFF");
         }
         Write(ReplyMarkup.Parse(text.Trim() + (_state.IsReplyStreaming ? " \u2026" : string.Empty)));
+        _tip.Text = _state.ReplyTip;
+        _tip.Foreground = _text.Foreground;
+        _tipLine.BorderBrush = UiKit.Hex(light ? "#24000000" : "#24FFFFFF");
+        _tipLine.IsVisible = _state.ReplyTip is not null;
         _action.IsVisible = !string.IsNullOrWhiteSpace(_state.ReplyActionLabel) && _state.ReplyAction is not null;
         if (_action.IsVisible) _action.Content = _state.ReplyActionLabel;
         _copy.IsVisible = !_state.IsReplyStreaming;
@@ -173,6 +186,7 @@ internal sealed class ReplyCardWindow : Window
         _shown = text;
         _reading.SecondsToRead = ReadingTime.Seconds(text);
         if (isContinuation) return;
+        _placed = null;
         _scroll.Offset = default;
         _reading.Restart();
         _lastStep = Stopwatch.GetTimestamp();
@@ -191,7 +205,18 @@ internal sealed class ReplyCardWindow : Window
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
     {
         base.OnPropertyChanged(change);
-        if (change.Property == ClientSizeProperty && IsVisible && _state?.TopBarPlace is { OpensAbove: true }) Place();
+        if (change.Property == ClientSizeProperty && IsVisible && (_state?.TopBarPlace is { OpensAbove: true } || InkAreas().Count > 0)) Place();
+    }
+
+    /// <summary>The room that the ink on screen takes, in the pixels of the whole desktop.</summary>
+    public Func<IReadOnlyList<RectD>> InkAreas { get; set; } = () => [];
+    /// <summary>Where this reply was placed last.</summary>
+    private RectD? _placed;
+
+    /// <summary>The ink is another: the card goes where there is none.</summary>
+    public void KeepOffInk()
+    {
+        if (IsVisible) Place();
     }
 
     private void Place()
@@ -205,6 +230,14 @@ internal sealed class ReplyCardWindow : Window
         double beside = _barRect() is null ? -place.Bar.Height : 6 * scale;
         double y = place.OpensAbove ? place.Bar.Top - beside - ClientSize.Height * scale : place.Bar.Bottom + beside;
         x = Math.Clamp(x, work.X, Math.Max(work.X, work.Right - width));
+        // It is where people look for it, unless there is ink.
+        var card = new RectD(x, y, width, ClientSize.Height * scale);
+        if (InkAreas() is { Count: > 0 } ink)
+        {
+            (x, y) = InkRoom.Near(card, [.. ink, place.Bar], work, _placed);
+            card = card with { X = x, Y = y };
+        }
+        _placed = card;
         var target = new PixelPoint((int)Math.Round(x), (int)Math.Round(y));
         if (Position != target) Position = target;
     }

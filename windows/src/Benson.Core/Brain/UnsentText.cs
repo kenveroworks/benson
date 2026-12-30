@@ -18,10 +18,18 @@ internal sealed class UnsentText(TimeProvider? clock = null)
 
     private sealed class Draft(string app)
     {
+        public Draft(Draft of) : this(of.App)
+        {
+            Parts.AddRange(of.Parts);
+            (IsOnEarlierPage, WentWithBreak, WasThereWhenTheySpoke, TypedAt) = (of.IsOnEarlierPage, of.WentWithBreak, of.WasThereWhenTheySpoke, of.TypedAt);
+        }
+
         public readonly string App = app;
         public readonly List<string> Parts = [];
         /// <summary>The parts that were in the field when it was last read.</summary>
         public readonly List<string> InField = [];
+        /// <summary>The field that was read last, and its name.</summary>
+        public string Field = string.Empty, FieldName = string.Empty;
         /// <summary>The user asked for other words, so what is typed next takes the place of what was in the field.</summary>
         public bool IsBeingReworded;
         /// <summary>Another page was opened since.</summary>
@@ -36,6 +44,8 @@ internal sealed class UnsentText(TimeProvider? clock = null)
     private readonly List<Draft> _drafts = [];
     /// <summary>Where Benson typed last. It counts in the front app too, until Benson itself opens another one.</summary>
     private Draft? _latest;
+    /// <summary>What Enter was last pressed for in a terminal. It may not have gone (<see cref="TerminalLine"/>).</summary>
+    private Draft? _sentInTerminal;
 
     public bool IsEmpty => _drafts.Count == 0;
 
@@ -43,6 +53,7 @@ internal sealed class UnsentText(TimeProvider? clock = null)
     {
         _drafts.Clear();
         _latest = null;
+        _sentInTerminal = null;
     }
 
     /// <param name="isPasted">A terminal can hold back the line break at the end of what is pasted.</param>
@@ -89,7 +100,7 @@ internal sealed class UnsentText(TimeProvider? clock = null)
     /// What is about to be sent, as the user should see it. The field itself is right when it can be read: it also has
     /// what was there before, and what the user changed by hand. What went into other fields comes first.
     /// </summary>
-    public string MessageIn(string app, string? field)
+    public string MessageIn(string app, string? field, string fieldName = "")
     {
         if (For(app) is not { } draft) return string.Empty;
         draft.InField.Clear();
@@ -97,6 +108,10 @@ internal sealed class UnsentText(TimeProvider? clock = null)
         string flat = Flat(shown);
         bool IsInField(string part) => part == Pasted || flat.Contains(Flat(part), StringComparison.Ordinal);
         bool isHere = flat.Length > 0 && IsInField(draft.Parts[^1]);
+        // What stood in a field of this name the last time, and was replaced there since, does not wait any more.
+        if (isHere && fieldName.Length > 0 && fieldName == draft.FieldName)
+            draft.Parts.RemoveAll(part => !IsInField(part) && draft.Field.Contains(Flat(part), StringComparison.Ordinal));
+        (draft.Field, draft.FieldName) = (flat, fieldName);
         // Typed in another app, or long ago: what is in the field now is the message.
         if (!isHere) return shown.Length > 0 && (draft.App != app || !IsCurrent(draft)) ? Cut(shown) : Joined(draft.Parts);
         draft.InField.AddRange(draft.Parts.Where(IsInField));
@@ -130,6 +145,22 @@ internal sealed class UnsentText(TimeProvider? clock = null)
         return true;
     }
 
+    /// <summary>Enter is about to be pressed in this terminal. The text typed there last, or null when none waits.</summary>
+    public string? Sends(string app)
+    {
+        _sentInTerminal = Here(app) is { } draft ? new Draft(draft) : null;
+        return _sentInTerminal?.Parts[^1];
+    }
+
+    /// <summary>The text for which Enter was pressed last in this terminal, when nothing was typed there since.</summary>
+    public string? SentLast(string app) => _sentInTerminal is { } sent && sent.App == app && Here(app) is null ? sent.Parts[^1] : null;
+
+    /// <summary>That text is still where it was typed, so it waits again.</summary>
+    public void DidNotGo(string app)
+    {
+        if (SentLast(app) is not null) _drafts.Add(new Draft(_sentInTerminal!));
+    }
+
     public void OpenedApp() => _latest = null;
 
     public void OpenedPage()
@@ -138,7 +169,9 @@ internal sealed class UnsentText(TimeProvider? clock = null)
         foreach (var draft in _drafts) draft.IsOnEarlierPage = true;
     }
 
-    private Draft? For(string app) => _drafts.Find(d => d.App == app) ?? _latest;
+    private Draft? For(string app) => Here(app) ?? _latest;
+
+    private Draft? Here(string app) => _drafts.Find(d => d.App == app);
 
     private bool IsCurrent(Draft draft) => !draft.IsOnEarlierPage && _clock.GetElapsedTime(draft.TypedAt) < SameText;
 

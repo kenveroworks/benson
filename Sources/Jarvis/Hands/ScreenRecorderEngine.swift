@@ -113,7 +113,7 @@ private final class RecorderWriterSession: @unchecked Sendable {
 }
 
 /// Native `SCStream` + `AVAssetWriter` H.264 `.mp4` screen recorder with optional 1–60s countdown.
-/// Saves directly to `~/Desktop/Jarvis-Recording-yyyyMMdd-HHmmss.mp4` at $0 LLM cost.
+/// Saves directly to `~/Desktop/Benson-Recording-yyyyMMdd-HHmmss.mp4` at $0 LLM cost.
 @MainActor
 public final class ScreenRecorderEngine {
     public static let shared = ScreenRecorderEngine()
@@ -162,15 +162,8 @@ public final class ScreenRecorderEngine {
         guard !low.isEmpty, !WakeAndSTTManager.looksLikeThirdPersonOrHypothetical(low) else { return nil }
 
         // Stop screen recording
-        let stopPhrases = [
-            "stop screen recording", "stop the screen recording", "stop recording",
-            "stop recording my screen", "stop recording the screen",
-            "end screen recording", "end the screen recording", "end recording",
-            "finish screen recording", "save screen recording"
-        ]
-        if stopPhrases.contains(low) {
-            return .stop
-        }
+        let words = low.split { !($0.isLetter || $0.isNumber || $0 == "'" || $0 == "\u{2019}" || $0 == "-") }.map(String.init)
+        if isOnlyAbout(words, doing: ["stop", "end", "finish", "save"]) { return .stop }
 
         // Start screen recording (with optional 1...60s countdown)
         let mentionsRecording = low.contains("screen recording")
@@ -178,12 +171,32 @@ public final class ScreenRecorderEngine {
             || low.contains("record the screen")
             || low.contains("recording my screen")
             || low.contains("recording the screen")
+            // Only this recorder counts down.
+            || (countdown(in: low) != nil && isOnlyAbout(words.filter { Int($0) == nil && numberWords[$0] == nil }, doing: ["start", "begin"]))
         guard mentionsRecording else { return nil }
 
         let hasStartIntent = low.contains("start") || low.contains("begin") || low.contains("record my screen") || low.contains("record the screen")
         guard hasStartIntent else { return nil }
+        return .start(countdownSeconds: countdown(in: low) ?? 0)
+    }
 
-        // Parse explicit countdown seconds if present (clamped 1...60)
+    /// "Stop. Stop the screen recording", "okay, you can end the recording now". One word that is about something else
+    /// ("stop recording and open it") and it is for the AI, which knows about the recording too (`note`).
+    private nonisolated static func isOnlyAbout(_ words: [String], doing verbs: Set<String>) -> Bool {
+        // "Finish this and stop recording" is two wishes, "stop recording and save it" is one.
+        let doing = Set(words.filter(verbs.contains)), wishes = doing.subtracting(["save"])
+        return words.count <= 16 && !doing.isEmpty && wishes.count <= 1 && words.contains("recording")
+            && words.allSatisfy { verbs.contains($0) || besideIt.contains($0) }
+    }
+
+    private nonisolated static let besideIt: Set<String> = [
+        "recording", "screen", "video", "the", "a", "my", "this", "that", "it", "of", "now", "please", "okay", "ok", "alright", "right", "and",
+        "then", "so", "just", "hey", "yes", "yeah", "you", "can", "could", "would", "will", "i", "i'm", "i\u{2019}m", "we", "we're", "we\u{2019}re", "am", "are", "done",
+        "want", "need", "to", "let's", "let\u{2019}s", "for", "me", "in", "after", "with", "wait", "second", "seconds", "sec", "secs", "thanks", "thank"
+    ]
+
+    /// Its explicit seconds, if there are any (clamped 1...60).
+    private nonisolated static func countdown(in low: String) -> Int? {
         let nsLow = low as NSString
         let range = NSRange(location: 0, length: nsLow.length)
         if let rx = countdownDigitRegex?.regex,
@@ -191,14 +204,14 @@ public final class ScreenRecorderEngine {
            m.numberOfRanges >= 2,
            let secs = Int(nsLow.substring(with: m.range(at: 1))),
            secs >= 1 {
-            return .start(countdownSeconds: min(60, secs))
+            return min(60, secs)
         }
         if let rx = countdownWordRegex?.regex,
            let m = rx.firstMatch(in: low, range: range),
            m.numberOfRanges >= 2 {
             let word = nsLow.substring(with: m.range(at: 1))
             if let secs = numberWords[word] {
-                return .start(countdownSeconds: min(60, max(1, secs)))
+                return min(60, max(1, secs))
             }
         }
         // Handle "5 second countdown" / "5 second wait" / "5 second delay"
@@ -207,17 +220,27 @@ public final class ScreenRecorderEngine {
            m.numberOfRanges >= 2,
            let secs = Int(nsLow.substring(with: m.range(at: 1))),
            secs >= 1 {
-            return .start(countdownSeconds: min(60, secs))
+            return min(60, secs)
         }
         if let rx = countdownSuffixWordRegex?.regex,
            let m = rx.firstMatch(in: low, range: range),
            m.numberOfRanges >= 2,
            let secs = numberWords[nsLow.substring(with: m.range(at: 1))] {
-            return .start(countdownSeconds: min(60, max(1, secs)))
+            return min(60, max(1, secs))
         }
-
-        return .start(countdownSeconds: 0)
+        return nil
     }
+
+    // MARK: - For the AI
+
+    /// The name under which the AI ends it, as it would close an app.
+    nonisolated static let name = "Screen Recording"
+    nonisolated static func isMeant(by target: String) -> Bool { target.trimmingCharacters(in: .whitespaces).caseInsensitiveCompare(name) == .orderedSame }
+
+    /// Without it the AI looked for another program that records, stopped none, and said that it had stopped.
+    func note() -> String? { isRecordingOrCountingDown ? Self.runningNote : nil }
+    nonisolated static let runningNote =
+        "SCREEN RECORDING: you are recording the screen yourself. `close_app` with `target` `\(name)` ends it and saves it on the Desktop; no shell command does."
 
     // MARK: - Start / Countdown / Stop Lifecycle
 
@@ -263,7 +286,8 @@ public final class ScreenRecorderEngine {
         }
     }
 
-    public func stopRecording(silent: Bool = false) async {
+    @discardableResult
+    public func stopRecording(silent: Bool = false) async -> URL? {
         if let cd = countdownTask {
             cd.cancel()
             countdownTask = nil
@@ -275,13 +299,13 @@ public final class ScreenRecorderEngine {
                 SoundCuePlayer.shared.play(.abort)
                 AppState.shared.showReply("Canceled screen recording.", autoHideAfter: 2.0)
             }
-            return
+            return nil
         }
 
         guard let activeStream = stream else {
             AppState.shared.isScreenRecording = false
             AppState.shared.screenRecordingCountdown = nil
-            return
+            return nil
         }
 
         let activeWriter = writerSession
@@ -315,6 +339,7 @@ public final class ScreenRecorderEngine {
                 AppState.shared.showReply("Stopped screen recording.", autoHideAfter: 2.5)
             }
         }
+        return savedURL
     }
 
     private func beginActualCapture() async {
@@ -357,7 +382,7 @@ public final class ScreenRecorderEngine {
 
             let desktopURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Desktop", isDirectory: true)
             let stamp = Self.filenameDateFormatter.string(from: Date())
-            let outputURL = desktopURL.appendingPathComponent("Jarvis-Recording-\(stamp).mp4")
+            let outputURL = desktopURL.appendingPathComponent("Benson-Recording-\(stamp).mp4")
 
             let writer = try RecorderWriterSession(outputURL: outputURL, width: targetWidth, height: targetHeight)
             let output = ScreenRecorderStreamOutput(

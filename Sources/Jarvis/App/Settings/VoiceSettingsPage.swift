@@ -235,10 +235,7 @@ struct VoiceSettingsPage: View {
 
     /// Voices that can speak with their own engine in this build, plus the current choice.
     private var selectableVoiceChoices: [DarianVoiceChoice] {
-        var list: [DarianVoiceChoice] = [.off, .system, .heart, .fable]
-        for choice in [DarianVoiceChoice.pico, .nano, .clear] where DarianTTSPlayer.helperURL(for: choice) != nil {
-            list.append(choice)
-        }
+        var list = DarianVoiceChoice.offered()
         if !list.contains(appState.voiceReplyChoice) {
             list.append(appState.voiceReplyChoice)
         }

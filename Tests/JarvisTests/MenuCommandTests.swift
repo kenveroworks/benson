@@ -115,6 +115,15 @@ final class MenuCommandTests: XCTestCase {
         return why
     }
 
+    func testTheNameOfTheAppIsNoCommand() {
+        let menus = [command("Writer > Settings…"), command("File > New", enabled: false), command("File > Print…"), command("Help > Writer")]
+        guard case .refused(let why) = MenuCommand.find("Writer", in: Array(menus.dropLast()), app: "Writer") else { return XCTFail("it is no command") }
+        XCTAssertTrue(why.contains("is the app") && why.contains("\"File > Print…\"") && why.contains(PressTargetPolicy.refusedMark), why)
+        XCTAssertEqual(MenuCommand.find("Writer", in: menus, app: "Writer"), .one(3), "one that is called like the app is one")
+        guard case .refused(let other) = MenuCommand.find("Writer", in: Array(menus.dropLast()), app: "Mail") else { return XCTFail("it is a menu") }
+        XCTAssertTrue(other.contains("Settings…"), other)
+    }
+
     func testACommandIsFoundByItsNameOrTheWayToIt() {
         for (asked, path) in [
             ("Paragraph", "Format > Paragraph…"), ("Format > Paragraph…", "Format > Paragraph…"), ("file \u{2192} export \u{2192} pdf", "File > Export > PDF…"),
@@ -136,6 +145,39 @@ final class MenuCommandTests: XCTestCase {
             XCTAssertTrue(PressTargetPolicy.isRefusal(told), told)
         }
         _ = refusal(" > ")
+    }
+
+    /// The model often gives the app or a menu as the target and the command in another field, and calls the app what everybody
+    /// calls it: "Quit Brave Browser" stands as "Quit Brave" in the menu "Brave".
+    func testAStepThatNamesItsCommandInAnotherWay() {
+        let brave = ["Brave > Settings\u{2026}", "Brave > Hide Brave", "Brave > Hide Others", "Brave > Show All", "Brave > Warn Before Quitting (\u{2318}Q)", "Brave > Quit Brave", "File > New Tab", "File > Print\u{2026}"].map { command($0) }
+        func way(_ target: String, label: String? = nil, command: String? = nil, query: String? = nil, in menus: [MenuCommand]? = nil, app: String = "Brave Browser") -> String? {
+            MenuCommand.way(meantBy: ActionStep(op: "ax_menu", target: target, query: query, command: command, label: label), in: menus ?? brave, app: app)
+        }
+        for app in ["Brave Browser", "Brave"] {
+            XCTAssertEqual(way(app, label: "Quit Brave"), "Brave > Quit Brave", app)
+            XCTAssertEqual(way(app, command: "Quit Brave Browser"), "Brave > Quit Brave", app)
+            XCTAssertEqual(way(app, query: "Quit"), "Brave > Quit Brave", app)
+            XCTAssertNil(way(app), "nothing says which command")
+            XCTAssertNil(way(app, label: "close it for good"), "no command is called that")
+        }
+        for asked in ["Quit Brave Browser", "Quit", "Brave > Quit", "Brave Browser > Quit Brave Browser"] { XCTAssertEqual(way(asked), "Brave > Quit Brave", asked) }
+        XCTAssertEqual(way("Hide"), "Brave > Hide Brave", "never the others")
+        XCTAssertNil(way("Quit Chrome"), "that is another app")
+        XCTAssertEqual(way("File", label: "Print"), "File > Print\u{2026}")
+        XCTAssertNil(way("Quit Brave", label: "Print"), "the target is a command already")
+        XCTAssertEqual(way("Quit Chrome", in: [command("Chrome > Hide Google Chrome"), command("Chrome > Quit Google Chrome")], app: "Google Chrome"), "Chrome > Quit Google Chrome")
+        XCTAssertEqual(way("Quit", in: [command("Terminal > Quit Terminal"), command("Terminal > Quit and Keep Windows")], app: "Terminal"), "Terminal > Quit Terminal")
+        // Two of that name: the model has to say which.
+        XCTAssertNil(way("Format", label: "Bold", in: [command("Format > Font > Bold"), command("Format > Text > Bold")], app: "Notes"))
+    }
+
+    /// What it finds goes through the same checks as a command that was named right.
+    func testAGreyedOutCommandIsFoundAndRefused() throws {
+        let edit = [command("Notes > Quit Notes"), command("Edit > Paste", enabled: false)]
+        let way = try XCTUnwrap(MenuCommand.way(meantBy: ActionStep(op: "ax_menu", target: "Edit", label: "Paste"), in: edit, app: "Notes"))
+        XCTAssertEqual(way, "Edit > Paste")
+        XCTAssertTrue(refusal(way, in: edit).contains("greyed out"))
     }
 
     func testOfTwoWithOneNameTheMenuDecides() {

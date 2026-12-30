@@ -323,6 +323,14 @@ final class PressTargetTests: XCTestCase {
         XCTAssertNil(PressTargetPolicy.refind(node(5, "Reply"), in: [node(1, "Reply", role: "StaticText")]))
     }
 
+    func testASignInTheNameMayTurn() {
+        let tab = node(5, "\u{B7} Fix the menu")
+        XCTAssertEqual(PressTargetPolicy.refind(tab, in: [node(1, "* Fix the menu"), node(2, "Notes")])?.id, 1)
+        XCTAssertNil(PressTargetPolicy.refind(tab, in: [node(1, "* Fix the menu"), node(2, "| Fix the menu", y: 60)]), "two could be meant")
+        // The one that was listed beside it is another one, and that is told apart by its element.
+        XCTAssertEqual(PressTargetPolicy.namesakes(of: node(5, "Save!"), in: [node(5, "Save!"), node(6, "Save"), node(7, "Open")]).map(\.id), [6])
+    }
+
     func testACounterInTheNameMayChange() {
         XCTAssertTrue(PressTargetPolicy.takesAPressUnseen(role: "RadioButton/TabButton", isInPage: false), "a browser hides its tabs in full screen")
         XCTAssertFalse(PressTargetPolicy.takesAPressUnseen(role: "RadioButton/TabButton", isInPage: true))

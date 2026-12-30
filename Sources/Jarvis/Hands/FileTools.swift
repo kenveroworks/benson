@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import UniformTypeIdentifiers
 
 /// Read-only file tools for the agent: find files through Spotlight and read a file's text.
 /// Nothing here writes, moves or deletes. Credential stores and settings files can never be read.
@@ -361,12 +362,18 @@ public enum FileTools {
         "app": "com.apple.application-bundle", "application": "com.apple.application-bundle"
     ]
 
+    static func meansAnyKind(_ kind: String) -> Bool { ["", "any", "all", "file", "files", "*"].contains(kind) }
+
     /// Spotlight predicate: the words appear in the file name or its text, optionally narrowed to a kind
     /// ("pdf", "image", "folder", ...) or a file extension. Values are bound as arguments, never spliced in.
     public static func spotlightPredicate(query: String, kind: String? = nil) -> NSPredicate? {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let k = (kind ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        var k = (kind ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !q.isEmpty || !k.isEmpty else { return nil }
+        if meansAnyKind(k) {
+            k = ""
+            if q.isEmpty { return NSPredicate(format: "%K LIKE %@", NSMetadataItemFSNameKey, "*") }
+        }
         var parts: [NSPredicate] = []
         if !q.isEmpty {
             parts.append(NSCompoundPredicate(orPredicateWithSubpredicates: [
@@ -396,8 +403,20 @@ public enum FileTools {
         return true
     }
 
-    public static func formatResults(_ files: [FoundFile], query: String, homeDirectory: String = NSHomeDirectory()) -> String {
-        guard !files.isEmpty else { return "No files found for \"\(query.prefix(60))\"." }
+    /// The folder that a search was asked to look in. Without one it looks in the user's own folders.
+    static func searchFolder(_ raw: String?) -> (folder: String?, why: String?) {
+        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return (nil, nil) }
+        guard let folder = normalizedPath(raw) else { return (nil, "Give an absolute path (or one starting with ~).") }
+        if let reason = readBlockReason(forResolvedPath: folder) { return (nil, reason) }
+        var isFolder: ObjCBool = false
+        return FileManager.default.fileExists(atPath: folder, isDirectory: &isFolder) && isFolder.boolValue ? (folder, nil) : (nil, "No folder at \(folder).")
+    }
+
+    /// `folder` is where it looked, when that was not the user's own folders.
+    public static func formatResults(_ files: [FoundFile], query: String, homeDirectory: String = NSHomeDirectory(), folder: String? = nil) -> String {
+        guard !files.isEmpty else {
+            return "No files found for \"\(query.prefix(60))\" in " + (folder.map { "\($0)." } ?? "the user's own folders. With `path` it looks in another one.")
+        }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM-dd"
@@ -416,17 +435,50 @@ public enum FileTools {
             + lines.joined(separator: "\n")
     }
 
-    /// Runs one Spotlight search over the user's home folder.
+    /// The files of a folder and what is in it, by their names, newest first. Spotlight leaves out some folders, such as those
+    /// of the system and of some disks.
+    nonisolated static func look(in folder: String, query: String, kind: String?, limit: Int, seconds: TimeInterval = 2.5) -> [FoundFile] {
+        let words = query.trimmingCharacters(in: CharacterSet(charactersIn: "* \n\t"))
+        let kind = (kind ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let type = kindContentTypes[kind].flatMap { UTType($0) }, ending = kind.filter { $0.isLetter || $0.isNumber }
+        let keys: [URLResourceKey] = [.contentTypeKey, .contentModificationDateKey, .fileSizeKey, .isSymbolicLinkKey]
+        guard let all = FileManager.default.enumerator(
+            at: URL(fileURLWithPath: folder), includingPropertiesForKeys: keys, options: [.skipsHiddenFiles, .skipsPackageDescendants]
+        ) else { return [] }
+        let end = Date().addingTimeInterval(seconds)
+        var found: [FoundFile] = [], seen = 0
+        while let url = all.nextObject() as? URL {
+            seen += 1
+            if seen > 25_000 || Date() > end || Task.isCancelled { break }
+            let name = url.lastPathComponent
+            guard words.isEmpty || name.localizedCaseInsensitiveContains(words), isListable(path: url.path),
+                  let facts = try? url.resourceValues(forKeys: Set(keys)), facts.isSymbolicLink != true else { continue }
+            if !meansAnyKind(kind) {
+                guard let type else {
+                    if url.pathExtension.lowercased() == ending { found.append(FoundFile(path: url.path, name: name, modified: facts.contentModificationDate, sizeBytes: facts.fileSize)) }
+                    continue
+                }
+                guard facts.contentType?.conforms(to: type) == true else { continue }
+            }
+            found.append(FoundFile(path: url.path, name: name, modified: facts.contentModificationDate, sizeBytes: facts.fileSize))
+        }
+        return Array(found.sorted { ($0.modified ?? .distantPast) > ($1.modified ?? .distantPast) }.prefix(limit))
+    }
+
+    /// Runs one Spotlight search over the user's home folder, or over `folder`.
     @MainActor
     public static func findFiles(
         query: String,
         kind: String? = nil,
+        in folder: String? = nil,
         limit: Int = defaultResultLimit,
         timeoutSeconds: TimeInterval = 2.5
     ) async -> [FoundFile] {
         guard let predicate = spotlightPredicate(query: query, kind: kind) else { return [] }
-        let run = SpotlightRun(predicate: predicate, limit: max(1, min(limit, 40)))
-        return await run.start(timeoutSeconds: timeoutSeconds)
+        let most = max(1, min(limit, 40))
+        let found = await SpotlightRun(predicate: predicate, folder: folder, limit: most).start(timeoutSeconds: timeoutSeconds)
+        guard found.isEmpty, let folder, !Task.isCancelled else { return found }
+        return await Task.detached(priority: .userInitiated) { look(in: folder, query: query, kind: kind, limit: most) }.value
     }
 }
 
@@ -440,10 +492,10 @@ private final class SpotlightRun {
     private var timeoutTask: Task<Void, Never>?
     private var isCancelled = false
 
-    init(predicate: NSPredicate, limit: Int) {
+    init(predicate: NSPredicate, folder: String?, limit: Int) {
         self.limit = limit
         query.predicate = predicate
-        query.searchScopes = [NSMetadataQueryUserHomeScope]
+        query.searchScopes = folder.map { [URL(fileURLWithPath: $0)] } ?? [NSMetadataQueryUserHomeScope]
         query.sortDescriptors = [NSSortDescriptor(key: NSMetadataItemFSContentChangeDateKey, ascending: false)]
     }
 

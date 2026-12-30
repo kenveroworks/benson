@@ -63,6 +63,13 @@ internal sealed class WritingModel : IDisposable
     public string System(int request) => _asked.TryGetValue(request, out string? body)
         ? string.Join('\n', JsonNode.Parse(body)!["messages"]!.AsArray().Where(m => (string)m!["role"]! == "system").Select(m => m!["content"]!.ToString())) : string.Empty;
 
+    /// <summary>The actions it was offered in that request.</summary>
+    public string[] Offered(int request) => _asked.TryGetValue(request, out string? body)
+        ? [.. JsonNode.Parse(body)!["tools"]![0]!["function"]!["parameters"]!["properties"]!["actions"]!["items"]!["properties"]!["op"]!["enum"]!.AsArray().Select(static o => (string)o!)] : [];
+
+    /// <summary>The whole request, with the actions that are offered.</summary>
+    public string Whole(int request) => _asked.GetValueOrDefault(request) ?? string.Empty;
+
     /// <summary>How many pictures were in the newest message of that request.</summary>
     public int Pictures(int request) => _asked.TryGetValue(request, out string? body) && JsonNode.Parse(body)!["messages"]!.AsArray()[^1]!["content"] is JsonArray parts
         ? parts.Count(p => (string?)p!["type"] == "image_url") : 0;

@@ -42,6 +42,14 @@ final class OpenRouterSignInController: ObservableObject {
         }
     }
 
+    /// The whole sign-in, for a caller that waits for it. Nil when it came to nothing.
+    func key() async -> String? {
+        var saved: String?
+        start { saved = $0 }
+        await task?.value
+        return saved
+    }
+
     func cancel() {
         task?.cancel()
     }

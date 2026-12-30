@@ -114,9 +114,10 @@ public enum TerminalInputPolicy {
             .filter { !$0.isEmpty }
         // Terminal: folder, process, size. The segment before the size is the process and decides.
         if segments.count >= 2, let last = segments.last, isSizeToken(last) {
-            for name in names(in: segments[segments.count - 2]) {
-                if let program = kind(of: name) { return program }
-            }
+            let programs = names(in: segments[segments.count - 2]).compactMap(kind)
+            // "zsh \u{25C2} claude": what an AI agent runs is named before it, and the keys still go to the agent.
+            if segments[segments.count - 2].contains("\u{25C2}"), let agent = programs.first(where: \.isAssistant) { return agent }
+            if let program = programs.first { return program }
         }
         // Elsewhere ("1. claude (node)", "Gemini CLI"), an assistant named anywhere wins, then a language prompt.
         let all = segments.flatMap { names(in: $0) }

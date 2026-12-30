@@ -22,11 +22,121 @@ public class DateWriterTests
         return DateWriter.WriteAsync(app, new LoopTests.Hands(app), clock, node, text, CancellationToken.None, likely ?? American).GetAwaiter().GetResult();
     }
 
+    private static ToolExecResult Empty(FakeDateField field)
+    {
+        var clock = new JumpClock();
+        var app = new ScriptedApp(clock) { Dates = { ["arrival"] = field } };
+        var node = new AXNodeSnapshot(1, DateField.Role, "Arrival", null, 100, 100, 160, 24, IsEnabled: true) { Key = "arrival" };
+        return DateWriter.EmptyAsync(app, new LoopTests.Hands(app), clock, node, CancellationToken.None).GetAwaiter().GetResult();
+    }
+
+    [Test]
+    public void ADateIsTakenOutBoxByBox()
+    {
+        foreach (var order in Orders)
+        foreach (int lost in new[] { 0, 1 })
+        {
+            int[] values = [.. order.Select(p => p == Y ? 2027 : 7), 10, 5, 1];
+            foreach (var field in new FakePageDate[]
+            {
+                new FakeChromiumDate([.. order, H, Min, Half], tellsWhole: true) { TellsEveryMs = 150, LosesPresses = lost },
+                new FakeChromiumDate([.. order, H, Min, Half], tellsWhole: false) { SaysZero = true, LosesPresses = lost },
+                new FakeFirefoxDate([.. order, H, Min, Half]) { TellsEveryMs = 60, LosesPresses = lost }
+            })
+            {
+                Assert.That(field.Filled(values).Holds, Is.EqualTo("2027-07-07T22:05"));
+                Assert.That(Empty(field), Is.EqualTo(new ToolExecResult(true, "DateTimeArea \"Arrival\" is empty now")), field.Keys);
+                Assert.That(field.Read(long.MaxValue).Boxes, Has.All.Property(nameof(DateBox.IsEmpty)).True, field.Keys);
+            }
+        }
+    }
+
+    [Test]
+    public void WhatCannotBeTakenOutIsSaid()
+    {
+        var deaf = new FakeChromiumDate(American, tellsWhole: true) { IsDeaf = true }.Filled(7, 5, 2027);
+        Assert.That((Empty(deaf), deaf.Keys), Is.EqualTo((new ToolExecResult(false, "DateTimeArea \"Arrival\" still holds 2027-07-05"), "")));
+
+        // The page allows only this year, and then nobody can change it.
+        var ofOneYear = new FakeChromiumDate(American, tellsWhole: true).Fixed(Y, 2027).Filled(7, 5);
+        Assert.That(Empty(ofOneYear), Is.EqualTo(new ToolExecResult(true, "DateTimeArea \"Arrival\" is empty now")));
+        Assert.That(ofOneYear.Keys, Is.EqualTo("[backspace][backspace]"));
+
+        var isOff = new FakeChromiumDate([Y], tellsWhole: true).Fixed(Y, 2027);
+        Assert.That(Empty(isOff), Is.EqualTo(new ToolExecResult(false, "DateTimeArea \"Arrival\" is disabled")));
+    }
+
     private static void Expect(FakeDateField field, string text, string holds, string says, DatePart[]? likely = null)
     {
         var done = Write(field, text, likely);
         Assert.That(field.Holds, Is.EqualTo(holds), $"{done.Output}\n{field.Keys}");
         Assert.That(done, Is.EqualTo(new ToolExecResult(true, $"DateTimeArea \"Arrival\" now holds {says}")), field.Keys);
+    }
+
+    /// <summary>A field can hold the date already and not have the keyboard, and a line break would go somewhere else then.</summary>
+    [TestCase(false, ", and the line break behind it was typed")]
+    [TestCase(true, ", but it does not have the keyboard, so the line break behind it was not typed")]
+    public void ALineBreakGoesOnlyToTheFieldItself(bool isDeaf, string says)
+    {
+        var clock = new JumpClock();
+        var field = new FakeChromiumDate(American, tellsWhole: true) { IsDeaf = isDeaf }.Filled(7, 5, 2027);
+        var app = new ScriptedApp(clock) { Dates = { ["arrival"] = field } };
+        var node = new AXNodeSnapshot(1, DateField.Role, "Arrival", null, 100, 100, 160, 24, IsEnabled: true) { Key = "arrival" };
+        List<(string Keys, bool HadKeyboard)> typed = [];
+        Task Write(string keys)
+        {
+            typed.Add((keys, field.HasKeyboard));
+            return Task.CompletedTask;
+        }
+        var typer = new DateTyper(app, new LoopTests.Hands(app), clock, () => [node], Write, () => Task.FromResult(false), (_, _, _) => { });
+        var done = typer.TypeBehindAsync(node, "It is in", "2027-07-05", "\r\n", CancellationToken.None).GetAwaiter().GetResult();
+        Assert.That(done, Is.EqualTo(new DateTyper.Done(true, $"It is in{says}", isDeaf ? "2027-07-05" : "2027-07-05\r\n")));
+        Assert.That(typed, Is.EqualTo(isDeaf ? [] : new[] { ("\n", true) }));
+    }
+
+    /// <summary>A Tab behind a date goes on from the box in which somebody who types ends, also when that box held its number already.</summary>
+    [Test]
+    public void TheKeyboardEndsInTheLastBoxThatGotANumber()
+    {
+        foreach (DatePart[] parts in new DatePart[][] { American, YearFirst, [.. American, H, Min], [.. YearFirst, H, Min, Half], [.. European, Half, H, Min] })
+        foreach (var (text, isDay) in new[] { ("2027-07-05", true), ("2027-07-05 14:30", false) })
+        foreach (var old in new int[][] { [], [.. parts.Select(p => p switch { Y => 2027, M => 7, D => 5, H => parts.Contains(Half) ? 2 : 14, Min => 30, _ => 1 })], [.. parts.Select(p => p switch { Y => 2020, Half => 0, _ => 11 })] })
+        foreach (bool isFirefox in new[] { false, true })
+        {
+            if ((!isDay && !parts.Contains(H)) || (isDay && old.Length == 0 && parts.Contains(H))) continue;
+            FakePageDate field = isFirefox ? new FakeFirefoxDate(parts) { TellsEveryMs = 60 } : new FakeChromiumDate(parts, tellsWhole: true) { TellsEveryMs = 150 };
+            field.Filled(old);
+            var clock = new JumpClock();
+            var app = new ScriptedApp(clock) { Dates = { ["arrival"] = field } };
+            var node = new AXNodeSnapshot(1, DateField.Role, "Arrival", null, 100, 100, 160, 24, IsEnabled: true) { Key = "arrival" };
+            List<(int Box, string Typed)> filled = [];
+            var done = DateWriter.WriteAsync(app, new LoopTests.Hands(app), clock, node, text, CancellationToken.None, European, (box, typed) => filled.Add((box, typed))).GetAwaiter().GetResult();
+
+            string told = $"{string.Join(' ', parts)}, {text}, Firefox: {isFirefox}, before: {string.Join(' ', old)}\n{done.Output}\n{field.Keys}";
+            int last = isDay ? 2 : parts.Length - 1;
+            string digits = parts[last] switch { Y => "2027", D => "05", Half => "01", _ => "30" };
+            Assert.That((done.Ok, filled), Is.EqualTo((true, new[] { (last, digits) })), told);
+            Assert.That((field.HasKeyboard, field.At >= last), Is.EqualTo((true, true)), told);
+        }
+    }
+
+    [Test]
+    public void ABoxThatDoesNotTakeItsNumberIsNamed()
+    {
+        static (string Says, string Keys) fill(FakePageDate field, DatePart[] parts, int first, params int[] numbers)
+        {
+            var clock = new JumpClock();
+            var app = new ScriptedApp(clock) { Dates = { ["arrival"] = field } };
+            var node = new AXNodeSnapshot(1, DateField.Role, "Arrival", null, 100, 100, 160, 24, IsEnabled: true) { Key = "arrival" };
+            var done = DateWriter.FillAsync(app, new LoopTests.Hands(app), clock, node, parts, first, numbers, CancellationToken.None).GetAwaiter().GetResult();
+            return ($"{done.Ok}: {done.Output}", field.Keys);
+        }
+        DatePart[] clock = [H, Min, Half];
+        Assert.That(fill(new FakeChromiumDate(American, tellsWhole: true), American, 0, 7, 5), Is.EqualTo(("True: typed 07 into the month and 05 into the day", "0705")));
+        Assert.That(fill(new FakeChromiumDate(clock, tellsWhole: true).Filled(9, 0, 0), clock, 1, 30, 1), Is.EqualTo(("True: typed 30 into the minute and PM into the half of the day", "30[up]")));
+        Assert.That(fill(new FakeChromiumDate(American, tellsWhole: true) { IsDeaf = true }.Filled(1, 2, 2020), American, 0, 7, 5).Says, Is.EqualTo("False: typed '07', but the month shows '01'"));
+        Assert.That(fill(new FakeChromiumDate(clock, tellsWhole: true) { IsDeaf = true }, clock, 2, 1).Says, Is.EqualTo("False: typed 'PM', but the half of the day is empty"));
+        Assert.That(fill(new FakeChromiumDate(American, tellsWhole: true).Fixed(Y, 2028), American, 1, 5, 2027).Says, Is.EqualTo("False: typed '2027', but the year shows '2028'"));
     }
 
     private static IEnumerable<TestCaseData> InEveryOrder() =>
@@ -42,6 +152,38 @@ public class DateWriterTests
         int[] old = [.. order.Select(p => p switch { Y => 2020, M => 7, _ => 12 })];
         Expect(new FakeChromiumDate(order, tellsWhole: true).Filled(old), text, text, text, likely);
         Expect(new FakeFirefoxDate(order).Filled(old), text, text, text, likely);
+    }
+
+    /// <summary>
+    /// Which box is for what says nothing about the order in which somebody wrote. That stays the one of the system, and what
+    /// the field holds is told with the year first.
+    /// </summary>
+    [Test]
+    public void AnUnclearDateIsReadAsTheSystemWritesIt()
+    {
+        foreach (var order in Orders)
+        foreach (var (likely, date) in new[] { (American, "2027-05-07"), (European, "2027-07-05") })
+        {
+            Expect(new FakeChromiumDate(order, tellsWhole: true), "05/07/2027", date, date, likely);
+            Expect(new FakeFirefoxDate(order), "05/07/2027", date, date, likely);
+        }
+    }
+
+    [Test]
+    public void AShortDateIsWrittenOnlyWhenItIsClear()
+    {
+        foreach (var order in Orders)
+        foreach (var likely in Orders)
+        {
+            Expect(new FakeChromiumDate(order, tellsWhole: true), "25122027", "2027-12-25", "2027-12-25", likely);
+            Expect(new FakeFirefoxDate(order), "12/25/27", "2027-12-25", "2027-12-25", likely);
+            foreach (string text in new[] { "07052027", "05/07/27" })
+            {
+                var field = new FakeChromiumDate(order, tellsWhole: true).Filled([.. order.Select(p => p == Y ? 2020 : 2)]);
+                Assert.That(Write(field, text, likely), Is.EqualTo(new ToolExecResult(false, DateField.NotADateDetail("DateTimeArea \"Arrival\"", text))));
+                Assert.That((field.Keys, field.Holds), Is.EqualTo(("", "2020-02-02")));
+            }
+        }
     }
 
     [TestCase("14:30")]
@@ -107,6 +249,10 @@ public class DateWriterTests
         var both = new FakeChromiumDate([.. American, H, Min], tellsWhole: true).Filled(7, 5, 2027, 9, 0);
         Expect(both, "14:30", "2027-07-05T14:30", "2027-07-05 14:30");
         Expect(new FakeFirefoxDate([.. American, H, Min, Half]).Filled(1, 2, 2020, 2, 30, 1), "2027-07-05", "2027-07-05T14:30", "2027-07-05");
+        // A field that is not complete holds nothing, and that does not say that the order was wrong.
+        var few = new FakeChromiumDate([.. European, H, Min], tellsWhole: true).Only(D, 5, 9).Only(M, 5, 8);
+        Assert.That(Write(few, "2027-07-05", European).Output, Does.Contain("is not complete after 2027-07-05"));
+        Assert.That(few.Keys.Split("2027"), Has.Length.EqualTo(2), few.Keys);
         var empty = Write(new FakeChromiumDate([.. American, H, Min], tellsWhole: true), "2027-07-05");
         Assert.That(empty, Is.EqualTo(new ToolExecResult(false, "DateTimeArea \"Arrival\" is not complete after 2027-07-05. It may want a date and a time, such as 2027-03-04 14:30.")));
     }

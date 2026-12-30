@@ -18,6 +18,8 @@ public static class AboutBenson
     }
 
     public static Link Bug { get; } = new("Report a bug", "Opens a form on GitHub. Copy Diagnostics helps a lot.", $"{Repository}/issues/new", "bug.yml");
+    /// <summary>Where people leave their address to hear of big updates, and take it off again. Benson itself passes nothing on.</summary>
+    public static Link News { get; } = new("Get news by email", "When a big update comes out. Leave any time.", "https://usebenson.com/#email-list");
     public static Link Feedback { get; } = new("Send feedback", "An idea, a wish, or what you think of Benson.", $"{Repository}/issues/new", "feedback.yml");
 
     public static string WhatIsNew(string version) => $"What\u2019s new in {version}";
@@ -27,6 +29,7 @@ public static class AboutBenson
     [
         new("Source code", "Benson is open source on GitHub, under the MIT licence.", Repository),
         new("Releases", "Release notes and downloads.", UpdateChecker.ReleasesPageUrl),
+        News,
         Bug,
         Feedback
     ];
@@ -36,6 +39,7 @@ public static class AboutBenson
         $"Benson {version}, {system}, " + provider switch
         {
             LLMProviderChoice.OpenRouter => $"{OpenRouterCatalog.DisplayName(openRouterModelId)} on OpenRouter",
+            LLMProviderChoice.ChatGPT => "ChatGPT plan",
             LLMProviderChoice.Custom => "local or custom model",
             LLMProviderChoice.Auto => LLMProviderChoice.Anthropic.DisplayName(),
             _ => provider.DisplayName()
@@ -64,7 +68,8 @@ public static class AboutBenson
     private static readonly Credit[] WindowsCredits =
     [
         new("Darian voices", "Spoken reply voices.", "MIT", "DARIAN-LICENSE.txt"),
-        new("NAudio", "Records and plays sound.", "MIT", "NAUDIO-LICENSE.txt")
+        new("NAudio", "Records and plays sound.", "MIT", "NAUDIO-LICENSE.txt"),
+        new("WebView2 library", "Talks to the web view of Windows, for the background browser.", "BSD 3-Clause", "WEBVIEW2-LICENSE.txt")
     ];
 
     private static readonly Credit[] LinuxCredits =

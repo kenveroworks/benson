@@ -272,6 +272,19 @@ final class OpenMicMediaTests: XCTestCase {
         XCTAssertFalse(heard(Device(name: "BlackHole 2ch", transport: kAudioDeviceTransportTypeVirtual)))
     }
 
+    /// "Mute" alone is about Benson while nothing else plays.
+    func testACallIsNothingThatPlays() {
+        typealias Output = AudioOutputProbe.RunningOutput
+        func plays(_ outputs: Output...) -> Bool { AudioOutputProbe.isSomethingPlaying(outputs, ownPID: 1) }
+        let call = Output(pid: 7, bundleID: "com.brave.Browser.helper", devices: [], isListening: true)
+        let film = Output(pid: 8, bundleID: "com.apple.TV", devices: [])
+        XCTAssertFalse(plays())
+        XCTAssertFalse(plays(call), "it listens too")
+        XCTAssertTrue(plays(film))
+        XCTAssertTrue(plays(call, film))
+        XCTAssertFalse(plays(Output(pid: 1, bundleID: "", devices: [])), "Benson's own voice")
+    }
+
     func testBensonAndAlertSoundsDoNotCount() {
         func ignored(_ id: String, pid: Int32 = 7) -> Bool { AudioOutputProbe.isIgnored(bundleID: id, pid: pid, ownPID: 1) }
         XCTAssertTrue(ignored("", pid: 1))

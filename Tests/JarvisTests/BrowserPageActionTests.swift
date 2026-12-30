@@ -32,6 +32,50 @@ final class BrowserPageActionTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(InputClock.lastInputUptime, beforeTyping)
     }
 
+    func testAFieldOfAPageIsEmptied() async throws {
+        let fake = try await FakeExtension.start()
+        defer { fake.stop() }
+        let agent = BrowserPageAgent(desk: FakeDesk().desk)
+        agent.replace(with: try Self.page(on: fake.connection))
+        let emptying = Task.detached { agent.setValue(id: 9, value: "", backgroundOnly: false) }
+        let asked = try fake.answerNext(result: ["length": 0, "matches": true])
+        XCTAssertEqual((asked["params"] as? [String: Any])?["text"] as? String, "")
+        let emptied = await emptying.value
+        XCTAssertEqual(emptied?.ok, true)
+        XCTAssertEqual(emptied?.detail, "#9 is empty now")
+
+        // Some pages put something else into it at once.
+        let again = Task.detached { agent.setValue(id: 9, value: "", backgroundOnly: false) }
+        _ = try fake.answerNext(result: ["length": 1, "matches": false])
+        let looked = try fake.answerNext(result: ["value": "0"])
+        XCTAssertEqual(looked["method"] as? String, "inspect")
+        let changed = await again.value
+        XCTAssertEqual(changed?.detail, "emptied #9, which shows \"0\" now")
+    }
+
+    /// A browser lets only numbers into such a field, and a page can put its own there.
+    func testANumberFieldOfAPageTellsWhatItMadeOfTheText() async throws {
+        let fake = try await FakeExtension.start()
+        defer { fake.stop() }
+        let agent = BrowserPageAgent(desk: FakeDesk().desk)
+        agent.replace(with: try Self.page(on: fake.connection))
+        for (text, now, told) in [
+            ("three", "", "typed \"three\", but #14 is empty"), ("100", "50", "typed \"100\", but #14 shows \"50\""), ("07", "7", "Typed into #14 in the page"),
+        ] {
+            let typing = Task.detached { agent.setValue(id: 14, value: text, backgroundOnly: false) }
+            _ = try fake.answerNext(result: ["length": now.count, "matches": false])
+            _ = try fake.answerNext(result: ["value": now])
+            let typed = await typing.value
+            XCTAssertEqual(typed?.detail, told)
+            XCTAssertEqual(typed?.ok, text == "07", text)
+        }
+        // A text field can write a text its own way, as with a telephone number.
+        let typing = Task.detached { agent.setValue(id: 9, value: "5551234", backgroundOnly: false) }
+        _ = try fake.answerNext(result: ["length": 9, "matches": false])
+        let typed = await typing.value
+        XCTAssertEqual(typed?.ok, true, typed?.detail ?? "")
+    }
+
     // MARK: - A click at screen pixels on a listed element
 
     typealias ScreenWindow = BrowserPageAgent.ScreenWindow
@@ -402,7 +446,8 @@ final class BrowserPageActionTests: XCTestCase {
                      {"id":"e4","role":"button","name":"Card","rect":[400,10,300,100],"generic":true},
                      {"id":"e5","role":"button","name":"Inner","rect":[420,20,60,30]},
                      {"id":"e6","role":"combobox","name":"Changes","rect":[10,200,200,30],"options":["Don't save","Save as PDF","Save as image","Print","Paper size A4"]},
-                     {"id":"e7","role":"combobox","name":"Size","rect":[10,240,200,30]}],
+                     {"id":"e7","role":"combobox","name":"Size","rect":[10,240,200,30]},
+                     {"id":"e8","role":"spinbutton","name":"Copies","value":"1","rect":[10,280,200,30]}],
          "secureRects":[]}
         """
         let snapshot = try JSONDecoder().decode(PageSnapshot.self, from: Data(json.utf8))

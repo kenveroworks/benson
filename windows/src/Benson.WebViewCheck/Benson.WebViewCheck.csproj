@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Never shipped and not in the normal test run. Checks the seal of the mini apps and the page agent in a browser from the
+       family of Chromium, on a computer where one may be started. Program.cs says how. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net9.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>13</LangVersion>
+    <RootNamespace>Benson.WebViewCheck</RootNamespace>
+    <AssemblyName>Benson.WebViewCheck</AssemblyName>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Benson.Core\Benson.Core.csproj" />
+  </ItemGroup>
+</Project>

@@ -33,7 +33,7 @@ namespace Benson.Windows.UI;
 /// Only the choices people need are settings; speech recognition, Privacy Shield and the rest just work
 /// (see AppState's automatic behaviour). Rarely needed switches sit under "Show advanced".
 /// </summary>
-public sealed class SettingsWindow : Wpf.Window, IDisposable
+public sealed partial class SettingsWindow : Wpf.Window, IDisposable
 {
     private const double PopoverWidth = 444.0;
     private const double PopoverHeight = 600.0;
@@ -87,10 +87,14 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
     private readonly KeyRowControls _openRouterKeyRow;
     private readonly OpenRouterModelPickerControl _openRouterPicker;
     private readonly OpenRouterSignIn _signIn;
+    private readonly ChatGPTPanel _chatGPTPanel;
     private WpfControls.StackPanel? _signInPanel;
     private WpfControls.Button? _signInBtn;
     private WpfControls.Button? _signInCancelBtn;
     private WpfControls.TextBlock? _signInNote;
+    private readonly WpfControls.StackPanel _deepSeekPanel;
+    private readonly KeyRowControls _deepSeekKeyRow;
+    private readonly Dictionary<string, WpfControls.Button> _deepSeekModelButtons = [];
     private readonly WpfControls.StackPanel _customKeyCardPanel;
     private readonly KeyRowControls _customKeyCardRow;
     private readonly WpfControls.Border _providerReadinessBanner;
@@ -158,8 +162,12 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
     /// <summary>The window is in front, or a text box in it has the cursor. An update must not close it then.</summary>
     public bool IsInUse => IsVisible && (IsActive || WpfInput.FocusManager.GetFocusedElement(this) is WpfControls.TextBox or WpfControls.PasswordBox);
     private readonly WpfControls.CheckBox _alwaysShowCommandBarToggle;
+    private WpfControls.CheckBox? _mascotToggle;
     private WpfControls.CheckBox? _remembersConversationToggle;
+    private WpfControls.CheckBox? _learnsToggle;
     private WpfControls.ComboBox? _dailyLimitCombo;
+    private Wpf.FrameworkElement? _spentRow, _providerRow;
+    private WpfControls.TextBlock? _spentText, _providerText;
     private WpfControls.ComboBox? _keepListeningCombo;
     private WpfControls.ComboBox? _personaCombo;
     private WpfControls.TextBox? _callMeBox;
@@ -232,7 +240,8 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
         Func<string?>? getMicFailureDetail = null,
         Action? onRetryMicrophone = null,
         IInputInjector? input = null,
-        Action<ScheduledItem>? onRunScheduled = null)
+        Action<ScheduledItem>? onRunScheduled = null,
+        SkillEditing? skills = null)
     {
         _appState = appState;
         _onRunScheduled = onRunScheduled;
@@ -259,6 +268,8 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
         _onRetryMicrophone = onRetryMicrophone;
         _signIn = new OpenRouterSignIn(_appState, _secrets, WpfHelpers.OpenInBrowser);
         _signIn.Changed += () => RunOnUi(SyncSignIn);
+        // This window hides when the browser comes in front, so it comes back when the user is signed in.
+        _chatGPTPanel = new ChatGPTPanel(_appState, () => CancelKeyValidation(clearStatus: true), ShowWindow);
 
         var ver = Assembly.GetExecutingAssembly().GetName().Version;
         _versionString = ver is not null ? $"v{ver.Major}.{ver.Minor}.{Math.Max(0, ver.Build)}" : "v0.5.8";
@@ -307,6 +318,7 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
             out _modelBadge, out _modelBadgeText,
             out _anthropicKeyRow, out _openAIKeyRow,
             out _openRouterPanel, out _openRouterKeyRow, out _openRouterPicker,
+            out _deepSeekPanel, out _deepSeekKeyRow,
             out _customKeyCardPanel, out _customKeyCardRow,
             out _providerReadinessBanner, out _providerReadinessText,
             out _providerCompatNote, out _keyStatusNote, out _helperDetailText, out _helperNoteText, out _effortNoteText);
@@ -322,8 +334,18 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
         listeningCard.Margin = new Wpf.Thickness(0, 0, 0, 10);
         contentStack.Children.Add(listeningCard);
 
+        // Skills card
+        if (skills is not null)
+        {
+            var skillsCard = WpfHelpers.MakeSectionCard(SkillSettingsText.PageTitle, new SkillsCard(_appState, skills));
+            skillsCard.Margin = new Wpf.Thickness(0, 0, 0, 10);
+            contentStack.Children.Add(skillsCard);
+        }
+
+        contentStack.Children.Add(BuildMiniAppsCard());
+
         // Schedule card
-        var scheduleCard = WpfHelpers.MakeSectionCard(ScheduleText.Title, new ScheduleCard(LocalScheduler.Shared, item => _onRunScheduled?.Invoke(item)));
+        var scheduleCard = WpfHelpers.MakeSectionCard(ScheduleText.Title, new ScheduleCard(LocalScheduler.Shared, item => _onRunScheduled?.Invoke(item), skills?.Store));
         scheduleCard.Margin = new Wpf.Thickness(0, 0, 0, 10);
         contentStack.Children.Add(scheduleCard);
 
@@ -464,6 +486,7 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
             SyncAllFromState();
             SyncMetricsFromState();
             SyncLogFromState();
+            SyncWebViews();
             if (_appState.ProviderChoice == LLMProviderChoice.OpenRouter)
                 _openRouterPicker.EnsureLoaded();
 
@@ -515,6 +538,7 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
         _anthropicKeyRow.Box.Clear();
         _openAIKeyRow.Box.Clear();
         _openRouterKeyRow.Box.Clear();
+        _deepSeekKeyRow.Box.Clear();
         _customKeyCardRow.Box.Clear();
         foreach (var row in _helperKeyRows.Values) row.Box.Clear();
     }
@@ -582,6 +606,7 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
                 _usageCapsuleText.Text = $"{monthly.FormattedCost} / 30d \u00B7 {monthly.CacheHitPercent}% cached";
                 _usageCapsule.ToolTip = $"Last 30 days: {monthly.FormattedCost} \u00B7 Session: {_appState.UsageStats.FormattedCost} \u00B7 {monthly.CacheHitPercent}% cached";
             }
+            ShowSpending();
 
             _cmdBarButton.ToolTip = _appState.TalkKeys is { } barKeys ? $"Open Command Bar ({barKeys.Name} twice)" : "Open Command Bar";
             _wakeToggle.IsChecked = _appState.IsWakeListeningEnabled;
@@ -607,15 +632,21 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
             _clearDrawingsBtn.Visibility = _appState.Drawings.Count > 0 ? Wpf.Visibility.Visible : Wpf.Visibility.Collapsed;
             _newSessionBtn.Background = hasHistory ? WpfHelpers.AccentBlueBrush : WpfHelpers.HexBrush("#1CFFFFFF");
 
-            // Provider selector (3 main options: Anthropic | OpenAI | OpenRouter; Custom lives in Advanced)
+            // Provider selector (4 main options: Anthropic | OpenAI | OpenRouter | DeepSeek; Custom lives in Advanced)
             var provider = _appState.ProviderChoice == LLMProviderChoice.Auto ? LLMProviderChoice.Anthropic : _appState.ProviderChoice;
             foreach (var (choice, btn) in _providerButtons)
-                ApplySegmentStyle(btn, choice == provider);
+                ApplySegmentStyle(btn, choice == provider.Listed());
 
+            _chatGPTPanel.Sync();
+            ((Wpf.UIElement)_modelBadge.Parent).Visibility = provider == LLMProviderChoice.ChatGPT ? Wpf.Visibility.Collapsed : Wpf.Visibility.Visible;
             _anthropicKeyRow.Row.Visibility = provider == LLMProviderChoice.Anthropic ? Wpf.Visibility.Visible : Wpf.Visibility.Collapsed;
             _openAIKeyRow.Row.Visibility = provider == LLMProviderChoice.OpenAI ? Wpf.Visibility.Visible : Wpf.Visibility.Collapsed;
             _openRouterPanel.Visibility = provider == LLMProviderChoice.OpenRouter ? Wpf.Visibility.Visible : Wpf.Visibility.Collapsed;
+            _deepSeekPanel.Visibility = provider == LLMProviderChoice.DeepSeek ? Wpf.Visibility.Visible : Wpf.Visibility.Collapsed;
             _customKeyCardPanel.Visibility = provider == LLMProviderChoice.Custom ? Wpf.Visibility.Visible : Wpf.Visibility.Collapsed;
+
+            foreach (var (modelId, modelBtn) in _deepSeekModelButtons)
+                ApplySegmentStyle(modelBtn, string.Equals(modelId, _appState.DeepSeekModelId, StringComparison.OrdinalIgnoreCase));
 
             if (provider == LLMProviderChoice.OpenRouter)
             {
@@ -627,17 +658,13 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
             {
                 _modelBadgeText.Text = "Claude Haiku 5.5";
                 _modelBadge.Background = WpfHelpers.HexBrush("#243A9BFF");
-                _providerCompatNote.Foreground = WpfHelpers.TextMutedBrush;
-                _providerCompatNote.Text = "Recommended: OpenRouter with DeepSeek V4.1 Flash.";
-                _providerCompatNote.Visibility = Wpf.Visibility.Visible;
+                _providerCompatNote.Visibility = Wpf.Visibility.Collapsed;
             }
-            else if (provider == LLMProviderChoice.OpenAI)
+            else if (provider.Listed() == LLMProviderChoice.OpenAI)
             {
                 _modelBadgeText.Text = "GPT-6 Luna";
                 _modelBadge.Background = WpfHelpers.HexBrush("#18FFFFFF");
-                _providerCompatNote.Foreground = WpfHelpers.TextMutedBrush;
-                _providerCompatNote.Text = "Recommended: OpenRouter with DeepSeek V4.1 Flash.";
-                _providerCompatNote.Visibility = Wpf.Visibility.Visible;
+                _providerCompatNote.Visibility = Wpf.Visibility.Collapsed;
             }
             else if (provider == LLMProviderChoice.OpenRouter)
             {
@@ -655,9 +682,18 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
                 else
                 {
                     _providerCompatNote.Foreground = WpfHelpers.TextMutedBrush;
-                    _providerCompatNote.Text = "Recommended: DeepSeek V4.1 Flash. Any vision + tool-calling model on OpenRouter works.";
+                    _providerCompatNote.Text = "Any vision + tool-calling model on OpenRouter works.";
                     _providerCompatNote.Visibility = Wpf.Visibility.Visible;
                 }
+            }
+            else if (provider == LLMProviderChoice.DeepSeek)
+            {
+                string dsModel = _appState.DeepSeekModelId;
+                _modelBadgeText.Text = DeepSeekCatalog.DisplayName(dsModel);
+                _modelBadge.Background = WpfHelpers.HexBrush("#18FFFFFF");
+                _providerCompatNote.Foreground = WpfHelpers.TextMutedBrush;
+                _providerCompatNote.Text = DeepSeekCatalog.NoteFor(dsModel);
+                _providerCompatNote.Visibility = Wpf.Visibility.Visible;
             }
             else
             {
@@ -671,12 +707,12 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
                     || customModel.Contains("gemini", StringComparison.OrdinalIgnoreCase);
                 if (isGemini)
                 {
-                    _providerCompatNote.Text = "Experimental \u00B7 Uses 0-1000 coordinates automatically on Auto. Recommended: OpenRouter with DeepSeek V4.1 Flash.";
+                    _providerCompatNote.Text = "Experimental \u00B7 Uses 0-1000 coordinates automatically on Auto.";
                     _providerCompatNote.Visibility = Wpf.Visibility.Visible;
                 }
                 else if (!customModel.Contains("haiku-5-5", StringComparison.OrdinalIgnoreCase))
                 {
-                    _providerCompatNote.Text = "Experimental \u00B7 Recommended: OpenRouter with DeepSeek V4.1 Flash.";
+                    _providerCompatNote.Text = "Experimental";
                     _providerCompatNote.Visibility = Wpf.Visibility.Visible;
                 }
                 else
@@ -695,7 +731,10 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
                 _appState.CustomBaseUrl,
                 _appState.CustomModelId,
                 _appState.AnthropicFastModel,
-                _appState.OpenAIFastModel);
+                _appState.OpenAIFastModel,
+                hasChatGPTSignIn: _appState.HasChatGPTSignIn,
+                _appState.HasDeepSeekKey,
+                _appState.DeepSeekModelId);
             if (!providerDiag.IsReady && !string.IsNullOrWhiteSpace(providerDiag.ProblemMessage))
             {
                 _providerReadinessText.Text = providerDiag.ProblemMessage;
@@ -710,6 +749,7 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
             UpdateKeyRow(_openAIKeyRow, _appState.HasOpenAIKey, "sk-...");
             UpdateKeyRow(_openRouterKeyRow, _appState.HasOpenRouterKey, "sk-or-v1-...");
             SyncSignIn();
+            UpdateKeyRow(_deepSeekKeyRow, _appState.HasDeepSeekKey, "sk-...");
             UpdateKeyRow(_customKeyCardRow, _appState.HasCustomKey, "Optional for localhost Ollama");
             var helper = _appState.HelperModel;
             foreach (var (choice, row) in _helperKeyRows)
@@ -725,7 +765,7 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
             var effort = _appState.ReasoningEffort.Folded();
             foreach (var (level, btn) in _effortButtons)
                 ApplySegmentStyle(btn, level == effort);
-            _effortNoteText.Text = effort.ToSimpleEffort().Detail();
+            _effortNoteText.Text = provider == LLMProviderChoice.DeepSeek ? DeepSeekCatalog.EffortNote : effort.ToSimpleEffort().Detail();
 
             // Listening
             if (!_wakeWordBox.IsKeyboardFocusWithin && _wakeWordBox.Text != _appState.WakeWord)
@@ -789,6 +829,7 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
                 restart.Visibility = _appState.UpdateStatus.State == UpdateState.Ready ? Wpf.Visibility.Visible : Wpf.Visibility.Collapsed;
             SyncShortcuts();
             _alwaysShowCommandBarToggle.IsChecked = _appState.AlwaysShowCommandBar;
+            if (_mascotToggle is { } mascot) mascot.IsChecked = _appState.ShowsMascot;
             if (_dailyLimitCombo is { } dailyCombo)
             {
                 double limit = _appState.DailySpendLimitUsd;
@@ -800,6 +841,7 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
             if (_memoryToggle.IsChecked != _appState.UsesMemory)
                 _memoryToggle.IsChecked = _appState.UsesMemory;
             _memorySubtitleText.Text = JarvisMemoryStore.Detail(_appState.UsesMemory);
+            if (_learnsToggle is { } learns) (learns.IsChecked, learns.IsEnabled) = (_appState.LearnsFacts, _appState.UsesMemory);
 
             // Show advanced
             _backgroundModeToggle.IsChecked = _appState.BackgroundModeEnabled;
@@ -1150,6 +1192,8 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
         out WpfControls.StackPanel openRouterPanel,
         out KeyRowControls openRouterRow,
         out OpenRouterModelPickerControl openRouterPicker,
+        out WpfControls.StackPanel deepSeekPanel,
+        out KeyRowControls deepSeekRow,
         out WpfControls.StackPanel customPanel,
         out KeyRowControls customRow,
         out WpfControls.Border providerReadinessBanner,
@@ -1161,15 +1205,24 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
         out WpfControls.TextBlock effortNote)
     {
         var stack = new WpfControls.StackPanel { Orientation = WpfControls.Orientation.Vertical };
+        stack.Children.Add(new WpfControls.TextBlock
+        {
+            Text = OpenRouterCatalog.BestInOurTests,
+            FontSize = 11,
+            Foreground = WpfHelpers.WhiteBrush,
+            TextWrapping = Wpf.TextWrapping.Wrap,
+            Margin = new Wpf.Thickness(0, 0, 0, 8)
+        });
 
-        // Provider segmented selector (3 main options: Anthropic | OpenAI | OpenRouter; Custom lives in Advanced)
+        // Provider segmented selector (4 main options, the recommended one first; Custom lives in Advanced)
         var segWrap = MakeSegmentedContainer();
         var segGrid = (WpfControls.Grid)segWrap.Child;
         var providers = new[]
         {
+            (LLMProviderChoice.OpenRouter, "OpenRouter"),
             (LLMProviderChoice.Anthropic, "Anthropic"),
             (LLMProviderChoice.OpenAI, "OpenAI"),
-            (LLMProviderChoice.OpenRouter, "OpenRouter")
+            (LLMProviderChoice.DeepSeek, "DeepSeek")
         };
         for (int i = 0; i < providers.Length; i++)
         {
@@ -1179,7 +1232,7 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
             {
                 CancelKeyValidation(clearStatus: true);
                 _signIn.Cancel();
-                _appState.ProviderChoice = choice;
+                _appState.PickProvider(choice);
             });
             WpfControls.Grid.SetColumn(btn, i);
             segGrid.Children.Add(btn);
@@ -1187,6 +1240,7 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
         }
         segWrap.Margin = new Wpf.Thickness(0, 0, 0, 8);
         stack.Children.Add(segWrap);
+        stack.Children.Add(_chatGPTPanel);
 
         // Model pill
         var modelRow = new WpfControls.Grid { Margin = new Wpf.Thickness(0, 0, 0, 7) };
@@ -1226,6 +1280,7 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
         anthropicRow = BuildKeyRow("Anthropic", SecretAccount.Anthropic, "Anthropic");
         openAIRow = BuildKeyRow("OpenAI", SecretAccount.OpenAI, "OpenAI");
         openRouterRow = BuildKeyRow("OpenRouter", SecretAccount.OpenRouter, "OpenRouter");
+        deepSeekRow = BuildKeyRow("DeepSeek", SecretAccount.DeepSeek, "DeepSeek");
         customRow = BuildKeyRow("Custom", SecretAccount.Custom, "Custom");
 
         openRouterPanel = new WpfControls.StackPanel { Orientation = WpfControls.Orientation.Vertical };
@@ -1267,6 +1322,44 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
         };
         openRouterPanel.Children.Add(openRouterPicker);
 
+        deepSeekPanel = new WpfControls.StackPanel { Orientation = WpfControls.Orientation.Vertical };
+        deepSeekPanel.Children.Add(deepSeekRow.Row);
+
+        var deepSeekLinkRow = new WpfControls.StackPanel
+        {
+            Orientation = WpfControls.Orientation.Horizontal,
+            Margin = new Wpf.Thickness(78, 3, 0, 7)
+        };
+        deepSeekLinkRow.Children.Add(WpfHelpers.MakeModernButton(
+            content: "Get a DeepSeek key \u2197",
+            onClick: () => OpenExternalUrl(DeepSeekCatalog.KeyUrl),
+            cornerRadius: 5,
+            padding: new Wpf.Thickness(4, 1, 4, 1),
+            background: WpfHelpers.TransparentBrush,
+            hoverBackground: WpfHelpers.HexBrush("#16FFFFFF"),
+            pressedBackground: WpfHelpers.HexBrush("#24FFFFFF"),
+            foreground: WpfHelpers.AccentBlueBrush,
+            borderBrush: WpfHelpers.TransparentBrush,
+            borderThickness: 0,
+            fontSize: 10.5,
+            fontWeight: Wpf.FontWeights.Medium,
+            toolTip: "Open DeepSeek API keys page in your browser"));
+        deepSeekPanel.Children.Add(deepSeekLinkRow);
+
+        var deepSeekModelWrap = MakeSegmentedContainer();
+        var deepSeekModelGrid = (WpfControls.Grid)deepSeekModelWrap.Child;
+        for (int i = 0; i < DeepSeekCatalog.SuggestedModels.Count; i++)
+        {
+            string modelId = DeepSeekCatalog.SuggestedModels[i];
+            deepSeekModelGrid.ColumnDefinitions.Add(new WpfControls.ColumnDefinition { Width = new Wpf.GridLength(1, Wpf.GridUnitType.Star) });
+            var modelBtn = MakeSegmentButton(DeepSeekCatalog.DisplayName(modelId), () => _appState.DeepSeekModelId = modelId);
+            WpfControls.Grid.SetColumn(modelBtn, i);
+            deepSeekModelGrid.Children.Add(modelBtn);
+            _deepSeekModelButtons[modelId] = modelBtn;
+        }
+        deepSeekModelWrap.Margin = new Wpf.Thickness(0, 0, 0, 2);
+        deepSeekPanel.Children.Add(deepSeekModelWrap);
+
         customPanel = new WpfControls.StackPanel { Orientation = WpfControls.Orientation.Vertical };
         customPanel.Children.Add(customRow.Row);
         customPanel.Children.Add(new WpfControls.TextBlock
@@ -1281,6 +1374,7 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
         stack.Children.Add(anthropicRow.Row);
         stack.Children.Add(openAIRow.Row);
         stack.Children.Add(openRouterPanel);
+        stack.Children.Add(deepSeekPanel);
         stack.Children.Add(customPanel);
 
         providerReadinessText = new WpfControls.TextBlock
@@ -1737,6 +1831,7 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
             on => { if (!_isSyncing) _appState.RemembersConversation = on; });
         reRow.Margin = new Wpf.Thickness(0, 0, 0, 6);
         stack.Children.Add(reRow);
+        stack.Children.Add(BuildOwnBrowserRow());
 
         var (cfRow, cfCb, _) = MakeToggleRow(
             "Confirm Before Risky Actions",
@@ -1895,6 +1990,15 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
         ascRow.Margin = new Wpf.Thickness(0, 0, 0, 6);
         sysBody.Children.Add(ascRow);
 
+        var (mascotRow, mascotToggle, _) = MakeToggleRow(
+            MascotText.Title,
+            MascotText.Detail,
+            _appState.ShowsMascot,
+            on => { if (!_isSyncing) _appState.ShowsMascot = on; });
+        _mascotToggle = mascotToggle;
+        mascotRow.Margin = new Wpf.Thickness(0, 0, 0, 6);
+        sysBody.Children.Add(mascotRow);
+
         // Daily spending limit (paid models only; a single command that passes $0.25 also asks before it goes on)
         var spendRow = new WpfControls.Grid { Margin = new Wpf.Thickness(0, 8, 0, 0) };
         spendRow.ColumnDefinitions.Add(new WpfControls.ColumnDefinition { Width = new Wpf.GridLength(1, Wpf.GridUnitType.Star) });
@@ -1922,6 +2026,11 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
         spendRow.Children.Add(spendText);
         spendRow.Children.Add(spendCombo);
         _dailyLimitCombo = spendCombo;
+        (_spentRow, _spentText) = SpentRow("Spent", "Estimated from token counts. Models on this computer are free. The 90 days fill up from now on.");
+        (_providerRow, _providerText) = SpentRow("By provider", "Who the last 30 days were paid to.");
+        ShowSpending();
+        sysBody.Children.Add(_spentRow);
+        sysBody.Children.Add(_providerRow);
         sysBody.Children.Add(spendRow);
 
         sysBody.Children.Add(WpfHelpers.MakeDivider(8));
@@ -1946,6 +2055,10 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
         memButtons.Children.Add(openMemBtn);
         memButtons.Children.Add(clearMemBtn);
         sysBody.Children.Add(memButtons);
+        var (learnRow, learnCb, _) = MakeToggleRow(JarvisMemoryStore.LearnsTitle, JarvisMemoryStore.LearnsDetail, _appState.LearnsFacts, on => { if (!_isSyncing) _appState.LearnsFacts = on; });
+        _learnsToggle = learnCb;
+        learnCb.IsEnabled = _appState.UsesMemory;
+        sysBody.Children.Add(learnRow);
         AddVoiceShortcuts(sysBody);
 
         // Share-safe Diagnostics report
@@ -2540,6 +2653,7 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
             SecretAccount.Anthropic => ApiKeyValidationTarget.Anthropic,
             SecretAccount.OpenAI => ApiKeyValidationTarget.OpenAI,
             SecretAccount.OpenRouter => ApiKeyValidationTarget.OpenRouter,
+            SecretAccount.DeepSeek => ApiKeyValidationTarget.DeepSeek,
             SecretAccount.Custom => ApiKeyValidationTarget.Custom(_appState.CustomBaseUrl),
             _ => null
         };
@@ -2679,14 +2793,19 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
             _appState.CustomBaseUrl,
             _appState.CustomModelId,
             _appState.AnthropicFastModel,
-            _appState.OpenAIFastModel);
+            _appState.OpenAIFastModel,
+            hasChatGPTSignIn: _appState.HasChatGPTSignIn,
+            _appState.HasDeepSeekKey,
+            _appState.DeepSeekModelId);
 
         var perms = _appState.Permissions;
         var build = Assembly.GetExecutingAssembly().GetName().Version?.ToString() ?? "0.5.8";
         var activeModel = provider switch
         {
             LLMProviderChoice.OpenAI => _appState.OpenAIFastModel,
+            LLMProviderChoice.ChatGPT => _appState.ChatGPTModelId,
             LLMProviderChoice.OpenRouter => _appState.OpenRouterModelId,
+            LLMProviderChoice.DeepSeek => _appState.DeepSeekModelId,
             LLMProviderChoice.Custom => string.IsNullOrWhiteSpace(_appState.CustomModelId) ? "(unset)" : _appState.CustomModelId,
             _ => _appState.AnthropicFastModel
         };
@@ -2921,7 +3040,7 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
         pill.Button.ToolTip = tip;
     }
 
-    private static WpfControls.Border MakeSegmentedContainer()
+    internal static WpfControls.Border MakeSegmentedContainer()
     {
         return new WpfControls.Border
         {
@@ -2934,7 +3053,7 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
         };
     }
 
-    private static WpfControls.Button MakeSegmentButton(string text, Action onClick, double fontSize = 11.2)
+    internal static WpfControls.Button MakeSegmentButton(string text, Action onClick, double fontSize = 11.2)
     {
         return WpfHelpers.MakeModernButton(
             content: text,
@@ -2951,7 +3070,7 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
             fontWeight: Wpf.FontWeights.Medium);
     }
 
-    private static void ApplySegmentStyle(WpfControls.Button btn, bool selected)
+    internal static void ApplySegmentStyle(WpfControls.Button btn, bool selected)
     {
         btn.Background = selected ? WpfHelpers.AccentBlueBrush : WpfHelpers.TransparentBrush;
         btn.Foreground = selected ? WpfHelpers.WhiteBrush : WpfHelpers.TextSecondaryBrush;
@@ -2974,6 +3093,33 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
     {
         btn.Background = selected ? WpfHelpers.AccentBlueTintBrush : WpfHelpers.HexBrush("#1CFFFFFF");
         btn.Foreground = selected ? WpfHelpers.HexBrush("#FF80CCFF") : WpfHelpers.TextPrimaryBrush;
+    }
+
+    private static (Wpf.FrameworkElement Row, WpfControls.TextBlock Value) SpentRow(string title, string detail)
+    {
+        var row = new WpfControls.Grid { Margin = new Wpf.Thickness(0, 8, 0, 0) };
+        row.ColumnDefinitions.Add(new WpfControls.ColumnDefinition { Width = new Wpf.GridLength(1, Wpf.GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new WpfControls.ColumnDefinition { Width = Wpf.GridLength.Auto });
+        var words = new WpfControls.StackPanel { Orientation = WpfControls.Orientation.Vertical };
+        words.Children.Add(new WpfControls.TextBlock { Text = title, FontSize = 12 });
+        words.Children.Add(new WpfControls.TextBlock { Text = detail, FontSize = 10, Foreground = WpfHelpers.TextMutedBrush, TextWrapping = Wpf.TextWrapping.Wrap });
+        var value = new WpfControls.TextBlock
+        {
+            FontSize = 12, Foreground = WpfHelpers.TextMutedBrush, TextAlignment = Wpf.TextAlignment.Right,
+            VerticalAlignment = Wpf.VerticalAlignment.Center, Margin = new Wpf.Thickness(12, 0, 0, 0)
+        };
+        WpfControls.Grid.SetColumn(value, 1);
+        row.Children.Add(words);
+        row.Children.Add(value);
+        return (row, value);
+    }
+
+    private void ShowSpending()
+    {
+        if (_spentText is null || _providerText is null || _providerRow is null) return;
+        _spentText.Text = $"30 days {_appState.MonthlyUsageStats.FormattedCost}\n90 days {_appState.CostOf90Days}";
+        _providerText.Text = _appState.CostByProvider;
+        _providerRow.Visibility = _providerText.Text.Length > 0 ? Wpf.Visibility.Visible : Wpf.Visibility.Collapsed;
     }
 
     private static (WpfControls.Grid Row, WpfControls.CheckBox Toggle, WpfControls.TextBlock? Subtitle) MakeToggleRow(
@@ -3269,6 +3415,7 @@ public sealed class SettingsWindow : Wpf.Window, IDisposable
         _disposed = true;
         CancelKeyValidation();
         _signIn.Cancel();
+        _chatGPTPanel.Cancel();
         _recorder.Stop();
         try { _openRouterPicker.Dispose(); } catch { }
         _appState.PropertyChanged -= OnAppStatePropertyChanged;

@@ -41,6 +41,20 @@ public enum DarianVoiceChoice: String, CaseIterable, Identifiable, Codable, Send
         case .clear: return "darian-clear"
         }
     }
+
+    /// What Settings offer, in order: the voices that can speak with their own engine in this build.
+    static func offered(isInstalled: (DarianVoiceChoice) -> Bool = { DarianTTSPlayer.helperURL(for: $0) != nil }) -> [DarianVoiceChoice] {
+        [.off, .system, .heart, .fable] + [.pico, .nano, .clear].filter(isInstalled)
+    }
+
+    /// "Fable" of "Fable (British)".
+    var shortName: String { String(displayName.prefix { $0 != " " }) }
+
+    /// The voice that was asked for: `off`, `on` (the one used last) or one by its name.
+    static func asked(_ text: String, usedLast: DarianVoiceChoice, offered: [DarianVoiceChoice]) -> DarianVoiceChoice? {
+        let words = text.lowercased().split { !$0.isLetter }.map(String.init)
+        return words == ["on"] ? usedLast : offered.first { words.contains($0.shortName.lowercased()) }
+    }
 }
 
 /// Which engine actually speaks for a selected voice.
@@ -105,15 +119,13 @@ private final class ActiveProcessBox: @unchecked Sendable {
 /// Zero-idle-RAM, ultra-low-latency (~6–20 ms) native local TTS powered by MIT-licensed Darian C++17 binaries:
 /// - Streams `--raw` 24 kHz mono PCM from bundled `Jarvis.app/Contents/Helpers/darian-{pico,nano,clear}`
 ///   incrementally via `AVAudioPlayerNode.scheduleBuffer` (with a ~30 ms jitter buffer)
-/// - Routes through `WakeAndSTTManager.shared.sharedTTSPlayerNode` whenever VoiceProcessingIO AEC is active
-///   so `AUVoiceIO` receives the exact far-end reference signal; uses a standalone `AVAudioEngine` (or `AVAudioPlayer`
-///   fallback) otherwise and auto-stops CoreAudio when idle
+/// - Plays through an `AVAudioEngine` of its own (or an `AVAudioPlayer` if that fails) and stops CoreAudio when idle
 /// - Automatically gates `WakeAndSTTManager` mic capture during playback (+360 ms reverb tail) so Jarvis never hears itself
 @MainActor
 public final class DarianTTSPlayer {
     public static let shared = DarianTTSPlayer()
 
-    /// Canonical 24 kHz mono Float32 format shared with `WakeAndSTTManager.ttsPlaybackFormat`.
+    /// 24 kHz mono Float32, as the voices give it.
     public nonisolated static let playbackFormat = AVAudioFormat(standardFormatWithSampleRate: 24_000, channels: 1)!
     /// Initial ~30 ms jitter buffer (720 samples * 2 bytes/sample at 24 kHz Int16 mono) before calling `play()`.
     private nonisolated static let initialJitterBytes = 1_440
@@ -125,7 +137,6 @@ public final class DarianTTSPlayer {
     private var standaloneEngine: AVAudioEngine?
     private var standalonePlayer: AVAudioPlayerNode?
     private var activePlayerNode: AVAudioPlayerNode?
-    private var activePlayerIsShared: Bool = false
     private var isStreamPlaying: Bool = false
     private var streamStartedPlayback: Bool = false
     private var streamEOFReached: Bool = false
@@ -424,23 +435,9 @@ public final class DarianTTSPlayer {
 
     /// Finds the engine the next sentence plays through. False: none, so there is only the fallback player.
     private func prepareNode() -> Bool {
-        // Prefer WakeAndSTTManager's shared player node when AUVoiceIO AEC is active so echo cancellation
-        // receives the exact far-end signal; otherwise stream through a standalone AVAudioEngine (or AVAudioPlayer fallback).
-        isHeardByBenson = false
-        if let sharedNode = WakeAndSTTManager.shared.sharedTTSPlayerNode {
-            sharedNode.stop()
-            sharedNode.volume = 0.92
-            activePlayerNode = sharedNode
-            activePlayerIsShared = true
-        } else if let localNode = acquireStandalonePlayerNode() {
-            activePlayerNode = localNode
-            activePlayerIsShared = false
-            isHeardByBenson = true
-        } else {
-            activePlayerNode = nil
-            activePlayerIsShared = false
-        }
-        return activePlayerNode != nil
+        activePlayerNode = acquireStandalonePlayerNode()
+        isHeardByBenson = activePlayerNode != nil
+        return isHeardByBenson
     }
 
     /// Plays one sentence as its samples come in.
@@ -494,9 +491,8 @@ public final class DarianTTSPlayer {
         if let node = activePlayerNode, node.engine != nil {
             node.stop()
         }
-        let wasStandalone = !activePlayerIsShared && activePlayerNode != nil
+        let hadEngine = activePlayerNode != nil
         activePlayerNode = nil
-        activePlayerIsShared = false
         isStreamPlaying = false
         isSoft = false
         streamStartedPlayback = false
@@ -509,7 +505,7 @@ public final class DarianTTSPlayer {
         player?.stop()
         player = nil
         finishBridge = nil
-        if wasStandalone {
+        if hadEngine {
             scheduleStandaloneEngineIdleStop()
         }
         if unmuteImmediately {
@@ -606,11 +602,8 @@ public final class DarianTTSPlayer {
     private func handleStreamChunk(_ chunk: Data, expectedGen: Int) {
         guard generation == expectedGen, !chunk.isEmpty else { return }
         guard let node = activePlayerNode, let eng = node.engine, eng.isRunning else {
-            // Standalone/shared AVAudioEngine unavailable or stopped mid-stream — buffer for AVAudioPlayer fallback.
-            if activePlayerNode != nil {
-                activePlayerNode = nil
-                activePlayerIsShared = false
-            }
+            // No AVAudioEngine, or stopped mid-stream — buffer for AVAudioPlayer fallback.
+            activePlayerNode = nil
             fallbackPCM.append(chunk)
             // Played later by a player whose samples Benson does not follow.
             isHeardByBenson = false
@@ -708,13 +701,12 @@ public final class DarianTTSPlayer {
 
     private func handlePlaybackFinished(expectedGen: Int, didPlayAudio: Bool = true) {
         guard generation == expectedGen else { return }
-        let wasStandalone = !activePlayerIsShared && activePlayerNode != nil
+        let hadEngine = activePlayerNode != nil
         activeSynthTask = nil
         if let node = activePlayerNode, node.engine != nil {
             node.stop()
         }
         activePlayerNode = nil
-        activePlayerIsShared = false
         isStreamPlaying = false
         streamStartedPlayback = false
         streamEOFReached = false
@@ -725,7 +717,7 @@ public final class DarianTTSPlayer {
         fallbackPCM.removeAll(keepingCapacity: false)
         player = nil
         finishBridge = nil
-        if wasStandalone {
+        if hadEngine {
             scheduleStandaloneEngineIdleStop()
         }
         if !didPlayAudio, let failed = activeVoicedSentence, !forceSystemVoiceForReply {

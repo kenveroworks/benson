@@ -353,6 +353,23 @@ public static class PrivacyRedactor
         return SelectBestOcrHit(hits.Select(h => (h, h.Standing == top)).ToList(), nearPoint);
     }
 
+    /// <summary>The words that stand together at a place. A wide gap, as between the names of menus, ends them.</summary>
+    public static RectD? TextAt(IReadOnlyList<OcrLine> lines, PointD place, RectD logicalBounds)
+    {
+        foreach (var line in lines)
+        {
+            var all = OnScreen(line.NormalizedBounds, logicalBounds);
+            if (!all.InsetBy(-4, -3).Contains(place)) continue;
+            var words = (line.Words ?? []).Select(w => OnScreen(w.NormalizedBounds, logicalBounds)).OrderBy(static w => w.X).ToList();
+            if (words.Count < 2) return all;
+            int first = words.IndexOf(words.MinBy(w => Math.Max(w.Left - place.X, place.X - w.Right))), last = first;
+            while (first > 0 && words[first].Left - words[first - 1].Right <= all.Height) first--;
+            while (last < words.Count - 1 && words[last + 1].Left - words[last].Right <= all.Height) last++;
+            return new RectD(words[first].Left, all.Y, words[last].Right - words[first].Left, all.Height);
+        }
+        return null;
+    }
+
     private static RectD OnScreen(RectD normalized, RectD bounds) => new(
         bounds.X + normalized.X * bounds.Width,
         bounds.Y + normalized.Y * bounds.Height,

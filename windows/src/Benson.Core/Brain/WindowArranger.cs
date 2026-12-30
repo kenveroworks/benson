@@ -1,5 +1,6 @@
 using Benson.Core.Abstractions;
 using Benson.Core.Models;
+using Benson.Core.Security;
 
 namespace Benson.Core.Brain;
 
@@ -10,13 +11,15 @@ internal enum ArrangeResult
     OwnSize,
     NoWindow,
     StillFullScreen,
-    DidNotMove
+    DidNotMove,
+    /// <summary>It has no full screen, so it was made to fill the screen.</summary>
+    OnlyFills
 }
 
 /// <param name="Frame">Where the window is, when that is not where it was sent.</param>
 internal readonly record struct ArrangeOutcome(ArrangeResult Result, RectD Frame = default, bool LeftFullScreen = false)
 {
-    public bool Worked => Result is ArrangeResult.Arranged or ArrangeResult.OwnSize;
+    public bool Worked => Result is ArrangeResult.Arranged or ArrangeResult.OwnSize or ArrangeResult.OnlyFills;
 
     /// <summary>Said when a spoken "snap left" did not work; nothing is said when it did.</summary>
     public string Reply(string app) => Result switch
@@ -24,6 +27,7 @@ internal readonly record struct ArrangeOutcome(ArrangeResult Result, RectD Frame
         ArrangeResult.NoWindow => $"{app} has no window to move.",
         ArrangeResult.StillFullScreen => $"I couldn't get {app} out of full screen.",
         ArrangeResult.DidNotMove => $"{app} didn't let me move its window.",
+        ArrangeResult.OnlyFills => $"{app} can't go full screen, so its window fills the screen.",
         _ => string.Empty
     };
 
@@ -34,12 +38,13 @@ internal readonly record struct ArrangeOutcome(ArrangeResult Result, RectD Frame
         ArrangeResult.OwnSize => $"{app} is {WindowArranger.Place(layout)} now (checked), but keeps its own size: {(int)Frame.Width}x{(int)Frame.Height}",
         ArrangeResult.StillFullScreen => $"{app} did not leave full screen, so its window can't be moved",
         ArrangeResult.DidNotMove => $"{app}'s window did not move: it is still at {(int)Frame.X},{(int)Frame.Y}, {(int)Frame.Width}x{(int)Frame.Height}",
+        ArrangeResult.OnlyFills => $"{app} did not go full screen, so its window is across the screen instead",
         _ => $"{app} has no window to arrange"
     };
 }
 
 /// <summary>
-/// Puts one window on a half, in a corner or across the screen, and reports what the window did. An app may
+/// Puts one window on a half, in a corner, across the screen or in full screen, and reports what the window did. An app may
 /// refuse a size or put its window back, and one in full screen does not move at all. So that leaves full screen first,
 /// and the window's own frame decides whether it worked.
 /// </summary>
@@ -47,7 +52,7 @@ internal static class WindowArranger
 {
     /// <summary>How far an edge may be off: terminals round to whole characters, and tiled windows may keep a margin.</summary>
     private const double Tolerance = 24;
-    private const int LeaveFullScreenMs = 4_000, AskAgainMs = 1_500;
+    private const int FullScreenMs = 4_000, AskAgainMs = 1_500;
     private const int Tries = 3;
 
     private static string[] Words(string? raw) =>
@@ -66,6 +71,7 @@ internal static class WindowArranger
         return isLeft ? WindowTileLayout.LeftHalf
             : isRight ? WindowTileLayout.RightHalf
             : words.Contains("half") ? WindowTileLayout.LeftHalf
+            : IsFullScreen(raw) ? WindowTileLayout.FullScreen
             : words.Any(static w => w is "max" or "maximize" or "maximise" or "full" or "fill" or "zoom") ? WindowTileLayout.Maximize
             : null;
     }
@@ -73,7 +79,7 @@ internal static class WindowArranger
     private static readonly HashSet<string> PlaceWords =
     [
         "left", "right", "top", "upper", "bottom", "lower", "half", "side", "corner", "quarter", "tile", "snap", "move", "the", "of", "on", "in", "to", "screen",
-        "window", "max", "maximize", "maximise", "full", "fill", "zoom"
+        "window", "max", "maximize", "maximise", "full", "fill", "zoom", "fullscreen"
     ];
 
     /// <summary>Nothing but a place, so it names no app or window: "right half" does, "Top stories" doesn't.</summary>
@@ -90,11 +96,22 @@ internal static class WindowArranger
         WindowTileLayout.TopRight => "top_right",
         WindowTileLayout.BottomLeft => "bottom_left",
         WindowTileLayout.BottomRight => "bottom_right",
+        WindowTileLayout.FullScreen => "full_screen",
         _ => "maximize"
     };
 
     /// <summary>The words that name this place. A model may well write a place that nobody has said yet.</summary>
-    public static string[] OwnWords(WindowTileLayout layout) => layout == WindowTileLayout.Maximize ? [] : Key(layout).Split('_');
+    public static string[] OwnWords(WindowTileLayout layout) => IsWholeScreen(layout) ? [] : Key(layout).Split('_');
+
+    public static bool IsWholeScreen(WindowTileLayout layout) => layout is WindowTileLayout.Maximize or WindowTileLayout.FullScreen;
+
+    /// <summary>Whether the words say "full screen" and not only that something should fill it.</summary>
+    public static bool IsFullScreen(string? said)
+    {
+        string[] words = Words(said);
+        return (words.Contains("fullscreen") || words.Zip(words.Skip(1)).Any(static w => w is ("full", "screen")))
+            && !words.Any(static w => w is "max" or "maximize" or "maximise" or "fill" or "zoom");
+    }
 
     /// <summary>How often each word was said.</summary>
     public static Dictionary<string, int> WordCounts(string said) => Words(said).GroupBy(static w => w).ToDictionary(static g => g.Key, static g => g.Count());
@@ -120,6 +137,7 @@ internal static class WindowArranger
     public static string Place(WindowTileLayout layout) => layout switch
     {
         WindowTileLayout.Maximize => "across the screen",
+        WindowTileLayout.FullScreen => "in full screen",
         _ when IsCorner(layout) => $"in the {Key(layout).Replace('_', ' ')} corner",
         _ => $"on the {Key(layout)} half"
     };
@@ -157,19 +175,12 @@ internal static class WindowArranger
                 now = window.State() ?? now;
             }
         }
+        if (layout == WindowTileLayout.FullScreen) return now.IsFullScreen ? new(ArrangeResult.Arranged) : await GoFullScreenAsync(window).ConfigureAwait(false);
         bool wasFullScreen = now.IsFullScreen;
         if (wasFullScreen)
         {
-            window.LeaveFullScreen();
-            for (int waited = 0; now.IsFullScreen;)
-            {
-                if (waited >= LeaveFullScreenMs) return new(ArrangeResult.StillFullScreen);
-                await window.PauseAsync(100).ConfigureAwait(false);
-                waited += 100;
-                // Asked while the window was still coming forward, it is ignored: ask again.
-                if (waited % AskAgainMs == 0) window.LeaveFullScreen();
-                now = window.State() ?? now;
-            }
+            if (!await LeaveFullScreenAsync(window).ConfigureAwait(false)) return new(ArrangeResult.StillFullScreen);
+            now = window.State() ?? now;
         }
 
         var area = now.Area;
@@ -179,37 +190,79 @@ internal static class WindowArranger
             // The system has keys for the left, the right and the whole screen only.
             if (attempt == Tries && layout is (WindowTileLayout.LeftHalf or WindowTileLayout.RightHalf or WindowTileLayout.Maximize)) window.TileWithSystem(layout);
             else window.Place(wanted);
-            if (await SettleAsync(wanted, window).ConfigureAwait(false) is not { } settled) return new(ArrangeResult.NoWindow);
+            if (await SettleAsync(layout, area, window).ConfigureAwait(false) is not { } settled) return new(ArrangeResult.NoWindow);
             now = settled;
             if (Fits(now.Frame, wanted)) return new(ArrangeResult.Arranged, LeftFullScreen: wasFullScreen);
-            // A window with a smallest size: against the edge of its side instead of over the end of the screen.
-            bool isTooWide = IsRight(layout) && now.Frame.Width > wanted.Width + Tolerance, isTooHigh = IsBottom(layout) && now.Frame.Height > wanted.Height + Tolerance;
-            if (isTooWide || isTooHigh)
-            {
-                var fitting = wanted;
-                if (isTooWide) fitting = fitting with { X = Math.Max(area.X, area.Right - now.Frame.Width), Width = now.Frame.Width };
-                if (isTooHigh) fitting = fitting with { Y = Math.Max(area.Y, area.Bottom - now.Frame.Height), Height = now.Frame.Height };
-                window.Place(fitting);
-                await window.PauseAsync(50).ConfigureAwait(false);
-                now = window.State() ?? now;
-            }
-            if (attempt > 1 && IsInPlace(now.Frame, layout, area)) return new(ArrangeResult.OwnSize, now.Frame);
+            // One that went to the edge for its size was asked for the right size there as well.
+            bool isAtTheEdge = CornerOf(now.Frame, layout, area) != (wanted.X, wanted.Y);
+            if ((attempt > 1 || isAtTheEdge) && IsInPlace(now.Frame, layout, area)) return new(ArrangeResult.OwnSize, now.Frame);
         }
         return new(ArrangeResult.DidNotMove, now.Frame);
     }
 
-    /// <summary>Reads the frame until it fits, and once more a moment later: some apps put their window back.</summary>
-    private static async Task<WindowPlacement?> SettleAsync(RectD wanted, IArrangedWindow window)
+    /// <summary>Takes the window out of full screen. False when it stays in it.</summary>
+    public static Task<bool> LeaveFullScreenAsync(IArrangedWindow window) =>
+        ChangesAsync(window, static w => { w.LeaveFullScreen(); return true; }, isFullScreen: false);
+
+    /// <summary>A window that has no full screen fills the screen.</summary>
+    private static async Task<ArrangeOutcome> GoFullScreenAsync(IArrangedWindow window)
     {
+        if (await ChangesAsync(window, static w => w.EnterFullScreen(), isFullScreen: true).ConfigureAwait(false)) return new(ArrangeResult.Arranged);
+        var filled = await RunAsync(WindowTileLayout.Maximize, window).ConfigureAwait(false);
+        return filled.Worked ? new(ArrangeResult.OnlyFills) : filled;
+    }
+
+    /// <param name="ask">False when the window cannot do it.</param>
+    private static async Task<bool> ChangesAsync(IArrangedWindow window, Func<IArrangedWindow, bool> ask, bool isFullScreen)
+    {
+        if (!ask(window)) return false;
+        bool isThere = false;
+        for (int waited = 0; !isThere;)
+        {
+            if (waited >= FullScreenMs) return false;
+            await window.PauseAsync(100).ConfigureAwait(false);
+            waited += 100;
+            isThere = window.State() is { } now && now.IsFullScreen == isFullScreen;
+            // Asked while the window was still coming forward, it is ignored: ask again.
+            if (!isThere && waited % AskAgainMs == 0) ask(window);
+        }
+        return true;
+    }
+
+    /// <summary>Where a window of this size begins. One that does not get smaller ends at the edge of its side, not beyond the screen.</summary>
+    private static (double X, double Y) CornerOf(RectD frame, WindowTileLayout layout, RectD area)
+    {
+        var wanted = FrameIn(layout, area);
+        return (IsRight(layout) && frame.Width > wanted.Width + 1 ? Math.Max(area.X, area.Right - frame.Width) : wanted.X,
+            IsBottom(layout) && frame.Height > wanted.Height + 1 ? Math.Max(area.Y, area.Bottom - frame.Height) : wanted.Y);
+    }
+
+    /// <summary>
+    /// Reads the frame until it fits, and once more a moment later: some apps put their window back. Meanwhile the place follows
+    /// the size that the window takes.
+    /// </summary>
+    private static async Task<WindowPlacement?> SettleAsync(WindowTileLayout layout, RectD area, IArrangedWindow window)
+    {
+        var wanted = FrameIn(layout, area);
+        var asked = (wanted.X, wanted.Y);
         var last = window.State();
         for (int i = 0; i < 6; i++)
         {
-            if (last is { } state && Fits(state.Frame, wanted))
+            if (last is { } state)
             {
-                await window.PauseAsync(120).ConfigureAwait(false);
-                if (window.State() is not { } again) return state;
-                if (Fits(again.Frame, wanted)) return again;
-                last = again;
+                var corner = CornerOf(state.Frame, layout, area);
+                if (Math.Abs(corner.X - asked.X) > 1 || Math.Abs(corner.Y - asked.Y) > 1)
+                {
+                    window.Place(wanted with { X = corner.X, Y = corner.Y });
+                    asked = corner;
+                }
+                else if (Fits(state.Frame, wanted))
+                {
+                    await window.PauseAsync(120).ConfigureAwait(false);
+                    if (window.State() is not { } again) return state;
+                    if (Fits(again.Frame, wanted)) return again;
+                    last = again;
+                }
             }
             await window.PauseAsync(50).ConfigureAwait(false);
             last = window.State() ?? last;
@@ -225,6 +278,8 @@ internal interface IArrangedWindow
     WindowPlacement? State();
     void BringBack();
     void LeaveFullScreen();
+    /// <summary>False when the window has no full screen.</summary>
+    bool EnterFullScreen();
     void Place(RectD frame);
     /// <summary>The system's own tiling, for a window that ignores a direct move.</summary>
     void TileWithSystem(WindowTileLayout layout);
@@ -232,8 +287,18 @@ internal interface IArrangedWindow
 }
 
 /// <summary>A real window.</summary>
-internal sealed class LiveWindow(IAccessibilityEngine ax, IInputInjector input, IntPtr window, CancellationToken ct) : IArrangedWindow
+internal sealed class LiveWindow(IAccessibilityEngine ax, IInputInjector input, RunningAppInfo app, CancellationToken ct) : IArrangedWindow
 {
+    /// <summary>
+    /// Programs besides the browsers that go into full screen with F11. Elsewhere that key does other things: Excel makes a chart
+    /// of it.
+    /// </summary>
+    private static readonly HashSet<string> GoFullScreenWithF11 = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "explorer", "windowsterminal", "code", "photos", "microsoft.photos", "mspaint", "notepad++"
+    };
+
+    private readonly IntPtr window = app.MainWindowHandle;
     private int _keysPressed;
 
     private bool IsInFront => ax.GetFrontmostApp().MainWindowHandle == window;
@@ -249,6 +314,15 @@ internal sealed class LiveWindow(IAccessibilityEngine ax, IInputInjector input, 
         if (!IsInFront) ax.ActivateWindow(window);
         // F11 is for a browser or an editor in full screen, Escape for a video or a presentation.
         else input.PressKey(_keysPressed++ % 2 == 0 ? "f11" : "escape");
+    }
+
+    public bool EnterFullScreen()
+    {
+        if (ax.EnterFullScreen(window)) return true;
+        if (!JarvisOrchestrator.IsBrowser(app) && !GoFullScreenWithF11.Contains(PrivacyAppPolicy.NormalizeProcessName(app.ProcessName))) return false;
+        if (!IsInFront) ax.ActivateWindow(window);
+        else input.PressKey("f11");
+        return true;
     }
 
     public void Place(RectD frame) => ax.PlaceWindow(window, frame);

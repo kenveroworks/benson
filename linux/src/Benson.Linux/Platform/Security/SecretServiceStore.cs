@@ -38,7 +38,12 @@ internal sealed class SecretServiceStore : ISecretStore, IDisposable
 
     public string? LastError { get; private set; }
 
-    public static string Label(SecretAccount account) => $"Benson API key ({account})";
+    public static string Label(SecretAccount account) => account switch
+    {
+        SecretAccount.ChatGPT => "Benson sign-in (ChatGPT)",
+        SecretAccount.ChatGPTRegistration => "Benson registration (ChatGPT)",
+        _ => $"Benson API key ({account})"
+    };
 
     public static Dictionary<string, string> Attributes(SecretAccount account, string? serviceId = null) => new(StringComparer.Ordinal)
     {
@@ -463,10 +468,13 @@ internal sealed class LinuxSecretStore : ISecretStore
         string key = (env("BENSON_API_KEY") ?? string.Empty).Trim();
         if (key.Length == 0) return null;
         var provider = CoreEnumExtensions.FromWireValue(env("BENSON_PROVIDER")) ?? LLMProviderChoice.Anthropic;
+        // A ChatGPT plan is signed in to and has no key, so this one is not for it.
+        if (provider == LLMProviderChoice.ChatGPT) return null;
         var forAccount = provider switch
         {
             LLMProviderChoice.OpenAI => SecretAccount.OpenAI,
             LLMProviderChoice.OpenRouter => SecretAccount.OpenRouter,
+            LLMProviderChoice.DeepSeek => SecretAccount.DeepSeek,
             LLMProviderChoice.Custom => SecretAccount.Custom,
             _ => SecretAccount.Anthropic
         };

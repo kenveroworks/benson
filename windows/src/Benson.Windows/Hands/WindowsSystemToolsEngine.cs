@@ -225,7 +225,7 @@ public sealed class WindowsSystemToolsEngine : ISystemToolsEngine, IDisposable
             {
                 return storeResult;
             }
-            return new ToolExecResult(false, $"Application not found: {canonical}");
+            return new ToolExecResult(false, $"Application not found: {canonical}") { IsMissing = true };
         }
 
         string launchTarget;
@@ -411,8 +411,12 @@ public sealed class WindowsSystemToolsEngine : ISystemToolsEngine, IDisposable
 
         int requested = 0;
         int exited = 0;
+        int? closedIn = null;
         try
         {
+            // It takes no close while it asks something. Then the user has to know what that is.
+            if (matches.Find(p => _ax.IsAsking(p.Id)) is { } asks) return ToolExecResult.AskedFirst(canonical, canonical, asks.Id);
+
             foreach (var p in matches)
             {
                 try
@@ -420,6 +424,7 @@ public sealed class WindowsSystemToolsEngine : ISystemToolsEngine, IDisposable
                     if (p.MainWindowHandle != IntPtr.Zero && p.CloseMainWindow())
                     {
                         requested++;
+                        closedIn ??= p.Id;
                     }
                 }
                 catch { }
@@ -446,7 +451,7 @@ public sealed class WindowsSystemToolsEngine : ISystemToolsEngine, IDisposable
         }
         if (requested > 0 || exited > 0)
         {
-            return new ToolExecResult(true, $"Requested close for {canonical}");
+            return new ToolExecResult(true, $"Requested close for {canonical}") { ClosedIn = closedIn };
         }
         return new ToolExecResult(false, $"Could not gracefully close {canonical}");
     }
@@ -516,16 +521,15 @@ public sealed class WindowsSystemToolsEngine : ISystemToolsEngine, IDisposable
             if (match is not null && BrowserUrlHelpers.IsValidCdpTabId(match.Id) &&
                 await _cdp.CloseTabAsync(safePort, match.Id, ct).ConfigureAwait(false))
             {
-                return new ToolExecResult(true, $"Closed tab: {PrivacyRedactor.RedactText(match.Title)}");
+                var front = _ax.GetFrontmostApp();
+                return new ToolExecResult(true, $"Closed tab: {PrivacyRedactor.RedactText(match.Title)}")
+                {
+                    ClosedIn = BrowserProcessNames.Contains(PrivacyAppPolicy.NormalizeProcessName(front.ProcessName)) ? front.Pid : null
+                };
             }
         }
 
-        if (allowScriptReuse && TryCloseBrowserTabViaUia(target, out string closedTitle))
-        {
-            return new ToolExecResult(true, $"Closed tab: {closedTitle}");
-        }
-
-        return new ToolExecResult(false, $"No matching open browser tab found for '{target}'");
+        return (allowScriptReuse ? CloseTabInItsWindow(target) : null) ?? new ToolExecResult(false, $"No matching open browser tab found for '{target}'");
     }
 
     public string? GetClipboardIfSafe(bool redactSecrets = true)
@@ -1098,14 +1102,13 @@ public sealed class WindowsSystemToolsEngine : ISystemToolsEngine, IDisposable
         return false;
     }
 
-    private static bool TryCloseBrowserTabViaUia(string target, out string closedTitle)
+    private ToolExecResult? CloseTabInItsWindow(string target)
     {
-        closedTitle = string.Empty;
         string needle = target.Replace("https://", string.Empty, StringComparison.OrdinalIgnoreCase)
                               .Replace("http://", string.Empty, StringComparison.OrdinalIgnoreCase)
                               .Trim('/');
         string brand = needle.Split('/')[0].Replace("www.", string.Empty, StringComparison.OrdinalIgnoreCase);
-        if (brand.Length < 3) return false;
+        if (brand.Length < 3) return null;
 
         var processes = Process.GetProcesses();
         try
@@ -1131,11 +1134,11 @@ public sealed class WindowsSystemToolsEngine : ISystemToolsEngine, IDisposable
                             continue;
                         }
 
-                        if (Uia.Find(tab, UiaType.Button).Find(b => b.Name == "Close") is { } closeBtn && WindowsAccessibilityEngine.TryInvokeElement(closeBtn))
-                        {
-                            closedTitle = PrivacyRedactor.RedactText(name);
-                            return true;
-                        }
+                        if (Uia.Find(tab, UiaType.Button).Find(b => b.Name == "Close") is not { } closeBtn) continue;
+                        string title = PrivacyRedactor.RedactText(name);
+                        // Told to close once more while it asks, a browser may close the page with all that was written there.
+                        if (_ax.IsAsking(proc.Id)) return ToolExecResult.AskedFirst($"\"{title}\"", BrowserUrlHelpers.CanonicalAppName(pn), proc.Id);
+                        if (WindowsAccessibilityEngine.TryInvokeElement(closeBtn)) return new ToolExecResult(true, $"Closed tab: {title}") { ClosedIn = proc.Id };
                     }
                 }
                 catch
@@ -1147,7 +1150,7 @@ public sealed class WindowsSystemToolsEngine : ISystemToolsEngine, IDisposable
         {
             foreach (var proc in processes) proc.Dispose();
         }
-        return false;
+        return null;
     }
 
     private string? ResolveApplicationTarget(string raw, string canonical)
@@ -1590,6 +1593,15 @@ public sealed class WindowsSystemToolsEngine : ISystemToolsEngine, IDisposable
 
     public IReadOnlyList<string> InstalledAppNames() =>
         [.. InstalledApps().Select(static a => a.Name.Trim()).Where(static n => !n.Contains("uninstall", StringComparison.OrdinalIgnoreCase))];
+
+    public string? InstalledApp(string name)
+    {
+        string raw = name.Trim(), canonical = BrowserUrlHelpers.CanonicalAppName(raw);
+        if (raw.Length == 0 || Path.IsPathRooted(raw)) return null;
+        var app = new AppToOpen(NamesOf(raw, canonical), string.Empty);
+        return InstalledApps().Where(a => app.IsNamed(a.Name)).Select(static a => a.Name.Trim()).FirstOrDefault() ??
+            (ResolveApplicationTarget(raw, canonical) is null ? null : canonical);
+    }
 
     /// <summary>The apps in the Start menu, by name and AppUserModelID.</summary>
     private List<(string Name, string Id)> InstalledApps(bool fresh = false)

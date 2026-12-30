@@ -169,6 +169,14 @@ public sealed class AtspiTests
         Assert.That(info.Kind, Is.EqualTo(expectedKind));
     }
 
+    /// <summary>Konsole counts its cursor and its text from different lines, so nothing is read there.</summary>
+    [TestCase("gtk", true)]
+    [TestCase("GTK", true)]
+    [TestCase("Qt", false)]
+    [TestCase("", false)]
+    public void OnlyTheTerminalsOfGtkTellWhatStandsBeforeTheirCursor(string toolkit, bool tells) =>
+        Assert.That(LinuxAccessibilityEngine.TellsItsCursor(toolkit), Is.EqualTo(tells));
+
     [Test]
     public void SharedTargetResolverTreatsTheseRolesAsInteractive()
     {
@@ -232,6 +240,22 @@ public sealed class AtspiTests
     [TestCase("", "5", null)]
     [TestCase("Automatic", "5", null)]
     public void TheNumberOfASpinField(string value, string? shown, double? number) => Assert.That(LinuxAccessibilityEngine.NumberFor(value, shown), Is.EqualTo(number));
+
+    /// <summary>As Chrome, Firefox and GTK tell it.</summary>
+    [TestCase("", "Arrival", "placeholder=dd/mm/yyyy", null, "dd/mm/yyyy")]
+    [TestCase("", "Price", "placeholder-text=0.00", null, "0.00")]
+    [TestCase("", "City", "", null, null)]
+    [TestCase("Search", "Search", "name-from=placeholder", null, null, Description = "Chrome gives the hint for the text of an empty field that is called by it")]
+    [TestCase("Total", "Total", "name-from=attribute", "Total", null, Description = "what is in it happens to be its name")]
+    [TestCase("", "Week", "valuetext=0;placeholder=--", null, null, Description = "one box of a week")]
+    [TestCase("", "Year", "valuetext=0;placeholder=yyyy", null, "yyyy")]
+    [TestCase("", "Week", "valuetext=27;placeholder=--", "27", null)]
+    [TestCase("", "Children", "valuetext=0", "0", null, Description = "a counter that a page has made itself")]
+    public void WhatAFieldHoldsAndWhatItShowsInGrey(string text, string name, string attributes, string? holds, string? hint)
+    {
+        var told = attributes.Split(';', StringSplitOptions.RemoveEmptyEntries).ToDictionary(a => a[..a.IndexOf('=')], a => a[(a.IndexOf('=') + 1)..]);
+        Assert.That(LinuxAccessibilityEngine.Holds(text, name, told), Is.EqualTo((holds, hint)));
+    }
 
     [Test]
     public void PicksThePressAction()
@@ -526,6 +550,11 @@ public sealed class AudioAndOcrTests
         Assert.That(PulseAudioDevices.PlaysSomething(Stream(1, "yes", 42), 7), Is.False, "paused");
         Assert.That(PulseAudioDevices.PlaysSomething(Stream(1, "no", 7) + Stream(2, "yes", 42), 7), Is.False, "Benson's own voice");
         Assert.That(PulseAudioDevices.PlaysSomething(Stream(1, "no", 7) + Stream(2, "no", 42), 7), Is.True);
+
+        static string Listens(string corked, int pid) => Stream(9, corked, pid).Replace("Sink Input", "Source Output");
+        Assert.That(PulseAudioDevices.PlaysSomething(Stream(1, "no", 42), 7, Listens("no", 42)), Is.False, "a call: it listens too");
+        Assert.That(PulseAudioDevices.PlaysSomething(Stream(1, "no", 42) + Stream(2, "no", 43), 7, Listens("no", 42)), Is.True, "and a film beside it");
+        Assert.That(PulseAudioDevices.PlaysSomething(Stream(1, "no", 42), 7, Listens("yes", 42) + Listens("no", 7)), Is.True, "only Benson listens");
     }
 
     [Test]

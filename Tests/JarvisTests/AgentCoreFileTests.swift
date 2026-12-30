@@ -219,7 +219,29 @@ final class AgentCoreFileTests: XCTestCase {
         XCTAssertTrue(lines[1].hasPrefix("~/Documents/resume.pdf (modified "))
         XCTAssertTrue(lines[1].hasSuffix(", 2.5 MB)"))
         XCTAssertEqual(lines[2], "/Volumes/Work/notes.txt (1 KB)")
-        XCTAssertEqual(FileTools.formatResults([], query: "zzz"), "No files found for \"zzz\".")
+        XCTAssertEqual(FileTools.formatResults([], query: "zzz"), "No files found for \"zzz\" in the user's own folders. With `path` it looks in another one.")
+        XCTAssertEqual(FileTools.formatResults([], query: "zzz", folder: "/opt/music"), "No files found for \"zzz\" in /opt/music.")
+    }
+
+    /// It looked in the user's own folders only, found nothing, and the model went on with a script that needs a yes.
+    func testASearchLooksInTheFolderThatWasNamed() throws {
+        let place = FileManager.default.temporaryDirectory.appendingPathComponent("find-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: place) }
+        for name in ["Alarm03.wav", "ding.wav", "notes.txt"] { try Data("a".utf8).write(to: place.appendingPathComponent(name)) }
+
+        XCTAssertNil(FileTools.searchFolder(nil).folder)
+        XCTAssertNil(FileTools.searchFolder(nil).why)
+        XCTAssertEqual(FileTools.searchFolder(place.appendingPathComponent("gone").path).why?.hasPrefix("No folder at "), true)
+        let folder = try XCTUnwrap(FileTools.searchFolder(place.path).folder)
+
+        func found(_ query: String, _ kind: String?) -> [String] { FileTools.look(in: folder, query: query, kind: kind, limit: 20).map(\.name).sorted() }
+        XCTAssertEqual(found("alarm03", nil), ["Alarm03.wav"])
+        XCTAssertEqual(found("*.wav", nil), ["Alarm03.wav", "ding.wav"])
+        XCTAssertEqual(found("ding", "any"), ["ding.wav"])
+        XCTAssertEqual(found("", "audio"), ["Alarm03.wav", "ding.wav"])
+        XCTAssertEqual(found("", "txt"), ["notes.txt"])
+        XCTAssertEqual(found("", "any"), ["Alarm03.wav", "ding.wav", "notes.txt"])
     }
 
     func testFileActionsAreInTheSchemaAndObservedBeforeDone() throws {

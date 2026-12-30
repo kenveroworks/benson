@@ -101,6 +101,15 @@ public sealed class VoiceShortcutStore
     }
 
     /// <summary>
+    /// "When I say good morning, open Mail" is an order about later orders, where "when I say stop, it stops" only talks about
+    /// one: an order goes on with what to do. The text has no name in it any more. Said without the name, it is up to the model.
+    /// </summary>
+    public static bool IsOrder(string text, string wakeWord) =>
+        ParseVoiceCommand(text) is { Action: { } action } asked && !IsReserved(asked.Trigger, wakeWord) &&
+        string.Concat(action.SkipWhile(c => !char.IsLetter(c)).TakeWhile(char.IsLetter)).ToLowerInvariant() is { Length: > 0 } first &&
+        VoiceLexicon.Active.CoreActionVerbs.Contains(first);
+
+    /// <summary>
     /// "good morning, open Mail then open Calendar" is a trigger and an action. The trigger ends at its quotes, else at the
     /// first comma or "then", else, when no mark was heard, before the first word that starts a command.
     /// </summary>

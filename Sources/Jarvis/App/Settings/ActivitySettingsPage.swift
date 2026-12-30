@@ -39,6 +39,19 @@ struct ActivitySettingsPage: View {
                     .font(.body.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
+            SettingsRow(title: "Last 90 days", detail: "Days from before this was kept are missing at first.") {
+                Text(appState.costOf90Days)
+                    .font(.body.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            if !appState.costByProvider.isEmpty {
+                SettingsRow(title: "By provider", detail: "Who the last 30 days were paid to.") {
+                    Text(appState.costByProvider)
+                        .font(.body.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.trailing)
+                }
+            }
             SettingsRow(
                 title: "Daily spending limit",
                 detail: "\(AssistantName.current) asks before it spends more than this in a day. Today so far: \(SpendingGuard.formatUSD(appState.todaySpendUSD)).",

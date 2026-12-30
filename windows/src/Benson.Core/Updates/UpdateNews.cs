@@ -1,5 +1,6 @@
 using Benson.Core.Models;
 using Benson.Core.Networking;
+using Benson.Core.Security;
 using Benson.Core.State;
 
 namespace Benson.Core.Updates;
@@ -8,7 +9,8 @@ namespace Benson.Core.Updates;
 /// <param name="Shown">The last version there was a card about.</param>
 /// <param name="PutOffAt">When the user said "Later", or when the card about a restart went away.</param>
 /// <param name="Waiting">The version that has started and whose card nobody has seen yet.</param>
-public sealed record UpdateCardMemory(string? Shown = null, DateTimeOffset? PutOffAt = null, string? Waiting = null);
+/// <param name="ModelIsDecided">They have been asked whether the model Benson does best with may take the place of theirs, or have left it by themselves.</param>
+public sealed record UpdateCardMemory(string? Shown = null, DateTimeOffset? PutOffAt = null, string? Waiting = null, bool ModelIsDecided = false);
 
 /// <summary>
 /// Brings up the card about an update (<see cref="UpdateCard"/>) once nobody is talking to Benson and somebody is there to
@@ -31,7 +33,10 @@ public sealed class UpdateNews(UpdateNews.Means means)
         /// <summary>Starts the update. False when that is not possible after all.</summary>
         public required Func<bool> Update { get; init; }
         public required Action OpenPage { get; init; }
-        public required Action Write { get; init; }
+        /// <summary>What they work with, when it is not the model Benson does best with.</summary>
+        public required Func<OtherModel?> OtherModel { get; init; }
+        public required Action UseOtherModel { get; init; }
+        public required Action OpenEmailList { get; init; }
         public required Action<string> Log { get; init; }
         public required Func<UpdateCardMemory> Recall { get; init; }
         public required Action<UpdateCardMemory> Remember { get; init; }
@@ -48,9 +53,11 @@ public sealed class UpdateNews(UpdateNews.Means means)
         /// <summary>An app has the whole screen: a film, a call or a presentation.</summary>
         public required Func<bool> IsFilmOrTalk { get; init; }
         public required Func<bool> IsPointerOnCard { get; init; }
-        public required Action<Uri> Open { get; init; }
-        /// <summary>Opens the form for feedback.</summary>
-        public required Action Write { get; init; }
+        /// <summary>Opens a page in the browser. False when that did not work.</summary>
+        public required Func<Uri, Task<bool>> Open { get; init; }
+        public required ISecretStore Secrets { get; init; }
+        /// <summary>Opens the settings.</summary>
+        public required Action OpenSettings { get; init; }
         public required Action<Action> OnAppThread { get; init; }
     }
 
@@ -58,6 +65,13 @@ public sealed class UpdateNews(UpdateNews.Means means)
     public static UpdateNews For(AppState state, AutoUpdater updater, Shell shell)
     {
         bool IsUsed() => state.Phase != JarvisPhase.Sleeping || state.IsSessionAwake || !string.IsNullOrEmpty(state.ReplyText);
+        var toDeepSeek = new ModelSwitch(state, shell.Secrets, shell.Open, said =>
+        {
+            state.AppendLog($"Switch to DeepSeek: {said}");
+            bool isDone = said == ModelSwitchSaid.Done, needsCredit = said == ModelSwitchSaid.NoCredit;
+            Action open = needsCredit ? () => _ = shell.Open(ModelSwitch.CreditPage) : shell.OpenSettings;
+            state.ShowReply(ModelSwitch.Text(said), autoHideAfter: 9, speak: false, actionLabel: isDone ? null : needsCredit ? "Add credit" : "Open Settings", action: isDone ? null : open);
+        });
         var news = new UpdateNews(new Means
         {
             IsRightMoment = () => UpdateCardRules.IsRightMoment(
@@ -73,8 +87,10 @@ public sealed class UpdateNews(UpdateNews.Means means)
             CanUpdate = () => state.CanUpdateNow,
             InstallsWhenIdle = () => updater.InstallsWhenIdle,
             Update = updater.UpdateNow,
-            OpenPage = () => shell.Open(new Uri(UpdateChecker.ReleasesPageUrl)),
-            Write = shell.Write,
+            OpenPage = () => _ = shell.Open(new Uri(UpdateChecker.ReleasesPageUrl)),
+            OtherModel = () => state.HasCompletedOnboarding ? OtherModel.InUse(state) : null,
+            UseOtherModel = () => _ = toDeepSeek.RunAsync(),
+            OpenEmailList = () => _ = shell.Open(new Uri(AboutBenson.News.Url)),
             Log = state.AppendLog,
             Recall = () => state.UpdateCards,
             Remember = kept => state.UpdateCards = kept
@@ -91,6 +107,8 @@ public sealed class UpdateNews(UpdateNews.Means means)
     private UpdateCard? _card, _waiting;
     private DateTimeOffset _shownAt;
     private int _secondsLeft;
+    /// <summary>So long until they may be asked about the model. Null when there is nothing to ask.</summary>
+    private int? _secondsToQuestion;
     /// <summary>What the newest release says about itself, asked once per version.</summary>
     private UpdateNotes? _known;
 
@@ -129,6 +147,7 @@ public sealed class UpdateNews(UpdateNews.Means means)
     {
         bool isUpdate = UpdateCardRules.IsFirstRunAfterUpdate(version, state.LastRunVersion, state.HasCompletedOnboarding);
         state.LastRunVersion = version;
+        AskAboutModel();
         if (HasStarted(version, isUpdate) || !isUpdate) return;
         // Never over something else.
         if (state.Phase == JarvisPhase.Sleeping && string.IsNullOrEmpty(state.ReplyText) && state.PendingConfirmation is null)
@@ -201,6 +220,27 @@ public sealed class UpdateNews(UpdateNews.Means means)
     /// <summary>From Settings: what this version brought, again.</summary>
     public void ShowAgain(string version) => Put(new UpdateCard(UpdateCardKind.IsHere, UpdateNotes.Own(version)));
 
+    /// <summary>
+    /// To be called at the start. Whoever works with another model is asked once about the one that everybody new gets, when
+    /// nothing else has been on the screen for a while.
+    /// </summary>
+    public void AskAboutModel() => _secondsToQuestion = MayAskAboutModel ? UpdateCardRules.BetweenCardsSeconds : null;
+
+    private bool MayAskAboutModel => means.OtherModel() is not null && !means.Recall().ModelIsDecided;
+
+    private void AskWhenQuiet()
+    {
+        if (_secondsToQuestion is not { } left) return;
+        if (left > 1) _secondsToQuestion = left - 1;
+        else if (!MayAskAboutModel || means.OtherModel() is not { } model) _secondsToQuestion = null;
+        else if (Card is not null || _waiting is not null || !means.IsRightMoment()) _secondsToQuestion = UpdateCardRules.BetweenCardsSeconds;
+        else
+        {
+            _secondsToQuestion = null;
+            Put(new UpdateCard(UpdateCardKind.OtherModel, new UpdateNotes(string.Empty)) { Model = model });
+        }
+    }
+
     // ---------------- the card ----------------
 
     /// <summary>To be called once a second. It shows what waits, and takes away what needs no answer and has been there for long.</summary>
@@ -210,7 +250,8 @@ public sealed class UpdateNews(UpdateNews.Means means)
         {
             if (means.IsRightMoment()) Put(next);
         }
-        else if (Card is { IsImportant: false, Kind: UpdateCardKind.IsHere or UpdateCardKind.IsOut or UpdateCardKind.IsReady } && !means.IsPointerOnCard() && --_secondsLeft <= 0) Close();
+        else if (Card is { IsImportant: false, Kind: UpdateCardKind.IsHere or UpdateCardKind.IsOut or UpdateCardKind.IsReady or UpdateCardKind.OtherModel } && !means.IsPointerOnCard() && --_secondsLeft <= 0) Close();
+        AskWhenQuiet();
     }
 
     private void Put(UpdateCard next)
@@ -226,7 +267,8 @@ public sealed class UpdateNews(UpdateNews.Means means)
     private void Close()
     {
         if (Card is not { } was) return;
-        var memory = means.Recall() with { Shown = was.Notes.Version, Waiting = null };
+        var memory = means.Recall();
+        memory = was.Kind == UpdateCardKind.OtherModel ? memory with { ModelIsDecided = true } : memory with { Shown = was.Notes.Version, Waiting = null };
         means.Remember(was.Kind == UpdateCardKind.IsReady ? memory with { PutOffAt = means.Now() } : memory);
         Card = null;
     }
@@ -241,7 +283,8 @@ public sealed class UpdateNews(UpdateNews.Means means)
             return;
         }
         Card = null;
-        _waiting = was;
+        if (was.Kind == UpdateCardKind.OtherModel) AskAboutModel();
+        else _waiting = was;
     }
 
     /// <summary>The release on GitHub, with everything that is new.</summary>
@@ -255,7 +298,7 @@ public sealed class UpdateNews(UpdateNews.Means means)
         switch (was.Kind)
         {
             case UpdateCardKind.IsHere when !yes:
-                means.Write();
+                means.OpenEmailList();
                 break;
             case UpdateCardKind.IsReady when yes:
             case UpdateCardKind.IsOut when yes && was.CanUpdate:
@@ -263,6 +306,9 @@ public sealed class UpdateNews(UpdateNews.Means means)
                 break;
             case UpdateCardKind.IsOut or UpdateCardKind.ByHand when yes:
                 means.OpenPage();
+                break;
+            case UpdateCardKind.OtherModel when yes:
+                means.UseOtherModel();
                 break;
         }
     }

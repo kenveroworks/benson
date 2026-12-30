@@ -105,12 +105,8 @@ struct ListNumbers: Sendable {
         return step
     }
 
-    /// The same for a drawing. A control that is not there any more is found by the words or the place.
-    func drawing(_ written: PlanAnnotation) -> PlanAnnotation {
-        var drawing = written
-        drawing.ax_id = written.ax_id.flatMap { ids[$0] }
-        return drawing
-    }
+    /// The engine's id of the control with this number, when it was on the last screen.
+    func id(of number: Int) -> Int? { ids[number] }
 
     static func unknownDetail(_ number: Int) -> String { "element #\(number) is not on the screen. Use a number from the current list, a name, or x/y." }
 

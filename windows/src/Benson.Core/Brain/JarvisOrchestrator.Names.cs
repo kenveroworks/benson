@@ -21,11 +21,37 @@ public sealed partial class JarvisOrchestrator
     internal WindowsNow WindowsNow()
     {
         var excluded = _state.ExcludedAppNameSet();
-        return new([.. _ax.SwitchableWindows().Where(w => !IsHidden(w, excluded))], _ax.GetFrontmostApp());
+        return new([.. _ax.SwitchableWindows().Where(w => !IsHidden(w, excluded))], _ax.GetFrontmostApp()) { Seen = _seenInFront };
+    }
+
+    /// <summary>The pages and windows that were in front, for a name that two of them go by.</summary>
+    private readonly SeenInFront _seenInFront = new();
+
+    /// <summary>The same with the tabs of the browser in front, for the words that are still being said.</summary>
+    internal WindowsNow WindowsAndTabsNow()
+    {
+        var now = WindowsNow();
+        NoteFront(now);
+        return now with { Tabs = [.. TabsInFront(now, _state.ExcludedAppNameSet()).Tabs.Select(static t => t.Tab)] };
+    }
+
+    /// <summary>The page in the browser can be another one since it came to the front.</summary>
+    private void NoteFront(WindowsNow now)
+    {
+        if (now.Open.FirstOrDefault(w => w.App.Pid == now.Front.Pid) is { } window) _seenInFront.Note(now.IsBrowserInFront, window.Title);
+    }
+
+    private (AccessibilitySnapshot? Snapshot, List<(BrowserTab Tab, AXNodeSnapshot Node)> Tabs) TabsInFront(WindowsNow now, IReadOnlySet<string> excluded)
+    {
+        if (!now.IsBrowserInFront || now.Open.FirstOrDefault(w => w.App.Pid == now.Front.Pid) is not { } window) return (null, []);
+        var snapshot = _ax.CaptureFrontmostSnapshot(240, ControlDepth, excluded);
+        // A page can have tabs of its own.
+        return (snapshot, [.. snapshot.Nodes.Where(n => TargetResolver.IsTab(n.Role) && n.Title.Length > 0 && snapshot.PageFrame?.Contains(n.Center) != true)
+            .Select(n => (new BrowserTab(n.Title, n.IsSelected ?? window.Title.StartsWith(n.Title, StringComparison.Ordinal)), n))]);
     }
 
     private List<NamedThing> KnownNames(IReadOnlySet<string> excluded) =>
-        [.. NameCatalog.Apps(_tools.InstalledAppNames(), excluded, _state.EnablePrivacyShield), .. NameCatalog.Sites(OpenedSites.All())];
+        [.. MiniApps?.Named ?? [], .. NameCatalog.Apps(_tools.InstalledAppNames(), excluded, _state.EnablePrivacyShield), .. NameCatalog.Sites(OpenedSites.All())];
 
     // ---------------- switching to a window that is open ----------------
 
@@ -49,7 +75,8 @@ public sealed partial class JarvisOrchestrator
     {
         if (!WindowSwitch.Begins(command)) return default;
         long began = Stopwatch.GetTimestamp();
-        var (open, front) = WindowsNow();
+        var now = WindowsNow();
+        var (open, front) = now;
         var match = WindowSwitch.Window(command, open, front.Pid, isOver: true) ?? WindowSwitch.Closest(command, open, front.Pid, KnownNames(excluded));
         if (match is null || only?.Invoke(match) == false) return default;
         string app = match.Window.App.AppName;
@@ -57,6 +84,17 @@ public sealed partial class JarvisOrchestrator
         {
             _state.AppendLog($"An open window of {app} goes by that name, the model decides when it is wanted");
             return (null, WindowSwitch.Note(match));
+        }
+        if (!match.IsApp && now.IsBrowserInFront)
+        {
+            var (snapshot, tabs) = TabsInFront(now, excluded);
+            if (WindowSwitch.Tab(command, match, [.. tabs.Select(static t => t.Tab)], _seenInFront) is { } at &&
+                await OpenedAsync(new(match.Name, NamePlace.OnScreen, new(NamedTargetKind.Element, string.Empty, tabs[at].Node.Id)), snapshot!, excluded, ct).ConfigureAwait(false))
+            {
+                _vision.InvalidateBuffer();
+                _state.AppendLog($"Went to a tab of {front.AppName} by its name, which a window of {app} has too ({Stopwatch.GetElapsedTime(began).TotalMilliseconds:0} ms)");
+                return (match with { Window = open.First(w => w.App.Pid == front.Pid) }, null);
+            }
         }
         if (!await BringForwardAsync(match.Window, excluded, ct).ConfigureAwait(false)) return default;
         _state.AppendLog($"Switched to a window of {app} by its name ({Stopwatch.GetElapsedTime(began).TotalMilliseconds:0} ms)");
@@ -79,7 +117,7 @@ public sealed partial class JarvisOrchestrator
         else name = (await SwitchWindowAsync(command, excluded, ct, static m => m is { IsAll: true, IsApp: false }).ConfigureAwait(false)).There?.Name;
         if (name is null) return false;
         lock (_lock) _lastSpeculativePreOpen = null;
-        RecordTier0(command, $"focus_window {name}");
+        RecordTier0(command, $"focus_window {name}", new() { Op = "focus_window", Target = name });
         return true;
     }
 
@@ -106,7 +144,14 @@ public sealed partial class JarvisOrchestrator
         long began = Stopwatch.GetTimestamp();
         bool withArticle = new[] { " the ", " my ", " a ", " an " }.Any(a => request.Contains(a + heard, StringComparison.OrdinalIgnoreCase));
         var snapshot = _ax.CaptureFrontmostSnapshot(240, ControlDepth, excluded);
-        var verdict = NameMatcher.Match(heard, [.. NameCatalog.OnScreen(snapshot.Nodes), .. KnownNames(excluded)], withArticle);
+        // "Go to Claude", which runs in a terminal window. A page is found by its tab.
+        List<OpenWindow> windows = [];
+        if (WindowSwitch.GoesThere(request))
+        {
+            var (open, front) = WindowsNow();
+            windows = [.. open.Where(w => w.App.Pid != front.Pid && !NameCatalog.IsBrowser(w))];
+        }
+        var verdict = NameMatcher.Match(heard, [.. NameCatalog.OnScreen(snapshot.Nodes), .. NameCatalog.Windows(windows), .. KnownNames(excluded)], withArticle);
         double ms = Stopwatch.GetElapsedTime(began).TotalMilliseconds;
         if (verdict.One is not { } thing)
         {
@@ -123,7 +168,14 @@ public sealed partial class JarvisOrchestrator
         string called = NameCatalog.List([thing]);
         _state.AppendLog($"Heard \"{heard}\": opened the closest name, {called} ({ms:0} ms)");
         _vision.InvalidateBuffer();
-        RecordTier0(command, $"opened {called}, the closest name to \"{heard}\"");
+        RecordTier0(command, $"opened {called}, the closest name to \"{heard}\"", thing.Target.Kind switch
+        {
+            NamedTargetKind.Site => new() { Op = "open_url", Url = thing.Target.Value },
+            NamedTargetKind.App => new() { Op = "open_app", Target = BrowserUrlHelpers.CanonicalAppName(thing.Target.Value) },
+            NamedTargetKind.MiniApp => new() { Op = "mini_app", Label = thing.Name },
+            NamedTargetKind.Window => new() { Op = "focus_window", Target = thing.Name },
+            _ => snapshot.Nodes.FirstOrDefault(n => n.Id == thing.Target.Id) is { } node ? new ActionStep { Op = "press", Label = node.Title, Role = node.Role } : null
+        });
         return true;
     }
 
@@ -142,6 +194,13 @@ public sealed partial class JarvisOrchestrator
             case NamedTargetKind.Element when snapshot.Nodes.FirstOrDefault(n => n.Id == thing.Target.Id) is { } node:
                 if (_ax.HitTestElement(node.Center) is { } there && IsAppProtectedOrPrivacyBlocked(there.AppName, there.ProcessName, there.Pid, excluded)) return false;
                 return await ClickIfHarmlessAsync(node.Title, node.Title, node.Center, excluded, ct).ConfigureAwait(false) is { Ok: true } pressed && !PressCheck.IsUncertain(pressed.Output);
+            case NamedTargetKind.Window:
+                return WindowsNow().Open.FirstOrDefault(w => NameCatalog.Windows([w]).Exists(n => n.Target == thing.Target)) is { } window &&
+                    await BringForwardAsync(window, excluded, ct).ConfigureAwait(false);
+            case NamedTargetKind.MiniApp:
+                if (MiniApps?.Find(thing.Target.Value) is not { } own) return false;
+                MiniApps.Show(own);
+                return true;
             case NamedTargetKind.App:
                 string app = BrowserUrlHelpers.CanonicalAppName(thing.Target.Value);
                 if (IsAppProtectedOrPrivacyBlocked(app, app, 0, excluded) || !IsAllowed(new ActionStep { Op = "open_app", Target = app })) return false;

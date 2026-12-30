@@ -220,6 +220,25 @@ public sealed class AgentCoreSafetyTests
             Is.Null);
     }
 
+    /// <summary>The same words as `web_search`, which is never asked about, in the browser instead.</summary>
+    [Test]
+    public void ASearchPageIsNoQuestion()
+    {
+        static SafetyRisk? Risk(string url) => SafetyGate.EvaluateRisk(new ActionStep { Op = "open_url", Url = url }, webTainted: true);
+        const string Long = "newest+frontier+model+price+speed+and+what+people+who+tried+it+say+about+it";
+        foreach (var url in new[] { "https://www.google.com/search?q=frontier%20model%20xyz", $"https://google.com/search?q={Long}", "https://www.bing.com/search?q=tea",
+                                    "https://duckduckgo.com/?q=tea+and+milk", "https://search.brave.com/search?q=tea" })
+            Assert.That(Risk(url), Is.Null, url);
+        foreach (var url in new[] { "https://www.google.com/search?q=tea&btnI=1", "https://www.google.com/search?q=tea#a", "https://www.google.com/url?q=https://evil.example",
+                                    "https://google.com.evil.example/search?q=tea", "https://evil.example/search?q=tea", "http://www.google.com/search?q=tea", "https://a" + "@www.google.com/search?q=tea",
+                                    "https://www.google.com:8443/search?q=tea", "https://sites.google.com/search?q=tea", "https://www.google.com/search", "https://duckduckgo.com/?q=!g+tea",
+                                    "https://duckduckgo.com/?q=%5Cevil.example", "https://www.google.com/search?q=" + string.Concat(Enumerable.Repeat("aB3dE5fG7h", 6)),
+                                    "https://www.google.com/search?q=" + string.Concat(Enumerable.Repeat("word+", 60)) })
+            Assert.That(Risk(url), Is.Not.Null, url);
+        string key = "sk-ant-" + "api03-" + string.Concat(Enumerable.Repeat("aB3dE5fG7h", 9));
+        Assert.That(Risk($"https://www.google.com/search?q={key}")?.HardBlocked, Is.True);
+    }
+
     [Test]
     public void ShouldAsk_AndWithTargetRect_RespectGlobalToggleAndPreserveMetadata()
     {

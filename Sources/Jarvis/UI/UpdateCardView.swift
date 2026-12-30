@@ -33,7 +33,7 @@ struct UpdateCardView: View {
                     .font(.system(size: 13))
                     .foregroundStyle(.white.opacity(0.68))
                     .lineSpacing(1.5)
-                    .lineLimit(4)
+                    .lineLimit(8)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.top, 8)
             }

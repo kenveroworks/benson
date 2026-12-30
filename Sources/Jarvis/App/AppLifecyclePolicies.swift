@@ -98,6 +98,16 @@ public enum ScreenCaptureResidency {
             return isSessionAwake ? .warmFor(seconds: warmSeconds) : .stopNow
         }
     }
+
+    /// Whether the live picture runs at its fast pace in this phase. A command raises it when it begins, and it has to last
+    /// while the AI thinks: what moves on screen by itself can only be told at that pace, right before a step. nil: as it was.
+    static func isFast(_ phase: JarvisPhase) -> Bool? {
+        switch phase {
+        case .acting: return true
+        case .thinking, .confirming: return nil
+        case .sleeping, .listening, .error: return false
+        }
+    }
 }
 
 /// Ad-hoc signed builds get a new code identity on every update, so the Accessibility and Screen

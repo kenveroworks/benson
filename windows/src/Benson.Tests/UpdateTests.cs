@@ -695,8 +695,13 @@ public class AutoUpdaterTests
         SecondsSinceInput = () => 0,
         IsFilmOrTalk = () => false,
         IsPointerOnCard = () => false,
-        Open = page => _opened.Add(page.AbsoluteUri),
-        Write = () => _opened.Add("the form"),
+        Open = page =>
+        {
+            _opened.Add(page.AbsoluteUri);
+            return Task.FromResult(true);
+        },
+        Secrets = new InMemorySecretStore(),
+        OpenSettings = () => { },
         OnAppThread = run => run()
     });
 
@@ -985,8 +990,9 @@ public class AutoUpdaterTests
             SecondsSinceInput = () => 0,
             IsFilmOrTalk = () => false,
             IsPointerOnCard = () => false,
-            Open = _ => { },
-            Write = () => { },
+            Open = _ => Task.FromResult(true),
+            Secrets = new InMemorySecretStore(),
+            OpenSettings = () => { },
             OnAppThread = action => action()
         });
         await Run(updater, TimeSpan.FromHours(2));

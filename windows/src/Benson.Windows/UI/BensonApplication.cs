@@ -22,7 +22,7 @@ namespace Benson.Windows.UI;
 /// Root application coordinator for Benson on Windows.
 /// Owns lifecycle and wiring for all platform engines, Core controllers, overlays, settings window, and tray icon.
 /// </summary>
-public sealed class BensonApplication : IOverlayHost, IDisposable
+public sealed partial class BensonApplication : IOverlayHost, IDisposable
 {
     public const string SingleInstanceMutexName = @"Global\KenveroWorks.Benson.Windows";
     public const string FallbackSingleInstanceMutexName = @"Local\KenveroWorks.Benson.Windows";
@@ -99,7 +99,7 @@ public sealed class BensonApplication : IOverlayHost, IDisposable
         AssistantName.Follow(_state);
         _safety = new SafetyGate { SaidYes = _state.ShowYes, SaidNo = _state.ShowNo };
         _journal = new ActionJournal();
-        _memory = new JarvisMemoryStore { IsOn = () => _state.UsesMemory };
+        _memory = new JarvisMemoryStore { IsOn = () => _state.UsesMemory, LearnsFacts = () => _state.LearnsFacts };
 
         _ax = new WindowsAccessibilityEngine(_state.PopoverMetrics);
         _input = new WindowsInputInjector();
@@ -139,6 +139,7 @@ public sealed class BensonApplication : IOverlayHost, IDisposable
 
         OpenRouterPrivacyStore.Begin();
         if (_state.ProviderChoice == LLMProviderChoice.OpenRouter) _ = OpenRouterPrivacyStore.Shared.RefreshIfStale();
+        _state.ChatGPT.StartKeepingFresh();
         _orchestrator = new JarvisOrchestrator(
             _state,
             _secrets,
@@ -166,6 +167,10 @@ public sealed class BensonApplication : IOverlayHost, IDisposable
         _orchestrator.OpenedSites = new OpenedSites(BensonPaths.OpenedSitesFilePath);
         _orchestrator.Conversation = new ConversationMemory(BensonPaths.ConversationFilePath, () => _state.RemembersConversation);
         _orchestrator.Shortcuts = new VoiceShortcutStore();
+        _orchestrator.Skills = new(new SkillStore(BensonPaths.SkillsFilePath, () => _state.UsesSkills), new SkillRecorder(() => _state.UsesSkills))
+        {
+            Habits = new SkillHabits(BensonPaths.SkillHabitsFilePath, () => _state.SuggestsSkills)
+        };
         _orchestrator.CurrentAddress = _wakeStt.CurrentAddress;
         _orchestrator.ConsumeLatestAddress = _wakeStt.ConsumeLatestAddress;
         _orchestrator.SecondsSinceLastWord = _wakeStt.SecondsSinceLastWord;
@@ -192,7 +197,10 @@ public sealed class BensonApplication : IOverlayHost, IDisposable
                     _ = _tools.CdpFocusTabAsync(_state.CdpPort, tabId);
             },
             onResolveConfirmation: approved =>
-                _safety.Answer(approved, p => _state.PendingConfirmation = p, _tts.Stop),
+            {
+                if (!approved && _state.PendingConfirmation is not null) _state.AppendLog(SafetyGate.TurnedDownWithClick);
+                _safety.Answer(approved, p => _state.PendingConfirmation = p, _tts.Stop);
+            },
             onResumeFromPause: () => _orchestrator.ResumeFromUserPause(),
             // Typing happens inside the top bar itself, as on the Mac.
             onSubmitCommand: cmd =>
@@ -224,7 +232,7 @@ public sealed class BensonApplication : IOverlayHost, IDisposable
             SetMuteKeyActive = _input.SetMuteKeyActive
         });
 
-        _hud = new HudOverlayManager(_state, _guide, _dispatcher);
+        _hud = new HudOverlayManager(_state, _guide, _dispatcher, () => _input.IsCurrentlyActing);
 
         _settings = BuildSettings();
         _settingsName = AssistantName.Current;
@@ -241,7 +249,7 @@ public sealed class BensonApplication : IOverlayHost, IDisposable
             onNewSession: () =>
             {
                 _orchestrator.ClearSession();
-                _state.ShowReply(JarvisOrchestrator.NewSessionReply, autoHideAfter: 2.0, speak: false);
+                _state.ShowBarNote(JarvisOrchestrator.NewSessionReply, 2);
             },
             onStopWatching: () => _orchestrator.StopWatching(),
             onShowUpdate: ShowUpdate,
@@ -304,7 +312,7 @@ public sealed class BensonApplication : IOverlayHost, IDisposable
             }
             try
             {
-                _state.WatchDrawings(_ax.GetFrontmostApp().Pid);
+                _state.HandleForegroundAppChanged(_ax.GetFrontmostApp().Pid);
             }
             catch { }
         };
@@ -323,8 +331,9 @@ public sealed class BensonApplication : IOverlayHost, IDisposable
             SecondsSinceInput = () => (Environment.TickCount64 - _input.LastInputAt) / 1000.0,
             IsFilmOrTalk = () => Win32.SHQueryUserNotificationState(out int now) == 0 && now is 2 or 3 or 4,
             IsPointerOnCard = () => _statusPill.IsPointerOnUpdateCard,
-            Open = page => _ = WpfHelpers.OpenInBrowser(page),
-            Write = () => WpfHelpers.OpenInBrowser(AboutBenson.Feedback, _state),
+            Open = WpfHelpers.OpenInBrowser,
+            Secrets = _secrets,
+            OpenSettings = ShowSettingsWindow,
             OnAppThread = RunOnUiThread
         });
         _statusPill.News = _settings.News = _news;
@@ -447,6 +456,7 @@ public sealed class BensonApplication : IOverlayHost, IDisposable
         // Setup does not wait for the voice pack; a download it started finishes in the background.
         ResumeBackgroundVoicePackIfNeeded();
         _news.AfterStart(_state, Program.Version);
+        _ = GiveWebViewsAsync();
     }
 
     private bool IsVoicePackMissing() => AppState.NeedsVoicePack(
@@ -1283,7 +1293,7 @@ public sealed class BensonApplication : IOverlayHost, IDisposable
         int closed = _settingsWentWithCommand ? 1 : 0;
         _settingsWentWithCommand = false;
         List<string> stillOpen = [];
-        foreach (var window in new Wpf.Window?[] { _settings, _onboarding })
+        foreach (var window in new Wpf.Window?[] { _settings, _onboarding, _pageWindow })
         {
             if (window is not { IsVisible: true }) continue;
             // With a question or a file dialog in front of it, a window takes no clicks and would not close either.
@@ -1297,7 +1307,7 @@ public sealed class BensonApplication : IOverlayHost, IDisposable
     public void RecordCommandHistory(string command) => _statusPill.RecordCommandHistory(command);
 
     public Task<T> WithStatusPillDodgeAsync<T>(PointD globalPoint, Func<Task<T>> action) =>
-        _statusPill.WithTemporaryDodgeAsync(globalPoint, action);
+        _statusPill.WithTemporaryDodgeAsync(globalPoint, _errandCards is { } cards ? () => cards.WithDodgeAsync(globalPoint, action) : action);
 
     public void SyncStatusPillNow() => _statusPill.SyncNow();
 
@@ -1347,7 +1357,7 @@ public sealed class BensonApplication : IOverlayHost, IDisposable
         onNewSession: () =>
         {
             _orchestrator.ClearSession();
-            _state.ShowReply(JarvisOrchestrator.NewSessionReply, autoHideAfter: 2.0, speak: false);
+            _state.ShowBarNote(JarvisOrchestrator.NewSessionReply, 2);
         },
         onDownloadParakeet: () => _ = DownloadParakeetAsync(),
         onRemoveParakeet: () => _ = RemoveParakeetAsync(),
@@ -1356,12 +1366,16 @@ public sealed class BensonApplication : IOverlayHost, IDisposable
         onQuit: RequestQuit,
         onRerunSetup: () => ShowOnboardingWindow(startStep: 0),
         onRunScheduled: item => _orchestrator.ScheduledItemIsDue(item, secondsLate: 0),
+        skills: _orchestrator.SkillEditing,
         audioInputDevices: _audioDevices,
         getMicFailureDetail: () => _wakeStt.LastMicFailureDetail,
         onRetryMicrophone: () => _wakeStt.RetryMicrophone(),
         input: _input)
     {
         News = _news,
+        MiniApps = () => _orchestrator.MiniApps,
+        BackgroundTasks = () => _orchestrator.Errands,
+        NoOwnBrowser = () => _noOwnBrowser,
         OnRestartToUpdate = RestartToUpdate
     };
 
@@ -1477,6 +1491,7 @@ public sealed class BensonApplication : IOverlayHost, IDisposable
         try { _earlybird.StopAndSuppress(); _ = _earlybird.UnloadFromMemoryAsync(); } catch { }
         try { _ = _parakeet.UnloadFromMemoryAsync(); } catch { }
 
+        try { CloseWebViews(); } catch { }
         try { _tray.Dispose(); } catch { }
         try { _statusPill.HideImmediately(); _statusPill.Dispose(); } catch { }
         try { _hud.Dispose(); } catch { }

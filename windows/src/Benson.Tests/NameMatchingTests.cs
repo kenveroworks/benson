@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Benson.Core.Accessibility;
 using Benson.Core.Brain;
 using Benson.Core.Models;
 using NUnit.Framework;
@@ -30,6 +31,25 @@ public sealed class NameMatchingTests
     }
 
     [Test]
+    public void EveryNameThatChangesByItselfIsKnownAsWritten()
+    {
+        Assert.Multiple(() =>
+        {
+            foreach (var c in Cases().GetProperty("signs").EnumerateArray())
+            {
+                string asked = c.GetProperty("asked").GetString()!, control = c.GetProperty("control").GetString()!;
+                Assert.That(NameMatching.DiffersOnlyInSigns(asked, control), Is.EqualTo(c.GetProperty("same").GetBoolean()), $"\"{asked}\" for \"{control}\"");
+                Assert.That(NameMatching.DiffersOnlyInSigns(control, asked), Is.EqualTo(c.GetProperty("same").GetBoolean()), $"\"{control}\" for \"{asked}\"");
+            }
+            foreach (var c in Cases().GetProperty("cuts").EnumerateArray())
+            {
+                string asked = c.GetProperty("asked").GetString()!, control = c.GetProperty("control").GetString()!;
+                Assert.That(NameMatching.IsCutOff(asked, control), Is.EqualTo(c.GetProperty("goesOn").GetBoolean()), $"\"{asked}\" for \"{control}\"");
+            }
+        });
+    }
+
+    [Test]
     public void EveryPressInTheSharedExamplesLandsAsWritten()
     {
         Assert.Multiple(() =>
@@ -41,11 +61,8 @@ public sealed class NameMatchingTests
                     n[2].GetInt32(), n[3].GetInt32(), n[4].GetInt32(), n[5].GetInt32(),
                     IsEnabled: n.GetArrayLength() > 7 && n[7].GetString() == "disabled" ? false : null)).ToList();
                 string asked = c.GetProperty("asked").GetString()!, why = $"\"{asked}\": {c.GetProperty("why").GetString()}";
-                var match = TargetResolver.BestMatch(
-                    asked, nodes,
-                    c.TryGetProperty("role", out var role) ? role.GetString() : null,
-                    c.TryGetProperty("near", out var near) ? near.GetString() : null,
-                    orLonger: c.GetProperty("seen").GetBoolean());
+                string? role = c.TryGetProperty("role", out var r) ? r.GetString() : null, near = c.TryGetProperty("near", out var n) ? n.GetString() : null;
+                var match = TargetResolver.BestMatch(asked, nodes, role, near, orLonger: c.GetProperty("seen").GetBoolean()) ?? TargetResolver.DifferingInSigns(asked, nodes, role, near);
                 int? press = c.GetProperty("press").ValueKind == JsonValueKind.Null ? null : c.GetProperty("press").GetInt32();
                 Assert.That(match?.Node.Id, Is.EqualTo(press), why);
                 if (c.TryGetProperty("tied", out var tied)) Assert.That(match?.Ties + 1, Is.EqualTo(tied.GetInt32()), why);
@@ -88,6 +105,51 @@ public sealed class NameMatchingTests
         Assert.That(match.Ties == 0 ? match.Node.Id : (int?)null, Is.EqualTo(id));
         var option = TargetResolver.OptionCalled(name, buttons)!;
         Assert.That(option.Ties == 0 ? option.Node.Id : (int?)null, Is.EqualTo(id));
+    }
+
+    [Test]
+    public void ANameThatIsToldCutOffFindsItsControl()
+    {
+        const string name = "Quarterly report for the northern region and its many partners, second draft";
+        AXNodeSnapshot[] nodes = [new(1, "Link", name, null, 0, 0, 80, 30), new(2, "Link", "Quarterly report for the southern region", null, 0, 40, 80, 30)];
+        string told = ControlList.Short(name);
+        Assert.That(told, Is.EqualTo("Quarterly report for the northern region and its many partn…"));
+        Assert.That(nodes[0].CompactLine(), Does.Contain($"\"{told}\""));
+        Assert.That(TargetResolver.SimilarNames("northern", nodes), Is.EqualTo(new[] { told }));
+        Assert.That(ScreenReceipt.Write(new ScreenChange([nodes[0]], [], [], [], []), []), Does.Contain($"'{told}'"));
+        Assert.That(TargetResolver.BestMatch(told, nodes, orLonger: true)?.Node.Id, Is.EqualTo(1));
+        Assert.That(ControlList.Short(new string('a', 58) + "\U0001F4C1 papers"), Is.EqualTo(new string('a', 58) + "…"), "no half of a picture is left");
+        Assert.That(ControlList.Short(name[..60]), Is.EqualTo(name[..60]), "it fits as it is");
+    }
+
+    /// <summary>The entries of a list to choose from are often longer than what the model is told of them, and it leaves out the dots.</summary>
+    [Test]
+    public void AnEntryIsFoundByAsMuchOfItsNameAsWasTold()
+    {
+        static AXNodeSnapshot[] Entries(IEnumerable<string> names) => [.. names.Select((n, i) => new AXNodeSnapshot(i, "MenuItem", n, null, 0, i * 40, 80, 30))];
+        string[] names = ["Notebook 14\" (2027, second edition) - 8 cores / 8 GB / standard drive", "Notebook 14\" (2027, second edition) - 8 cores / 16 GB / standard drive"];
+        var entries = Entries(names);
+        for (int i = 0; i < names.Length; i++)
+        {
+            string told = ControlList.Short(names[i]);
+            foreach (string asked in new[] { told, told[..^1], told.ToUpperInvariant() })
+            {
+                var match = TargetResolver.OptionCalled(asked, entries);
+                Assert.That((match?.Node.Id, match?.Ties, match?.Fit), Is.EqualTo(((int?)i, (int?)0, (NameFit?)NameFit.Same)), asked);
+                Assert.That(TargetResolver.BestMatch(asked, entries)?.Node.Id, Is.EqualTo(i), asked);
+            }
+        }
+        Assert.That(TargetResolver.OptionCalled(names[0][..58], entries), Is.Null, "that is not how it was told");
+        string spaced = "Notebook  " + names[0][9..];
+        Assert.That(NameMatching.IsAsTold(ControlList.Short(spaced), spaced), Is.True, "a list tells it with the spaces it has");
+        Assert.That(NameMatching.IsAsTold(ControlList.Short(names[0]), spaced), Is.True, "and what a step has changed with one");
+        Assert.That(TargetResolver.OptionCalled("Notebook 14\" (2027, sec…", entries)?.Ties, Is.EqualTo(1));
+
+        // Told like that they are the same, so more of them is told.
+        string[] alike = [$"{names[0]}, silver", $"{names[0]}, black"];
+        Assert.That(TargetResolver.OptionCalled(ControlList.Short(alike[0]), Entries(alike))?.Ties, Is.EqualTo(1));
+        Assert.That(ControlList.ToChoose(alike), Is.EqualTo(alike));
+        Assert.That(ControlList.ToChoose(names), Is.EqualTo(names.Select(ControlList.Short)));
     }
 
     [Test]

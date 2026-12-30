@@ -107,6 +107,7 @@ internal static class NameCatalog
         NamedTargetKind.Tab => "open tab",
         NamedTargetKind.Window => "open window",
         NamedTargetKind.App => "app",
+        NamedTargetKind.MiniApp => "mini app",
         _ => "site"
     }})"));
 

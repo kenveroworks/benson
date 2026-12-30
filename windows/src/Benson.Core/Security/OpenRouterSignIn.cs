@@ -31,14 +31,15 @@ public sealed class OpenRouterSignIn(AppState state, ISecretStore secrets, Func<
     /// <summary>The provider that setup shows first. With no key yet that is OpenRouter: signing in takes one approval in the browser.</summary>
     public static LLMProviderChoice FirstShown(AppState state) => state.ProviderChoice switch
     {
-        LLMProviderChoice.OpenAI or LLMProviderChoice.OpenRouter or LLMProviderChoice.Custom => state.ProviderChoice,
+        LLMProviderChoice.OpenAI or LLMProviderChoice.ChatGPT or LLMProviderChoice.OpenRouter or LLMProviderChoice.DeepSeek or LLMProviderChoice.Custom => state.ProviderChoice,
         _ => state.HasAnthropicKey || state.HasOpenAIKey || state.HasOpenRouterKey ? LLMProviderChoice.Anthropic : LLMProviderChoice.OpenRouter
     };
 
-    private static string KeyPlace => HostPlatform.IsLinux ? "your keyring" : "Windows Credential Manager";
+    private static string KeyPlace => SecretPlace.Name;
 
-    /// <returns>True when a key was saved. OpenRouter is then the provider in use.</returns>
-    public async Task<bool> StartAsync()
+    /// <param name="usesItAtOnce">OpenRouter is then the provider in use.</param>
+    /// <returns>True when a key was saved.</returns>
+    public async Task<bool> StartAsync(bool usesItAtOnce = true)
     {
         CancellationTokenSource running;
         lock (_lock)
@@ -58,7 +59,7 @@ public sealed class OpenRouterSignIn(AppState state, ISecretStore secrets, Func<
             if (saved)
             {
                 state.RefreshSecretStatus();
-                state.ProviderChoice = LLMProviderChoice.OpenRouter;
+                if (usesItAtOnce) state.ProviderChoice = LLMProviderChoice.OpenRouter;
             }
             else problem = $"Could not save the key in {KeyPlace}.";
         }

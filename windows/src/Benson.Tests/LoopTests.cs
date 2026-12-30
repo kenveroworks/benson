@@ -55,6 +55,23 @@ public sealed partial class LoopTests
         Assert.That(desk.Model.Pictures(2), Is.EqualTo(1));
     }
 
+    /// <summary>The mascot smiles when something was done. An answer alone, or a step that failed at the end, is no reason to.</summary>
+    [TestCase("Save", true)]
+    [TestCase("Print", false)]
+    [TestCase(null, false)]
+    public async Task ItSmilesWhenATaskWentWell(string? press, bool smiles)
+    {
+        using var desk = new Desk(n => n == 1 && press is not null ? Plan(Press(press), done: true) : [new(0, Finished)]);
+        desk.App.Set(Button("Save", 100, 100));
+        desk.App.WhenPressed = _ => desk.App.Add(Text("Saved", 100, 400));
+        bool smiled = false;
+        desk.State.PropertyChanged += (_, e) => smiled |= e.PropertyName == nameof(AppState.IsSmiling) && desk.State.IsSmiling;
+
+        await desk.Do("save it");
+
+        Assert.That(smiled, Is.EqualTo(smiles), desk.Told());
+    }
+
     /// <summary>Seen on Windows: "switch to dark mode" was answered with a plan alone, and the task ended without a word.</summary>
     [Test, CancelAfter(30_000)]
     public async Task APlanWithoutStepsIsNotTheEnd()
@@ -72,6 +89,48 @@ public sealed partial class LoopTests
         Assert.That(desk.App.Pressed, Is.EqualTo(new[] { "Save" }), desk.Told());
         Assert.That(desk.Model.Asked(2), Does.Contain(TurnReasoningPolicy.NoStepsNote));
     }
+
+    /// <summary>The answer came one reply too early, with a step, and only the last one is shown: the user heard nothing.</summary>
+    [Test, CancelAfter(30_000)]
+    public async Task AQuestionDoesNotEndWithoutAnAnswer()
+    {
+        using var desk = new Desk(n => n switch
+        {
+            1 => [new(0, """{"say":"It is open until six.","actions":[""" + Press("Hours") + """],"more_steps":true}""")],
+            2 => Plan("", done: true),
+            _ => [new(0, """{"say":"It is open until six.","actions":[],"more_steps":false}""")]
+        });
+        desk.App.Set(Button("Hours", 100, 100));
+        desk.App.WhenPressed = _ => desk.App.Add(Text("Until 18:00", 100, 400));
+
+        await desk.Do("When does it close?");
+
+        Assert.That(desk.Model.Asked(3), Does.Contain(TurnReasoningPolicy.UnansweredNote), desk.Told());
+        Assert.That(desk.Model.Asked(2), Does.Not.Contain(TurnReasoningPolicy.UnansweredNote));
+        Assert.That(desk.App.Pressed, Is.EqualTo(new[] { "Hours" }));
+    }
+
+    [Test, CancelAfter(30_000)]
+    public async Task AQuestionWithoutAnAnswer_IsAskedAboutOnce()
+    {
+        using var desk = new Desk(_ => Plan("", done: true));
+        desk.App.Set(Button("Hours", 100, 100));
+
+        await desk.Do("When does it close?");
+
+        Assert.That(desk.Model.Requests, Is.EqualTo(2), desk.Told());
+    }
+
+    [TestCase("What's the tallest building in the world?", true)]
+    [TestCase("Who’s the best near me?", true)]
+    [TestCase("read both offers", false)]
+    [TestCase("translate the selected text", false)]
+    [TestCase("Can you tell me who won?", true)]
+    [TestCase("Add milk to my shopping list", false)]
+    [TestCase("Can you open Safari?", false)]
+    [TestCase("Open the page that says how it works", false)]
+    [TestCase("", false)]
+    public void OnlyAQuestionWantsWords(string command, bool wantsWords) => Assert.That(OrchestratorHelpers.AsksForWords(command), Is.EqualTo(wantsWords));
 
     [Test, CancelAfter(30_000)]
     public async Task APlanWithoutSteps_IsAskedAboutOnce()
@@ -116,6 +175,25 @@ public sealed partial class LoopTests
         Assert.That(desk.App.Pressed, Is.EqualTo(new[] { "Format", "Bold" }), desk.Told());
         Assert.That(desk.Model.Requests, Is.EqualTo(1), "one look is enough for a menu and what is in it");
         Assert.That(task.Outcome, Is.EqualTo(TaskRunOutcome.Completed));
+    }
+
+    /// <summary>Some menus are only there while the pointer is over them.</summary>
+    [Test, CancelAfter(30_000)]
+    public async Task ThePointerStaysOverAMenuUntilTheNextStep()
+    {
+        using var desk = new Desk(n => n == 1 ? Plan(Press("Format"), done: false) : Plan(Press("Bold"), done: true));
+        desk.App.Set(Button("Format", 100, 100));
+        desk.App.WhenPressed = n =>
+        {
+            if (n.Title == "Format") desk.App.Add(Button("Bold", 100, 140), Button("Italic", 100, 170));
+            else { desk.App.Remove("Bold"); desk.App.Remove("Italic"); }
+        };
+
+        await desk.Do("make the title stand out");
+
+        Assert.That(desk.App.Pressed, Is.EqualTo(new[] { "Format", "Bold" }), desk.Told());
+        Assert.That(desk.Input.Rests.First(), Is.True);
+        Assert.That(desk.Input.Rests.Skip(1), Is.Not.Empty.And.All.False, "it goes home once nothing needs it");
     }
 
     [Test, CancelAfter(30_000)]
@@ -177,6 +255,32 @@ public sealed partial class LoopTests
         await desk.Do("make the title stand out");
 
         Assert.That(efforts, Is.EqualTo(new[] { "turn 1, Lowest", "turn 2, Lowest", "turn 3, Medium", "turn 4, Lowest", "turn 5, Medium" }), desk.Told());
+    }
+
+    /// <summary>One failed step is no trouble worth telling. After three in a row the bar says that Benson thinks harder, when it does.</summary>
+    [TestCase(ReasoningEffortLevel.Lowest, true)]
+    [TestCase(ReasoningEffortLevel.Medium, false)]
+    [CancelAfter(30_000)]
+    public async Task WhenNothingWorks_TheBarSaysThatBensonThinksHarder(ReasoningEffortLevel effort, bool says)
+    {
+        using var desk = new Desk(n => n switch
+        {
+            1 => Plan(Press("Underline"), done: false),
+            2 => Plan(Press("Strike out"), done: false),
+            3 => Plan(Press("Small caps"), done: false),
+            4 => Plan(Press("Format"), done: false),
+            _ => [new(0, Finished)]
+        });
+        desk.State.ReasoningEffort = effort;
+        var shown = new ConcurrentQueue<string>();
+        desk.Brain.Trace = (kind, _) => { if (kind == "ask") shown.Enqueue(StatusPillPolicy.ResolvedStatusTitle(desk.State.Phase, desk.State.LiveStatusText, false, null, false, null)); };
+        desk.App.Set(Button("Format", 100, 100));
+
+        await desk.Do("make the title stand out");
+
+        string harder = says ? "Thinking harder" : "Thinking";
+        Assert.That(shown, Is.EqualTo(new[] { "Thinking", "Thinking", "Thinking", harder, harder }), desk.Told());
+        Assert.That(desk.State.LiveStatusText, Is.Not.EqualTo("Thinking harder"), "back to normal when the task is over");
     }
 
     /// <summary>Settings were in front, and "Blocked" ended the task. The step is left out, and the model brings the right app forward.</summary>
@@ -294,6 +398,28 @@ public sealed partial class LoopTests
         await task;
 
         Assert.That(desk.App.Pressed, Is.EqualTo(new[] { "Publish", "Cancel" }), desk.Told());
+    }
+
+    /// <summary>"Lower your effort" in the middle of a task: the plan on its way is used, and the next request has the new level.</summary>
+    [Test, CancelAfter(30_000)]
+    public async Task LessEffortWhileWorkingDoesNotDisturbTheWork()
+    {
+        using var desk = new Desk(n => n switch { 1 => Plan(Press("First")), 2 => Plan(Press("Second"), afterMs: 600), _ => Plan(Press("Third"), done: true) });
+        desk.App.Set(Button("First", 100, 100), Button("Second", 100, 200), Button("Third", 100, 300));
+        desk.App.WhenPressed = n => desk.App.Remove(n.Title);
+        desk.State.ReasoningEffort = ReasoningEffortLevel.Medium;
+
+        var task = desk.Do("put these three away");
+        await desk.Until(() => desk.Model.Requests == 2);
+        desk.Brain.InjectSteeringNote("Lower your efforts.");
+        string shown = desk.State.LiveStatusText;
+        await task;
+
+        Assert.That(desk.State.ReasoningEffort, Is.EqualTo(ReasoningEffortLevel.Lowest));
+        Assert.That(shown, Is.EqualTo("Effort: Fast"));
+        Assert.That(desk.App.Pressed, Is.EqualTo(new[] { "First", "Second", "Third" }), desk.Told());
+        Assert.That(desk.Model.Requests, Is.EqualTo(3), "nothing is planned a second time");
+        Assert.That(desk.Model.Asked(3), Does.Not.Contain("Lower your efforts"));
     }
 
     /// <summary>"How many are left?" in the middle of a task: the answer is there at once, and the work goes on.</summary>
@@ -2190,7 +2316,7 @@ public sealed partial class LoopTests
 
         Assert.That(desk.Input.Typed, Has.Count.EqualTo(1), desk.Told());
         Assert.That(desk.Questions, Has.Count.EqualTo(1), string.Join(" | ", desk.Questions));
-        Assert.That(desk.Questions.Single(), Does.Contain("Send in Claude"));
+        Assert.That(desk.Questions.Single(), Does.Contain("Send to Claude"));
     }
 
     /// <summary>The Run box belongs to Explorer. What waits in it is a question when Enter starts it, and not before.</summary>
@@ -3211,6 +3337,28 @@ public sealed partial class LoopTests
         Assert.That(task.Outcome, Is.EqualTo(TaskRunOutcome.Completed));
     }
 
+    /// <summary>A form that was all filled in was never saved, because one step wanted to read the open page like one of the web.</summary>
+    [TestCase("""{"op":"fetch_url","url":"http://127.0.0.1:8765/job"}""", StepMistake.NotPublic)]
+    [TestCase("""{"op":"open_app","target":"-a Notes"}""", StepMistake.NoAppName)]
+    [CancelAfter(30_000)]
+    public async Task AStepThatIsWrittenWrong_IsTold_AndTheTaskGoesOn(string step, string told)
+    {
+        using var desk = new Desk(n => n switch
+        {
+            1 => Plan(step + """,{"op":"press","target":"Cancel"}""", done: false),
+            2 => Plan("""{"op":"press","target":"Save"}""", done: true),
+            _ => [new(0, Finished)]
+        });
+        desk.App.Set(Button("Save", 100, 100), Button("Cancel", 100, 200));
+
+        var task = await desk.Do("fill in the form and save it");
+
+        Assert.That(desk.Model.Asked(2), Does.Contain(told), desk.Told());
+        Assert.That(desk.App.Pressed, Is.EqualTo(new[] { "Save" }), "what was planned behind it is planned again");
+        Assert.That(desk.Questions, Is.Empty);
+        Assert.That(task.Outcome, Is.EqualTo(TaskRunOutcome.Completed), task.Detail);
+    }
+
     // ---------------- helpers ----------------
 
     private static AXNodeSnapshot Option(string name, int y) => new(0, "MenuItem", name, null, 100, y, 120, 18, IsEnabled: true) { Key = $"option {name}", InPopup = true };
@@ -3260,11 +3408,12 @@ public sealed partial class LoopTests
         public Hands Input { get; }
         public Eyes Vision { get; }
         public Shelf Tools { get; } = new();
+        public JarvisMemoryStore Memory { get; }
         public WritingModel Model { get; }
         public AppState State { get; }
         public JarvisOrchestrator Brain { get; }
-        public JarvisMemoryStore Memory { get; }
         public VoiceShortcutStore Shortcuts { get; }
+        public GuideModeController Guide => _guide;
         public ConcurrentQueue<string> Replies { get; } = new();
         public ConcurrentQueue<string> Questions { get; } = new();
         /// <summary>The text on each question.</summary>
@@ -3273,6 +3422,8 @@ public sealed partial class LoopTests
         /// <summary>What happens at a question instead of an answer at once.</summary>
         public Action<Desk>? WhenAsked { get; init; }
         public void Answer(bool yes) => _safety.ResolveConfirmation(yes, p => State.PendingConfirmation = p);
+        /// <summary>The user presses one of the buttons on the card.</summary>
+        public void Click(bool yes) => _safety.Answer(yes, p => State.PendingConfirmation = p);
         private readonly SafetyGate _safety = new();
         /// <summary>See <see cref="EndCheckTests"/>. The other tests count requests, and there it would only be one more.</summary>
         public bool LooksAtTheEnd { init => Brain.LooksAtTheEnd = value; }

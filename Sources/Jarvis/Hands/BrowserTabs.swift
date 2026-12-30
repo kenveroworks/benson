@@ -11,6 +11,8 @@ struct BrowserTab: Equatable, Sendable {
     var isActive: Bool
     /// Its name on the debugging port, when the list came from there.
     var portID: String?
+    /// The tab in the browser's window, when the list came from there.
+    var handle: BrowserWindowTabs.Handle?
     /// Read from the browser's window, which shows no addresses (`BrowserWindowTabs`).
     var isFromWindow: Bool { url.isEmpty && portID == nil }
 
@@ -38,6 +40,9 @@ enum BrowserTabs {
 
     /// The tab in front.
     static let activeTarget = "active tab"
+    static func meansTheOneInFront(_ target: String) -> Bool {
+        ["active", "current", activeTarget, "current tab", "this tab"].contains(target.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+    }
 
     static func place(window: Int, index: Int) -> String { "window \(window) tab \(index)" }
 
@@ -69,7 +74,7 @@ enum BrowserTabs {
     static func pick(_ target: String, now: [BrowserTab], listed: [BrowserTab]) -> Pick {
         let wanted = target.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !wanted.isEmpty else { return .none }
-        if ["active", "current", activeTarget, "current tab", "this tab"].contains(wanted) {
+        if meansTheOneInFront(wanted) {
             return now.first(where: \.isActive).map(Pick.one) ?? .none
         }
         if let place = placeNamed(wanted) {
@@ -97,14 +102,29 @@ enum BrowserTabs {
         return found.count > 1 ? .several(found) : found.first.map(Pick.one) ?? .none
     }
 
-    /// The best kind of match there is: the address, the site's name ("X" is x.com, not every page with an x in it), whole
-    /// words of the title, and only then any part of either.
+    /// The tab a bare name of a site stands for ("close X"): the one in front when it shows that site, else the only one that
+    /// does. nil when it could be any of several, or none.
+    static func meant(by site: String, called name: String = "", among open: [BrowserTab]) -> BrowserTab? {
+        let fitting = open.filter { isOn($0, site: site, called: name) }
+        return fitting.first(where: \.isActive) ?? (fitting.count == 1 ? fitting[0] : nil)
+    }
+
+    /// What the model is told when several tabs fit. "All" is no way out of not knowing which one.
+    static func whichOne(_ several: [BrowserTab], of open: [BrowserTab], asked: String) -> String {
+        let inFront = several.first(where: \.isActive).flatMap { open.firstIndex(of: $0) }.map { ": \($0 + 1) is in front, and is meant when the user only named the site" } ?? ""
+        return "\(several.count) open tabs match, none closed. Send `close_tab` again with the number of the one that is meant as `target`\(inFront). "
+            + "'all \(asked.prefix(40))' closes every one, only for when the user asked for that:"
+    }
+
+    /// The best kind of match there is: the address, the site's name ("X" is x.com, not every page with an x in it), a part
+    /// of the title that says just that ("Plan - Google Docs"), whole words of the title, and only then any part of either.
     private static func named(_ wanted: String, in tabs: [BrowserTab]) -> [BrowserTab] {
         let joined = wanted.filter { !$0.isWhitespace }
         let phrase = words(wanted)
         let ways: [(BrowserTab) -> Bool] = [
             { isOn($0, site: wanted) },
             { (URL(string: $0.url)?.host?.lowercased().split(separator: ".").dropLast() ?? []).contains { $0 == joined } },
+            { isCalled($0, [wanted]) },
             { phrase.count > 2 && words($0.title).contains(phrase) },
             { $0.title.lowercased().contains(wanted) || $0.url.lowercased().contains(wanted) }
         ]
@@ -118,14 +138,23 @@ enum BrowserTabs {
     /// The words of a text with one space around each.
     private static func words(_ text: String) -> String { " " + text.lowercased().split { !$0.isLetter && !$0.isNumber }.joined(separator: " ") + " " }
 
-    /// Whether the tab shows a page of `site` ("x.com"). A tab whose address is not known is told by its title, which nearly
-    /// always names the site ("Home / X").
-    static func isOn(_ tab: BrowserTab, site: String) -> Bool {
+    /// Whether the tab shows a page of `site` ("x.com"), which the user calls `name`. A tab whose address is not known is told
+    /// by its title, where nearly every site has a part for its own name: "Home / X", "Inbox - Gmail". A name among other
+    /// words says nothing: "SpaceX vs X explained - YouTube".
+    static func isOn(_ tab: BrowserTab, site: String, called name: String = "") -> Bool {
         guard tab.isFromWindow else { return SystemToolsEngine.tabURLMatchesHost(tab.url, targetHost: site) }
         let host = site.lowercased().hasPrefix("www.") ? String(site.dropFirst(4)) : site
-        let labels = host.split(separator: ".")
-        guard labels.count > 1, !host.contains(" ") else { return false }
-        return words(tab.title).contains(words(host)) || words(tab.title).contains(words(String(labels[labels.count - 2])))
+        guard host.contains("."), !host.contains(" ") else { return false }
+        return isCalled(tab, [name, host, RequestedSitePolicy.mainLabel(ofBareDomain: host) ?? ""])
+    }
+
+    /// Whether one part of the tab's title says just one of these names. A number in front of it counts messages: "(5) YouTube".
+    private static func isCalled(_ tab: BrowserTab, _ names: [String]) -> Bool {
+        let names = Set(names.map(NameMatcher.joined)).subtracting([""])
+        return NameCatalog.parts(ofTitle: tab.title).contains { part in
+            let bare = part.trimmingCharacters(in: .whitespaces)
+            return names.contains(NameMatcher.joined(bare)) || names.contains(NameMatcher.joined(String(bare.trimmingPrefix(/\(\d+\+?\)/))))
+        }
     }
 
     /// "3" of `3. [W1] "Home" (example.com)`.
@@ -189,9 +218,9 @@ enum BrowserTabs {
 enum TabRequest {
     private static let closing: Set<String> = ["close", "closing", "shut", "kill", "exit", "quit", "remove", "ditch"]
 
-    /// `said`: the user's own words, never page content, a line for each time they spoke. `url`: the tab that would close,
-    /// when known.
-    static func asksToClose(_ said: String, url: String = "") -> Bool {
+    /// `said`: the user's own words, never page content, a line for each time they spoke. `url` and `title`: of the tab that
+    /// would close, as far as they are known.
+    static func asksToClose(_ said: String, url: String = "", title: String = "") -> Bool {
         guard let command = AppCloseRequest.lastAboutClosing(said) else { return false }
         let words = OutboundSendPolicy.words(command)
         let verbs = words.indices.filter { i in
@@ -199,16 +228,19 @@ enum TabRequest {
         }
         guard !verbs.isEmpty, !verbs.contains(where: { OutboundSendPolicy.isHeldBack(words, at: $0) }) else { return false }
         if words.contains(where: ["tab", "tabs", "page", "pages", "site", "sites", "website", "websites"].contains) { return true }
+        let host = URL(string: url.contains("://") ? url : "https://\(url)")?.host
         // The model often gives the tab's title: "close X" and "Home / X".
-        if let verb = verbs.first, isNamed(Array(words[(verb + 1)...]), in: url) { return true }
-        guard let host = URL(string: url.contains("://") ? url : "https://\(url)")?.host else { return false }
+        if let verb = verbs.first, isNamed(Array(words[(verb + 1)...]), title: title.isEmpty ? url : title, host: host) { return true }
+        guard let host else { return false }
         return SafetyGate.hostMatchesAllowed(host, allowedWebHosts: RequestedSitePolicy.spokenNameEntries(from: command))
     }
 
-    /// Whether what was said behind "close" is, whole, one of the names in the tab's title.
-    private static func isNamed(_ said: [String], in title: String) -> Bool {
-        guard !title.contains("://"), let words = DesktopCommand.bareWords(of: said.joined(separator: " ")) else { return false }
+    /// Whether what was said behind "close" is, whole, the name of the tab's site or one of the names in its title.
+    private static func isNamed(_ said: [String], title: String, host: String?) -> Bool {
+        guard let words = DesktopCommand.bareWords(of: said.joined(separator: " ")) else { return false }
         let name = NameMatcher.joined(words.drop { ["of", "the", "my", "that"].contains($0) }.joined())
-        return !name.isEmpty && NameCatalog.names(inTitle: title).contains { NameMatcher.joined($0) == name }
+        guard !name.isEmpty else { return false }
+        return host.flatMap(RequestedSitePolicy.mainLabel(ofBareDomain:)) == name
+            || !title.contains("://") && NameCatalog.names(inTitle: title).contains { NameMatcher.joined($0) == name }
     }
 }

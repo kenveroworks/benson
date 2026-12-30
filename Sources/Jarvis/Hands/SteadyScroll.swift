@@ -53,17 +53,18 @@ struct SteadyScroll: Sendable {
     /// `isHeld`: the user is saying something that may be for Benson, so the page rests. `ended`: why to stop, if so.
     @MainActor
     func run(
-        startingAt point: CGPoint?, middle: CGPoint?, frontPID: pid_t,
+        startingAt point: CGPoint?, window: CGRect?, frontPID: pid_t,
         isHeld: @escaping @MainActor () -> Bool, ended: @escaping @MainActor () -> End?
     ) async -> End {
         let wheel = Wheel(self)
         if let point { await Self.put(pointerAt: point) }
-        let hand = Hand()
+        let hand = Hand(), own = SettleDetector.shared.movingByItself()
         let turning = Task.detached(priority: .userInitiated) { await wheel.turn() }
         defer { turning.cancel() }
 
         let began = ProcessInfo.processInfo.systemUptime
-        var movedAt = began, lookedAt = began, hasMoved = false, triedMiddle = point != nil
+        var movedAt = began, lookedAt = began, placedAt = began, hasMoved = false
+        var places = point == nil ? window.map { Self.otherPlaces(in: $0, pointer: InputInjector.shared.currentMouseLocation()) } ?? [] : []
         while true {
             try? await Task.sleep(nanoseconds: 80_000_000)
             if Task.isCancelled { return .cancelled }
@@ -78,19 +79,24 @@ struct SteadyScroll: Sendable {
             guard now - lookedAt >= 0.5 else { continue }
             // Without a live picture there is no telling, so it goes on.
             let canSee = SettleDetector.shared.pixelsAvailable(at: nil)
-            let moved = canSee ? await SettleDetector.shared.waitForChange(since: lookedAt, timeoutMs: 0) : true
+            let moved = canSee ? await SettleDetector.shared.waitForChange(since: lookedAt, timeoutMs: 0, besides: own) : true
             if moved {
                 movedAt = now
                 hasMoved = true
             }
             lookedAt = now
             // The pointer rests on something that does not scroll, such as a tab.
-            if !hasMoved, !triedMiddle, now - began > 0.9, let middle {
-                triedMiddle = true
-                await Self.put(pointerAt: middle)
+            if !hasMoved, !places.isEmpty, now - placedAt > 0.9 {
+                placedAt = now
+                await Self.put(pointerAt: places.removeFirst())
             }
             if now - movedAt >= Self.stillSeconds { return .pageEnd }
         }
+    }
+
+    /// Where else to scroll in a window when nothing moves under the pointer: its middle, then the side away from the pointer.
+    static func otherPlaces(in window: CGRect, pointer: CGPoint) -> [CGPoint] {
+        [CGPoint(x: window.midX, y: window.midY), CGPoint(x: window.minX + window.width * (pointer.x < window.midX ? 0.75 : 0.25), y: window.midY)]
     }
 
     private static func put(pointerAt point: CGPoint) async {

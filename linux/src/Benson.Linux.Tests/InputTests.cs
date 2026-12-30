@@ -268,19 +268,23 @@ public sealed class LinuxInputInjectorTests
         var backend = new RecordingBackend { Pointer = user, MayGoBack = true };
         using var input = new LinuxInputInjector(backend, null);
         await input.HoverAsync(menu);
-        await Task.Delay(BorrowedPointer.SettlesForMs * 3);
+        input.ScreenIsAtRest();
         Assert.That(backend.Pointer, Is.EqualTo(menu), "what shows under it is still needed");
         await input.ClickAsync(item);
-        Assert.That(backend.Pointer, Is.EqualTo(item), "nothing waits for it");
-        Assert.That(await Eventually(() => backend.Pointer == user), Is.True);
+        Assert.That(backend.Pointer, Is.EqualTo(item), "the app still has to notice the click");
+        input.ScreenIsAtRest();
+        Assert.That(backend.Pointer, Is.EqualTo(user));
         await input.DragAsync(menu, item);
-        Assert.That(await Eventually(() => backend.Pointer == user), Is.True);
+        input.ScreenIsAtRest(broughtMore: true);
+        Assert.That(backend.Pointer, Is.EqualTo(item), "what it brought up may only be there while the pointer is");
+        input.ScreenIsAtRest();
+        Assert.That(backend.Pointer, Is.EqualTo(user));
         input.Scroll(0, -6, item);
-        Assert.That(await Eventually(() => backend.Pointer == user), Is.True);
+        Assert.That(await Eventually(() => backend.Pointer == user, BorrowedPointer.LatestMs * 2), Is.True, "where nobody looks it goes by itself");
 
         backend.MayGoBack = false;
         await input.ClickAsync(item);
-        await Task.Delay(BorrowedPointer.SettlesForMs * 3);
+        input.ScreenIsAtRest();
         Assert.That(backend.Pointer, Is.EqualTo(item));
     }
 
@@ -294,7 +298,8 @@ public sealed class LinuxInputInjectorTests
         input.HumanMouseOverride += () => Interlocked.Increment(ref overrides);
         ulong token = input.BeginAgentActing();
         await input.ClickAsync(new PointD(100, 100));
-        Assert.That(await Eventually(() => backend.Pointer == new PointD(800, 800)), Is.True);
+        input.ScreenIsAtRest();
+        Assert.That(backend.Pointer, Is.EqualTo(new PointD(800, 800)));
         await Task.Delay(60);
         monitor.Move(new PointD(810, 805));
         await Task.Delay(50);
@@ -303,7 +308,8 @@ public sealed class LinuxInputInjectorTests
 
         // It goes back after Benson has finished. Where it was put then says nothing about the next time.
         await input.ClickAsync(new PointD(100, 100));
-        Assert.That(await Eventually(() => backend.Pointer == new PointD(800, 800)), Is.True);
+        input.ScreenIsAtRest();
+        Assert.That(backend.Pointer, Is.EqualTo(new PointD(800, 800)));
         token = input.BeginAgentActing();
         await Task.Delay(60);
         monitor.Move(new PointD(300, 300));

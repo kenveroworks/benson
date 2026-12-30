@@ -329,8 +329,7 @@ final class TalkOverRigTests: XCTestCase {
         StatusPillController.shared.isDisplayEnabled = false
         ParakeetLocalSTT.setActiveChoice(.englishV2)
         ParakeetLocalSTT.shared.refreshInstallState()
-        let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false)!
-        let started = await manager.startWithoutMicrophone(format: format)
+        let started = await manager.startWithoutMicrophone()
         try XCTSkipUnless(started, "Earlybird did not start")
         if ParakeetLocalSTT.isModelDownloaded(.englishV2) {
             ParakeetLocalSTT.shared.warmLoadIfInstalled()
@@ -381,6 +380,7 @@ final class TalkOverRigTests: XCTestCase {
             manager.onCommandReady = { text, _ in notes.commands.append(.init(at: now(), text: text)) }
             let replyEnds = s.replyAt + reply.samples.count, total = max(replyEnds, s.end) + 4 * 16_000
             await Task.detached(priority: .userInitiated) {
+                let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false)!
                 let start = ContinuousClock.now, host = ProcessInfo.processInfo.systemUptime
                 var at = 0
                 while at < total {

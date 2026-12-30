@@ -25,8 +25,8 @@ final class Errand: ObservableObject, Identifiable {
     struct Needs {
         /// One answer of the AI's, for the turns so far.
         var ask: @MainActor (_ turns: [SideRequest.Turn]) async throws -> String
-        /// True for a site where the user signed in or helped, so what it shows is theirs.
-        var isPersonal: @MainActor (_ host: String) -> Bool = { _ in false }
+        /// For a host where the user signed in or helped, so what it shows is theirs: the host up to which that is so.
+        var personalHost: @MainActor (_ host: String) -> String? = { _ in nil }
         /// Says why no more may be spent, or nil.
         var limit: @MainActor () -> String? = { nil }
         var explain: @MainActor (any Error) -> String = { $0.localizedDescription }
@@ -38,9 +38,10 @@ final class Errand: ObservableObject, Identifiable {
     /// What it waits for at this moment.
     enum Wait: String { case page = "the page", ai = "the AI" }
 
-    static let maxTurns = 40
     /// Doing the same three times over helps nobody.
     static let maxRepeats = 3
+    /// So many steps in a row that would give something of the user's away, and it ends.
+    static let maxSentBack = 5
 
     let id = UUID()
     /// What the user calls it.
@@ -69,8 +70,13 @@ final class Errand: ObservableObject, Identifiable {
     private var answer: CheckedContinuation<String?, Never>?
     /// Where it is now, and what it has seen on the way there.
     private var place = ErrandRules.Place()
-    /// How often it was told to do without a packed address or search. It asks the user when that is no way.
-    private var timesSentAnotherWay = 0
+    /// The page that was typed in last. What waits there to be sent waits until another page is there.
+    private var typedIn = ""
+    private var typed: [(id: String, text: String)] = []
+    /// The only host that an answer to the open question may be typed on, with what is below it. Empty: none.
+    private(set) var asksFor = ""
+    /// The steps in a row that it was told to do without something that may be the user's.
+    private var sentBack = 0
 
     init(name: String, task: String, page: ErrandPage, rules: ErrandRules, needs: Needs) {
         (self.name, self.task, self.page, self.rules, self.needs) = (name, task, page, rules, needs)
@@ -109,8 +115,8 @@ final class Errand: ObservableObject, Identifiable {
         if let url {
             do { try await page.open(url) } catch { results.append("open \(url.absoluteString): \(ErrandPage.explain(error))") }
         }
-        var before: [ErrandStep] = [], repeats = 0, readFrom = 0, oddAnswers = 0
-        for _ in 0..<Self.maxTurns {
+        var before: [ErrandStep] = [], repeats = 0, readFrom = 0, oddAnswers = 0, reach = ErrandReach()
+        while true {
             guard !Task.isCancelled else { return }
             await untilLetGo()
             if let why = needs.limit() { return stop(why) }
@@ -118,13 +124,15 @@ final class Errand: ObservableObject, Identifiable {
             let look = await page.look(textFrom: readFrom)
             guard !Task.isCancelled else { return }
             looks += 1
-            if let host = page.view.url?.host {
-                place.host = host
-                if needs.isPersonal(host) { place.personal.insert(ErrandRules.site(host)) }
-            }
-            place.title = look.snapshot?.title ?? ""
+            let isLast = reach.isLast(look)
+            // The page that was read says where it is from. One that could not be read is from nowhere, so nothing is for it.
+            (place.host, place.title) = (look.snapshot?.host ?? "", look.snapshot?.title ?? "")
+            place.isSecure = look.snapshot.flatMap { URL(string: $0.url)?.scheme } != "http"
+            let at = look.snapshot.flatMap { URL(string: $0.url) } ?? page.view.url
+            if let at, let host = at.host, let theirs = needs.personalHost(host) { place.personal.insert(ErrandRules.siteKey(theirs, isSecure: at.scheme != "http")) }
+            if let snapshot = look.snapshot, snapshot.docId != typedIn { (place.typed, typed) = ("", []) }
             readFrom = 0
-            tell(ErrandPlan.describe(look, results: results + page.takeEvents()))
+            tell(ErrandPlan.describe(look, results: results + page.takeEvents()) + (isLast ? ErrandReach.lastWords : ""))
             let answer: String
             waits(for: .ai)
             let asked = Date()
@@ -136,7 +144,7 @@ final class Errand: ObservableObject, Identifiable {
             waits(for: .page)
             guard let plan = ErrandPlan(answer: answer), !plan.steps.isEmpty else {
                 oddAnswers += 1
-                guard oddAnswers < Self.maxRepeats else { return stop("The AI did not say what to do next.") }
+                guard !isLast, oddAnswers < Self.maxRepeats else { return stop("The AI did not say what to do next.") }
                 results = ["Your answer could not be read. Answer with one JSON object that has steps."]
                 continue
             }
@@ -147,7 +155,8 @@ final class Errand: ObservableObject, Identifiable {
             before = plan.steps
             results = repeats >= Self.maxRepeats - 1 ? ["You have done the same \(repeats + 1) times. Try another way, or ask the user."] : []
             guard repeats <= Self.maxRepeats else { return stop("It got stuck: \(note)") }
-            for step in plan.steps {
+            // After the last look only the answer counts: any other step leads to a page that nobody looks at any more.
+            for step in isLast ? plan.steps.filter({ $0.op == "done" }) : plan.steps {
                 guard !Task.isCancelled else { return }
                 if step.op == "done" {
                     needs.log("Background task done after \(looks) looks and \(clock(at: Date()))")
@@ -160,8 +169,9 @@ final class Errand: ObservableObject, Identifiable {
                 results.append(said)
                 if !goesOn { break }
             }
+            guard sentBack < Self.maxSentBack else { return stop("It could not go on without giving away something that may be yours.") }
+            guard !isLast else { return stop("It took too many steps.") }
         }
-        stop("It took too many steps.")
     }
 
     private func waits(for what: Wait) { wait = (what, Date()) }
@@ -201,33 +211,41 @@ final class Errand: ObservableObject, Identifiable {
         let element = step.id.flatMap { id in look.snapshot?.elements.first { $0.id == id } }
         do {
             if ErrandStep.needsElement.contains(step.op), element == nil { return ("\(label): there is no such control in view", false) }
-            if step.op != "ask", let refused = await mayDo(step, element) { return ("\(label): \(refused)", false) }
             let document = look.snapshot?.docId ?? "", id = step.id ?? ""
+            let press = try await step.op == "click" ? page.whatPressSends(id, in: document, typed: typed) : nil
+            if step.op != "ask", let refused = await mayDo(step, element, press) { return ("\(label): \(refused)", false) }
+            if ["open", "search", "type", "choose"].contains(step.op) { sentBack = 0 }
             switch step.op {
             case "open", "search":
                 guard let url = Self.address(step) else { return ("\(label): that is no web address", false) }
-                place.typed = ""
                 try await page.open(url)
                 return ("\(label): done", false)
             case "click":
                 let was = page.view.url
-                try await page.click(id, in: document)
-                await page.rest()
+                try await sending(press) {
+                    try await page.click(id, in: document)
+                    typed.removeAll { press?.searched.contains($0.id) == true }
+                    await page.rest()
+                }
                 let isElsewhere = page.view.url != was
-                if isElsewhere { place.typed = "" }
                 return ("\(label) \"\(element?.name.prefix(60) ?? "")\": done", !isElsewhere)
             case "type":
                 let text = step.text ?? ""
                 try await page.type(text, into: id, in: document)
-                place.typed = text
+                (place.typed, typedIn) = (text, document)
+                typed.removeAll { $0.id == id }
+                typed.append((id, text))
                 guard step.enter == true else { return ("\(label): done", true) }
-                let sends = await page.whatEnterPresses()
-                if !sends.isSearch, let refused = await mayDo(ErrandStep(op: "click", id: id), PageElement(id: id, role: "button", name: sends.label.isEmpty ? "Submit" : sends.label, rect: [])) {
+                let enter = try await page.whatEnterSends(in: document), button = enter.label.isEmpty && !enter.isSearch ? "Submit" : enter.label
+                if let refused = await mayDo(ErrandStep(op: "click", id: id), PageElement(id: id, role: "button", name: button, rect: []), enter) {
                     return ("\(label): typed, but not sent off: \(refused)", false)
                 }
-                await page.enter()
-                await page.rest()
+                try await sending(enter) {
+                    try await page.enter(in: document)
+                    await page.rest()
+                }
                 place.typed = ""
+                if enter.isSearch { typed.removeAll { $0.id == id } }
                 return ("\(label): done, and sent off", false)
             case "choose":
                 try await page.choose(step.text ?? "", in: id, of: document)
@@ -255,15 +273,24 @@ final class Errand: ObservableObject, Identifiable {
         }
     }
 
+    /// From then on a form that posts counts there, also with nothing typed by it: where it was, where it went and where that led.
+    private func sending(_ press: ErrandPress?, _ work: @MainActor () async throws -> Void) async throws {
+        guard let press, rules.message(in: press, at: place) != nil else { return try await work() }
+        place.sentTo.formUnion([place.host, URL(string: press.to)?.host ?? ""].filter { !$0.isEmpty }.map(ErrandRules.site))
+        try await work()
+        if let host = page.view.url?.host { place.sentTo.insert(ErrandRules.site(host)) }
+    }
+
     /// Nil when it may, else what the AI is told.
-    private func mayDo(_ step: ErrandStep, _ element: PageElement?) async -> String? {
-        guard let risk = rules.risk(of: step, on: element, at: place) else { return nil }
+    private func mayDo(_ step: ErrandStep, _ element: PageElement?, _ press: ErrandPress?) async -> String? {
+        guard let risk = rules.risk(of: step, on: element, at: place, press: press) else { return nil }
         if risk.isNever { return "not allowed: \(risk.why)" }
-        if risk.hasAPlainerWay, timesSentAnotherWay < 2 {
-            timesSentAnotherWay += 1
-            return ErrandRules.plainerWay
+        if let instead = risk.instead {
+            sentBack += 1
+            return "not done, because \(risk.why): \(instead)"
         }
         guard let words = await ask(risk.why, yesNo: true) else { return "the user stopped it" }
+        if words == Self.yes, let once = risk.once { place.agreed.insert(once) }
         return words == Self.yes ? nil : "the user said no\(words.isEmpty ? "" : ": \(words)")"
     }
 
@@ -272,10 +299,15 @@ final class Errand: ObservableObject, Identifiable {
 
     private func ask(_ question: String, yesNo: Bool) async -> String? {
         guard !Task.isCancelled, !state.isOver else { return nil }
-        return await withCheckedContinuation { continuation in
+        let site = ErrandRules.siteKey(place)
+        let words = await withCheckedContinuation { continuation in
             answer = continuation
+            asksFor = yesNo ? "" : RequestedSitePolicy.canonical(place.host)
             state = .asking(question, yesNo: yesNo)
         }
+        // Their own words may go where they were asked for them, and nowhere else.
+        if let words, words != Self.yes { place.told[site, default: ""] += " \(words)" }
+        return words
     }
 
     nonisolated static func address(_ step: ErrandStep) -> URL? {

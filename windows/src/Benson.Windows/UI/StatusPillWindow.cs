@@ -59,6 +59,8 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
     private static readonly WpfMedia.SolidColorBrush WorkingBorderNotedBrush = WpfHelpers.HexBrush("#D94DDB8A");
     private static readonly WpfMedia.SolidColorBrush WorkingBorderAmberBrush = WpfHelpers.HexBrush("#66FFB340");
     private static readonly WpfMedia.SolidColorBrush WorkingBorderErrorBrush = WpfHelpers.HexBrush("#66FF5A5F");
+    private static readonly WpfMedia.SolidColorBrush AskingFillBrush = WpfHelpers.HexBrush(StatusPillPolicy.AskingFill);
+    private static readonly WpfMedia.SolidColorBrush ErrorFillBrush = WpfHelpers.HexBrush(StatusPillPolicy.ErrorFill);
     private static readonly WpfMedia.SolidColorBrush ErrorTextBrush = WpfHelpers.HexBrush("#FFFFB4B7");
     private static readonly WpfMedia.SolidColorBrush SendDisabledBrush = WpfHelpers.HexBrush("#52FFFFFF");
 
@@ -101,7 +103,8 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
     private readonly BensonMarkView _readyMark = new(MarkSize);
     private readonly WpfControls.Canvas _mutedGlyph = BuildMicGlyph(WpfMedia.Brushes.White, isMuted: true);
     private readonly WpfControls.TextBlock _readyPromptText;
-    private HeardLine? _readyLine, _statusLine;
+    private HearingLine? _readyLine, _statusLine;
+    private ListeningLine _confirmListens = null!, _lightListens = null!;
     private readonly WpfControls.Border _readyHotkeyHintBorder;
     private readonly WpfControls.TextBlock _readyHotkeyHintText;
     /// <summary>The x beside what Benson keeps an eye on.</summary>
@@ -717,6 +720,8 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
             case nameof(AppState.StatusPillPlacement):
             case nameof(AppState.TopBarSpots):
             case nameof(AppState.AlwaysShowCommandBar):
+            case nameof(AppState.ShowsMascot):
+            case nameof(AppState.IsSmiling):
             case nameof(AppState.TalkKeys):
             case nameof(AppState.WakeWord):
             case nameof(AppState.StealthOnScreenShare):
@@ -741,13 +746,24 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
         Dispatcher.BeginInvoke(new Action(RefreshHeardWords));
     }
 
+    /// <summary>The bar shows the wave while the user speaks, a card their words.</summary>
     private void RefreshHeardWords()
     {
         if (_disposed) return;
-        bool isHearing = _readyLine?.Refresh(_isOpenMicVisual) == true;
-        // The user's words and what the bar has to say need the room.
+        bool isHearing = _readyLine?.Refresh(_isOpenMicVisual, _appState.KeepsStill) == true;
+        // While the user speaks there is only the wave, and what the bar has to say needs the room.
         _readyHotkeyHintBorder.Visibility = isHearing || _readyHotkeyHintText.Text.Length == 0 || _appState.BarLine is not null ? Wpf.Visibility.Collapsed : Wpf.Visibility.Visible;
-        _statusLine?.Refresh(StatusPillPolicy.ShowsHeardWords(_appState));
+        _statusLine?.Refresh(StatusPillPolicy.ShowsHeardWords(_appState), _appState.KeepsStill);
+        RefreshCardWords();
+    }
+
+    /// <summary>The card shows that it is listening, and the words it hears.</summary>
+    private void RefreshCardWords()
+    {
+        bool hears = _appState.HearsAnswers;
+        _confirmListens.Refresh(hears);
+        _lightListens.Refresh(hears);
+        _confirmListens.Visibility = hears && _confirmVoiceHint.Text.Length > 0 ? Wpf.Visibility.Visible : Wpf.Visibility.Collapsed;
     }
 
     private void OnGuideStateChanged() => SyncNow();
@@ -927,6 +943,7 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
                                     !isPausedState &&
                                     (phase == JarvisPhase.Error || (!string.IsNullOrWhiteSpace(errorLabel) && phase == JarvisPhase.Sleeping));
 
+                _statusPill.Background = pending is not null ? AskingFillBrush : isErrorState ? ErrorFillBrush : WpfHelpers.BlackBrush;
                 if (pending is not null)
                 {
                     // Amber inline header bar directly above the confirmation card
@@ -1004,6 +1021,7 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
             }
         }
 
+        _updateCard.Figure = _appState.MarkFigure;
         _updateCard.Show(_isTypingMode || question is not null ? null : _appState.UpdateCard);
         PlaceBar();
 
@@ -1060,7 +1078,7 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
             button.RenderTransformOrigin = new Wpf.Point(0.5, 0.5);
             button.RenderTransform = new WpfMedia.ScaleTransform(pressed, pressed);
         }
-        _confirmArea.IsHitTestVisible = !answer.IsYes() && !answer.IsNo();
+        _confirmArea.IsHitTestVisible = !answer.IsGiven();
         WpfAnim.DoubleAnimation? To(double value) => leaves
             ? new WpfAnim.DoubleAnimation(1, value, TimeSpan.FromSeconds(AppState.LeaveSeconds)) { EasingFunction = new WpfAnim.QuadraticEase { EasingMode = WpfAnim.EasingMode.EaseIn } }
             : null;
@@ -1100,7 +1118,7 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
         _confirmAllow.Content = copy.Allow;
         _confirmDeny.Content = copy.Deny;
         _confirmVoiceHint.Text = copy.SpokenAnswers();
-        _confirmVoiceHint.Visibility = _appState.RequireVoiceConfirmation && _confirmVoiceHint.Text.Length > 0 ? Wpf.Visibility.Visible : Wpf.Visibility.Collapsed;
+        RefreshCardWords();
         string? reply = _appState.CardTalk.Words;
         _cardReply.Width = _confirmCard.Width;
         _cardReply.Visibility = reply is null ? Wpf.Visibility.Collapsed : Wpf.Visibility.Visible;
@@ -1133,13 +1151,15 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
     private void UpdateReadyMicVisual()
     {
         bool isMuted = _appState.IsMuted;
-        bool listeningOff = !_isOpenMicVisual && (!_appState.IsWakeListeningEnabled || _appState.IsListeningPausedForLock);
-        _readyMark.Visibility = isMuted ? Wpf.Visibility.Hidden : Wpf.Visibility.Visible;
-        _mutedGlyph.Visibility = isMuted ? Wpf.Visibility.Visible : Wpf.Visibility.Collapsed;
+        // Without the mascot, which sleeps then, the crossed-out microphone says it.
+        bool showsMutedGlyph = isMuted && !_appState.ShowsMascot;
+        _readyMark.Visibility = showsMutedGlyph ? Wpf.Visibility.Hidden : Wpf.Visibility.Visible;
+        _mutedGlyph.Visibility = showsMutedGlyph ? Wpf.Visibility.Visible : Wpf.Visibility.Collapsed;
         _mutedGlyph.Opacity = _isMicHovered ? 1.0 : 0.85;
-        _readyMark.Show(
-            listeningOff ? BensonMark.Palette.SoftBlue : BensonMark.Palette.Blue,
-            _isOpenMicVisual ? BensonMark.Motion.Voice : BensonMark.Motion.Still);
+        var (palette, motion) = BensonMark.RestingLook(
+            _isOpenMicVisual, _appState.IsWakeListeningEnabled && !_appState.IsListeningPausedForLock, isMuted, _appState.IsSmiling);
+        _readyMark.Figure = _appState.MarkFigure;
+        _readyMark.Show(palette, motion);
         _readyMark.Opacity = _isOpenMicVisual || _isMicHovered ? 1.0 : 0.92;
         _readyMicButton.ToolTip = StatusPillPolicy.MicrophoneHint(_isOpenMicVisual, isMuted, _appState.IsWakeListeningEnabled, _appState.IsListeningPausedForLock);
         WpfAutomation.AutomationProperties.SetName(_readyMicButton, isMuted ? "Microphone muted" : "Microphone");
@@ -1150,11 +1170,17 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
         if (_disposed) return;
         _readyMark.SetLevel(_appState.VoiceMeter.Level);
         _workingMark.SetLevel(_appState.VoiceMeter.Level);
+        _readyLine?.ShowVoice(_appState.KeepsStill);
+        _statusLine?.ShowVoice(_appState.KeepsStill);
+        if (_appState.Phase != JarvisPhase.Confirming) return;
+        _confirmListens.ShowVoice(_appState.VoiceMeter, _appState.KeepsStill);
+        _lightListens.ShowVoice(_appState.VoiceMeter, _appState.KeepsStill);
     }
 
     private void ShowWorkingMark(JarvisPhase phase, bool isRecording = false, bool isError = false, bool isPaused = false)
     {
         var (palette, motion) = BensonMark.Look(phase, isRecording, isError, isPaused);
+        _workingMark.Figure = _appState.MarkFigure;
         _workingMark.Show(palette, motion);
         _workingMark.Opacity = isPaused ? 0.75 : 1.0;
         bool isMuted = _appState.IsMuted && !isRecording && !isError;
@@ -1357,7 +1383,8 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
     {
         var cmd = (_inputBox.Text ?? string.Empty).Trim();
         var prev = _previousHwnd;
-        bool steering = _hasRunningTask();
+        // A card can be open without a task, and then it is what the words are for.
+        bool steering = _hasRunningTask() || _appState.PendingConfirmation is not null;
         ExitTypingMode(restoreFocus: false);
 
         if (cmd.Length == 0)
@@ -1501,7 +1528,7 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
             VerticalAlignment = Wpf.VerticalAlignment.Center,
             TextTrimming = Wpf.TextTrimming.CharacterEllipsis
         };
-        _readyLine = new HeardLine(promptText, _appState.LiveCaption);
+        _readyLine = new HearingLine(promptText, _appState.LiveCaption, _appState.VoiceMeter);
         WpfControls.Grid.SetColumn(_readyLine, 0);
 
         var hkText = new WpfControls.TextBlock
@@ -1795,7 +1822,7 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
             TextTrimming = Wpf.TextTrimming.CharacterEllipsis,
             VerticalAlignment = Wpf.VerticalAlignment.Center
         };
-        _statusLine = new HeardLine(label, _appState.LiveCaption);
+        _statusLine = new HearingLine(label, _appState.LiveCaption, _appState.VoiceMeter);
         WpfControls.Grid.SetColumn(_statusLine, 1);
 
         clickRow.Children.Add(recDot);
@@ -2204,7 +2231,10 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
         {
             FontFamily = WpfHelpers.UiFont,
             FontSize = 12,
-            Foreground = WpfHelpers.HexBrush("#8CFFFFFF"),
+            Foreground = WpfHelpers.HexBrush("#8CFFFFFF")
+        };
+        _confirmListens = new ListeningLine(voiceHint, _appState.LiveCaption, room: 275)
+        {
             Margin = new Wpf.Thickness(0, 13, 0, 0),
             HorizontalAlignment = Wpf.HorizontalAlignment.Center
         };
@@ -2214,7 +2244,7 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
         stack.Children.Add(message);
         stack.Children.Add(detailBox);
         stack.Children.Add(buttons);
-        stack.Children.Add(voiceHint);
+        stack.Children.Add(_confirmListens);
 
         var card = new WpfControls.Border
         {
@@ -2269,9 +2299,9 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
             FontSize = 11,
             Foreground = WpfHelpers.HexBrush("#80FFFFFF"),
             TextTrimming = Wpf.TextTrimming.CharacterEllipsis,
-            VerticalAlignment = Wpf.VerticalAlignment.Center,
-            Margin = new Wpf.Thickness(0, 0, 10, 0)
+            VerticalAlignment = Wpf.VerticalAlignment.Center
         };
+        _lightListens = new ListeningLine(place, _appState.LiveCaption) { Margin = new Wpf.Thickness(0, 0, 10, 0) };
         var deny = MakeConfirmButton("Not now", "#24FFFFFF", "#38FFFFFF", () => _onResolveConfirmation(false), isSmall: true);
         var allow = MakeConfirmButton("Send", "#FF0A6EED", "#FF2A84F5", AllowIfReady, isSmall: true);
         _lightTick.Margin = allow.Margin = new Wpf.Thickness(6, 0, 0, 0);
@@ -2283,7 +2313,7 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
         WpfControls.Grid.SetColumn(allow, 2);
         WpfControls.Grid.SetColumn(_lightTick, 2);
         WpfControls.Grid.SetColumn(_lightCross, 1);
-        foreach (var part in new Wpf.UIElement[] { place, deny, allow, _lightTick, _lightCross }) row.Children.Add(part);
+        foreach (var part in new Wpf.UIElement[] { _lightListens, deny, allow, _lightTick, _lightCross }) row.Children.Add(part);
         return (row, place, deny, allow);
     }
 

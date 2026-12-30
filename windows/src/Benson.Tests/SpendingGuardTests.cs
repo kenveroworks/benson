@@ -85,9 +85,9 @@ public sealed class SpendingGuardTests
     public void TodaysSpend_ComesFromTheDailyLedger()
     {
         var today = DateTimeOffset.Now;
-        var buckets = RollingUsageLedger.Record([], 10, 0, 1, 0.40, today.AddDays(-1));
-        buckets = RollingUsageLedger.Record(buckets, 10, 0, 1, 0.15, today);
-        buckets = RollingUsageLedger.Record(buckets, 10, 0, 1, 0.05, today);
+        var buckets = RollingUsageLedger.Record([], 10, 0, 1, 0.40, "OpenRouter", today.AddDays(-1));
+        buckets = RollingUsageLedger.Record(buckets, 10, 0, 1, 0.15, "OpenRouter", today);
+        buckets = RollingUsageLedger.Record(buckets, 10, 0, 1, 0.05, "OpenRouter", today);
         Assert.That(RollingUsageLedger.SpendOnDay(RollingUsageLedger.DayKey(today), buckets), Is.EqualTo(0.20).Within(1e-9));
         Assert.That(RollingUsageLedger.SpendOnDay("1999-01-01", buckets), Is.EqualTo(0));
     }

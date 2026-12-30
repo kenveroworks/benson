@@ -12,8 +12,9 @@ internal static class InkNames
 
     /// <param name="items">In the coordinates of the screen they are on.</param>
     /// <param name="size">The room that words take as they are written.</param>
+    /// <param name="marks">The shapes on the screen, by drawing.</param>
     /// <returns>The middle of each name.</returns>
-    public static Dictionary<Guid, PointD> Places(IReadOnlyList<HUDDrawing> items, SizeD screen, Func<string, SizeD> size)
+    public static Dictionary<Guid, PointD> Places(IReadOnlyList<HUDDrawing> items, SizeD screen, Func<string, SizeD> size, IReadOnlyDictionary<Guid, RectD> marks)
     {
         double sw = Math.Max(1, screen.Width), sh = Math.Max(1, screen.Height);
         const double Lowest = InkPage.Top + 20;
@@ -80,28 +81,33 @@ internal static class InkNames
         foreach (var name in names.OrderBy(n => Math.Round(n.WantedY * 2)).ThenBy(n => n.Order))
         {
             RectD At(double y) => new(name.X - name.HalfWidth, y - name.HalfHeight, name.HalfWidth * 2, name.HalfHeight * 2);
-            // The free height next to the wanted one in one direction: past every name that is in the way.
-            double? Next(bool down)
+            // The free height next to the wanted one in one direction: past everything that is in the way.
+            double? Next(double from, bool down, IReadOnlyList<RectD> shapes)
             {
-                double y = name.WantedY;
-                for (int tries = 0; tries <= placed.Count; tries++)
+                double y = from;
+                for (int tries = 0; tries <= placed.Count + shapes.Count; tries++)
                 {
                     if (y < name.MinY || y > name.MaxY) return null;
                     var here = At(y);
-                    int hit = placed.FindIndex(other => other.Intersects(here));
-                    if (hit < 0) return y;
-                    y = down ? placed[hit].Bottom + name.HalfHeight + 0.5 : placed[hit].Top - name.HalfHeight - 0.5;
+                    // A frame around the name is not in its way.
+                    var hit = placed.Concat(shapes.Where(shape => !Brain.DrawingsOnScreen.Fills(shape.Intersect(here), here))).FirstOrDefault(other => other.Intersects(here), RectD.Empty);
+                    if (hit.IsEmpty) return y;
+                    y = down ? hit.Bottom + name.HalfHeight + 0.5 : hit.Top - name.HalfHeight - 0.5;
                 }
                 return null;
             }
-            double? below = Next(down: true), above = Next(down: false);
-            double at = (below, above) switch
+            double? Nearest(IReadOnlyList<RectD> shapes) => (Next(name.WantedY, down: true, shapes), Next(name.WantedY, down: false, shapes)) switch
             {
                 ({ } low, { } high) => Math.Abs(low - name.WantedY) <= Math.Abs(high - name.WantedY) ? low : high,
                 ({ } low, null) => low,
                 (null, { } high) => high,
-                _ => name.WantedY
+                _ => null
             };
+            // Off every mark too, as long as it still stands by its own: a little further, or on the other side of it.
+            List<RectD> all = [.. marks.Values];
+            double? near = Nearest(all), other = marks.TryGetValue(name.Id, out var own) ? 2 * own.MidY - name.WantedY : (double?)null;
+            double? Within(double far) => near is { } y && Math.Abs(y - name.WantedY) <= far ? y : null;
+            double at = Within(45) ?? (other is { } side && Next(side, down: true, all) == side ? side : (double?)null) ?? Within(110) ?? Nearest([]) ?? name.WantedY;
             placed.Add(At(at));
             result[name.Id] = new PointD(name.X, at);
         }

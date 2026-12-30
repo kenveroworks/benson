@@ -64,6 +64,18 @@ public sealed class TerminalInputTests
     public void TheTitleNamesTheProgramInFront(string title, object kind, string name) =>
         Assert.That(TerminalInputPolicy.ForegroundProgram(title), Is.EqualTo(new TerminalProgram((TerminalProgramKind)kind, name)));
 
+    [TestCase("zsh")]
+    [TestCase("bash")]
+    [TestCase("node")]
+    [TestCase("git")]
+    [TestCase("caffeinate")]
+    public void WhatAnAgentRunsDoesNotHideTheAgent(string child) =>
+        Assert.That(TerminalInputPolicy.ForegroundProgram($"atlas \u2014 {child} \u25C2 claude \u2014 80\u00D724"), Is.EqualTo(new TerminalProgram(TerminalProgramKind.Assistant, "claude")));
+
+    [Test]
+    public void AFolderNamedLikeAnAgentIsNone() =>
+        Assert.That(TerminalInputPolicy.ForegroundProgram("claude \u2014 zsh \u25C2 login \u2014 80\u00D724").Kind, Is.EqualTo(TerminalProgramKind.Shell));
+
     [TestCase("claude")]
     [TestCase("gemini")]
     [TestCase("codex")]
@@ -86,12 +98,26 @@ public sealed class TerminalInputTests
     private static SafetyRisk? BeforeTheWeb(ActionStep step, string title, string typed = "") =>
         SafetyGate.EvaluateRisk(step, frontmostApp: "Windows Terminal", outbound: new SafetyOutboundContext(RecentTypedText: typed, WindowTitle: title));
 
+    /// <summary>Two agents at work in two folders look the same otherwise.</summary>
+    [TestCase("website \u2014 claude \u2014 90\u00D741", "website")]
+    [TestCase("website : claude \u2014 Konsole", "website")]
+    [TestCase("claude \u2014 90\u00D741", null)]
+    [TestCase("\u2733 Claude Code", null)]
+    [TestCase("Claude \u2014 Konsole", null)]
+    [TestCase("a folder with a name that is much too long for a card \u2014 claude \u2014 90\u00D741", null)]
+    [TestCase("", null)]
+    public void TheCardNamesTheFolderOfTheAgent(string title, string? folder)
+    {
+        Assert.That(TerminalInputPolicy.Folder(title), Is.EqualTo(folder));
+        Assert.That(new TerminalProgram(TerminalProgramKind.Assistant, "claude").Sending("Terminal", folder), Is.EqualTo(folder is null ? "Send to Claude" : "Send to Claude in website"));
+    }
+
     [Test]
     public void APromptForAnAgentIsAskedAboutWhenItGoes()
     {
         Assert.That(AfterReading(Type(Words), Agent), Is.Null, "typed words wait there until they are sent");
         var asked = AfterReading(Enter, Agent, typed: Words);
-        Assert.That((asked?.Message, asked?.Summary, asked?.IgnoresGlobalToggle), Is.EqualTo((Words, "Send in Gemini", (bool?)true)));
+        Assert.That((asked?.Message, asked?.Summary, asked?.IgnoresGlobalToggle), Is.EqualTo((Words, "Send to Gemini in notes", (bool?)true)));
         Assert.That(AfterReading(new ActionStep { Op = "hotkey", Keys = ["ctrl", "enter"] }, Agent, typed: Words)?.Message, Is.EqualTo(Words));
         Assert.That(AfterReading(Enter, Agent)?.Summary, Is.EqualTo("Press return in Windows Terminal"), "nobody knows what is typed there");
         Assert.That(AfterReading(Type(Words), Shell), Is.Not.Null);
@@ -233,7 +259,7 @@ public sealed class TerminalInputTests
             Assert.That((card.IsLight, card.Detail), Is.EqualTo((!isSensitive, prompt)));
             if (!isSensitive) continue;
             Assert.That((card.Title, card.Allow, card.Deny), Is.EqualTo(("Send this?", "Allow", "Deny")));
-            Assert.That(card.Message, Is.EqualTo("Gemini\nYou didn\u2019t ask for a message to be sent."));
+            Assert.That(card.Message, Is.EqualTo("Gemini in notes\nYou didn\u2019t ask for a message to be sent."));
         }
     }
 
@@ -242,7 +268,7 @@ public sealed class TerminalInputTests
     {
         var destructive = CardOf(BeforeTheWeb(Enter, Agent, typed: "run rm -rf old for me")!);
         Assert.That((destructive.IsLight, destructive.Title, destructive.Allow, destructive.Deny), Is.EqualTo((false, "Send this?", "Allow", "Deny")));
-        Assert.That(destructive.Message, Is.EqualTo("Gemini\nIt asks for something that could change or delete things on your computer."));
+        Assert.That(destructive.Message, Is.EqualTo("Gemini in notes\nIt asks for something that could change or delete things on your computer."));
         // Also when the user asked for it.
         var asked = new SafetyOutboundContext(RecentTypedText: "run rm -rf old for me", WindowTitle: Agent, UserCommand: "send Gemini the command");
         Assert.That(SafetyGate.EvaluateRisk(Enter, frontmostApp: "Windows Terminal", webTainted: true, outbound: asked)!.Reason, Is.EqualTo("It asks for something that could change or delete things on your computer."));

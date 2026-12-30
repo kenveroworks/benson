@@ -39,6 +39,11 @@ public enum UnifiedBarDisplayMode
 /// </summary>
 public static class StatusPillPolicy
 {
+    /// <summary>The whole bar while Benson waits for an answer: a deep amber that white words stay easy to read on.</summary>
+    public const string AskingFill = "#FF8A5500";
+    /// <summary>The whole bar when something went wrong.</summary>
+    public const string ErrorFill = "#FF7D1B20";
+
     /// <summary>
     /// Width of the bar while it rests, works or offers Undo. It is one width, so the bar does not jump with every word in it.
     /// Only typing makes it wider.
@@ -50,9 +55,15 @@ public static class StatusPillPolicy
     /// </summary>
     public static readonly HashSet<string> AllowedActingLabels = new(StringComparer.Ordinal)
     {
-        "Opening", "Closing", "Clicking", "Typing", "Scrolling", "Searching", "Reading", "Waiting", "Working", "Noted",
+        "Opening", "Closing", "Clicking", "Typing", "Scrolling", "Searching", "Reading", "Waiting", "Working", "Noted", "Loaded",
         PausePolicy.PausedStatusLabel
     };
+
+    /// <summary>Benson is stuck, and its effort is higher than the user's setting until the task is over.</summary>
+    public const string ThinkingHarderLabel = "Thinking harder";
+
+    public static string EffortLabel(ReasoningEffortLevel level) => $"Effort: {level.DisplayName()}";
+    private static bool IsEffortLabel(string? text) => Enum.GetValues<ReasoningEffortLevel>().Any(l => EffortLabel(l) == text);
 
     private static readonly Dictionary<string, string> KnownPillTargetLabels = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -233,20 +244,23 @@ public static class StatusPillPolicy
 
         // The user is speaking during a task: Benson waits for them.
         if (WaitsForWords(phase, isHoldingForVoice)) return "Listening";
+        // The user has just changed it, and the task goes on.
+        if (phase is JarvisPhase.Thinking or JarvisPhase.Acting && IsEffortLabel(liveStatusText)) return liveStatusText!;
 
         switch (phase)
         {
             case JarvisPhase.Listening:
                 return "Listening";
             case JarvisPhase.Thinking:
-                return "Thinking";
+                return liveStatusText == ThinkingHarderLabel ? ThinkingHarderLabel : "Thinking";
             case JarvisPhase.Acting:
             {
                 var live = (liveStatusText ?? string.Empty).Trim();
                 if (!AllowedActingLabels.Contains(live))
                     return "Working";
-                if (live == "Opening" && SanitizedPillTarget(liveStatusTarget) is { } target)
-                    return $"Opening {target}";
+                // "Loaded morning setup" carries the name the user gave that skill.
+                if (live is "Opening" or "Loaded" && SanitizedPillTarget(liveStatusTarget) is { } target)
+                    return $"{live} {target}";
                 return live;
             }
             case JarvisPhase.Confirming:

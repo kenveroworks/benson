@@ -45,6 +45,12 @@ final class QuickAnswerAndCompletionTests: XCTestCase {
             "thank you Benson",
             "how are you",
             "what can you do",
+            "can you hear me",
+            "Can you hear me all right?",
+            "Benson, can you hear me?",
+            "hey Benson do you still hear me okay",
+            "are you hearing me now",
+            "Can you understand me well?",
         ]
         for q in answers {
             XCTAssertEqual(QuickAnswerPolicy.classify(q, wakeWord: "benson"), .answer, q)
@@ -77,6 +83,17 @@ final class QuickAnswerAndCompletionTests: XCTestCase {
         ]
         for q in screen {
             XCTAssertEqual(QuickAnswerPolicy.classify(q), .screenQuestion, q)
+        }
+    }
+
+    /// Benson can only point at what it has seen.
+    func testWhereSomethingIsNeedsALook() {
+        for q in ["Where do I turn on dark mode?", "where do I change the paper size", "Benson, where's the export button?", "where can I see my downloads",
+                  "do you know where I change the font", "okay so where is the settings icon"] {
+            XCTAssertNotEqual(QuickAnswerPolicy.classify(q, wakeWord: "benson"), .answer, q)
+        }
+        for q in ["why is the sky blue", "who invented the telephone", "how do I open a terminal on a Mac"] {
+            XCTAssertEqual(QuickAnswerPolicy.classify(q, wakeWord: "benson"), .answer, q)
         }
     }
 
@@ -136,6 +153,12 @@ final class QuickAnswerAndCompletionTests: XCTestCase {
             "no, the other one",
             "yes",
             "if I say stop, it stops",
+            "can you hear me and open Safari",
+            "can you hear me, play some jazz",
+            "can you hear the song that is on",
+            "can you hear this",
+            "why can't you hear me",
+            "tell Anna you can hear me",
         ]
         for c in tasks {
             XCTAssertNotEqual(QuickAnswerPolicy.classify(c), .answer, c)

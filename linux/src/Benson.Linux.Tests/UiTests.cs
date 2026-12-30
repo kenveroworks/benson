@@ -5,6 +5,7 @@ using Avalonia.LogicalTree;
 using Avalonia.Media;
 using Avalonia.Themes.Fluent;
 using Benson.Core.Brain;
+using Benson.Core.MiniApps;
 using Benson.Core.Models;
 using Benson.Core.Networking;
 using Benson.Core.Security;
@@ -28,7 +29,7 @@ public sealed class HeadlessTestApp : Application
 
 /// <summary>Builds and drives Benson's windows on Avalonia's headless platform, so UI mistakes fail on any OS.</summary>
 [TestFixture]
-public sealed class UiTests
+public sealed partial class UiTests
 {
     private HeadlessUnitTestSession? _session;
     private string _dir = string.Empty;
@@ -136,24 +137,36 @@ public sealed class UiTests
             Avalonia.Threading.Dispatcher.UIThread.RunJobs();
             Assert.That(bar.GetLogicalDescendants().OfType<Button>().Any(b => b.IsEffectivelyVisible), Is.False);
 
-            // The words that are being said, and only while Benson listens for a command.
+            // While something is being said there is only the wave, and only while Benson listens for a command.
+            VoiceWave Wave() => bar.GetLogicalDescendants().OfType<VoiceWave>().Single(w => w.IsEffectivelyVisible);
+            bool IsWaving() => bar.GetLogicalDescendants().OfType<VoiceWave>().Any(w => w.IsEffectivelyVisible);
             state.LiveCaption.Update("Open my calendar and", "find");
             Avalonia.Threading.Dispatcher.UIThread.RunJobs();
-            Assert.That(Texts(), Does.Not.Contain("find"), "only its name wakes it");
+            Assert.That(IsWaving(), Is.False, "only its name wakes it");
             (state.IsWakeListeningEnabled, state.IsSessionAwake) = (true, true);
             Avalonia.Threading.Dispatcher.UIThread.RunJobs();
-            Assert.That(Texts(), Is.SupersetOf(new[] { "Open my calendar and", "find" }), "the key makes room for them");
-            Assert.That(Texts(), Does.Not.Contain("Ask Athena\u2026"));
-            state.LiveCaption.Update("Open my calendar and find out when the meeting with the people from the bakery", "is");
-            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
-            Assert.That(Texts().Single(t => t?.StartsWith('\u2026') == true), Does.EndWith("the bakery"), "the newest words stay");
-            state.LiveCaption.Update("Open my calendar and", "find");
+            Assert.That(IsWaving(), Is.True);
+            Assert.That(Texts().Where(t => !string.IsNullOrEmpty(t)), Is.Empty, "no words, and the key makes room too");
+            double Tallest() => Wave().Children.Max(b => b.Height);
+            double still = Tallest();
+            state.VoiceMeter.Update(0.5f);
+            // The bars take a moment to rise, and without a screen nothing draws the frames of it.
+            for (int i = 0; i < 100 && Tallest() <= still; i++)
+            {
+                System.Threading.Thread.Sleep(20);
+                Avalonia.Headless.AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            }
+            Assert.That(Tallest(), Is.GreaterThan(still).And.LessThanOrEqualTo(VoiceWaveShape.Height), "it follows the voice");
+            state.VoiceMeter.Reset();
             Avalonia.Threading.Dispatcher.UIThread.RunJobs();
             state.Phase = JarvisPhase.Listening;
             Avalonia.Threading.Dispatcher.UIThread.RunJobs();
-            Assert.That(Texts(), Does.Contain("find"));
+            Assert.That(IsWaving(), Is.True);
+            Assert.That(Texts(), Does.Not.Contain("Listening"));
             state.LiveCaption.Clear();
             Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            Assert.That(IsWaving(), Is.False);
             Assert.That(Texts(), Does.Contain("Listening"));
             (state.Phase, state.IsSessionAwake) = (JarvisPhase.Sleeping, false);
             Avalonia.Threading.Dispatcher.UIThread.RunJobs();
@@ -166,6 +179,19 @@ public sealed class UiTests
             bar.ExitTypingMode(restoreFocus: false);
             Avalonia.Threading.Dispatcher.UIThread.RunJobs();
             Assert.That(bar.IsTypingMode, Is.False);
+
+            // Muted, the mascot sleeps. Without it the crossed-out microphone says it.
+            var mark = bar.GetLogicalDescendants().OfType<BensonMarkView>().First(m => m.IsEffectivelyVisible);
+            state.IsMuted = true;
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            Assert.That((mark.Figure, mark.Opacity), Is.EqualTo((BensonMark.Figure.Mascot, 1.0)));
+            state.ShowsMascot = false;
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            Assert.That((mark.Figure, mark.Opacity), Is.EqualTo((BensonMark.Figure.Pointer, 0.0)));
+            state.IsMuted = false;
+            state.ShowsMascot = true;
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            Assert.That((mark.Figure, mark.Opacity), Is.EqualTo((BensonMark.Figure.Mascot, 1.0)));
             state.Phase = JarvisPhase.Acting;
             state.LiveStatusText = "Typing";
             bool ShowsMuted() => bar.GetLogicalDescendants().OfType<Border>().Any(b => b.IsEffectivelyVisible && Avalonia.Automation.AutomationProperties.GetName(b) == "Microphone muted");
@@ -175,11 +201,20 @@ public sealed class UiTests
             Avalonia.Threading.Dispatcher.UIThread.RunJobs();
             Assert.That(ShowsMuted(), Is.True, "it works on, and shows that it hears nothing");
             Assert.That(Texts(), Does.Contain("Typing"));
+            // Black at work, red when something went wrong, amber while it waits for an answer.
+            var workingBar = bar.GetLogicalDescendants().OfType<Border>().Single(b => b.Name == "WorkingBar");
+            Assert.That(workingBar.Background, Is.SameAs(UiKit.Black));
+            var phaseBefore = state.Phase;
+            state.Phase = JarvisPhase.Error;
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            Assert.That(workingBar.Background, Is.SameAs(UiKit.ErrorFill));
+            state.Phase = phaseBefore;
             state.IsMuted = false;
             state.PendingConfirmation = new PendingConfirmation("Run shell: rm a b c", "Potentially destructive, privileged, or data-exfiltrating shell", "rm a b c");
             Avalonia.Threading.Dispatcher.UIThread.RunJobs();
             var shown = Texts();
             Assert.That(shown, Does.Contain("Waiting for you"));
+            Assert.That(workingBar.Background, Is.SameAs(UiKit.AskingFill));
             Assert.That(shown, Does.Contain("Run this command?"));
             Assert.That(shown.Any(t => t?.Contains("rm a b c") == true), Is.False, "nobody should have to read a command");
             Assert.That(shown.Any(t => t?.EndsWith("Benson can\u2019t tell everything this does.") == true), Is.True);
@@ -189,6 +224,22 @@ public sealed class UiTests
             bar.EnterTypingMode();
             Avalonia.Threading.Dispatcher.UIThread.RunJobs();
             Assert.That(bar.IsTypingMode, Is.False, "a command is not answered by typing");
+
+            // What is said shows on the card, which does not move under it. Muted, it does not say that it listens.
+            double height = bar.Bounds.Height;
+            state.LiveCaption.Update("show me what is in it before you do", "anything with it please");
+            state.VoiceMeter.Update(0.8f);
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            Assert.That(Texts().Any(t => t?.EndsWith("anything with it please") == true), Is.True, "the newest words show");
+            Assert.That(bar.Bounds.Height, Is.EqualTo(height));
+            state.LiveCaption.Clear();
+            state.VoiceMeter.Reset();
+            state.IsMuted = true;
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            Assert.That(bar.GetLogicalDescendants().OfType<ListeningLine>().Any(l => l.IsEffectivelyVisible), Is.False);
+            state.IsMuted = false;
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            Assert.That(bar.GetLogicalDescendants().OfType<ListeningLine>().Any(l => l.IsEffectivelyVisible), Is.True);
 
             // A question about the card is answered below it, and the next card starts without that.
             state.CardTalk = state.CardTalk with { IsThinking = true };
@@ -285,6 +336,8 @@ public sealed class UiTests
 
             TimedCommandsCanBeMadeAndChanged();
             TheCardAboutAnUpdateIsUnderTheBar();
+            TheSkillsPageMakesShowsAndDeletesASkill();
+            OpenAIRunsOnAKeyOrAPlan();
 
             // Settings opens, rebuilds and switches tabs repeatedly; windows created afterwards still work.
             bool startsWithDesktop = false;
@@ -322,6 +375,7 @@ public sealed class UiTests
                 PrivacyMaskingWarning: () => maskingWarning,
                 VoiceShortcuts: shortcuts,
                 OpenLink: opened.Add,
+                NoOwnBrowser: () => OwnBrowserText.Missing(OwnBrowserText.WebKitGtk),
                 News: news);
             var settings = new SettingsWindow(host);
             settings.Show();
@@ -342,6 +396,7 @@ public sealed class UiTests
             Avalonia.Threading.Dispatcher.UIThread.RunJobs();
             var maskingLines = PartsOf(settings).OfType<TextBlock>().Where(t => t.Text == maskingWarning).ToList();
             Assert.That(maskingLines, Has.Count.EqualTo(2), "one line in Setup and one in Privacy");
+            Assert.That(PartsOf(settings).OfType<TextBlock>().Count(static t => t.Text == OwnBrowserText.Missing(OwnBrowserText.WebKitGtk)), Is.EqualTo(1), "Privacy says why there are no background tasks");
             maskingWarning = null;
             settings.RefreshPrivacyMasking();
             Avalonia.Threading.Dispatcher.UIThread.RunJobs();
@@ -492,7 +547,7 @@ public sealed class UiTests
             Assert.That(SignIn(), Is.Null, "after setup the page shows the provider in use");
             state.HasCompletedOnboarding = false;
             settings.Rebuild();
-            Assert.That(((ComboBoxItem)Provider().SelectedItem!).Content, Is.EqualTo("OpenRouter"));
+            Assert.That(((ComboBoxItem)Provider().SelectedItem!).Content, Is.EqualTo("OpenRouter (recommended)"));
             var signInButtons = SignIn()!.GetLogicalDescendants().OfType<Button>().ToList();
             Assert.That(signInButtons.Where(b => b.IsVisible).Select(b => b.Content), Is.EqualTo(new[] { "Sign in with OpenRouter" }));
             signInButtons[0].RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
@@ -502,6 +557,8 @@ public sealed class UiTests
             Avalonia.Threading.Dispatcher.UIThread.RunJobs();
             Assert.That(SignIn(), Is.Null);
             Assert.That(((ComboBoxItem)Provider().SelectedItem!).Content, Is.EqualTo("Anthropic"));
+            // What does best stands above the choice, whatever is chosen.
+            Assert.That(PartsOf(settings).OfType<TextBlock>().Select(t => t.Text), Does.Contain(OpenRouterCatalog.BestInOurTests));
             state.ProviderChoice = providerBefore;
             state.HasCompletedOnboarding = setupWasDone;
 
@@ -512,17 +569,22 @@ public sealed class UiTests
             settings.Rebuild();
             Assert.That(HelperTexts(), Is.Empty);
             state.HasCompletedOnboarding = true;
-            foreach (var (provider, start) in new[] { (LLMProviderChoice.OpenRouter, "Optional."), (LLMProviderChoice.OpenAI, "A small, fast model") })
+            foreach (var (provider, start) in new[] { (LLMProviderChoice.OpenRouter, "Optional."), (LLMProviderChoice.OpenAI, "Recommended.") })
             {
                 state.ProviderChoice = provider;
                 settings.Rebuild();
                 Assert.That(HelperTexts(), Has.Some.StartsWith(start));
-                Assert.That(HelperTexts(), Does.Contain(HelperModelChoice.Google.Note()));
+                Assert.That(HelperTexts(), Does.Contain((provider == LLMProviderChoice.OpenAI ? HelperModelChoice.Jev : HelperModelChoice.Google).Note()));
             }
-            PartsOf(settings).OfType<ComboBox>().Single(c => c.Name == "HelperModelCombo").SelectedIndex = 1;
-            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
-            Assert.That(state.HelperModel, Is.EqualTo(HelperModelChoice.Jev));
-            Assert.That(HelperTexts(), Does.Contain(HelperModelChoice.Jev.Note()));
+            // With OpenAI and Claude the field for the Jev key is there at once.
+            Assert.That(PartsOf(settings).OfType<TextBox>().Select(t => t.Watermark), Does.Contain($"Paste your {HelperModelChoice.Jev.KeyName()}"));
+            foreach (var picked in new[] { HelperModelChoice.Google, HelperModelChoice.Jev })
+            {
+                PartsOf(settings).OfType<ComboBox>().Single(c => c.Name == "HelperModelCombo").SelectedIndex = Array.IndexOf(HelperModels.All, picked);
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                Assert.That(state.HelperModel, Is.EqualTo(picked));
+                Assert.That(HelperTexts(), Does.Contain(picked.Note()));
+            }
             state.HasCompletedOnboarding = setupWasDone;
 
             // Removed and automatic settings have no control; the one collapsed Advanced section holds the rest.
@@ -611,10 +673,12 @@ public sealed class UiTests
             // What Benson has cost is kept up to date while the window is open.
             state.HasCompletedOnboarding = true;
             settings.Rebuild();
-            state.RecordUsage(1_000, 0, 100, 1.234);
+            Assert.That(PartsOf(settings).OfType<TextBlock>().Single(t => t.Text == "By provider").IsEffectivelyVisible, Is.False, "nobody was paid yet");
+            state.RecordUsage(1_000, 0, 100, 1.234, "OpenRouter");
             Avalonia.Threading.Dispatcher.UIThread.RunJobs();
             Assert.That(Labels(), Does.Contain("This session").And.Contain("Last 30 days").And.Contain(state.MonthlyUsageStats.FormattedCost));
             Assert.That(state.MonthlyUsageStats.FormattedCost, Does.StartWith("$1.2"));
+            Assert.That(Labels(), Does.Contain("Last 90 days").And.Contain("By provider").And.Contain("OpenRouter $1.234"));
             state.HasCompletedOnboarding = setupWasDone;
             settings.Rebuild();
 
@@ -666,7 +730,9 @@ public sealed class UiTests
         CanUpdate = () => state.CanUpdateNow,
         Update = () => { onUpdate?.Invoke(); return true; },
         OpenPage = onPage ?? (() => { }),
-        Write = () => { },
+        OtherModel = () => null,
+        UseOtherModel = () => { },
+        OpenEmailList = () => { },
         Log = _ => { },
         Recall = () => state.UpdateCards,
         Remember = kept => state.UpdateCards = kept
@@ -826,24 +892,75 @@ public sealed class BarSnapshotTests
             {
                 Save("ready", _ => { });
                 Save("mic-paused", s => s.IsListeningPausedForLock = true);
+                Save("muted", s => s.IsMuted = true);
+                Save("done", s => s.Smile(60));
+                Save("pointer", s => s.ShowsMascot = false);
+                Save("pointer-muted", s => { s.ShowsMascot = false; s.IsMuted = true; });
+                Save("pointer-working", s => { s.ShowsMascot = false; s.Phase = JarvisPhase.Acting; s.LiveStatusText = "Clicking"; });
+                SaveMarks();
                 Save("open-mic", s => { s.IsWakeListeningEnabled = true; s.IsSessionAwake = true; });
                 Save("listening", s => { s.Phase = JarvisPhase.Listening; s.VoiceMeter.Update(0.6f); });
+                Save("open-mic-speaking", s => { s.IsWakeListeningEnabled = true; s.IsSessionAwake = true; Speak(s); });
+                Save("listening-speaking", s => { s.Phase = JarvisPhase.Listening; Speak(s); });
                 Save("update-ready", s => s.UpdateCard = new UpdateCard(UpdateCardKind.IsReady, new UpdateNotes("1.2.2", lines: ["It watches a window for you", "It is quicker"])));
+                Save("other-model", s => s.UpdateCard = new UpdateCard(UpdateCardKind.OtherModel, new UpdateNotes("")));
+                foreach (var kind in Enum.GetValues<OtherModelKind>().Except([OtherModelKind.Haiku]))
+                    Save($"other-model-{kind}", s => s.UpdateCard = new UpdateCard(UpdateCardKind.OtherModel, new UpdateNotes("")) { Model = new(kind, NeedsSignIn: kind != OtherModelKind.OnOpenRouter) });
                 Save("thinking", s => s.Phase = JarvisPhase.Thinking);
                 Save("working", s => { s.Phase = JarvisPhase.Acting; s.LiveStatusText = "Clicking"; });
                 Save("paused", s => { s.Phase = JarvisPhase.Acting; s.PausedByUserTakeover = true; });
                 Save("undo", s => s.ShowUndoChip("Typed text in Notes"));
                 Save("error", s => { s.Phase = JarvisPhase.Error; s.ErrorPillLabel = "Offline"; });
                 Save("confirm", s => { s.Phase = JarvisPhase.Confirming; s.PendingConfirmation = new PendingConfirmation("Send in Slack: design team", "Sends this message. Confirm before sending.", "See you all at six", IsMessage: true); });
+                void Speak(AppState s)
+                {
+                    s.LiveCaption.Update("what is in that file", "before you");
+                    foreach (float level in new[] { 0.35f, 0.12f, 0.28f }) s.VoiceMeter.Update(level);
+                }
+                Save("confirm-hearing", s => { s.Phase = JarvisPhase.Confirming; s.PendingConfirmation = new PendingConfirmation("Send in Slack: design team", "Sends this message. Confirm before sending.", "See you all at six", IsMessage: true); Speak(s); });
+                Save("confirm-plain-hearing", s => { s.Phase = JarvisPhase.Confirming; s.PendingConfirmation = new PendingConfirmation("Run shell: mv ~/Downloads/a.pdf ~/Receipts", "Non-read-only shell command requires confirmation", "mv ~/Downloads/*.pdf ~/Documents/Receipts", Purpose: "Move the two PDFs into Receipts"); Speak(s); });
                 Save("confirm-sensitive", s => { s.Phase = JarvisPhase.Confirming; s.PendingConfirmation = new PendingConfirmation("Send in Slack: design team", "It has private details in it, so have a look before it goes.", "The door code is 48213", IsMessage: true, IsSensitive: true); });
                 Save("confirm-plain", s => { s.Phase = JarvisPhase.Confirming; s.PendingConfirmation = new PendingConfirmation("Run shell: mv ~/Downloads/a.pdf ~/Receipts", "Non-read-only shell command requires confirmation", "mv ~/Downloads/*.pdf ~/Documents/Receipts", Purpose: "Move the two PDFs into Receipts"); });
                 Save("confirm-unknown", s => { s.Phase = JarvisPhase.Confirming; s.PendingConfirmation = new PendingConfirmation("Run shell: tidyup --all", "Non-read-only shell command requires confirmation", "tidyup --all"); });
+                Save("page-asks", s => { s.Phase = JarvisPhase.Confirming; s.PendingConfirmation = new PendingConfirmation("Leave site?", "Agrees to a dialog that loses what was not saved", "Changes you made may not be saved.", Leaves: "Leave", Stays: "Cancel"); });
+                Save("app-asks-long", s => { s.Phase = JarvisPhase.Confirming; s.PendingConfirmation = new PendingConfirmation("Do you want to close all tabs?", "Agrees to a dialog that loses what was not saved", "2 downloads are still going on. What was not saved will be lost.", Leaves: "Close all tabs anyway", Stays: "Cancel"); });
                 Save("confirm-command", s => { s.Phase = JarvisPhase.Confirming; s.PendingConfirmation = new PendingConfirmation("Run shell: rm -rf ~/old", "Command requested in web-tainted session (prompt-injection guard)", "rm -rf ~/old\n" + string.Join('\n', Enumerable.Range(1, 9).Select(i => $"echo step {i}"))); });
             }, CancellationToken.None);
         }
         finally
         {
             Directory.Delete(dir, true);
+        }
+
+        // The mark alone, large and in its size on the bar.
+        void SaveMarks()
+        {
+            var rows = new StackPanel { Spacing = 14, Margin = new Thickness(16) };
+            foreach (var figure in new[] { BensonMark.Figure.Mascot, BensonMark.Figure.Pointer })
+                foreach (double size in new[] { 120.0, 30 })
+                {
+                    var row = new StackPanel { Orientation = Avalonia.Layout.Orientation.Horizontal, Spacing = 14 };
+                    foreach (var palette in Enum.GetValues<BensonMark.Palette>()) row.Children.Add(new BensonMarkView(size) { Figure = figure, Tag = (palette, BensonMark.Motion.Still) });
+                    foreach (var motion in Enum.GetValues<BensonMark.Motion>().Skip(1))
+                        row.Children.Add(new BensonMarkView(size) { Figure = figure, Tag = (motion == BensonMark.Motion.Pulsing ? BensonMark.Palette.Amber : BensonMark.Palette.Blue, motion) });
+                    rows.Children.Add(row);
+                }
+            var window = new Window { Width = 1260, Height = 380, Background = Avalonia.Media.Brushes.Black, Content = rows };
+            window.Show();
+            foreach (var mark in rows.Children.OfType<StackPanel>().SelectMany(r => r.Children.OfType<BensonMarkView>()))
+            {
+                var (palette, motion) = ((BensonMark.Palette, BensonMark.Motion))mark.Tag!;
+                mark.Show(palette, motion);
+                mark.SetLevel(0.6);
+            }
+            for (int i = 0; i < 12; i++)
+            {
+                Thread.Sleep(40);
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+            }
+            window.CaptureRenderedFrame()!.Save(Path.Combine(folder!, "linux-marks.png"));
+            window.Close();
         }
 
         void Save(string name, Action<AppState> apply)
@@ -855,6 +972,7 @@ public sealed class BarSnapshotTests
             {
                 Thread.Sleep(40);
                 Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                AvaloniaHeadlessPlatform.ForceRenderTimerTick();
             }
             var picture = bar.CaptureRenderedFrame();
             Assert.That(picture, Is.Not.Null, name);

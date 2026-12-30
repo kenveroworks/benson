@@ -72,6 +72,18 @@ public sealed class EarlyArrangeTests
         Assert.That(WindowPlan.Question("put this", false, [], null), Is.EqualTo("Open apps: none\nThey said so far: \"put this\u2026\""));
     }
 
+    /// <summary>"Can you move it further left?" right after a question about a file moved the terminal.</summary>
+    [Test]
+    public void TheQuestionSaysWhatTheyTalkedAboutBefore()
+    {
+        Assert.That(WindowPlan.Question("move it left", true, ["Notes"], "Notes", ["what is that file", "read it to me"]),
+            Is.EqualTo("Open apps: Notes (in front)\nBefore that they said: \"what is that file\", then \"read it to me\"\nThey said: \"move it left\""));
+        Assert.That(WindowPlan.Question("left", true, [], null, [new string('a', 300)]), Does.Contain($"\"{new string('a', 200)}\""));
+    }
+
+    [Test]
+    public void TheInstructionsAreTheMacs() => MacSource.SaysToo("Audio/EarlyArrange.swift", WindowPlan.Instructions);
+
     // ---------------- one sentence ----------------
 
     private sealed class Desk
@@ -168,6 +180,17 @@ public sealed class EarlyArrangeTests
         Assert.That(corner.SurePlaces("terminal on the right", []), Is.Empty);
     }
 
+    /// <summary>The question to the model has one word for both.</summary>
+    [Test]
+    public void FullScreenIsNotTheSameAsFillingTheScreen()
+    {
+        var full = Some(new WindowPlace("Terminal", WindowTileLayout.Maximize), Calculator);
+        var own = Some(new WindowPlace("Terminal", WindowTileLayout.FullScreen), Calculator);
+        Assert.That(full.Meant("calculator on the left and the terminal in full screen").Places, Is.EqualTo(own.Places));
+        Assert.That(full.Meant("calculator on the left and the terminal should fill the screen").Places, Is.EqualTo(full.Places));
+        Assert.That(own.SurePlaces("calculator on the left and the terminal in full screen", []), Is.EqualTo(own.Places));
+    }
+
     /// <summary>"Open my terminal and move it to the right and ... | then open the calculator": the pause was not the end.</summary>
     [Test]
     public async Task AWindowDoesNotWaitForTheEndWhenTheUserGoesOn()
@@ -211,25 +234,65 @@ public sealed class EarlyArrangeTests
         Assert.That(desk.Moved, Is.EqualTo(new[] { "Terminal right" }));
     }
 
+    private static readonly WindowPlace Guess = new("Terminal", WindowTileLayout.Maximize);
+
+    /// <summary>"Can you move it | further left?": the model guessed a place at the pause, and the terminal was made large.</summary>
+    [Test]
+    public async Task APauseMovesOnlyWhatWasSaid()
+    {
+        var (arranger, desk) = Arranger(("can you move it", All(Guess)), ("can you move it further left", Some()));
+        arranger.Paused("can you move it");
+        Assert.That(desk.Moved, Is.Empty);
+        var end = await arranger.HandOverAsync("can you move it further left", static () => true);
+        Assert.That(end.IsAll, Is.False);
+        Assert.That(desk.Moved, Is.Empty, "the guess is not taken up later either");
+    }
+
+    /// <summary>The first answer is still on its way when the user has said the rest.</summary>
+    [Test]
+    public async Task ALateGuessFromThePauseMovesNothing()
+    {
+        var (arranger, desk) = Arranger(("can you move it", All(Guess)), ("can you move it further left", Some()));
+        desk.Held = new();
+        arranger.Paused("can you move it");
+        var end = await arranger.HandOverAsync("can you move it further left", static () => true);
+        desk.Held.SetResult();
+        Assert.That(await end.Later!, Is.Null);
+        Assert.That(desk.Moved, Is.Empty);
+    }
+
+    /// <summary>The model's word counts once the sentence is over, also for a place said in other words.</summary>
+    [Test]
+    public async Task APlaceInOtherWordsMovesAtTheEnd()
+    {
+        const string said = "das Terminal bitte nach rechts";
+        var (arranger, desk) = Arranger((said, All(Terminal)));
+        arranger.Paused(said);
+        Assert.That(desk.Moved, Is.Empty);
+        Assert.That((await arranger.HandOverAsync(said, static () => true)).IsAll, Is.True);
+        Assert.That(desk.Moved, Is.EqualTo(new[] { "Terminal right" }));
+        Assert.That(desk.Asked, Has.Count.EqualTo(1));
+    }
+
     /// <summary>Its picture of the screen would be wrong.</summary>
     [Test]
     public void NothingMovesUnderTheModelUnlessThatIsAll()
     {
-        var (arranger, desk) = Arranger(("a", Some(Terminal)), ("b", All(Terminal)));
+        var (arranger, desk) = Arranger(("terminal right and", Some(Terminal)), ("terminal right", All(Terminal)));
         desk.IsModelLooking = true;
-        arranger.Paused("a");
+        arranger.Paused("terminal right and");
         Assert.That(desk.Moved, Is.Empty);
-        arranger.Paused("b");
+        arranger.Paused("terminal right");
         Assert.That(desk.Moved, Is.EqualTo(new[] { "Terminal right" }));
     }
 
     [Test]
     public async Task AWindowThatDidNotMoveIsNotDone()
     {
-        var (arranger, desk) = Arranger(("a", All(Terminal)));
+        var (arranger, desk) = Arranger(("terminal right", All(Terminal)));
         desk.Works = false;
-        arranger.Paused("a");
-        Assert.That((await arranger.HandOverAsync("a", static () => true)).IsAll, Is.False);
+        arranger.Paused("terminal right");
+        Assert.That((await arranger.HandOverAsync("terminal right", static () => true)).IsAll, Is.False);
     }
 
     [TestCase(true)]
@@ -249,12 +312,27 @@ public sealed class EarlyArrangeTests
     [Test]
     public void StopEndsIt()
     {
-        var (arranger, desk) = Arranger(("a", All(Terminal)));
+        var (arranger, desk) = Arranger(("terminal right", All(Terminal)));
         desk.Held = new();
-        arranger.Paused("a");
+        arranger.Paused("terminal right");
         arranger.Drop();
         desk.Held.SetResult();
         Assert.That(desk.Moved, Is.Empty);
+    }
+
+    /// <summary>"Make it full screen" was done with a key. The answer that came right after it undid that.</summary>
+    [Test]
+    public async Task NothingMovesForWhatWasDoneInAnotherWay()
+    {
+        var (arranger, desk) = Arranger(("terminal right", All(Terminal)), ("calculator left", All(Calculator)));
+        desk.Held = new();
+        var end = await arranger.HandOverAsync("terminal right", static () => true);
+        arranger.WasDoneOtherwise();
+        arranger.NewSentence();
+        arranger.Paused("calculator left");
+        desk.Held.SetResult();
+        Assert.That(await end.Later!, Is.Null);
+        Assert.That(() => desk.Moved.ToArray(), Is.EqualTo(new[] { "Calculator left" }).After(2_000, 10), "the next sentence keeps its windows");
     }
 
     /// <summary>"On the left. No, on the right": the last word counts.</summary>
@@ -370,6 +448,21 @@ public sealed class EarlyArrangeTests
         await desk.Until(() => desk.App.Placed[80].Frame == WindowArrangerTests.RightHalf);
         await desk.Do(said);
         Assert.That(desk.Model.Asked(1), Does.Contain("ALREADY DONE WHILE THE USER WAS SPEAKING: Notes is on the right half now (checked). Do the rest."));
+    }
+
+    [Test, CancelAfter(30_000)]
+    public async Task AnInstantCommandKeepsTheWindowsWhereTheyAre()
+    {
+        var held = new TaskCompletionSource();
+        using var desk = Asked("window: right: Notes", after: held.Task);
+        const string said = "press escape";
+        desk.Brain.Arranger.Paused(said);
+        await desk.Do(said);
+        Assert.That(desk.Model.Requests, Is.Zero, desk.Told());
+        var before = desk.App.Placed[80].Frame;
+        held.SetResult();
+        await Task.Delay(200);
+        Assert.That(desk.App.Placed[80].Frame, Is.EqualTo(before));
     }
 
     /// <summary>A schedule or a page says it, so nobody was talking.</summary>

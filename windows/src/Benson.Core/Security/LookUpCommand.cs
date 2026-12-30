@@ -5,7 +5,7 @@ namespace Benson.Core.Security;
 /// <summary>
 /// Whether a command does nothing but look something up: every part of it is a program that only reads, and what it says
 /// goes nowhere but back to Benson. That harms nothing, whoever thought of it. The same rules as <c>onlyLooksUp</c> on the
-/// Mac. PowerShell reads signs in ways of its own, so on Windows it is one command without any.
+/// Mac. PowerShell reads signs in ways of its own, so on Windows it is one command without any, or <see cref="FolderLookUp"/>.
 /// </summary>
 internal static class LookUpCommand
 {
@@ -43,7 +43,7 @@ internal static class LookUpCommand
     public static bool Is(string command, bool onWindows)
     {
         // The old command prompt drops a ^ and takes what stands behind it as it is.
-        if (onWindows) return !command.Contains('^') && OnlyReads(command, onWindows);
+        if (onWindows) return !command.Contains('^') && OnlyReads(command, onWindows) || FolderLookUp.Is(command);
         string kept = ThrownAway.Replace(command, " ");
         return kept.Replace("&&", ";").Replace("||", ";").Replace("|", ";|").Split(';')
             .All(part => part.StartsWith('|') ? OnlyPicks(part[1..]) : OnlyReads(part, onWindows));
@@ -67,16 +67,24 @@ internal static class LookUpCommand
         return SafetyGate.RunsSilently(words[0], onWindows) && part.IndexOfAny(Signs) < 0 && (words[0] == "which" || !SafetyGate.CouldDoHarm(part));
     }
 
+    /// <summary>The words of one part behind a pipe, as the shell hands them over.</summary>
+    internal static bool OnlyPicks(IReadOnlyList<string> words)
+    {
+        if (words.Count == 0 || !Pickers.TryGetValue(words[0], out string? letters)) return false;
+        var rest = words.Skip(1).ToList();
+        if (rest.Any(w => w.StartsWith('-') && w.Skip(1).Any(c => !char.IsAsciiDigit(c) && !letters.Contains(c)))) return false;
+        // A number is the value of the option right before it, and else a word like any other.
+        string withValue = words[0] switch { "grep" => "ABCm", "head" or "tail" => "nc", _ => string.Empty };
+        bool IsValue(int at) => at > 0 && int.TryParse(rest[at], out _) && rest[at - 1].StartsWith('-') && withValue.Contains(rest[at - 1][^1]);
+        return Enumerable.Range(0, rest.Count).Count(at => !rest[at].StartsWith('-') && !IsValue(at)) <= (words[0] == "grep" ? 1 : 0);
+    }
+
     private static bool OnlyPicks(string part)
     {
         if (part.IndexOfAny(Signs) >= 0 || Piped.Match(part) is not { Success: true } match) return false;
-        string program = match.Groups["program"].Value;
-        if (!Pickers.TryGetValue(program, out string? letters)) return false;
-        if (match.Groups["letters"].Captures.Any(o => o.Value.Any(c => !char.IsAsciiDigit(c) && !letters.Contains(c)))) return false;
-        var words = match.Groups["word"].Captures.Select(w => w.Value.Trim('"', '\'')).ToList();
-        if (words.Any(SafetyGate.CouldDoHarm)) return false;
+        var words = match.Groups["word"].Captures.Select(w => (w.Index, Text: w.Value.Trim('"', '\''))).ToList();
+        if (words.Any(w => SafetyGate.CouldDoHarm(w.Text))) return false;
         // Only what comes through the pipe: a file named after it would be read. "grep" takes the words to look for.
-        int others = words.Count(w => !(program is "grep" or "head" or "tail" && w.All(char.IsAsciiDigit)));
-        return others <= (program == "grep" ? 1 : 0);
+        return OnlyPicks([match.Groups["program"].Value, .. words.Concat(match.Groups["letters"].Captures.Select(o => (o.Index, Text: "-" + o.Value))).OrderBy(w => w.Index).Select(w => w.Text)]);
     }
 }

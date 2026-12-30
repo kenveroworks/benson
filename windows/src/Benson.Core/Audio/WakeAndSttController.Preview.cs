@@ -95,6 +95,7 @@ public sealed partial class WakeAndSttController
                 if (said is not null) _packHeard = string.Join(' ', said.Select(w => w.Text));
                 if (shown is { } words && (mayShow || foundName)) _appState.LiveCaption.Update(words.Confirmed, words.Uncertain);
             }
+            if (mayShow) ActEarly(text.Said);
             MuteOnceSaid();
             if (lastPassMs > LivePreviewPolicy.LongestPassMs) return;
             if (text.Advance(seconds) is { } dropped) from = clipStart + (long)(dropped * 16_000);
@@ -105,7 +106,7 @@ public sealed partial class WakeAndSttController
     private static IReadOnlyList<RecognizedWord> WordsWithoutName(HeardSpeech pass, string wakeWord, bool viaName, bool isCut)
     {
         // A voice pack that gives no times.
-        var words = pass.Words.Count > 0 ? pass.Words : [.. pass.Text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Select(w => new RecognizedWord(w, 0, 0))];
+        var words = pass.Words.Count > 0 ? pass.Words : WordsOf(pass.Text);
         if (isCut) return words;
         int left = CleanRefinedTranscript(pass.Text, wakeWord, viaName).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length;
         return [.. words.Skip(Math.Max(0, words.Count - left))];

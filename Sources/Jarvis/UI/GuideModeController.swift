@@ -79,6 +79,32 @@ public final class GuideModeController: ObservableObject {
         }
     }
 
+    /// The step before, for one that went by too quickly.
+    func goBack() {
+        guard isActive else { return }
+        lastAdvanceAt = CFAbsoluteTimeGetCurrent()
+        currentStepIndex = max(0, currentStepIndex - 1)
+        SoundCuePlayer.shared.play(.noted)
+        StatusPillController.shared.syncNow(appState: AppState.shared)
+        startLocalTransitionWatch()
+    }
+
+    /// What its buttons do, said or typed.
+    func take(_ order: GuideOrder) {
+        AppState.shared.appendLog("Guide: \(order), from step \(stepProgressLabel)")
+        switch order {
+        case .next: advanceStep()
+        case .back: goBack()
+        case .done: stop(completed: false, dismissedByUser: true)
+        }
+    }
+
+    /// For the model, which moves it when the user says it in other words. The labels come from the screen, so they stay out.
+    var noteForModel: String? {
+        guard isActive else { return nil }
+        return "YOUR GUIDE IS ON SCREEN, at step \(stepProgressLabel). When the user wants it to move: `guide_steps` with `text` next, back or done, without steps."
+    }
+
     /// `dismissedByUser` is the guide's own "Done" button: the user is finished, so it gets the
     /// done chime instead of the failure one, without claiming every step was completed.
     public func stop(completed: Bool = false, dismissedByUser: Bool = false) {

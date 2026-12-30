@@ -18,6 +18,15 @@ final class SettingsSearchTests: XCTestCase {
         }
     }
 
+    func testWhatMattersMostComesFirst() {
+        XCTAssertEqual(Array(SettingsPage.allCases.prefix(3)), [.modelAndKeys, .voice, .general])
+        XCTAssertEqual(SettingsIndex.all.first, SettingsIndex.provider)
+        // The pages follow each other in the search in the order of the sidebar.
+        var pages: [SettingsPage] = []
+        for entry in SettingsIndex.all where pages.last != entry.page { pages.append(entry.page) }
+        XCTAssertEqual(pages, SettingsPage.allCases)
+    }
+
     func testEntryLookupByID() {
         XCTAssertEqual(SettingsIndex.entry(withID: SettingsIndex.launchAtLogin.id), SettingsIndex.launchAtLogin)
         XCTAssertNil(SettingsIndex.entry(withID: "no.such.setting"))

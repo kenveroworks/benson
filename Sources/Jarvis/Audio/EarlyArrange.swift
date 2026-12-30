@@ -20,18 +20,26 @@ struct WindowPlan: Equatable, Sendable {
     Write one line for every single thing they ask for, in their order. There are two kinds:
     window: PLACE: APP
     other: a few words
-    "window" is only for a whole app window that they want moved to, opened in or made to fill a place on the screen now, and only when they said the place. PLACE is left, right, top, bottom, top left, top right, bottom left, bottom right or full. APP is its name from the list of open apps, or the name they said when it is not open yet. "This window" is the app in front; "it" and "that" are the window they named last, or else the app in front. For a website write the website.
+    "window" is only for a whole app window that they want moved to, opened in or made to fill a place on the screen now, and only when they said the place. PLACE is left, right, top, bottom, top left, top right, bottom left, bottom right or full. APP is its name from the list of open apps, or the name they said when it is not open yet. "This window" is the app in front. "It", "that" and "that one" are what they talked about last, also in what they said before: an app or a window, or else the app in front. But when they talked about a file, a photo, a title, a drawing or anything else inside an app or on the desktop, moving it is "other", because it is no window. For a website write the website.
     "other" is everything else: reading, explaining, clicking, scrolling, typing, playing, opening something without a place. When they say where something is in a page, an app or a list, such as a post at the top or a button on the right, that is no place for a window.
     Leave out what they only talk about, want later or don't want. When the sentence breaks off, end with the line: unfinished
     When they ask for nothing, answer: none
     Example, for "put my notes on the right, then read me the message on the left":
     window: right: Notes
     other: read the message on the left
+    Example, for "put it on the left" after "make that heading bold":
+    other: put the heading on the left
+    Example, for "put it on the left" after "open my mail":
+    window: left: Mail
+    Example, for "can you shift the calendar", where no place was said:
+    other: shift the calendar
     """
 
-    static func question(_ said: String, isFinished: Bool, open: [String], front: String?) -> String {
+    /// `before`: what they said right before this sentence. "It" may be the file they asked about then, and no window.
+    static func question(_ said: String, before: [String] = [], isFinished: Bool, open: [String], front: String?) -> String {
         let apps = open.map { $0 == front ? "\($0) (in front)" : $0 }.joined(separator: ", ")
-        return "Open apps: \(apps.isEmpty ? "none" : apps)\nThey said\(isFinished ? "" : " so far"): \"\(said.prefix(500))\(isFinished ? "" : "\u{2026}")\""
+        let earlier = before.map { "\"\($0.prefix(200))\"" }.joined(separator: ", then ")
+        return "Open apps: \(apps.isEmpty ? "none" : apps)\(earlier.isEmpty ? "" : "\nBefore that they said: \(earlier)")\nThey said\(isFinished ? "" : " so far"): \"\(said.prefix(500))\(isFinished ? "" : "\u{2026}")\""
     }
 
     /// `app`: the app that a name stands for, or nil. A window Benson is not sure of is left to the model that sees the screen.
@@ -207,7 +215,8 @@ final class EarlyArranger {
     /// The app is on its way to its place, or there, so it was in front already.
     func hasMoved(_ app: String) -> Bool { sentence.moves.contains { $0.place.app == app } }
 
-    /// The user has stopped talking, perhaps only for a moment.
+    /// The user has stopped talking, perhaps only for a moment. So only a place that was said counts: after "can you move
+    /// it" the model may guess one.
     func paused(_ words: String) { question(words, isFinished: true, in: sentence) }
 
     /// The user goes on with the sentence that was just handed over. What it has said about windows is done now, not at its end.
@@ -243,6 +252,11 @@ final class EarlyArranger {
         said.isStillWanted = isStillWanted
         handedOver = said
         let asked = question(command, isFinished: true, in: said), words = Self.normalized(command)
+        // Asked at the pause, and that was the end: now every place in the answer counts, also one said in other words.
+        if let last = said.last, last.words == words, last.isFinished, let answer = said.answer, answer.id == last.id, answer.plan.isAll, isStillWanted() {
+            said.sure = answer.plan.places
+            moveWhatIsKnown(in: said)
+        }
         if let done = await said.whole(for: words) { return (done, true, nil) }
         var moves: [WindowMove] = []
         for move in said.moves { moves.append(await move.task.value) }
@@ -266,7 +280,8 @@ final class EarlyArranger {
         let id = sentence.questions
         let task = Task { () -> WindowPlan? in
             guard let plan = await self.ask(words, isFinished), sentence.isStillWanted(), id > sentence.answer?.id ?? 0 else { return nil }
-            sentence.sure = isFinished && plan.isAll ? plan.places : plan.surePlaces(said: words, before: sentence.answer?.plan.places ?? [])
+            let isTheEnd = isFinished && sentence.isTaken && id == sentence.questions
+            sentence.sure = isTheEnd && plan.isAll ? plan.places : plan.surePlaces(said: words, before: sentence.answer?.plan.places ?? [])
             sentence.answer = (id, plan)
             guard plan.isAll || !self.isModelLooking() else { return plan }
             self.moveWhatIsKnown(in: sentence)

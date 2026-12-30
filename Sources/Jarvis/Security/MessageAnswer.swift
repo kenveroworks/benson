@@ -9,8 +9,9 @@ enum MessageAnswer: Equatable {
     /// A mutter, a word to someone else, or something that was playing: the question stays.
     case notForBenson
 
+    /// `leaves`: the name of the button that goes on, at a card about leaving something. "Leave it" is no plain no there, "stay" is.
     init(_ heard: String, wakeWord: String, lexicon: VoiceLexicon.Resolved, isHeldForMedia: Bool = false, filterSideTalk: Bool = true,
-         modelTellsSideTalk: Bool = false) {
+         modelTellsSideTalk: Bool = false, leaves: String? = nil) {
         let named = WakeAndSTTManager.extractAfterWakeWord(in: heard, wakeWord: wakeWord, requireDirectAddress: true) != nil
         let said = TranscriptHelpers.cleanRefinedTranscript(heard, wakeWord: wakeWord, capturedViaWakeWord: false)
         guard said.contains(where: \.isLetter), named || !isHeldForMedia else { self = .notForBenson; return }
@@ -18,14 +19,17 @@ enum MessageAnswer: Equatable {
         func words(_ s: String) -> [String] {
             s.lowercased().replacingOccurrences(of: "\u{2019}", with: "'").split { !$0.isLetter && $0 != "'" }.map { $0.replacingOccurrences(of: "'", with: "") }
         }
-        let ws = words(said)
+        let isLeaving = leaves.map(words)?.contains("leave") == true
+        var ws = words(said)
+        // "Don't leave" is a plain no. "No, leave" can mean either.
+        if isLeaving { ws = ws.indices.filter { !($0 > 0 && ws[$0] == "leave" && ["dont", "not", "never"].contains(ws[$0 - 1])) }.map { ws[$0] } }
         // Benson's own question, heard by the microphone.
         if " \(words(ConfirmCopy.messageQuestion).joined(separator: " ")) ".contains(" \(ws.joined(separator: " ")) ") {
             self = .notForBenson
             return
         }
         let yes = lexicon.yesWords.union(lexicon.confirmWords.flatMap(words)).union(["send", "post"])
-        let no = Set(lexicon.denyWords.flatMap(words)).union(["no", "nope", "nah", "dont", "not", "leave"])
+        let no = Set(lexicon.denyWords.flatMap(words)).union(["no", "nope", "nah", "dont", "not"]).union(isLeaving ? ["stay", "keep"] : ["leave"])
         // Words that change neither.
         let around = Set(words(wakeWord)).union(["it", "that", "this", "please", "thanks", "thank", "you", "now", "just", "do", "ok", "okay", "and", "then"])
         if ws.contains(where: no.contains) {

@@ -153,7 +153,7 @@ struct SheetGrid: Sendable {
         if let chosen { text += ", \(chosen) selected" }
         if filled.isEmpty { text += ", all empty" }
         // Else the model writes the address into some box of the app, and what comes after goes to the wrong place.
-        text += ". `press` or `ax_set_value` a cell by its address (`target`: \"\(first)\"). `press` \"\(first):\(next)\" marks several, "
+        text += ". `press`, `ax_set_value` or `draw` at a cell by its address (`target`: \"\(first)\"). `press` \"\(first):\(next)\" marks several, "
             + "\"\(next.row + 1):\(next.row + 1)\" a whole row, \"\(column):\(column)\" a whole column"
         for (row, cells) in filled {
             text += "\n\(row + 1): " + cells.sorted { $0.key.column < $1.key.column }.map { at, says in
@@ -240,6 +240,14 @@ extension AccessibilityEngine {
         InputInjector.shared.pressHotkey(["enter"])
         let wanted = CellRange(address) ?? CellRange(lines: address) ?? CellRange("\(address):\(address)")
         return waits(600) { !hasKeyboard() && wanted?.isSaid(by: self.chosenCells()) == true }
+    }
+
+    /// Where the cell of that address is, or several together, such as "A1:B4". nil for any other name, and while a list lies
+    /// over the sheet: that can have an "A4" of its own.
+    func cellFrame(_ address: String) -> CGRect? {
+        guard let cells = CellRange(address) ?? CellRange("\(address):\(address)"), lock.withLock({ seenPopups.popups.isEmpty }),
+              let first = cachedNode(id: SheetGrid.id(of: cells.first)), let last = cachedNode(id: SheetGrid.id(of: cells.last)) else { return nil }
+        return first.frame.union(last.frame)
     }
 
     /// Marks from the cell that has the keyboard on, the way the keyboard does it, which every sheet knows. Whole rows and

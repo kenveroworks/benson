@@ -127,6 +127,32 @@ final class LatencyAndToolCallTests: XCTestCase {
         XCTAssertNil(directReq.value(forHTTPHeaderField: ProviderCachePolicy.sessionHeaderName))
     }
 
+    func testOpenCodeHearsWhichAppThisIsAndWhichRequestsBelongTogetherAndNobodyElseDoes() throws {
+        let go = "https://opencode.ai/inference/go/openai/v1", session = ProviderCachePolicy.openCodeSessionHeaderName
+        func task(_ base: String) throws -> URLRequest {
+            let url = try XCTUnwrap(CustomOpenAIClient.resolvedEndpointURL(from: base))
+            return try CustomOpenAIClient.shared.makeURLRequest(
+                payload: payload(model: "deepseek-v4.1-flash", messages: [ConversationMessage(role: .user, text: "hi")], baseURL: base), endpointURL: url, streaming: true
+            )
+        }
+        func aside(_ base: String) throws -> URLRequest {
+            try SideRequest(route: .init(api: .chat, modelID: "deepseek-v4.1-flash", key: "k", baseURL: base), instructions: "sys", turns: [.init(isUser: true, text: "hi")]).request(token: "k")
+        }
+        let id = try XCTUnwrap(task(go).value(forHTTPHeaderField: session))
+        XCTAssertTrue(id.hasPrefix("benson-"))
+        for build in [task, aside] {
+            let request = try build(go)
+            XCTAssertEqual(request.url?.absoluteString, go + "/chat/completions")
+            XCTAssertEqual(request.value(forHTTPHeaderField: session), id, "the same for as long as Benson runs")
+            XCTAssertTrue(request.value(forHTTPHeaderField: "User-Agent")?.hasPrefix("Benson/") == true)
+            for other in ["http://localhost:11434/v1", OpenRouterCatalog.baseURL, "https://opencode.ai.example.com/v1", "https://notopencode.ai/v1"] {
+                let elsewhere = try build(other)
+                XCTAssertNil(elsewhere.value(forHTTPHeaderField: session), other)
+                XCTAssertNil(elsewhere.value(forHTTPHeaderField: "User-Agent"), other)
+            }
+        }
+    }
+
     func testStaticPrefixStaysByteIdenticalAcrossTurns() throws {
         let endpoint = URL(string: "https://openrouter.ai/api/v1/chat/completions")
         let turn1 = [ConversationMessage(role: .user, text: "USER COMMAND: open notes")]
@@ -180,8 +206,10 @@ final class LatencyAndToolCallTests: XCTestCase {
         print("STATIC PREFIX: system prompt \(promptChars) bytes (~\(promptChars / 4) tokens), tool schema \(schemaChars) bytes (~\(schemaChars / 3) tokens)")
         // It went up by 300 for commands that repeat and for muting itself, by 400 for mini apps, by 600 for tasks in the
         // background, by 500 for keeping an eye on a window, and by 100 for waiting for the rest of a sentence
-        // (`keep_listening`). The provider caches it, so this costs a request nothing it can feel.
-        XCTAssertLessThan(promptChars + schemaChars, 19_000)
+        // (`keep_listening`), by 350 for the voice of its replies and for deleting what it keeps, and by 300 for remembering something and for
+        // sites with short names. The provider caches it, so this costs a request nothing it can feel. It went down by 1,650
+        // when drawing became a step, and up by 350 for animations and for images.
+        XCTAssertLessThan(promptChars + schemaChars, 18_800)
     }
 
     // MARK: - Request trace and latency log
@@ -372,6 +400,53 @@ final class LatencyAndToolCallTests: XCTestCase {
         XCTAssertEqual(try plan(#"{"actions":[{"op":"say"}],"done":true}"#).actions.map(\.op), ["say"], "alone and empty: the model hears of it")
         var scanner = StreamingActionScanner()
         XCTAssertEqual(scanner.feed(both).map(\.op), ["press", "key"], "the stream counts the steps like the finished plan")
+    }
+
+    /// The same examples as in `ToolCallRepairTests.cs`.
+    func testShapesAmongTheStepsAreOneDrawing() throws {
+        func plan(_ json: String) throws -> ModelPlanResponse { try JarvisPrompts.decodePlan(from: json) }
+        let mixed = #"{"actions":[{"op":"draw","kind":"box","x":10,"y":20,"width":30,"height":40,"text":"Cat"},{"op":"press","target":"OK"},{"op":"annotate","x":5,"y":6,"ax_id":3}],"annotate":[{"kind":"label","x":1,"y":2,"label":"Title"}],"done":true}"#
+        let one = try plan(mixed), shapes = try XCTUnwrap(one.annotate)
+        XCTAssertEqual(one.actions.map(\.op), ["press"])
+        XCTAssertEqual(shapes.map(\.kind), ["box", "circle", "label"])
+        XCTAssertEqual(shapes.map(\.label), ["Cat", nil, "Title"])
+        XCTAssertEqual([shapes[0].x, shapes[0].y, shapes[0].width, shapes[0].height], [10, 20, 30, 40])
+        XCTAssertEqual(shapes[1].ax_id, 3)
+        var scanner = StreamingActionScanner()
+        XCTAssertEqual(scanner.feed(mixed).map(\.op), ["press"], "the stream counts the steps like the finished plan")
+
+        let again = try plan(#"{"actions":[{"op":"annotate","kind":"box","x":1,"y":1},{"op":"clear_drawings"},{"op":"annotate","kind":"arrow","x":2,"y":2}],"done":true}"#)
+        XCTAssertEqual(again.actions.map(\.op), ["clear_drawings"])
+        XCTAssertEqual(again.annotate?.map(\.kind), ["arrow"], "what is cleared away again is not drawn first")
+        let clearedLast = try plan(#"{"actions":[{"op":"annotate","kind":"box","x":1,"y":1},{"op":"clear_drawings"}],"done":true}"#)
+        XCTAssertEqual(clearedLast.annotate?.map(\.kind), ["box"], "nobody draws only to clear it: the old ones were meant")
+
+        let nowhere = try plan(#"{"actions":[{"op":"draw","kind":"box","label":"Cat"}],"done":true}"#)
+        XCTAssertEqual(nowhere.actions.map(\.op), ["draw"], "without a place it stays a step, and the model hears of it")
+        XCTAssertNil(nowhere.annotate)
+        XCTAssertNil(try plan(#"{"actions":[{"op":"press","target":"OK"}],"done":true}"#).annotate)
+    }
+
+    /// What it is about is place enough, and the color has a name of its own.
+    func testAShapeThatNamesItsTargetIsADrawing() throws {
+        let json = #"{"actions":[{"op":"draw","kind":"point","id":7,"label":"Here","asked_color":"red"},{"op":"draw","kind":"box","target":"Total","persist":true},{"op":"press","id":3},{"op":"clear_drawings","kind":"circle","x":1,"y":2}],"done":true}"#
+        let meant = try JarvisPrompts.decodePlan(from: json), shapes = try XCTUnwrap(meant.annotate)
+        XCTAssertEqual(meant.actions.map(\.op), ["press", "clear_drawings"])
+        XCTAssertEqual(shapes.map(\.kind), ["point", "box"])
+        XCTAssertEqual(shapes.map(\.ax_id), [7, nil])
+        XCTAssertEqual(shapes.map(\.target_text), [nil, "Total"])
+        XCTAssertEqual(shapes.map(\.label), ["Here", nil])
+        XCTAssertEqual(shapes.map(\.color), ["red", nil])
+        XCTAssertEqual(shapes.map(\.persist), [nil, true])
+        XCTAssertEqual(shapes.map(\.hasPlace), [false, false])
+        var scanner = StreamingActionScanner()
+        XCTAssertEqual(scanner.feed(json).map(\.op), ["press", "clear_drawings"], "the stream counts the steps like the finished plan")
+    }
+
+    func testTheLogNamesStepsAndNotWhatTheyWrote() {
+        let steps = [ActionStep(op: "press"), ActionStep(op: "type_text", text: "a secret"), ActionStep(op: "type_text", text: "another"), ActionStep(op: "press")]
+        XCTAssertEqual(StepRun.names(steps), "press, type_text x2, press")
+        XCTAssertEqual(StepRun.names([]), "")
     }
 
     func testRepairNeverInventsActionsOrGuessesIdentifiers() {

@@ -101,6 +101,17 @@ final class RoomVoicesTests: XCTestCase {
         XCTAssertTrue(voices.heardSomeoneElse(since: 3 * second), "after them")
     }
 
+    /// The user's own "allow", or a word cut in two, can look like anybody's. It must not make every quick yes after it need more.
+    func testAWordIsNotSomeoneElseTalking() {
+        var voices = room(user: 0, 4, until: 4)
+        voices.add(.init(start: 4 * second, end: 5 * second, score: 0.21, speech: 0.5))
+        XCTAssertTrue(voices.heardSomeoneElse(since: 0), "for a command it is looked at as before")
+        XCTAssertFalse(voices.heardSomeoneElseTalking(since: 0))
+        voices.add(.init(start: 5 * second, end: 6 * second, score: 0.08, speech: 0.8))
+        XCTAssertTrue(voices.heardSomeoneElseTalking(since: 0))
+        XCTAssertFalse(voices.heardSomeoneElseTalking(since: 6 * second))
+    }
+
     func testWhoIsTalkingNow() {
         let voices = room(user: 4, 6, until: 6)
         XCTAssertEqual(voices.talking(at: 6 * second), .user)

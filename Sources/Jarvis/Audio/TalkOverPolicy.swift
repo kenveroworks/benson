@@ -41,6 +41,8 @@ enum TalkOverPolicy {
         var isConfirming = false
         /// Which question that is: what was being said when it came up is no answer to it.
         var question = ""
+        /// Its card, whose buttons can be named.
+        var card: PendingConfirmation?
         /// What Benson is saying around now.
         var reply = ""
         /// How loud the user usually is at this microphone, from their earlier commands. Nil until there are some.
@@ -52,6 +54,7 @@ enum TalkOverPolicy {
             return isConfirming && !needsWakeWord && !reply.isEmpty
                 && WakeAndSTTManager.confirmationAnswer(in: reply, lexicon: lexicon) != true
                 && !VoiceHoldPolicy.words(reply).contains(where: lexicon.yesWords.contains)
+                && card?.namesNoButton(reply) != false
         }
     }
 
@@ -90,7 +93,7 @@ enum TalkOverPolicy {
         if wantsQuiet { return heard.isOver ? .quiet : .hush }
         if context.isConfirming {
             guard words.count <= 4 else { return no }
-            let answer = WakeAndSTTManager.confirmationAnswer(in: text, lexicon: VoiceLexicon.active)
+            let answer = context.card?.button(namedIn: text, wakeWord: context.wakeWord) ?? WakeAndSTTManager.confirmationAnswer(in: text, lexicon: VoiceLexicon.active)
             if answer == false { return .takeOver }
             guard answer == true || WakeAndSTTManager.isPlainYes(text, wakeWord: context.wakeWord, lexicon: VoiceLexicon.active),
                   heard.isOver, isCertain, !heard.isEarly, context.mayBeAnsweredOver,

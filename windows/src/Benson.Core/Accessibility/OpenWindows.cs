@@ -63,22 +63,51 @@ public static class OpenWindows
     }
 
     /// <summary>The window that <paramref name="name"/> means: by its title or its app, whole, then in part, then by the words alone. Null when there is none.</summary>
-    public static OpenWindow? Named(string name, IReadOnlyList<OpenWindow> windows)
+    public static OpenWindow? Named(string name, IReadOnlyList<OpenWindow> windows) => AllNamed(name, windows).FirstOrDefault();
+
+    /// <summary>All that <paramref name="name"/> names equally well.</summary>
+    private static List<OpenWindow> AllNamed(string name, IReadOnlyList<OpenWindow> windows)
     {
         name = name.Trim();
-        if (name.Length == 0) return null;
+        if (name.Length == 0) return [];
         bool Has(string text) => text.Contains(name, StringComparison.OrdinalIgnoreCase);
-        if ((windows.FirstOrDefault(w => w.Title.Trim().Equals(name, StringComparison.OrdinalIgnoreCase) || w.App.AppName.Equals(name, StringComparison.OrdinalIgnoreCase))
-            ?? windows.FirstOrDefault(w => Has(w.Title))
-            ?? windows.FirstOrDefault(w => Has(w.App.AppName))
-            ?? windows.FirstOrDefault(w => Has($"{w.App.AppName} {w.Title}"))) is { } window) return window;
-
         // A title can hold a sign that moves (that of a terminal shows a program at work), and a model may put the app behind the title.
         var wanted = Words(name);
-        return wanted.Length == 0 ? null : windows.FirstOrDefault(w => wanted.All(Words($"{w.App.AppName} {w.Title}").Contains));
+        Func<OpenWindow, bool>[] ways =
+        [
+            w => w.Title.Trim().Equals(name, StringComparison.OrdinalIgnoreCase) || w.App.AppName.Equals(name, StringComparison.OrdinalIgnoreCase),
+            w => Has(w.Title),
+            w => Has(w.App.AppName),
+            w => Has($"{w.App.AppName} {w.Title}"),
+            w => wanted.Length > 0 && wanted.All(Words($"{w.App.AppName} {w.Title}").Contains)
+        ];
+        return ways.Select(way => windows.Where(way).ToList()).FirstOrDefault(static fit => fit.Count > 0) ?? [];
 
         static string[] Words(string text) =>
             string.Concat(text.ToLowerInvariant().Select(static c => char.IsLetterOrDigit(c) ? c : ' ')).Split(' ', StringSplitOptions.RemoveEmptyEntries);
+    }
+
+    /// <summary>
+    /// The window that <paramref name="name"/> means, and the others of that app which it can mean just as well. One that shows
+    /// behind the app in front was used last, so there is no doubt. Nor is there about the windows of an app that was named itself.
+    /// </summary>
+    /// <param name="windows">Front to back.</param>
+    /// <param name="isMinimized">Whether the window with that handle does not show at all.</param>
+    public static (OpenWindow Window, List<OpenWindow> Others)? Meant(string name, IReadOnlyList<OpenWindow> windows, IntPtr front, Func<IntPtr, bool> isMinimized)
+    {
+        if (AllNamed(name, windows) is not [var window, .. var rest]) return null;
+        bool Has(string text) => text.Contains(name.Trim(), StringComparison.OrdinalIgnoreCase);
+        bool isApp = window.App.AppName.Equals(name.Trim(), StringComparison.OrdinalIgnoreCase) || Has(window.App.AppName) && !Has(window.Title);
+        bool showsBehind = window.App.MainWindowHandle != front && !isMinimized(window.App.MainWindowHandle);
+        return (window, isApp || showsBehind ? [] : [.. rest.Where(w => w.App.AppName.Equals(window.App.AppName, StringComparison.OrdinalIgnoreCase))]);
+    }
+
+    /// <summary>What is said when a name fits other windows as well. Which pages are open in those is nobody's business.</summary>
+    public static string FitAsWell(IReadOnlyCollection<OpenWindow> others, IReadOnlySet<string> excluded)
+    {
+        var told = others.Where(w => !IsPrivate(w.Title, w.App, excluded)).Take(MostTitles)
+            .Select(static w => w.Title.Trim() is { Length: > 0 } title && !SensitiveSiteGuard.IsBrowser(w.App) ? $"\"{(title.Length > 80 ? title[..80] : title)}\"" : $"a window of {w.App.AppName}").ToList();
+        return told.Count == 0 ? "Another one has the same name" : $"The name fits these as well: {string.Join(", ", told)}";
     }
 
     public static bool IsPrivate(string title, RunningAppInfo app, IReadOnlySet<string> excluded) =>

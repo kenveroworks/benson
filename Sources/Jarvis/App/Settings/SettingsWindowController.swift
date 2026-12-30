@@ -52,7 +52,7 @@ public final class SettingsWindowController: NSObject, NSWindowDelegate {
             win.setFrame(frame, display: false)
         }
         NSApp.activate()
-        win.makeKeyAndOrderFront(nil)
+        win.comeForward(withKeyboard: true)
         // Nothing starts focused, so no key field or search is selected when the window opens.
         DispatchQueue.main.async {
             win.makeFirstResponder(nil)

@@ -93,6 +93,33 @@ final class WindowArrangerTests: XCTestCase {
         }
     }
 
+    /// WhatsApp needs a bit more than half of a small screen. It goes to the edge once, and stays there.
+    func testAWindowThatIsTooWideDoesNotJump() async {
+        let window = FakeWindow(CGRect(x: 100, y: 100, width: 900, height: 700), area: area)
+        window.smallest = CGSize(width: 800, height: 560)
+        let outcome = await WindowArranger.run(.right, on: window)
+        XCTAssertEqual(outcome, .ownSize(CGRect(x: 1512 - 800, y: 33, width: 800, height: 868)))
+        XCTAssertEqual(window.log, ["place", "place"])
+        XCTAssertLessThan(window.waited, 0.4)
+
+        // So little that it counts as half, and still nothing of it is beyond the screen.
+        window.smallest.width = 770
+        let next = await WindowArranger.run(.right, on: window)
+        XCTAssertEqual(next, .arranged(leftFullScreen: false))
+        XCTAssertEqual(window.frame.maxX, area.maxX)
+    }
+
+    /// One that takes its new size a moment later has no gap beside it in the end.
+    func testAWindowThatTakesItsSizeLateEndsWhereItBelongs() async {
+        for layout in [WindowArranger.Layout.right, .bottomRight] {
+            let window = FakeWindow(CGRect(x: 100, y: 100, width: 1200, height: 700), area: area)
+            window.takesSizeAfter = 3
+            let outcome = await WindowArranger.run(layout, on: window)
+            XCTAssertEqual(outcome, .arranged(leftFullScreen: false), "\(layout)")
+            XCTAssertEqual(window.frame, layout.frame(in: area), "\(layout)")
+        }
+    }
+
     /// System Settings and Calculator don't grow.
     func testAWindowThatCantGrowStillGoesToItsSide() async {
         for (layout, x) in [(WindowArranger.Layout.left, CGFloat(0)), (.right, 756)] {
@@ -287,6 +314,26 @@ final class WindowArrangerTests: XCTestCase {
         XCTAssertNil(NativeOSTools.bestWindow(matching: "Tidy the garden house", in: terminal))
     }
 
+    /// A tab behind another is a window that is somewhere else. A message typed after a switch must not go to the wrong one.
+    func testANameThatFitsSeveralTabsIsInDoubt() {
+        func window(_ id: UInt32, _ app: String, _ title: String) -> NativeOSTools.WindowSummary {
+            .init(windowID: id, pid: pid_t(app.utf8.count), appName: app, bundleID: "", title: title, bounds: area)
+        }
+        func meant(_ name: String, _ here: [NativeOSTools.WindowSummary], _ elsewhere: [NativeOSTools.WindowSummary]) -> [UInt32] {
+            NativeOSTools.meant(by: name, here: here, elsewhere: elsewhere).map { [$0.window.windowID] + $0.others.map(\.windowID) } ?? []
+        }
+        let browser = window(1, "Firefox", "Weather in Oslo"), shell = window(2, "Terminal", "recipes — -zsh"), menu = window(3, "Terminal", "atlas — Fix the menu — claude")
+        let map = window(4, "Terminal", "atlas — Draw the map — claude"), twin = window(5, "Terminal", "atlas — Draw the map — claude"), sketch = window(6, "Krita", "map of the atlas.kra")
+        XCTAssertEqual(meant("atlas", [browser, shell], [menu, map, sketch]), [3, 4], "neither shows, and both fit")
+        XCTAssertEqual(meant("atlas — Draw the map — claude", [browser, shell], [menu, map]), [4], "the whole title")
+        XCTAssertEqual(meant("atlas — Draw the map — claude", [browser, shell], [menu, map, twin]), [4, 5], "two chats of one name")
+        XCTAssertEqual(meant("atlas", [browser, map], [menu]), [4], "it shows behind the browser, so it was used last")
+        XCTAssertEqual(meant("atlas", [map, browser], [menu]), [4, 3], "asked for while it is in front already: the other one may be meant")
+        XCTAssertEqual(meant("Terminal", [map, browser], [menu, shell]), [4], "the app itself")
+        XCTAssertEqual(meant("fix the menu", [browser, shell], [map, menu]), [3])
+        XCTAssertEqual(meant("kitchen", [browser, shell], [map, menu]), [])
+    }
+
     // MARK: - Safety
 
     /// Naming an app opens it, so what can't be opened can't be arranged either.
@@ -342,6 +389,9 @@ private final class FakeWindow: WindowActing {
     var ignoresLeaving = 0
     var obeys = true
     var putsBack = 0
+    /// How many looks it takes until the window has the size it was asked for. The place it takes at once.
+    var takesSizeAfter = 0
+    private var comingSize: (size: CGSize, looks: Int)?
     var smallest = CGSize.zero
     var largest = CGSize(width: 10_000, height: 10_000)
     var step = CGSize(width: 1, height: 1)
@@ -377,6 +427,10 @@ private final class FakeWindow: WindowActing {
             if leaving { pollsSinceLeaving += 1 }
             if pollsSinceLeaving > polls { isFull = false }
         }
+        if let coming = comingSize {
+            comingSize = coming.looks > 1 ? (coming.size, coming.looks - 1) : nil
+            if comingSize == nil { frame.size = coming.size }
+        }
         if comingBack { if comesBackAfter > 0 { comesBackAfter -= 1 } else { minimized = false } }
         if entering { goesFullAfter -= 1 }
         let hasOwnSpace = entering && goesFullAfter < 0
@@ -409,7 +463,13 @@ private final class FakeWindow: WindowActing {
         let was = frame
         let width = min(largest.width, max(smallest.width, (wanted.width / step.width).rounded(.down) * step.width))
         let height = min(largest.height, max(smallest.height, (wanted.height / step.height).rounded(.down) * step.height))
-        frame = CGRect(origin: wanted.origin, size: CGSize(width: width, height: height))
+        let size = CGSize(width: width, height: height)
+        if takesSizeAfter > 0, frame.size != size {
+            frame.origin = wanted.origin
+            if comingSize?.size != size { comingSize = (size, takesSizeAfter) }
+        } else {
+            frame = CGRect(origin: wanted.origin, size: size)
+        }
         if putsBack > 0 { putsBack -= 1; before = was }
     }
 

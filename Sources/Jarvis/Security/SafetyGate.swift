@@ -40,6 +40,10 @@ public struct SafetyRisk: Sendable, Equatable {
     public var isMinor = false
     /// The step met one of Benson's own windows. It is never done, but the task is not unsafe and goes on.
     public var isOwnWindow = false
+    /// An app's own question on Benson's card: the button that stays, next to the one in `control` that goes on.
+    var stays: String?
+    /// The command only reads a page. After a yes, reading that page again in the same task is no second question.
+    var pageRead: PageRead?
 
     public init(
         reason: String,
@@ -86,6 +90,8 @@ public struct SafetyRisk: Sendable, Equatable {
         moved.site = site
         moved.isMinor = isMinor
         moved.isOwnWindow = isOwnWindow
+        moved.stays = stays
+        moved.pageRead = pageRead
         return moved
     }
 }
@@ -118,6 +124,10 @@ public struct SafetyOutboundContext: Sendable, Equatable {
     public var dialog: DialogFacts?
     /// The user's current command, in their own words. Empty when the step does not come straight from them.
     public var userCommand: String
+    /// What Benson had asked, when that command is the answer to it.
+    public var answeredQuestion: String = ""
+    /// The dialog was in sight when the user said that command: nothing has been done for it yet.
+    public var dialogWasThere: Bool = false
     /// What is typed into a terminal is sent right after, so the question is about sending it and one yes covers both.
     public var sendsNext: Bool = false
     /// What waits in the terminal from an earlier step while more is typed there. A line break sends it too.
@@ -134,6 +144,8 @@ public struct SafetyOutboundContext: Sendable, Equatable {
     public var isAssistant: Bool = false
     /// The message was on screen as a draft, and then the user said to send it.
     public var userSaidSend: Bool = false
+    /// The button right beside the field with the keyboard that sends what stands there. Return does the same.
+    public var sendButton: String = ""
     /// What is on the clipboard was put there before this task.
     public var clipboardIsFromBefore: Bool = false
     /// The user's command is about what they copied.
@@ -183,16 +195,23 @@ public struct SafetyOutboundContext: Sendable, Equatable {
             && (!webTainted || OutboundSendPolicy.textIsUserDictation(recentTypedText, dictated: userDictation))
     }
 
+    /// The address of the page in front, as far as it is known.
+    var page: String { pageHost.isEmpty ? "" : "https://\(pageHost)" }
+
+    /// An AI gets what is sent here, and no person. A chat with a person can have the name of an assistant.
+    func goesToAssistant(app: String) -> Bool {
+        let isKnown = OutboundSendPolicy.isAssistantDestination(app: app, windowTitle: windowTitle, pageHost: pageHost)
+        if isKnown, !pageHost.isEmpty { return true }
+        return !SafetyGate.isMessagingContext(app: app, windowTitle: windowTitle, browserURL: page) && (isAssistant || isKnown)
+    }
+
     /// True when `recentTypedText` is the user's own prompt to an AI assistant (see `OutboundSendPolicy`).
     /// `toAssistant`: what is in front is known to be one, whatever its name.
     /// `text`: a prompt that is about to be typed.
     public func isUserRequestedSend(app: String, toAssistant: Bool = false, text: String? = nil) -> Bool {
         let typed = (text ?? recentTypedText).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !typed.isEmpty else { return false }
-        // A chat with a person can have the name of an assistant.
-        let isWithPeople = pageHost.isEmpty && SafetyGate.isMessagingContext(app: app, windowTitle: windowTitle)
-        let isAssistant = toAssistant || isAssistant
-            || !isWithPeople && OutboundSendPolicy.isAssistantDestination(app: app, windowTitle: windowTitle, pageHost: pageHost)
+        let isAssistant = toAssistant || goesToAssistant(app: app)
         if OutboundSendPolicy.isUserRequestedSend(typedText: typed, userDictation: userDictation, destinationRequested: destinationRequested,
                                                   toAssistant: isAssistant) { return true }
         return isAssistant && mayPassOn && OutboundSendPolicy.isUsersRequest(typed, said: userDictation)
@@ -238,6 +257,8 @@ public final class SafetyGate {
     /// The steps of this task that the user said no to.
     private var turnedDown: Set<String> = []
     private(set) var wasAnsweredInWords = false
+    /// Whether the last card went with the user's own no. It can also go because another one came up, or the work was stopped.
+    private var wasTurnedDown = false
     /// How often the user said yes on a card.
     private(set) var yeses = 0
     /// Without it the model says that nobody was asked.
@@ -246,6 +267,8 @@ public final class SafetyGate {
     var ownQuestion: String?
     /// The button or menu item the last yes was for. The app's own "are you sure?" about it is not a second question.
     private var allowedChoice: AllowedChoice?
+    /// The pages that commands of this task may read, because the user said yes to one that does.
+    private var allowedRead = PageRead()
     /// What the user chose "Always allow" for. Kept until removed in Settings > Privacy & Safety.
     let alwaysAllowed = AlwaysAllowedStore()
 
@@ -395,13 +418,16 @@ public final class SafetyGate {
     /// the words to look for.
     nonisolated static func onlyPicks(_ words: [String]) -> Bool {
         guard let program = words.first, let options = pickers[program] else { return false }
-        let rest = words.dropFirst()
+        let rest = Array(words.dropFirst())
+        // A number is the value of the option right before it, and else a word like any other.
+        let withValue = ["grep": "ABCm", "head": "nc", "tail": "nc"][program] ?? ""
+        func isValue(_ at: Int) -> Bool { at > 0 && Int(rest[at]) != nil && rest[at - 1].hasPrefix("-") && rest[at - 1].last.map(withValue.contains) == true }
         return rest.allSatisfy { !$0.hasPrefix("-") || $0.dropFirst().allSatisfy { $0.isNumber || options.contains($0) } }
-            && rest.count { !$0.hasPrefix("-") && !(["grep", "head", "tail"].contains(program) && Int($0) != nil) } <= (program == "grep" ? 1 : 0)
+            && rest.indices.count { !rest[$0].hasPrefix("-") && !isValue($0) } <= (program == "grep" ? 1 : 0)
     }
 
-    /// `screencapture` into a new file in a folder of the user's own, and the `mkdir` a model likes to put before it: a
-    /// picture of the screen that stays on this Mac.
+    /// `screencapture` into a new file in a folder of the user's own or among the temporary files, and the `mkdir` a model
+    /// likes to put before it: a picture of the screen that stays on this Mac.
     private nonisolated static func savesAPicture(_ ws: [String], rawWords: [String]) -> Bool {
         let folders = ["desktop", "documents", "downloads", "pictures"]
         func path(_ raw: String) -> String? {
@@ -411,12 +437,21 @@ public final class SafetyGate {
                   let folder = full.dropFirst(home.count).split(separator: "/").first, folders.contains(folder.lowercased()) else { return nil }
             return full
         }
+        /// A picture right in the folder for temporary files, where one of an earlier look may be replaced. Not a link: it
+        /// would write to wherever that leads.
+        func isTemporary(_ raw: String) -> Bool {
+            let file = raw.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+            guard let folder = ["/tmp/", "/private/tmp/"].first(where: file.hasPrefix), !file.dropFirst(folder.count).contains("/"), !file.contains("\\") else { return false }
+            let there = try? FileManager.default.attributesOfItem(atPath: file)
+            return there == nil || there?[.type] as? FileAttributeType == .typeRegular
+        }
         switch ws.first {
         case "mkdir": return rawWords.count == 3 && rawWords[1] == "-p" && path(rawWords[2]) != nil
         case "screencapture":
             guard rawWords.count >= 2, rawWords.dropFirst().dropLast().allSatisfy({ ["-x", "-o", "-m"].contains($0) }),
-                  let file = rawWords.last.flatMap(path) else { return false }
-            return ["png", "jpg", "jpeg", "pdf"].contains((file as NSString).pathExtension.lowercased()) && !FileManager.default.fileExists(atPath: file)
+                  let last = rawWords.last else { return false }
+            let kind = (last.trimmingCharacters(in: CharacterSet(charactersIn: "\"'")) as NSString).pathExtension.lowercased()
+            return ["png", "jpg", "jpeg", "pdf"].contains(kind) && (isTemporary(last) || path(last).map { !FileManager.default.fileExists(atPath: $0) } == true)
         default: return false
         }
     }
@@ -557,6 +592,19 @@ public final class SafetyGate {
         privacyShieldEnabled: Bool = true,
         outbound: SafetyOutboundContext = SafetyOutboundContext()
     ) -> SafetyRisk? {
+        let shortcuts = action.shortcutByShortcut
+        if shortcuts.count > 1 {
+            let risks = shortcuts.compactMap {
+                evaluateRisk(
+                    for: $0, frontmostApp: frontmostApp, frontmostBundleID: frontmostBundleID, targetElementTitle: targetElementTitle,
+                    targetAppName: targetAppName, targetBundleID: targetBundleID, excludedAppNames: excludedAppNames, webTainted: webTainted,
+                    allowedWebHosts: allowedWebHosts, privacyShieldEnabled: privacyShieldEnabled, outbound: outbound
+                )
+            }
+            // One question is about one thing.
+            guard risks.count > 1, !risks.contains(where: \.hardBlocked) else { return risks.first(where: \.hardBlocked) ?? risks.first }
+            return SafetyRisk(reason: "Several shortcuts that each need a yes: press them one at a time", summary: "Blocked shortcuts in one step", preview: "", hardBlocked: true)
+        }
         guard var risk = judge(
             action, frontmostApp: frontmostApp, frontmostBundleID: frontmostBundleID, targetElementTitle: targetElementTitle,
             targetAppName: targetAppName, targetBundleID: targetBundleID, excludedAppNames: excludedAppNames, webTainted: webTainted,
@@ -651,7 +699,9 @@ public final class SafetyGate {
         switch action.op {
         case "shell":
             let cmd = (action.command ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            return evaluateShellLikeText(cmd, sourceLabel: "shell", webTainted: webTainted, said: outbound.userCommand)
+            var risk = evaluateShellLikeText(cmd, sourceLabel: "shell", webTainted: webTainted, said: outbound.userCommand)
+            risk?.pageRead = PageRead(cmd, isPublic: WebSearchEngine.isSafePublicHTTPURL)
+            return risk
 
         case "applescript":
             let raw = action.script ?? ""
@@ -978,13 +1028,16 @@ public final class SafetyGate {
             // Return or Cmd+Return after typing in a chat or mail app sends the message: show who and what,
             // and ask whether to send it.
             if (outbound.confirmSends || webTainted),
-               isSendKeyCombo(keyList),
+               isSendKeyCombo(keyList) || sendsLetter(keyList, in: effectiveApp),
                !outbound.returnOnlyPicks(keys: keyList, webTainted: webTainted),
                let sendRisk = sendRiskIfMessaging(
                    app: effectiveApp,
                    outbound: outbound,
                    via: keyList.joined(separator: "+"),
-                   webTainted: webTainted
+                   webTainted: webTainted,
+                   isPost: isPostButton(outbound.sendButton.lowercased())
+                       && !OutboundSendPolicy.isGrokOnX(outbound.windowTitle, host: canonicalHost(outbound.pageHost)),
+                   isAnywhere: !outbound.sendButton.isEmpty
                ) {
                 return sendRisk
             }
@@ -1013,7 +1066,8 @@ public final class SafetyGate {
                 let query = url.query ?? ""
                 let fragment = url.fragment ?? ""
                 let hostLow = (url.host ?? "").lowercased()
-                let isKnownHost = hostMatchesAllowed(hostLow, allowedWebHosts: allowedWebHosts)
+                // A search says no more than `web_search` does, which is never asked about. Packed text still is, below.
+                let isKnownHost = hostMatchesAllowed(hostLow, allowedWebHosts: allowedWebHosts) || RequestedSitePolicy.wordsLookedFor(at: url) != nil
                 if !isKnownHost && !WebSearchEngine.isSafePublicHTTPURL(url) {
                     return SafetyRisk(
                         reason: "Opening a local, private-network, or non-standard-port URL after web content requires explicit confirmation.",
@@ -1176,7 +1230,7 @@ public final class SafetyGate {
                 let matchedShortButton = rawCandidate.count <= 36
                     && shortButtonDangerousWords.contains { containsWholePhrase($0, in: low) }
                 // A plain Send button after typing is about that message, wherever it is. The user's own words to an AI
-                // need no question, and neither does a draft they said to send.
+                // need no question.
                 if matchedShortButton, !matchedUnambiguous, isPlainSendButton(low),
                    !outbound.recentTypedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     guard let risk = sendRiskIfMessaging(app: effectiveApp, outbound: outbound, via: "\"\(rawCandidate.prefix(24))\"",
@@ -1238,10 +1292,10 @@ public final class SafetyGate {
                     control: button
                 )
             }
-            // "OK" says nothing about what it does; the dialog around it does. The name the app gives the button
+            // "OK" and "Leave" say nothing about what they do; the dialog around them does. The name the app gives the button
             // comes first: a step labelled "OK" that lands on "Cancel" agrees to nothing.
-            if let button = candidates.first(where: DialogConsequencePolicy.isBareAssent),
-               DialogConsequencePolicy.isBareAssent(targetElementTitle) || !DialogConsequencePolicy.leadsOut(targetElementTitle),
+            if let button = candidates.first(where: DialogConsequencePolicy.isUnclear),
+               DialogConsequencePolicy.isUnclear(targetElementTitle) || !DialogConsequencePolicy.leadsOut(targetElementTitle),
                let risk = dialogRisk(outbound, button: button, summary: "Click \"\(button.prefix(40))\"", webTainted: webTainted) {
                 return risk
             }
@@ -1389,8 +1443,9 @@ public final class SafetyGate {
             let q = (action.target ?? action.query ?? action.url ?? action.label ?? "tab")
             // What was typed into a tab is gone with it. A page can ask for this too, so it is the user's own words that
             // settle it.
-            let numbered = BrowserTabs.numbered(q), name = numbered.map { $0.title.isEmpty ? $0.url : $0.title } ?? q
-            if webTainted, !TabRequest.asksToClose(outbound.userCommand, url: numbered?.url ?? q) {
+            let numbered = BrowserTabs.numbered(q)
+            let title = numbered?.title ?? (BrowserTabs.meansTheOneInFront(q) ? outbound.windowTitle : ""), name = !title.isEmpty ? title : numbered?.url ?? q
+            if webTainted, !TabRequest.asksToClose(outbound.userCommand, url: numbered?.url ?? q, title: title) {
                 return SafetyRisk(
                     reason: "Closing a browser tab you did not ask to close",
                     summary: "Close tab \"\(name.prefix(40))\"",
@@ -1455,6 +1510,12 @@ public final class SafetyGate {
         "google chat", "new message", "signal"
     ]
 
+    /// Return beside this button does what the button does: it sends a message or posts it.
+    nonisolated static func sendsWhatIsTyped(_ button: String) -> Bool {
+        let low = stripFormatCharacters(button).lowercased()
+        return isPostButton(low) || isPlainSendButton(low) && ["send", "reply"].contains { containsWholePhrase($0, in: low) }
+    }
+
     /// True for Return / Enter alone or with Cmd or Ctrl. Shift and Option variants insert a newline instead.
     public nonisolated static func isSendKeyCombo(_ keys: [String]) -> Bool {
         let low = keys.map { $0.lowercased() }
@@ -1479,7 +1540,10 @@ public final class SafetyGate {
         _ outbound: SafetyOutboundContext, button: String, summary: String, webTainted: Bool
     ) -> SafetyRisk? {
         guard let dialog = outbound.dialog, let announced = DialogConsequencePolicy.announcement(in: dialog.text),
-              !DialogConsequencePolicy.commandAsksFor(announced, button: button, command: outbound.userCommand) else { return nil }
+              // "Close" puts away a dialog about anything else.
+              announced.acts.contains(.lose) || !DialogConsequencePolicy.leaves(button) || DialogConsequencePolicy.isBareAssent(button),
+              !DialogConsequencePolicy.commandAsksFor(announced, button: button, command: outbound.userCommand, answering: outbound.answeredQuestion,
+                                                      wasThere: outbound.dialogWasThere) else { return nil }
         return SafetyRisk(
             reason: "Agrees to a dialog that \(announced.consequence)",
             summary: summary,
@@ -1491,8 +1555,30 @@ public final class SafetyGate {
     }
 
     /// True when `action` is a `key` / `hotkey` step that would send a typed message.
-    public nonisolated static func isSendKeyAction(_ action: ActionStep) -> Bool {
-        isSendKeyCombo(action.pressedKeys)
+    /// `app`: the one in front, for the shortcut that sends a letter only in a mail app.
+    public nonisolated static func isSendKeyAction(_ action: ActionStep, in app: String = "") -> Bool {
+        action.shortcutByShortcut.contains { isSendKeyCombo($0.pressedKeys) || sendsLetter($0.pressedKeys, in: app) }
+    }
+
+    private nonisolated static let mailApps: Set<String> = [
+        "mail", "microsoft outlook", "outlook", "spark", "superhuman", "mimestream", "airmail", "thunderbird", "proton mail"
+    ]
+
+    /// Return alone begins a new line in a letter and sends nothing. It goes with Cmd+Return, Cmd+Shift+D or its button.
+    nonisolated static func isMail(app: String, windowTitle: String = "", pageHost: String = "") -> Bool {
+        let name = plainAppName(app).lowercased()
+        if mailApps.contains(where: { name == $0 || name.hasPrefix($0 + " ") }) { return true }
+        guard isBrowserApp(name) else { return false }
+        let host = canonicalHost(pageHost), title = windowTitle.lowercased()
+        return host.isEmpty ? ["gmail", "outlook", "proton mail", "yahoo mail", "icloud mail"].contains(where: title.contains)
+            : host.hasPrefix("mail.") || host.hasPrefix("outlook.")
+    }
+
+    /// Cmd+Shift+D is "Message > Send" in Mail and in others like it.
+    nonisolated static func sendsLetter(_ keys: [String], in app: String) -> Bool {
+        let low = Set(keys.map { $0.lowercased() })
+        return low.count == 3 && low.contains("d") && low.contains(where: ["shift", "⇧"].contains)
+            && low.contains(where: ["cmd", "command", "meta", "⌘"].contains) && !isBrowserApp(app) && isMail(app: app)
     }
 
     public nonisolated static func isBrowserApp(_ app: String) -> Bool {
@@ -1573,6 +1659,8 @@ public final class SafetyGate {
         return !["search", "log in", "login", "sign in"].contains { containsWholePhrase($0, in: title) }
     }
 
+    /// Every message to a person waits here for Allow or Deny, whatever the app: also the user's own words, and a draft they said
+    /// to send. An AI gets the user's own words at once.
     private nonisolated static func sendRiskIfMessaging(
         app: String,
         outbound: SafetyOutboundContext,
@@ -1582,7 +1670,7 @@ public final class SafetyGate {
         isAnywhere: Bool = false
     ) -> SafetyRisk? {
         let typed = outbound.recentTypedText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !typed.isEmpty, isPost || isAnywhere || isMessagingContext(app: app, windowTitle: outbound.windowTitle)
+        guard !typed.isEmpty, isPost || isAnywhere || isMessagingContext(app: app, windowTitle: outbound.windowTitle, browserURL: outbound.page)
             || !isTerminalApp(app) && OutboundSendPolicy.isAssistantDestination(app: app, windowTitle: outbound.windowTitle, pageHost: outbound.pageHost)
         else { return nil }
         // The user's own words to an AI assistant they named.
@@ -1601,8 +1689,10 @@ public final class SafetyGate {
             ignoresGlobalToggle: outbound.confirmSends || webTainted,
             message: message
         ), outbound: outbound, webTainted: webTainted, isPost: isPost)
-        // They read it and said to send it. What everyone can read, or what holds private details, still has its card.
-        return outbound.userSaidSend && !risk.isSensitive ? nil : risk
+        if risk.isSensitive { return risk }
+        guard isTerminalApp(app) || !isPost && outbound.goesToAssistant(app: app) else { return sensitive(risk, because: "Every message needs your OK first.") }
+        // A prompt for an AI: they read it and said to send it.
+        return outbound.userSaidSend ? nil : risk
     }
 
     /// An order in a prompt for an AI that cannot be taken back, when the user did not say so themselves.
@@ -2209,6 +2299,11 @@ public final class SafetyGate {
             state.appendLog("SafetyGate: always allowed (\(risk.summary))")
             return true
         }
+        if let read = risk.pageRead, read.isCovered(by: allowedRead) {
+            state.appendLog("SafetyGate: reads the page you allowed (\(risk.summary))")
+            allowedRead.add(read)
+            return true
+        }
         // "That's perfect", said about this very message: the model took it as the yes it is.
         if let agreed = agreedMessage, let message = risk.message {
             agreedMessage = nil
@@ -2241,6 +2336,7 @@ public final class SafetyGate {
 
         pendingRisk = risk
         wasAnsweredInWords = false
+        wasTurnedDown = false
         let asked = Date()
         confirmationStartedAt = asked
         state.phase = .confirming
@@ -2254,7 +2350,9 @@ public final class SafetyGate {
             isSensitive: risk.isSensitive,
             plain: risk.plain,
             question: risk.message == nil ? nil : ownQuestion,
-            isMinor: risk.isMinor
+            isMinor: risk.isMinor,
+            leaves: risk.control.flatMap { DialogConsequencePolicy.leaves($0) || DialogConsequencePolicy.losesWork($0) ? $0 : nil },
+            stays: risk.stays
         )
         if risk.message != nil { ownQuestion = nil }
         SoundCuePlayer.shared.play(.confirm)
@@ -2287,6 +2385,7 @@ public final class SafetyGate {
         confirmationStartedAt = nil
         activeConfirmationTimeoutSeconds = Self.confirmationTimeoutSeconds
         state.pendingConfirmation = nil
+        if approved, let read = risk.pageRead { allowedRead.add(read) }
         if approved, let site = risk.site { JarvisOrchestrator.shared.userAllowed(site: site) }
         // A yes given inside a dialog has answered that dialog; what comes after it is new.
         if approved, let control = risk.control, await dialogAround?.value == nil {
@@ -2353,13 +2452,24 @@ public final class SafetyGate {
         return allowed
     }
 
+    /// Asks what an app asks. nil when the card went without a yes or a no from the user: that is no answer to the app.
+    func askForApp(_ risk: SafetyRisk) async -> Bool? {
+        // A yes to a step says nothing about this, nor does this one about the next page of a browser that quits.
+        allowedChoice = nil
+        let isYes = await requestVerbalConfirmation(for: risk)
+        allowedChoice = nil
+        return isYes ? true : wasTurnedDown ? false : nil
+    }
+
     /// The user is happy with this message, and it has not gone out yet: exactly this one needs no second question.
     func agree(to risk: SafetyRisk) {
         if let message = risk.message { agreedMessage = (message, risk.summary, Date()) }
     }
 
-    /// The user said something else, or stopped: what they agreed to before no longer counts.
-    func forgetAgreement() {
+    /// The user said something else, or stopped: what they agreed to before no longer counts. While the same task goes on, the
+    /// pages it may read stay the same.
+    func forgetAgreement(inTask: Bool = false) {
+        if !inTask { allowedRead = PageRead() }
         agreedMessage = nil
         allowedChoice = nil
         turnedDown = []
@@ -2367,8 +2477,13 @@ public final class SafetyGate {
     }
 
     /// The user's own yes or no, which the card shows. When a question ends in another way, its card just goes.
-    public func answer(approved: Bool) {
-        if !approved, confirmationContinuation != nil { AppState.shared.showNo() }
+    /// - Parameter with: What a no was given with, for the log.
+    public func answer(approved: Bool, with means: String = "") {
+        if !approved, confirmationContinuation != nil {
+            wasTurnedDown = true
+            AppState.shared.showNo()
+            if !means.isEmpty { AppState.shared.appendLog("SafetyGate: turned down with \(means)") }
+        }
         resolveConfirmation(approved: approved)
     }
 

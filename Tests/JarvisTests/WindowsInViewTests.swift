@@ -94,6 +94,18 @@ final class WindowsInViewTests: XCTestCase {
         }
     }
 
+    /// Terminal was in front, a file on the Desktop showed beside it, and a control of Terminal was listed at that place.
+    func testAListedControlIsNotWhatShowsWhereAFileLiesOnTheDesktop() {
+        func showed(_ then: pid_t?, onDesktop: Bool) -> Bool {
+            PressTargetPolicy.showedListedApp(seen: 10, thereThen: then, isSystemPanel: { $0 == 30 }, isOnDesktop: { onDesktop })
+        }
+        XCTAssertFalse(showed(nil, onDesktop: true), "the file is what showed")
+        XCTAssertTrue(showed(nil, onDesktop: false))
+        XCTAssertTrue(showed(10, onDesktop: true), "its own window was there")
+        XCTAssertTrue(showed(30, onDesktop: false), "an open panel")
+        XCTAssertFalse(showed(20, onDesktop: false), "another app's window")
+    }
+
     // MARK: - Instant commands in the conversation
 
     func testAnInstantCommandIsRememberedInTheWordsOfTheUser() {

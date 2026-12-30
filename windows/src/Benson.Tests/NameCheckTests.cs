@@ -142,7 +142,15 @@ public sealed class NameCheckTests
             state.RefreshSecretStatus();
         }
 
-        Assert.That(state.HelperModel, Is.EqualTo(HelperModelChoice.Google));
+        // With OpenAI and Claude, Settings shows the field for the Jev key right under theirs. OpenRouter has Jev already.
+        foreach (var (provider, helper) in new[] { (LLMProviderChoice.OpenRouter, HelperModelChoice.Google), (LLMProviderChoice.Custom, HelperModelChoice.Google),
+                                                   (LLMProviderChoice.OpenAI, HelperModelChoice.Jev), (LLMProviderChoice.ChatGPT, HelperModelChoice.Jev), (LLMProviderChoice.Anthropic, HelperModelChoice.Jev) })
+        {
+            state.ProviderChoice = provider;
+            Assert.That(state.HelperModel, Is.EqualTo(helper), provider.ToString());
+            Assert.That(HelperModels.Detail(provider), Does.StartWith(helper == HelperModelChoice.Jev ? "Recommended. " : "Optional. "));
+            Assert.That(state.NameCheckAccess(), Is.Null, "nobody is asked without a key");
+        }
         Save("jev-key", SecretAccount.Jev);
         Assert.That(state.HelperModel, Is.EqualTo(HelperModelChoice.Jev), "the one with a key");
         Assert.That(state.NameCheckAccess(), Is.EqualTo(new NameJudge(JevAccess.TypeSafe("jev-key"))));
@@ -308,6 +316,34 @@ public sealed class NameCheckTests
         Assert.That(ears.Heard.Count + ears.Notes.Count, Is.EqualTo(delivered));
     }
 
+    // ---------------- the name in the middle ----------------
+
+    [Test]
+    public void ANameInTheMiddleIsSettledByWhatThereIsToDo()
+    {
+        static ModelPlanResponse Plan(string? say = null, params ActionStep[] steps) => new() { Say = say, Actions = [.. steps], Done = true };
+        Assert.That(IgnorePolicy.HasNothingToDo(Plan("Thank you!")), Is.True);
+        Assert.That(IgnorePolicy.HasNothingToDo(Plan(null, new ActionStep { Op = "say", Text = "Thank you!" })), Is.True);
+        Assert.That(IgnorePolicy.HasNothingToDo(Plan("On it.", new ActionStep { Op = "type_text", Text = "Benson is booking the table" })), Is.False);
+        Assert.That(IgnorePolicy.HasNothingToDo(Plan() with { NeedScreenshot = true }), Is.False, "it wants to see the screen first");
+        Assert.That(IgnorePolicy.HasNothingToDo(Plan() with { SleepListening = true }), Is.False);
+    }
+
+    /// <summary>"Tell them that Benson is booking the table" is an order and sounds like talk about Benson.</summary>
+    [TestCase("Tell them that Benson is booking the table", """{"say":"","actions":[{"op":"type_text","text":"Benson is booking the table"}],"done":true}""", true)]
+    [TestCase("Show them how quick Benson is at this", """{"say":"Thank you, that is kind of you!","actions":[],"done":true}""", false)]
+    [TestCase("Tell them that the table is booked", """{"say":"","actions":[{"op":"type_text","text":"The table is booked"}],"done":true}""", false)]
+    public async Task OnlyWithNothingToDoItWasNotSaidToBenson(string said, string plan, bool isDone)
+    {
+        using var rig = new Rig(_ => plan, _ => Task.FromResult(About));
+        rig.State.IsSessionAwake = true;
+        rig.Say(said);
+        await Until(() => rig.Tasks.Count > 0, "the task is over");
+        Assert.That(rig.Input.Typed, isDone ? Is.EqualTo(new[] { "Benson is booking the table" }) : Is.Empty);
+        Assert.That(rig.Replies, Is.Empty, "and else it leaves no trace");
+        Assert.That(rig.State.IsSessionAwake, Is.True);
+    }
+
     // ---------------- from the words to the reply ----------------
 
     private const string Finished = """{"say":"The budget file is open now, as you asked.","actions":[],"done":true,"need_screenshot":false,"escalate_deep":false}""";
@@ -431,6 +467,35 @@ public sealed class NameCheckTests
         await rig.Resting();
     }
 
+    /// <summary>"Your changes may not be saved. Leave anyway?" "Yes": no card on top of that. The next command is asked about again.</summary>
+    [Test]
+    [CancelAfter(60_000)]
+    public async Task AYesToItsOwnQuestionNeedsNoCard()
+    {
+        const string leave = """{"actions":[{"op":"press","label":"Leave"}],"more_steps":false}""";
+        var ax = new HeadlessRunTests.PressingAx("Leave", new ToolExecResult(true, "Invoked UI element #7")) { Dialog = new DialogFacts("Leave site?\nChanges you made may not be saved.", "Leave") };
+        using var rig = new Rig(turn => turn switch
+        {
+            1 => """{"say":"Your changes may not be saved. Leave anyway?","actions":[],"more_steps":false}""",
+            2 or 4 => leave,
+            _ => Finished
+        }, judge: null, ax: ax);
+        rig.Brain.HandleUserCommand("show me the news in this tab");
+        await rig.Resting();
+        Assert.That(rig.Replies.Last(), Does.EndWith("Leave anyway?"));
+
+        rig.Brain.HandleUserCommand("yes, leave it");
+        await Until(() => ax.Presses == 1, "it leaves");
+        await rig.Resting();
+        Assert.That(rig.Questions, Is.Zero);
+
+        int turns = rig.Model.Bodies.Count;
+        rig.Brain.HandleUserCommand("show me the weather in this tab");
+        await Until(() => rig.Questions == 1 || ax.Presses > 1 || rig.Model.Bodies.Count > turns + 3, "the next one asks");
+        Assert.That((rig.Questions, ax.Presses), Is.EqualTo((1, 1)));
+        rig.Brain.EmergencyStop();
+    }
+
     [Test]
     public void OnlyForAMomentIsItTheAnswer()
     {
@@ -544,7 +609,7 @@ public sealed class NameCheckTests
     public async Task WordsAboutBensonGetNoQuestionAboutMoneyAndNoRefusal()
     {
         using var rig = new Rig(_ => Finished, _ => Task.FromResult(About));
-        rig.State.RecordUsage(0, 0, 0, rig.State.SpendLimitTodayUsd + 1);
+        rig.State.RecordUsage(0, 0, 0, rig.State.SpendLimitTodayUsd + 1, "OpenRouter");
         rig.Say("Benson basically clicks things for you");
         await rig.Resting();
         Assert.That(rig.Questions, Is.Zero);

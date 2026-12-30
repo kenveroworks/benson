@@ -12,7 +12,9 @@ namespace Benson.Core.Updates;
 public sealed class UpdateNotes
 {
     internal const string Resource = "Benson.Shared.whats-new.json";
-    public const int MostLines = 4, LongestLine = 120;
+    /// <summary>Seven, and "And more" when something was left out.</summary>
+    public const int MostLines = 8;
+    public const int LongestLine = 120;
 
     public UpdateNotes(string version, string? important = null, IEnumerable<string>? lines = null)
     {

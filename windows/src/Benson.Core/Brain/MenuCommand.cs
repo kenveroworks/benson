@@ -74,13 +74,16 @@ public sealed partial record MenuCommand(IReadOnlyList<string> Path, bool IsEnab
     /// The command called <paramref name="asked"/>: its name, or its menu and name ("File > Export > PDF"). Only that very
     /// name, because the safety check has judged the name that was asked for. Without one, why not in words for the model.
     /// </summary>
-    public static (int Index, string? Problem) Find(string asked, IReadOnlyList<MenuCommand> commands)
+    /// <param name="app">The app that the commands are from. The model gives its name now and then in place of a command.</param>
+    public static (int Index, string? Problem) Find(string asked, IReadOnlyList<MenuCommand> commands, string app = "")
     {
         var want = PathOf(asked);
         if (want.Count == 0) return (-1, "missing `target`");
         var all = Answering(want);
         // "File/Save As". Not tried first, because names have it as well: "Show/Hide".
         if (all.Count == 0 && Split(asked, ['>', '\u2192', '\u25B8', '\u203A', '/']) is { Count: > 0 } finer && finer.Count > want.Count) all = Answering(want = finer);
+        // The right item under the wrong menu, or behind the app's name, when only one has that name.
+        if (all.Count == 0 && want.Count > 1 && Answering([want[^1]]) is { Count: > 0 } same && same.Select(i => commands[i].FullPath).Distinct(StringComparer.Ordinal).Count() == 1) all = same;
         var usable = all.Where(i => commands[i].IsEnabled).ToList();
         var found = usable.Count > 0 ? usable : all;
         // The same name in the same menu, such as "Save As…" with one more key held: no answer could tell them apart.
@@ -89,6 +92,12 @@ public sealed partial record MenuCommand(IReadOnlyList<string> Path, bool IsEnab
 
         string List(IEnumerable<int> some) => string.Join(", ", some.Select(i => $"'{commands[i].FullPath}'").Distinct(StringComparer.Ordinal).Take(6));
         if (found.Count > 1) return (-1, $"{found.Count} menu commands are called '{want[^1]}': {List(found)}. None was chosen. Give the menu too");
+
+        if (want.Count == 1 && app.Length > 0 && NameMatching.Fit(want[0], app) == NameFit.Same)
+        {
+            var example = commands.FirstOrDefault(c => c.IsEnabled && c.Path.Count > 1 && NameMatching.Fit(app, c.Path[0]) != NameFit.Same);
+            return (-1, $"'{(app.Length > LongestName ? app[..LongestName] : app)}' is the app and no menu command, so none was chosen. Put the command in `target`, with its menu" + (example is null ? string.Empty : $", as in '{example.FullPath}'"));
+        }
 
         // A submenu, or names that share its words.
         var near = Where(c => c.Path.SkipLast(1).Any(m => NameMatching.Fit(want[^1], m) == NameFit.Same));
@@ -111,6 +120,9 @@ public sealed partial record MenuCommand(IReadOnlyList<string> Path, bool IsEnab
             return true;
         });
     }
+
+    /// <summary>A menu and what is in it: "File > Print".</summary>
+    public static bool IsWay(string? text) => PathOf(text ?? string.Empty).Count > 1;
 
     /// <summary>"File > Attach > File…", menu by menu.</summary>
     public static List<string> PathOf(string asked) => Split(asked, ['>', '\u2192', '\u25B8', '\u203A']);

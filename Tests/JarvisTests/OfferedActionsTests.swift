@@ -97,6 +97,32 @@ final class OfferedActionsTests: XCTestCase {
         guard case .nothing = SkillStepBuilder.build(ActionStep(op: "new_session")) else { return XCTFail("a step of a skill") }
     }
 
+    // MARK: The voice of its replies, asked for in any words
+
+    func testTheVoiceOfItsRepliesIsNotItsMicrophone() throws {
+        XCTAssertTrue(try operations(JarvisPrompts.executeBatchJSONSchema).contains("reply_voice"))
+        XCTAssertNil(SafetyGate.evaluateRisk(for: ActionStep(op: "reply_voice", text: "off"), frontmostApp: "Finder", frontmostBundleID: "com.apple.finder"))
+        guard case .nothing = SkillStepBuilder.build(ActionStep(op: "reply_voice", text: "off")) else { return XCTFail("a step of a skill") }
+    }
+
+    func testAVoiceIsAskedForByItsName() {
+        let offered = DarianVoiceChoice.offered { _ in false }
+        func asked(_ text: String) -> DarianVoiceChoice? { .asked(text, usedLast: .heart, offered: offered) }
+        XCTAssertEqual(offered, [.off, .system, .heart, .fable])
+        XCTAssertEqual(asked("off"), .off)
+        XCTAssertEqual(asked("On"), .heart, "the one used last")
+        XCTAssertEqual(asked("Fable"), .fable)
+        XCTAssertEqual(asked("Fable (British)"), .fable)
+        XCTAssertEqual(asked("system"), .system)
+        XCTAssertNil(asked("Nano"), "not in this build")
+        XCTAssertNil(asked(""))
+        // The model can only name the voices that it is told of.
+        for voice in offered {
+            let name = voice == .off ? "off" : voice.shortName
+            XCTAssertNotNil(JarvisPrompts.executeBatchSchemaOrderedJSON.range(of: "`reply_voice \\{text: [^}]*\\b\(name)\\b", options: .regularExpression), name)
+        }
+    }
+
     // MARK: Muting itself, asked for in any words
 
     func testMutingItselfIsNotTheSoundOfTheMac() throws {

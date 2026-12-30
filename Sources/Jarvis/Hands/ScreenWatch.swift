@@ -15,6 +15,8 @@ protocol ScreenSource: AnyObject {
     func read(limit: Int, usable: Bool) async -> DesktopContextSnapshot
     /// A step is about to touch the app, with the pointer at `point`.
     func stepBegins(at point: CGPoint?)
+    /// It touched nothing after all, so what moves still comes from the step before it.
+    func stepWasNone()
     /// It has done so.
     func stepActed()
     /// When the picture last moved since the step, away from these places. nil when it did not, or nobody can tell.
@@ -125,6 +127,8 @@ final class ScreenWatch {
     private var moving = OwnMovement()
     private var came: [ScreenDigest.Item] = []
     private var windows: [ScreenDigest] = []
+    /// Puts back what `beforeInput` changed, until its step has done something.
+    private var undo: (() -> Void)?
     private var awaited: (name: String, role: String?, near: String?)?
     /// It has come, and its steps have gone on. That counts once until something else is done, or they would go round and round.
     private var cameBack: (name: String, role: String?, near: String?)?
@@ -164,7 +168,7 @@ final class ScreenWatch {
         (pressed, answered, mayHaveOpened) = (nil, nil, false)
         (hasActed, waitedForNothing, wroteInNew) = (false, false, false)
         (asksInDialog, askedFor) = (false, [])
-        came = []
+        (came, undo) = ([], nil)
     }
 
     /// The model never answered to the list it was last shown, because the screen changed first. What happened is told as
@@ -272,6 +276,7 @@ final class ScreenWatch {
 
     /// To be called right before a step touches the app, so that what it does can be told from what was there.
     func beforeInput(_ expected: StepExpectation, pressed: AXNodeSnapshot? = nil, at point: CGPoint? = nil, byPress: Bool = false) {
+        undo = takeBackStep()
         if asksInDialog { askedFor.formUnion(newPopups.filter { before?.popups.contains($0) != true }.map(\.name)) }
         asksInDialog = false
         opened = if self.byPress, let pressed = self.pressed, let before, let nowDigest, ScreenChange.between(before, nowDigest, ignoring: moving).bringsAnything { (pressed, before) } else { nil }
@@ -296,6 +301,25 @@ final class ScreenWatch {
         inputAt = source.nowMs
     }
 
+    private func takeBackStep() -> () -> Void {
+        let screen = (before, beforeAt, answer, answered, quiet), dialogs = (asksInDialog, askedFor, opened, underMenus)
+        let step = (expected, byPress, pressedInPopup, pressed, mayHaveOpened, hasActed), rest = (writing, aboutToEnter, beganNewLine, wroteInNew, awaited, cameBack)
+        return { [unowned self] in
+            (before, beforeAt, answer, answered, quiet) = screen
+            (asksInDialog, askedFor, opened, underMenus) = dialogs
+            (expected, byPress, pressedInPopup, pressed, mayHaveOpened, hasActed) = step
+            (writing, aboutToEnter, beganNewLine, wroteInNew, awaited, cameBack) = rest
+            source.stepWasNone()
+        }
+    }
+
+    /// The step that began found nothing to do: no app, tab or window of that name. Nothing comes of it, so what is waited
+    /// for is still what the step before it does. To be called before `afterInput`.
+    func didNothing() {
+        undo?()
+        undo = nil
+    }
+
     /// The step before this one has pressed `control` and brought something, such as its list: how often each name was there
     /// until then. nil when the last press was on something else, or did nothing.
     func namesBeforeOpening(_ control: AXNodeSnapshot) -> [String: Int]? {
@@ -307,7 +331,7 @@ final class ScreenWatch {
     /// app that was open already.
     func afterInput(instead: StepExpectation? = nil) {
         source.stepActed()
-        inputAt = source.nowMs
+        (inputAt, undo) = (source.nowMs, nil)
         if let instead { expected = instead }
     }
 
@@ -358,12 +382,14 @@ final class ScreenWatch {
     /// Waits until the last press shows, so that the next step meets the screen it leads to. Ends at once when there is
     /// nothing to wait for. `next`: the control the next step is for, when the model has seen it. `typesNext`: the next step
     /// writes. After a click on no control, as in the middle of an editor, the cursor is all that moves then, which shows
-    /// nothing to wait for: it is enough that the keyboard is in something that takes text.
+    /// nothing to wait for: it is enough that the keyboard is in something that takes text. The same goes for a number field,
+    /// unless the press met one of its arrows. It is no text field, so an app may not tell of it.
     func effect(next: AXNodeSnapshot? = nil, typesNext: Bool = false) async {
         let expected = expected
         self.expected = .nothing
         isAtCursor = false
-        let putsCursor = typesNext && expected == .change && byPress && pressed.map { TargetResolver.isInteractive(role: $0.role) } != true
+        let isNumber = pressed.map { TargetResolver.isNumberField(role: $0.role) } == true
+        let putsCursor = typesNext && expected == .change && byPress && (isNumber || pressed.map { TargetResolver.isInteractive(role: $0.role) } != true)
         guard expected != .nothing else { return }
         let limit = switch expected {
         case .window: Self.windowMs
@@ -376,7 +402,7 @@ final class ScreenWatch {
             let screen = await look(usable: true)
             if !isShown { isShown = await shows(expected, screen) }
             if putsCursor, isShown || sinceInput >= Self.knownNextMs, let before, !ScreenChange.answered(before: before, now: screen, byPress: false, ignoring: moving) {
-                isAtCursor = await source.keyboardTakesText() == true
+                isAtCursor = await source.keyboardTakesText() ?? isNumber
             }
             if isShown { answered = true }
             if isShown || isAtCursor { return }

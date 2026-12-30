@@ -465,11 +465,17 @@ internal sealed partial class LinuxAccessibilityEngine : IAccessibilityEngine, I
         // Current text of input fields (short, redacted), like the Windows value pattern.
         if (textReads.Count > 0)
         {
-            var values = await Task.WhenAll(textReads.Take(20).Select(async t => (t.Index, Text: await TextOfAsync(client, t.Node).ConfigureAwait(false)))).ConfigureAwait(false);
-            foreach (var (idx, text) in values)
+            const int most = 20;
+            foreach (var (idx, _) in textReads.Skip(most))
             {
-                if (text is null) continue;
-                var updated = nodes[idx] with { Value = text };
+                nodes[idx] = nodes[idx] with { IsValueLeftOut = true };
+                cache[nodes[idx].Id] = (cache[nodes[idx].Id].Item1, nodes[idx]);
+            }
+            var values = await Task.WhenAll(textReads.Take(most).Select(async t => (t.Index, Holds: await TextOfAsync(client, t.Node).ConfigureAwait(false)))).ConfigureAwait(false);
+            foreach (var (idx, (text, hint)) in values)
+            {
+                if (text is null && hint is null) continue;
+                var updated = nodes[idx] with { Value = text, Hint = hint };
                 nodes[idx] = updated;
                 cache[updated.Id] = (cache[updated.Id].Item1, updated);
             }
@@ -502,7 +508,7 @@ internal sealed partial class LinuxAccessibilityEngine : IAccessibilityEngine, I
             // "PIN" beside a field is as good as a name.
             bool isSecret = label == SensitiveFields.Title || SensitiveFields.Suggests(label);
             if (isSecret) secureRects.Add(nodes[index].Frame);
-            nodes[index] = isSecret ? nodes[index] with { Title = SensitiveFields.Title, Value = null } : nodes[index] with { Title = label };
+            nodes[index] = isSecret ? nodes[index] with { Title = SensitiveFields.Title, Value = null, Hint = null } : nodes[index] with { Title = label, Hint = FieldHint.Of(nodes[index].Hint, label) };
             cache[nodes[index].Id] = (cache[nodes[index].Id].Item1, nodes[index]);
         }
 
@@ -549,8 +555,11 @@ internal sealed partial class LinuxAccessibilityEngine : IAccessibilityEngine, I
             : null;
     }
 
-    /// <summary>What a field or drop-down holds, short and without secrets. Null when it is empty or does not say.</summary>
-    private static async Task<string?> TextOfAsync(AtspiClient client, AtspiNode node)
+    /// <summary>
+    /// What a field or drop-down holds, short and without secrets. Null when it is empty or does not say. An empty field then
+    /// tells what it shows in grey.
+    /// </summary>
+    private static async Task<(string? Text, string? Hint)> TextOfAsync(AtspiClient client, AtspiNode node)
     {
         int count = await client.GetCharacterCountAsync(node.Ref).ConfigureAwait(false);
         string raw = count > 0 ? await client.GetTextAsync(node.Ref, 0, Math.Min(count, 120)).ConfigureAwait(false)
@@ -559,10 +568,24 @@ internal sealed partial class LinuxAccessibilityEngine : IAccessibilityEngine, I
             : string.Empty;
         // U+FFFC stands for a part inside the text, such as the list of a drop-down.
         string text = raw.Replace("\uFFFC", string.Empty).Trim();
-        if (text.Length == 0) return null;
-        string safe = PrivacyRedactor.RedactText(text);
-        return safe.Length > 80 ? safe[..80] : safe;
+        // Only a field that is empty, or could be, is asked for more.
+        bool isField = node.RoleName != "combo box" || node.Is(AtspiState.Editable);
+        if (!isField || (text.Length > 0 && text != node.Name.Trim())) return (Safe(text), null);
+        return Holds(text, node.Name, await client.GetAttributesAsync(node.Ref).ConfigureAwait(false));
     }
+
+    /// <summary>
+    /// A Chromium browser gives what an empty field shows in grey for its text, when that is its name too. One box of a week
+    /// has no text there: it tells its number and its hint as attributes.
+    /// </summary>
+    internal static (string? Text, string? Hint) Holds(string text, string name, IReadOnlyDictionary<string, string> attributes)
+    {
+        string? shown = attributes.GetValueOrDefault("placeholder") ?? attributes.GetValueOrDefault("placeholder-text"), number = attributes.GetValueOrDefault("valuetext");
+        if (text.Length > 0) return (attributes.GetValueOrDefault("name-from") == "placeholder" ? null : Safe(text), null);
+        return Safe(FieldHint.IsEmpty(number, shown) ? null : number?.Trim()) is { } holds ? (holds, null) : (null, Safe(FieldHint.Of(shown, name)));
+    }
+
+    private static string? Safe(string? text) => string.IsNullOrEmpty(text) || PrivacyRedactor.RedactText(text) is not { } safe ? null : safe.Length > 80 ? safe[..80] : safe;
 
     /// <summary>
     /// Until a page has arrived, a Chromium browser publishes it without a name, and as nothing that can have the
@@ -671,6 +694,27 @@ internal sealed partial class LinuxAccessibilityEngine : IAccessibilityEngine, I
         string cleaned = PrivacyRedactor.RedactText(text.Trim());
         return cleaned.Length <= 4000 ? cleaned : cleaned[..4000];
     }
+
+    /// <summary>
+    /// The terminals of GTK count their text and their cursor alike. Konsole counts the cursor from the top of its window and
+    /// the text from the first line it remembers, so what it hands over there is another line.
+    /// </summary>
+    public string? TextBeforeCursor()
+    {
+        var f = FocusedElement(isFresh: true);
+        if (f.Ref is not { } node || f.Password || f.Role != "terminal") return null;
+        var (app, title, _) = ResolveFront();
+        if (IsBlocked(app, title) || GetClient() is not { } client) return null;
+        return Run(async () =>
+        {
+            if (!TellsItsCursor(await client.GetToolkitAsync(node).ConfigureAwait(false))) return null;
+            if (await client.GetCaretOffsetAsync(node).ConfigureAwait(false) is not (> 0 and var end)) return null;
+            string text = await client.GetTextAsync(node, Math.Max(0, end - TerminalLine.ReadsBack), end).ConfigureAwait(false);
+            return text.Length > 0 ? text : null;
+        }, TimeSpan.FromSeconds(1));
+    }
+
+    internal static bool TellsItsCursor(string toolkit) => toolkit.Equals(Gtk4, StringComparison.OrdinalIgnoreCase);
 
     public AddressField? ReadAddressBar()
     {
@@ -844,7 +888,7 @@ internal sealed partial class LinuxAccessibilityEngine : IAccessibilityEngine, I
     /// A window of GTK 4 is read as a whole, which asks for everything at once. One after the other, the hundreds of parts of a
     /// file dialog take longer than there is time for, and a question at its end would be missed.
     /// </summary>
-    private DialogFacts? ReadDialog(AtspiClient client, RunningAppInfo app, string title, AtspiRef at, Func<DialogReader<AtspiNode>, AtspiNode, DialogFacts?> readWhole, Func<DialogReader<DialogNode>, DialogNode, DialogFacts?> read)
+    private T? ReadDialog<T>(AtspiClient client, RunningAppInfo app, string title, AtspiRef at, Func<DialogReader<AtspiNode>, AtspiNode, T?> readWhole, Func<DialogReader<DialogNode>, DialogNode, T?> read, int atMostMs = 600) where T : class
     {
         if (client.Gtk4Of(at.Bus) is not null)
         {
@@ -855,13 +899,13 @@ internal sealed partial class LinuxAccessibilityEngine : IAccessibilityEngine, I
             if (nodes?.Find(n => n.Ref == at) is { } node)
                 return readWhole(new DialogReader<AtspiNode>(n => (AtspiRoles.DialogPartOf(n.RoleName, n.Is(AtspiState.Editable), n.Is(AtspiState.MultiLine)), AtspiRoles.IsPasswordRole(n.RoleName) ? string.Empty : n.Name), n => n.Parent, n => n.Parts), node);
         }
-        return read(LiveDialogReader(client), new DialogNode(at));
+        return read(LiveDialogReader(client, atMostMs), new DialogNode(at));
     }
 
     private const int StillNewMs = 150;
 
-    /// <summary>Reads live dialogs. A slow app gets 600 ms in all.</summary>
-    private static DialogReader<DialogNode> LiveDialogReader(AtspiClient client)
+    /// <summary>Reads live dialogs. A slow app gets 600 ms in all, unless there is more time.</summary>
+    private static DialogReader<DialogNode> LiveDialogReader(AtspiClient client, int atMostMs = 600)
     {
         var clock = Stopwatch.StartNew();
         var call = TimeSpan.FromMilliseconds(300);
@@ -898,7 +942,31 @@ internal sealed partial class LinuxAccessibilityEngine : IAccessibilityEngine, I
             node => (Run(() => client.GetFewChildrenAsync(node.At), call) ?? []).Take(MaxChildrenPerNode).Select(c => new DialogNode(c)).ToList(),
             // Known once the dialog has been read.
             _ => buttons.FirstOrDefault(b => b.IsDefault),
-            () => clock.ElapsedMilliseconds > 600);
+            () => clock.ElapsedMilliseconds > atMostMs);
+    }
+
+    /// <summary>A slow app gets 300 ms in all.</summary>
+    public string? SendButtonBesideField(string text, bool isEnterAlone)
+    {
+        if (FocusedElement(isFresh: true) is not { Ref: { } node, Password: false } || GetClient() is not { } client) return null;
+        var (app, title, _) = ResolveFront();
+        if (IsBlocked(app, title)) return null;
+        var call = TimeSpan.FromMilliseconds(150);
+        var clock = Stopwatch.StartNew();
+        var field = new DialogNode(node);
+        if (Run(() => client.GetExtentsAsync(node, Coords), call) is not { IsEmpty: false } frame || isEnterAlone && !SendButtonReader<DialogNode>.EnterSends(frame, text)) return null;
+        return new SendButtonReader<DialogNode>(
+            n => Run(async () =>
+            {
+                var role = client.GetRoleNameAsync(n.At);
+                var name = client.GetNameAsync(n.At);
+                var at = client.GetExtentsAsync(n.At, Coords);
+                return (AtspiRoles.DialogPartOf(await role.ConfigureAwait(false) ?? string.Empty, false, false) == DialogPart.Button, await name.ConfigureAwait(false) ?? string.Empty, await at.ConfigureAwait(false));
+            }, call),
+            n => Run(() => client.GetParentAsync(n.At), call) is { IsNull: false } up ? new DialogNode(up) : null,
+            n => (Run(() => client.GetFewChildrenAsync(n.At), call) ?? []).Select(c => new DialogNode(c)).ToList(),
+            static (a, b) => a.At == b.At,
+            isOutOfTime: () => clock.ElapsedMilliseconds > 300).NameBeside(field, SafetyGate.SendsWhatIsTyped);
     }
 
     // ---------------- actions ----------------
@@ -1089,7 +1157,11 @@ internal sealed partial class LinuxAccessibilityEngine : IAccessibilityEngine, I
         var client = GetClient();
         if (client is null) return new ToolExecResult(false, "Accessibility bus unavailable");
         // Firefox and Thunderbird show the text, but their page is not told of it: a contact is saved without it.
-        if (!backgroundOnly && ToolkitOf(r) == Gecko) return new ToolExecResult(false, $"{snap.Role} \"{snap.Title}\" has to be typed into");
+        string? toolkit = backgroundOnly ? null : ToolkitOf(r);
+        if (toolkit == Gecko) return new ToolExecResult(false, $"{snap.Role} \"{snap.Title}\" has to be typed into");
+        // Neither is one in Chrome that has made a number field itself, and the boxes of a week say yes and stay as they were.
+        if (toolkit == Chromium && snap.Role == "Spinner" && Run(() => client.GetAttributesAsync(r), TimeSpan.FromSeconds(1))?.GetValueOrDefault("tag") != "input")
+            return new ToolExecResult(false, $"{snap.Role} \"{snap.Title}\" has to be typed into");
         var (app, title, _) = ResolveFront();
         if (IsBlocked(app, title)) return new ToolExecResult(false, "Blocked by Privacy Shield");
 
@@ -1218,7 +1290,13 @@ internal sealed partial class LinuxAccessibilityEngine : IAccessibilityEngine, I
 
     public bool LeaveFullScreen(IntPtr window)
     {
-        _desktop?.LeaveFullScreen((nuint)(long)window);
+        _desktop?.SetFullScreen((nuint)(long)window, false);
+        return _desktop is not null;
+    }
+
+    public bool EnterFullScreen(IntPtr window)
+    {
+        _desktop?.SetFullScreen((nuint)(long)window, true);
         return _desktop is not null;
     }
 

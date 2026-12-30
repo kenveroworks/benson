@@ -1,3 +1,4 @@
+using Benson.Core.Brain;
 using Benson.Core.Models;
 
 namespace Benson.Core.Ink;
@@ -14,11 +15,61 @@ public sealed record InkWords(string Text, PointD Center, double Size, double Ti
 
 public sealed record InkWash(RectD Area) : InkShape;
 
+/// <summary>It moves, on paper of its own.</summary>
+public sealed record InkMoving(InkMotion Motion, RectD Area) : InkShape;
+
 /// <summary>One thing the pen does.</summary>
 /// <param name="Id">The drawing it belongs to, and which part of it.</param>
+/// <param name="Item">The drawing it belongs to.</param>
 /// <param name="Start">Seconds after the drawing appears.</param>
-public sealed record InkPart(string Id, InkShape Shape, InkColor Color, bool OnDark, double Start, double Duration)
+public sealed record InkPart(string Id, Guid Item, InkShape Shape, InkColor Color, bool OnDark, double Start, double Duration)
 {
+    /// <summary>It is about something on the screen, not part of a picture of its own.</summary>
+    public bool IsMark { get; init; }
+
+    /// <summary>Where the ink is. What runs across the screen is taken in pieces, so that the empty corners beside it stay free.</summary>
+    public IEnumerable<RectD> Areas(Func<string, double, SizeD> textSize)
+    {
+        switch (Shape)
+        {
+            case InkWash wash:
+                return [wash.Area];
+            case InkMoving moving:
+                return [moving.Area];
+            case InkWords words:
+            {
+                var z = textSize(words.Text, words.Size);
+                return [new RectD(words.Center.X - z.Width / 2, words.Center.Y - z.Height / 2, z.Width, z.Height)];
+            }
+            case InkStroke { Line: var line } when line.Points.Count > 0:
+            {
+                // A shape that comes back to where it began takes all the room inside it.
+                if (line.Points[0].DistanceTo(line.Points[^1]) <= 60) return [line.Area()];
+                int step = Math.Max(1, (line.Points.Count + 3) / 4);
+                return Enumerable.Range(0, (line.Points.Count + step - 1) / step).Select(i =>
+                {
+                    var piece = line.Points.Skip(i * step).Take(step + 1).ToList();
+                    double left = piece.Min(p => p.X), top = piece.Min(p => p.Y);
+                    return new RectD(left - 3, top - 3, piece.Max(p => p.X) - left + 6, piece.Max(p => p.Y) - top + 6);
+                });
+            }
+            default:
+                return [];
+        }
+    }
+
+    public InkPart MovedBy(double dx, double dy) => this with
+    {
+        Shape = Shape switch
+        {
+            InkStroke stroke => new InkStroke(stroke.Line.MovedBy(dx, dy)),
+            InkWords words => words with { Center = new PointD(words.Center.X + dx, words.Center.Y + dy) },
+            InkWash wash => new InkWash(wash.Area with { X = wash.Area.X + dx, Y = wash.Area.Y + dy }),
+            InkMoving moving => moving with { Area = moving.Area with { X = moving.Area.X + dx, Y = moving.Area.Y + dy } },
+            _ => Shape
+        }
+    };
+
     /// <summary>How much of it is there after so many seconds, from 0 to 1. It starts and ends slowly.</summary>
     public double Progress(double seconds)
     {
@@ -42,16 +93,26 @@ public sealed class InkPage
     /// <summary>Benson's bar stands here at the top of the screen.</summary>
     internal const double Top = 26;
 
-    public static readonly InkPage Empty = new([]);
+    public static readonly InkPage Empty = new([], [], 0);
 
     public IReadOnlyList<InkPart> Parts { get; }
+
+    /// <summary>The room that the ink takes.</summary>
+    public IReadOnlyList<RectD> Areas { get; }
+
+    /// <summary>How far down it went to be clear of the bar.</summary>
+    public double Aside { get; }
+
+    /// <summary>Whether a diagram stands as it was asked for (true) or was put in line (false). Null without a diagram.</summary>
+    public bool? IsAsAsked { get; private init; }
 
     /// <summary>How long it takes to draw what is new.</summary>
     public double Seconds { get; }
 
     /// <summary>One thing after the other, and never longer than a person would wait.</summary>
-    private InkPage(IReadOnlyList<InkPart> parts)
+    private InkPage(IReadOnlyList<InkPart> parts, IReadOnlyList<RectD> areas, double aside)
     {
+        (Areas, Aside) = (areas, aside);
         double total = parts.Sum(part => part.Duration), faster = total > Brain.DrawingsOnScreen.LongestDrawing ? Brain.DrawingsOnScreen.LongestDrawing / total : 1;
         var timed = new List<InkPart>(parts.Count);
         double now = 0;
@@ -87,7 +148,9 @@ public sealed class InkPage
             }
             case HUDDrawingKind.Circle:
             case HUDDrawingKind.Ripple:
+            case HUDDrawingKind.Animation:
             {
+                if (item.Motion is { } motion) item = item with { Width = motion.Paper.Width, Height = motion.Paper.Height };
                 double w = Math.Min(Math.Max(32, item.Width), screen.Width - 24), h = Math.Min(Math.Max(32, item.Height), screen.Height - 48);
                 return new RectD(Within(item.X, w / 2 + 12, screen.Width - w / 2 - 12) - w / 2, Within(item.Y, h / 2 + 28, screen.Height - h / 2 - 12) - h / 2, w, h);
             }
@@ -161,25 +224,33 @@ public sealed class InkPage
     /// <param name="drawn">These are already on the page.</param>
     /// <param name="textSize">The room that words take in letters of a size, in lines of at most <see cref="WidestWords"/> letters.</param>
     /// <param name="luminance">How bright the screen is in one place, from 0 to 1.</param>
+    /// <param name="bar">Benson's bar lies over the ink, so a picture stands clear of it.</param>
+    /// <param name="aside">How far it went for that before, to stay there.</param>
+    /// <param name="asAsked">How the diagram stood before a part of it was added or taken away, so that the rest stays there.</param>
     public static InkPage Compose(
-        IReadOnlyList<HUDDrawing> items, SizeD screen, IReadOnlySet<Guid>? drawn, Func<string, double, SizeD> textSize, Func<RectD, double?> luminance)
+        IReadOnlyList<HUDDrawing> items, SizeD screen, IReadOnlySet<Guid>? drawn, Func<string, double, SizeD> textSize, Func<RectD, double?> luminance, RectD? bar = null, double? aside = null, bool? asAsked = null)
     {
         if (items.Count == 0) return Empty;
         var rects = items.Select(item => AreaOf(item, screen)).ToList();
         var diagram = Diagram(items, out var inBox);
-        Arrange(diagram, screen, textSize);
+        bool isAsAsked = asAsked ?? HasLooseEnds(items, diagram, inBox);
+        if (isAsAsked) KeepPlaces(diagram, screen, textSize); else Arrange(diagram, screen, textSize);
         bool isDiagram = diagram.Count > 0;
         var placed = diagram.ToDictionary(b => b.Index);
         var all = isDiagram ? diagram.Select(b => b.Rect).Aggregate((sum, next) => sum.Union(next)) : RectD.Empty;
 
-        // One ink for a diagram, so that it looks like one drawing; a mark on something takes the ink that shows up there.
-        double? behind = isDiagram ? luminance(all.InsetBy(-40, -40)) : null;
-        bool OnDark(int i) => (behind ?? luminance(rects[i]) ?? 0) < 0.6;
+        // One ink for a diagram, so that it looks like one drawing; a mark on something takes the ink that shows up there. When
+        // nobody knows what is there it is black: that still shows on a dark page by its bright edge, while white is easy to miss
+        // on a light page full of words.
+        RectD Now(RectD r, int i) => r with { X = r.X + items[i].Dragged.X, Y = r.Y + items[i].Dragged.Y };
+        double? behind = isDiagram ? luminance(Now(all.InsetBy(-40, -40), diagram[0].Index)) : null;
+        bool OnDark(int i) => (behind ?? luminance(Now(rects[i], i)) ?? 1) < 0.6;
 
+        bool isPicture = DrawingsOnScreen.IsPicture(items);
         var parts = new List<InkPart>();
         double below = all.Bottom;
         void Add(int i, string name, InkShape shape, InkColor color, bool dark, double seconds) =>
-            parts.Add(new InkPart($"{items[i].Id}-{name}", shape, color, dark, 0, drawn?.Contains(items[i].Id) == true ? 0 : seconds));
+            parts.Add(new InkPart($"{items[i].Id}-{name}", items[i].Id, shape, color, dark, 0, items[i].IsDrawn || drawn?.Contains(items[i].Id) == true ? 0 : seconds) { IsMark = items[i].IsOnTarget || !isPicture });
         void Write(int i, string text, PointD center, double size, InkColor color, bool dark) =>
             Add(i, "words", new InkWords(text, center, size, new InkPen(items[i].Id, 3).Random() * 0.012), color, dark, Math.Min(0.45, 0.14 + text.Length * 0.012));
         void Draw(int i, InkLine line, string name, InkColor color, bool dark) =>
@@ -190,24 +261,18 @@ public sealed class InkPage
         for (int i = 0; isDiagram && i < items.Count; i++)
             if (items[i] is { Kind: HUDDrawingKind.Label, Label.Length: > 0 } && !inBox.Contains(i)) loose.Add(i);
         int title = loose.Where(i => items[i].Y < all.Top).OrderBy(i => items[i].Y).FirstOrDefault(-1);
-        var withName = items.Where((item, i) => item is { FillsItsSize: false, Kind: not HUDDrawingKind.Arrow } && !inBox.Contains(i) && !loose.Contains(i)
+        var withName = items.Where((item, i) => item is { FillsItsSize: false, Kind: not (HUDDrawingKind.Arrow or HUDDrawingKind.Animation) } && !inBox.Contains(i) && !loose.Contains(i)
             && !(placed.TryGetValue(i, out var box) && box.Words == item.Label)).ToList();
-        var named = InkNames.Places(withName, screen, text => textSize(text, WordSize - 2));
+        var named = InkNames.Places(withName, screen, text => textSize(text, WordSize - 2),
+            Enumerable.Range(0, items.Count).Where(i => items[i].Kind is not (HUDDrawingKind.Label or HUDDrawingKind.Arrow or HUDDrawingKind.Line))
+                .ToDictionary(i => items[i].Id, i => placed.TryGetValue(i, out var box) ? box.Rect : rects[i]));
 
-        // Words next to an arrow of a diagram ("yes", "every day") belong to it and move along with it.
-        var namesArrow = new Dictionary<int, int>();
-        foreach (int i in loose.Where(i => i != title))
+        // Arrows that stay where they were asked for need no words moved along with them.
+        var namesArrow = isAsAsked ? [] : WordsOfArrows(items, loose.Where(i => i != title));
+        IReadOnlyList<PointD> RouteOf(HUDDrawing item)
         {
-            var p = new PointD(items[i].X, items[i].Y);
-            int arrow = -1;
-            double nearest = 72;
-            for (int k = 0; k < items.Count; k++)
-            {
-                if (items[k].Kind != HUDDrawingKind.Arrow || namesArrow.ContainsKey(k) || !string.IsNullOrEmpty(items[k].Label)) continue;
-                double away = AwayFromLine(p, new PointD(items[k].X, items[k].Y), EndOf(items[k]));
-                if (away < nearest) (arrow, nearest) = (k, away);
-            }
-            if (arrow >= 0) namesArrow[arrow] = i;
+            PointD from = new(item.X, item.Y), to = EndOf(item);
+            return isAsAsked && Shortened(from, to, diagram) is var line && !diagram.Any(box => Crosses(box.Rect, line[0], line[1])) ? line : Route(from, to, diagram);
         }
 
         double Within(double value, double low, double high) => Math.Min(Math.Max(value, low), Math.Max(low, high));
@@ -222,7 +287,7 @@ public sealed class InkPage
             var r = rects[i];
             bool dark = OnDark(i);
             InkColor? ink = InkColor.Named(item.ColorHex, dark);
-            InkColor main = InkColor.Main(dark), accent = ink ?? InkColor.Named("blue", dark) ?? main;
+            InkColor main = InkColor.Main(dark), accent = ink ?? main;
             var pen = new InkPen(item.Id);
             switch (item.Kind)
             {
@@ -239,6 +304,13 @@ public sealed class InkPage
                 case HUDDrawingKind.Ripple:
                     Draw(i, pen.Circle(r), "circle", accent, dark);
                     break;
+                case HUDDrawingKind.Animation when item.Motion is { } motion:
+                {
+                    var paper = motion.Paper;
+                    double k = Math.Min(r.Width / paper.Width, r.Height / paper.Height);
+                    Add(i, "motion", new InkMoving(motion, r.InsetBy((r.Width - paper.Width * k) / 2, (r.Height - paper.Height * k) / 2)), InkColor.Paper(dark), dark, 0.25);
+                    break;
+                }
                 case HUDDrawingKind.Highlight:
                     Add(i, "wash", new InkWash(r), InkColor.Highlighter(item.ColorHex), dark, 0.3);
                     break;
@@ -251,7 +323,7 @@ public sealed class InkPage
                 }
                 case HUDDrawingKind.Line:
                 {
-                    var route = Route(new PointD(item.X, item.Y), EndOf(item), diagram);
+                    var route = RouteOf(item);
                     below = Math.Max(below, route.Max(p => p.Y));
                     Draw(i, pen.Line(route[0], route[^1]), "line", ink ?? main, dark);
                     break;
@@ -259,7 +331,7 @@ public sealed class InkPage
                 case HUDDrawingKind.Arrow:
                 {
                     var start = new PointD(item.X, item.Y);
-                    var route = Route(start, EndOf(item), diagram);
+                    var route = RouteOf(item);
                     below = Math.Max(below, route.Max(p => p.Y));
                     var strokes = route.Count > 2 ? pen.Arrow(route) : pen.Arrow(route[0], route[1]);
                     for (int k = 0; k < strokes.Count; k++) Draw(i, strokes[k], $"arrow{k}", ink ?? main, dark);
@@ -286,6 +358,7 @@ public sealed class InkPage
         }
 
         // The title stands over the drawing with a line under it; other words keep their side of it, clear of every box.
+        var stacked = isAsAsked ? Stacked([.. looseWords.Where(i => i != title)], items, diagram, screen, textSize) : [];
         foreach (int i in looseWords)
         {
             string text = items[i].Label!;
@@ -300,6 +373,10 @@ public sealed class InkPage
             {
                 y = Math.Min(y, all.Top - 40 - z.Height / 2);
             }
+            else if (stacked.TryGetValue(i, out double clear))
+            {
+                y = clear;
+            }
             else if (y > all.MidY && x + z.Width / 2 > all.Left && x - z.Width / 2 < all.Right)
             {
                 y = Math.Max(y, below + 16 + z.Height / 2);
@@ -310,12 +387,35 @@ public sealed class InkPage
             if (!isTitle) continue;
             double under = p.Y + z.Height * 0.5 + 1;
             Draw(i, new InkPen(items[i].Id, 5).Underline(new PointD(p.X - z.Width * 0.43, under), new PointD(p.X + z.Width * 0.45, under)),
-                "title line", ink ?? InkColor.Named("blue", dark) ?? main, dark);
+                "title line", ink ?? main, dark);
         }
-        if (title < 0) return new InkPage(parts);
+        InkPage Finished(IReadOnlyList<InkPart> done)
+        {
+            List<RectD> areas = [.. done.SelectMany(part => part.Areas(textSize))];
+            double away = aside ?? (bar is { } over && Brain.DrawingsOnScreen.IsPicture(items) && !items.Any(item => item.IsOnTarget) ? StepAside(areas, over, screen) : 0);
+            // The user's hand comes last: what was dragged keeps its look, and lies where it was put.
+            var dragged = items.Where(item => item.Dragged != PointD.Zero).ToDictionary(item => item.Id, item => item.Dragged);
+            if (away == 0 && dragged.Count == 0) return new InkPage(done, areas, 0) { IsAsAsked = isDiagram ? isAsAsked : null };
+            done = [.. done.Select(part => dragged.TryGetValue(part.Item, out var by) ? part.MovedBy(by.X, by.Y + away) : part.MovedBy(0, away))];
+            return new InkPage(done, [.. done.SelectMany(part => part.Areas(textSize))], away) { IsAsAsked = isDiagram ? isAsAsked : null };
+        }
+        if (title < 0) return Finished(parts);
         // A person writes the title first.
         string first = $"{items[title].Id}-";
-        return new InkPage([.. parts.Where(part => part.Id.StartsWith(first, StringComparison.Ordinal)), .. parts.Where(part => !part.Id.StartsWith(first, StringComparison.Ordinal))]);
+        return Finished([.. parts.Where(part => part.Id.StartsWith(first, StringComparison.Ordinal)), .. parts.Where(part => !part.Id.StartsWith(first, StringComparison.Ordinal))]);
+    }
+
+    /// <returns>How far everything has to go up or down to have no ink under the bar. 0 when none is there, or when there is no room for that.</returns>
+    private static double StepAside(List<RectD> areas, RectD bar, SizeD screen)
+    {
+        bar = bar.InsetBy(-10, -10);
+        var under = areas.Where(r => r.Intersects(bar)).ToList();
+        if (under.Count == 0) return 0;
+        double top = areas.Min(r => r.Top), bottom = areas.Max(r => r.Bottom);
+        // Once it has moved, other ink must not be there instead.
+        return new[] { bar.Bottom - under.Min(r => r.Top) + 1, bar.Top - under.Max(r => r.Bottom) - 1 }
+            .Where(d => top + d >= 30 && bottom + d <= screen.Height - 14 && !areas.Any(r => (r with { Y = r.Y + d }).Intersects(bar)))
+            .OrderBy(Math.Abs).FirstOrDefault();
     }
 
     /// <summary>
@@ -377,15 +477,7 @@ public sealed class InkPage
                 y += b.Rect.Height + gap;
             }
         }
-        foreach (var box in boxes)
-        {
-            var r = box.Rect;
-            box.Rect = r with
-            {
-                X = Math.Min(Math.Max(r.X, 14), Math.Max(14, screen.Width - 14 - r.Width)),
-                Y = Math.Min(Math.Max(r.Y, 30), Math.Max(30, screen.Height - 14 - r.Height))
-            };
-        }
+        foreach (var box in boxes) box.Rect = Inside(box.Rect, screen);
     }
 
     /// <summary>Between boxes in a line: as asked for, but neither tight nor far apart, and never more than there is room for.</summary>
@@ -398,17 +490,123 @@ public sealed class InkPage
         return Math.Max(least, Math.Min((room - taken) / gaps, Math.Clamp(asked, low, high)));
     }
 
+    /// <summary>Words next to an arrow of a diagram ("yes", "every day") belong to it and move along with it. By the arrow.</summary>
+    private static Dictionary<int, int> WordsOfArrows(IReadOnlyList<HUDDrawing> items, IEnumerable<int> words)
+    {
+        var names = new Dictionary<int, int>();
+        foreach (int i in words)
+        {
+            var p = new PointD(items[i].X, items[i].Y);
+            int arrow = -1;
+            double nearest = 72;
+            for (int k = 0; k < items.Count; k++)
+            {
+                if (items[k].Kind != HUDDrawingKind.Arrow || names.ContainsKey(k) || !string.IsNullOrEmpty(items[k].Label)) continue;
+                var (away, along) = AwayFromLine(p, new PointD(items[k].X, items[k].Y), EndOf(items[k]));
+                // At an end stands what it leads to.
+                if (away < nearest && along is > 0.1 and < 0.9) (arrow, nearest) = (k, away);
+            }
+            if (arrow >= 0) names[arrow] = i;
+        }
+        return names;
+    }
+
+    /// <summary>
+    /// Whether something in a diagram stands by itself: words that are no title and belong to no box or arrow, or an arrow
+    /// that begins or ends beside the boxes. When only the boxes moved it would be left behind, so then nothing moves.
+    /// </summary>
+    private static bool HasLooseEnds(IReadOnlyList<HUDDrawing> items, IReadOnlyList<Box> boxes, IReadOnlySet<int> inBox)
+    {
+        if (boxes.Count == 0) return false;
+        double top = boxes.Min(b => b.Asked.Top);
+        var words = Enumerable.Range(0, items.Count).Where(i => items[i] is { Kind: HUDDrawingKind.Label, Label.Length: > 0, IsOnTarget: false } && !inBox.Contains(i)).ToList();
+        words.Remove(words.Where(i => items[i].Y < top).OrderBy(i => items[i].Y).FirstOrDefault(-1));
+        return words.Count > WordsOfArrows(items, words).Count || items.Any(item => item is { Kind: HUDDrawingKind.Arrow, IsOnTarget: false } && IsOnItsOwnWay(item, items, boxes));
+    }
+
+    /// <summary>An arrow that does not lead from box to box, or is not the only one between the two.</summary>
+    private static bool IsOnItsOwnWay(HUDDrawing arrow, IReadOnlyList<HUDDrawing> items, IReadOnlyList<Box> boxes)
+    {
+        (Box? From, Box? To) Ends(HUDDrawing item) => (BoxNear(new PointD(item.X, item.Y), boxes), BoxNear(EndOf(item), boxes));
+        var (from, to) = Ends(arrow);
+        if (from is null || to is null || from == to) return true;
+        return items.Any(other => other.Kind == HUDDrawingKind.Arrow && other.Id != arrow.Id && Ends(other) is var ends && (ends == (from, to) || ends == (to, from)));
+    }
+
+    /// <summary>Boxes as big as they were asked for, or as big as their words need.</summary>
+    private static void KeepPlaces(List<Box> boxes, SizeD screen, Func<string, double, SizeD> textSize)
+    {
+        foreach (var box in boxes)
+        {
+            var z = textSize(box.Words, WordSize);
+            double w = Math.Max(box.Asked.Width, z.Width + 32), h = Math.Max(box.Asked.Height, z.Height + 22);
+            box.Rect = Inside(new RectD(box.Asked.MidX - w / 2, box.Asked.MidY - h / 2, w, h), screen);
+        }
+    }
+
+    private static RectD Inside(RectD r, SizeD screen) => r with
+    {
+        X = Math.Min(Math.Max(r.X, 14), Math.Max(14, screen.Width - 14 - r.Width)),
+        Y = Math.Min(Math.Max(r.Y, 30), Math.Max(30, screen.Height - 14 - r.Height))
+    };
+
+    /// <summary>
+    /// How high words stand that were put under each other: as asked for, and further apart where they would lie on each
+    /// other. They grow downwards, or upwards when a box is in the way.
+    /// </summary>
+    private static Dictionary<int, double> Stacked(List<int> words, IReadOnlyList<HUDDrawing> items, IReadOnlyList<Box> boxes, SizeD screen, Func<string, double, SizeD> textSize)
+    {
+        var high = new Dictionary<int, double>();
+        SizeD Size(int i) => textSize(items[i].Label!, LettersFilling(items[i], textSize) ?? WordSize - 2);
+        words = [.. words.OrderBy(i => items[i].Y)];
+        while (words.Count > 0)
+        {
+            List<int> stack = [words[0]];
+            foreach (int i in words.Skip(1))
+                if (Math.Abs(items[i].X - items[stack[0]].X) < 60 && items[i].Y - items[stack[^1]].Y < 110) stack.Add(i);
+            words.RemoveAll(stack.Contains);
+            var down = new double[stack.Count];
+            var up = new double[stack.Count];
+            for (int k = 0; k < stack.Count; k++)
+                down[k] = k == 0 ? items[stack[k]].Y : Math.Max(items[stack[k]].Y, down[k - 1] + (Size(stack[k - 1]).Height + Size(stack[k]).Height) / 2 + 3);
+            for (int k = stack.Count - 1; k >= 0; k--)
+                up[k] = k == stack.Count - 1 ? items[stack[k]].Y : Math.Min(items[stack[k]].Y, up[k + 1] - (Size(stack[k + 1]).Height + Size(stack[k]).Height) / 2 - 3);
+            int Hits(double[] at) => Enumerable.Range(0, stack.Count).Count(k =>
+            {
+                var z = Size(stack[k]);
+                return boxes.Any(b => b.Rect.Intersects(new RectD(items[stack[k]].X - z.Width / 2, at[k] - z.Height / 2, z.Width, z.Height)));
+            });
+            var best = Hits(up) < Hits(down) ? up : down;
+            double tooLow = Math.Max(0, best[^1] + Size(stack[^1]).Height / 2 - (screen.Height - 20));
+            for (int k = 0; k < stack.Count; k++) high[stack[k]] = best[k] - tooLow;
+        }
+        return high;
+    }
+
+    /// <summary>An arrow as it was asked for, without what lies in the boxes at its ends.</summary>
+    private static IReadOnlyList<PointD> Shortened(PointD a, PointD b, IReadOnlyList<Box> boxes)
+    {
+        PointD Out(PointD from, PointD to, double gap)
+        {
+            if (BoxNear(from, boxes) is not { } box) return from;
+            var r = box.Rect.InsetBy(-gap, -gap);
+            return Enumerable.Range(0, 40).Select(i => InkPen.Between(from, to, i / 40.0)).Where(p => !r.Contains(p)).FirstOrDefault(from);
+        }
+        return [Out(a, b, 9), Out(b, a, 11)];
+    }
+
     private static Box? BoxNear(PointD p, IReadOnlyList<Box> boxes)
     {
         double Away(RectD r) => double.Hypot(Math.Max(Math.Max(r.Left - p.X, 0), p.X - r.Right), Math.Max(Math.Max(r.Top - p.Y, 0), p.Y - r.Bottom));
         return boxes.Where(b => Away(b.Asked) < 34).MinBy(b => Away(b.Asked));
     }
 
-    private static double AwayFromLine(PointD p, PointD a, PointD b)
+    /// <returns>How far it is, and where along the line that is, from 0 to 1.</returns>
+    private static (double Away, double Along) AwayFromLine(PointD p, PointD a, PointD b)
     {
         double dx = b.X - a.X, dy = b.Y - a.Y;
         double t = Math.Clamp(((p.X - a.X) * dx + (p.Y - a.Y) * dy) / Math.Max(0.001, dx * dx + dy * dy), 0, 1);
-        return p.DistanceTo(InkPen.Between(a, b, t));
+        return (p.DistanceTo(InkPen.Between(a, b, t)), t);
     }
 
     /// <summary>Where words stand beside the middle of an arrow, on the outside of its curve.</summary>

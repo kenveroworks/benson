@@ -53,9 +53,10 @@ public sealed partial class JarvisOrchestrator
     private SideRequest.Route? SideRoute(ModelTier tier)
     {
         if (ResolveProviderRoute() is not { } route) return null;
-        var api = route.PrimaryClient is AnthropicClient ? SideRequest.Api.Messages
+        var api = route.PrimaryClient is ChatGPTPlanClient ? SideRequest.Api.ChatGPTPlan
+            : route.PrimaryClient is AnthropicClient ? SideRequest.Api.Messages
             : route.PrimaryClient is OpenAIClient ? SideRequest.Api.Responses : SideRequest.Api.Chat;
-        return new(api, route.ModelIdFor(tier), route.ApiKey, route.CustomBaseUrl);
+        return new(api, route.ModelIdFor(tier), route.ApiKey, route.CustomBaseUrl, api == SideRequest.Api.ChatGPTPlan ? _state.ChatGPT : null) { Label = route.Label };
     }
 
     // ---------------- the step ----------------
@@ -75,7 +76,8 @@ public sealed partial class JarvisOrchestrator
 
         var before = run.Tracker.Watched?.Order;
         string words;
-        lock (_lock) words = before?.Words ?? (_saidThisTask.Count > 0 ? string.Join('\n', _saidThisTask) : run.Command);
+        // The next round goes by the order, and by what the user has said since.
+        lock (_lock) words = string.Join('\n', run.Tracker.Planned is { } planned ? [planned, .. _saidThisTask] : _saidThisTask);
         if (WatchOrder.Of(step.Condition, step.ThenCommand, words, window) is not { } order) return new(false, "missing condition: say what the window will show by then");
         // The rounds of one order are paid for together.
         if (before is not null) order = order with { SpentUsd = before.SpentUsd, AsksAtUsd = before.AsksAtUsd };
@@ -93,8 +95,28 @@ public sealed partial class JarvisOrchestrator
             lock (_lock) run.Tracker.StartedToWatch.Remove(order.Id);
             return new(false, $"{WatchDesk.Most} things are being watched already: one has to end first");
         }
-        if (before is null) lock (_lock) _doneOutOfSight.Add($"I'm watching until {order.Condition}.");
+        if (before is null) lock (_lock) _doneOutOfSight.Add(order.Promise);
         return new(true, $"watching {window.App.AppName} until {order.Condition}. Finish now with more_steps false: you are called when it has happened");
+    }
+
+    /// <summary>
+    /// Ends the watch that the reply has just begun when it was only a wait. What another watch has called for is about the next
+    /// time, so there it stays.
+    /// </summary>
+    private void TakeBackWait(StepRun run, bool goesOn)
+    {
+        if (run.Tracker.Watched is not null || run.Story.LastOrDefault() is not { } last || !WatchOrder.IsOnlyAWait(last, goesOn)) return;
+        Guid id;
+        lock (_lock)
+        {
+            if (run.Tracker.StartedToWatch is not [.., var newest]) return;
+            id = newest;
+            run.Tracker.StartedToWatch.Remove(id);
+        }
+        foreach (var order in _desk.End(o => o.Id == id))
+            lock (_lock) _doneOutOfSight.RemoveAll(line => line == order.Promise);
+        run.Confirm(last.Step, ok: true, WatchOrder.OnlyAWait);
+        _state.AppendLog("Not watching: it was only a wait for the next look");
     }
 
     /// <summary>The window that goes by <paramref name="name"/>, else the one in front. Null for one that is hidden from Benson.</summary>
@@ -152,7 +174,7 @@ public sealed partial class JarvisOrchestrator
         if (SideRoute(ModelTier.Vision) is not { } route) throw LLMClientException.MissingApiKey();
         var reply = await AskAside(new SideRequest(route, WatchQuestion.Instructions, RedactIfEnabled(words), pictures), ct).ConfigureAwait(false);
         if (reply.Usage is not { } usage) return (reply.Text, 0);
-        _state.RecordUsage(usage.InputTokens, usage.CachedReadTokens, usage.OutputTokens, usage.EstimatedUsd);
+        _state.RecordUsage(usage.InputTokens, usage.CachedReadTokens, usage.OutputTokens, usage.EstimatedUsd, route.Label);
         return (reply.Text, usage.EstimatedUsd);
     }
 
@@ -235,10 +257,7 @@ public sealed partial class JarvisOrchestrator
         {
             // The AI has written it from what a window shows.
             if (IsUntrustedContentApp(app.AppName) || IsUntrustedContentApp(app.ProcessName)) _sessionWebTainted = true;
-            string said = $"Replied: {PrivacyRedactor.RedactText(text)}";
-            if (_sessionMessages is [.., { Role: ConversationRole.Assistant } last]) _sessionMessages[^1] = new ConversationMessage(ConversationRole.Assistant, $"{last.Text}\n{said}");
-            else _sessionMessages.Add(new ConversationMessage(ConversationRole.Assistant, said));
-            SessionChangedLocked();
+            AddOwnWordsLocked($"Replied: {PrivacyRedactor.RedactText(text)}");
         }
         _cues.Play(SoundCue.Done, isAwaited: true);
         // Someone who is away reads it when they are back.
@@ -269,14 +288,21 @@ public sealed partial class JarvisOrchestrator
         _state.ShowBarNote("Stopped watching");
     }
 
-    /// <summary>"Stop watching", or just "stop" while nothing else goes on.</summary>
+    /// <summary>"Stop watching", or just "stop" while nothing else goes on: that is about the background tasks too.</summary>
     private bool StopsWatching(string said)
     {
-        if (_desk.Orders.Count == 0) return false;
+        bool isWatching = _desk.Orders.Count > 0;
+        if (!isWatching && Errands?.IsAtWork != true) return false;
         string words = string.Join(' ', DesktopCommand.BareWords(WakeWordMatcher.StripLeadingWakeWord(said, _state.WakeWord) ?? said) ?? []);
-        if (!WatchOrder.IsStop(words) &&
-            (HasRunningTask || words.Count(static c => c == ' ') > 1 || !VoiceCommandParsers.IsExplicitStopIntent(words, _state.WakeWord))) return false;
-        StopWatching();
+        if (isWatching && WatchOrder.IsStop(words))
+        {
+            StopWatching();
+            return true;
+        }
+        if (HasRunningTask || words.Count(static c => c == ' ') > 1 || !VoiceCommandParsers.IsExplicitStopIntent(words, _state.WakeWord) || EndWhatGoesOn() is not { } ended) return false;
+        _cues.Play(SoundCue.Abort);
+        _state.AppendLog(ended);
+        _state.ShowBarNote(ended);
         return true;
     }
 }

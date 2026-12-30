@@ -2,13 +2,14 @@ namespace Benson.Core.Brain;
 
 /// <summary>
 /// Adaptive turn limit replacing the fixed 30-turn ceiling: the budget extends in 10-turn increments
-/// up to 60 turns while the model's plan keeps moving on, and asks the user at the limit.
+/// up to 200 turns while the model's plan keeps moving on, and asks the user at the limit. A long task asks before that, once it
+/// costs more than the user wants to spend on one (<c>SpendingGuard</c>).
 /// </summary>
 public static class TurnBudgetPolicy
 {
     public const int BaseTurns = 30;
     public const int ExtensionTurns = 10;
-    public const int HardCapTurns = 60;
+    public const int HardCapTurns = 200;
 
     /// <summary>How many recent plans are looked at.</summary>
     public const int PlanWindow = 6;

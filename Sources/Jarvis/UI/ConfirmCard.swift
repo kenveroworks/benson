@@ -17,12 +17,38 @@ struct ConfirmCopy: Equatable {
     var isMessage: Bool
     /// An ordinary message: Benson just asks, in its own words, and there is no card with Allow and Deny.
     var isLight = false
+    /// What can be said instead of a click. "Allow" on its own is easily heard as "hello", so there is a second way.
+    var hint = "Say “allow” or “go ahead”, or ask me about it."
 
     static let messageQuestion = "How does that look?"
 
     init(_ pending: PendingConfirmation) {
         self.init(summary: pending.summary, reason: pending.reason, preview: pending.commandPreview, isMessage: pending.isMessage,
                   isSensitive: pending.isSensitive, plain: pending.plain, question: pending.question)
+        if let goes = pending.leaves, let stays = pending.stays { asks(pending, goes: goes, stays: stays) }
+    }
+
+    /// An app's own question, in its own words and with its own buttons. Out loud it is another one: the microphone may hear it, and
+    /// the name of a button is an answer.
+    private mutating func asks(_ pending: PendingConfirmation, goes: String, stays: String) {
+        title = pending.summary.isEmpty ? "Go on?" : Self.curly(pending.summary)
+        message = Self.curly(pending.commandPreview)
+        detail = ""
+        spoken = DialogConsequencePolicy.announcement(in: "\(pending.summary)\n\(pending.commandPreview)")?.acts.contains(.lose) == true
+            ? "Something there may get lost. What should I do?" : "An app is asking something. What should I do?"
+        guard max(goes.count, stays.count) <= 17 else {
+            // They have no room on the buttons.
+            message = [message, "“Allow” presses “\(goes)”."].filter { !$0.isEmpty }.joined(separator: "\n")
+            return
+        }
+        (allow, deny) = (goes, stays)
+        func said(_ button: String) -> String {
+            let name = button.lowercased(), short = DialogConsequencePolicy.withoutPage(name.split(separator: " ").map(String.init))
+            return short.isEmpty ? name : short.joined(separator: " ")
+        }
+        hint = "Say “\(said(goes))” or “\(said(stays))”"
+        // It has one line.
+        hint += hint.count <= 27 ? ", or ask me about it." : "."
     }
 
     init(summary: String, reason: String, preview: String, isMessage: Bool = false, isSensitive: Bool = false, plain: PlainWords? = nil, question: String? = nil) {
@@ -180,14 +206,21 @@ struct VoiceWave: View {
 
     static let height: CGFloat = 14
     /// How far each bar is behind the voice, and how much of it it shows: the middle one moves first and most.
-    private static let bars: [(behind: Int, share: CGFloat)] = [(2, 0.55), (1, 0.8), (0, 1), (1, 0.75), (2, 0.5)]
+    private static let small: [(behind: Int, share: CGFloat)] = [(2, 0.55), (1, 0.8), (0, 1), (1, 0.75), (2, 0.5)]
+    /// In the bar it stands alone, so it is longer.
+    private static let wide: [(behind: Int, share: CGFloat)] = [
+        (6, 0.3), (5, 0.45), (4, 0.4), (3, 0.65), (2, 0.55), (1, 0.85), (0, 1), (1, 0.8), (2, 0.6), (3, 0.7), (4, 0.4), (5, 0.45), (6, 0.3)
+    ]
+
+    var isWide = false
+    private var bars: [(behind: Int, share: CGFloat)] { isWide ? Self.wide : Self.small }
 
     var body: some View {
         HStack(spacing: 2) {
-            ForEach(Self.bars.indices, id: \.self) { index in
+            ForEach(bars.indices, id: \.self) { index in
                 Capsule()
                     .fill(Color(red: 0.23, green: 0.61, blue: 1.0).opacity(meter.level > 0 ? 1 : 0.6))
-                    .frame(width: 2.4, height: Self.barHeight(Self.bars[index].share, level: isStill ? 0 : meter.recent[Self.bars[index].behind]))
+                    .frame(width: 2.4, height: Self.barHeight(bars[index].share, level: isStill ? 0 : meter.recent[bars[index].behind]))
             }
         }
         .frame(height: Self.height)
@@ -335,11 +368,7 @@ struct ConfirmCard: View {
             }
             if !copy.detail.isEmpty { detail(maxHeight: 104).padding(.top, 14) }
             buttons.padding(.top, 18)
-            if canSay {
-                // "Allow" is what the button says; on its own it is easily heard as "hello", so there is a second way.
-                HeardLine(otherwise: copy.isMessage ? "Say “yes”, or tell me what to change." : "Say “allow” or “go ahead”, or ask me about it.")
-                    .padding(.top, 13)
-            }
+            if canSay { HeardLine(otherwise: copy.isMessage ? "Say “yes”, or tell me what to change." : copy.hint).padding(.top, 13) }
         }
         .padding(20)
         .frame(width: Self.width)
@@ -393,7 +422,7 @@ struct ConfirmCard: View {
                     .buttonStyle(yesButton())
                     .opacity(isReady ? 1 : 0.6)
                     .help("Control Option Return")
-                    .accessibilityLabel(copy.isMessage ? copy.allow : "Allow once")
+                    .accessibilityLabel(copy.allow == "Allow" && !copy.isMessage ? "Allow once" : copy.allow)
             }
             if let onAlwaysAllow {
                 Button("Always allow", action: onAlwaysAllow)

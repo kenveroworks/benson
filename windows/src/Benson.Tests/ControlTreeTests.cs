@@ -399,6 +399,40 @@ public class ControlTreeTests
         Assert.That(Read(row).Controls.Select(c => c.Snapshot).Single() is { Role: "ListItem", Title: "report", Value: "12/24/2026 | 3 KB" }, Is.True);
     }
 
+    /// <summary>As Edge tells it. One box of a week has no text of its own, and an empty one is a zero all the same.</summary>
+    [TestCase("0", 0, "--", false, null, null, Description = "it only says that it is empty")]
+    [TestCase("0", 0, "yyyy", false, null, "yyyy")]
+    [TestCase("07", 7, "--", false, "07", null)]
+    [TestCase("00", 0, "--", false, "00", null, Description = "a zero of its own")]
+    [TestCase("", 0, "", true, null, null, Description = "a number field with nothing in it")]
+    [TestCase("", 0, "0.00", true, null, "0.00")]
+    [TestCase("0", 0, "0.00", true, "0", null)]
+    [TestCase("0", 0, "Children", false, "0", null, Description = "a counter with a tooltip")]
+    [TestCase(null, 2.5, "", false, "2.5", null, Description = "the field of a program")]
+    public void ANumberFieldTellsWhatItHoldsAndWhatItAsksFor(string? value, double number, string help, bool hasText, string? holds, string? asksFor)
+    {
+        ControlNode Box() => new() { Type = UiaType.Spinner, Name = "Week", Value = value, Number = number, HelpText = help, HasText = hasText, CanFocus = true, Box = new RectD(10, 50, 40, 18), Key = "box" };
+        Tells(Get(Read(Box()), "Week"));
+        Tells(ControlTree.ReadAgain(Box(), Get(Read(Box()), "Week") with { Value = "11" })!); // asked by itself
+
+        void Tells(AXNodeSnapshot told)
+        {
+            Assert.That(told.Value, Is.EqualTo(holds));
+            Assert.That(told.CompactLine(), asksFor is null ? Does.Not.Contain("hint=") : Does.Contain($"hint=\"{asksFor}\""));
+        }
+    }
+
+    [Test]
+    public void AnEmptyFieldTellsWhatItShowsInGreyAndNeverAsItsValue()
+    {
+        ControlNode Field(string name, string? value, string help) =>
+            new() { Type = UiaType.Edit, Name = name, Value = value, HelpText = help, CanFocus = true, IsReadOnly = false, Box = new RectD(10, 50, 200, 24), Key = "field" };
+        Assert.That(Get(Read(Field("Arrival", "", "dd/mm/yyyy")), "Arrival") is { Value: null, Hint: "dd/mm/yyyy" }, Is.True);
+        Assert.That(Get(Read(Field("Arrival", "05/07/2027", "dd/mm/yyyy")), "Arrival").CompactLine(), Does.Contain("val=\"05/07/2027\"").And.Not.Contain("hint="));
+        Assert.That(Get(Read(Field("", "", "Search or type an address")), "Search or type an address").Hint, Is.Null, "it is called by it already");
+        Assert.That(Read(Field("PIN", "", "Four digits")).Controls.Single().Snapshot is { Title: SensitiveFields.Title, Hint: null }, Is.True, "nothing is told about a secret one");
+    }
+
     [Test]
     public void SwitchesAndNumbersTellHowTheyStand()
     {

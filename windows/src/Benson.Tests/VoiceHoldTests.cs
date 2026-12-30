@@ -292,6 +292,8 @@ public sealed class VoiceHoldTests
         rig.Partial("no");
         Assert.That(rig.State.IsHoldingForVoice, Is.True, "from the first word on");
         Assert.That(StatusPillPolicy.ShowsHeardWords(rig.State), Is.True);
+        rig.Hum();
+        Assert.That(rig.State.VoiceMeter.Level, Is.GreaterThan(0), "the wave in the bar moves with the voice");
         await Speak(rig, "no wait the other one on the left", wordMs: 250);
         Assert.That(Pressed(rig), Is.Zero, "the pause was over long ago");
         rig.Say("no wait the other one on the left");
@@ -486,23 +488,24 @@ public sealed class VoiceHoldTests
     {
         using var ears = new NameCheckTests.Ears(withVoicePack: true) { Awake = true };
         ears.Pack.Hears = "open the budget file";
-        ears.Pack.TakesMs = 600;
-        ears.Voice.CommandCommitted += (_, _) => ears.IsWorking = true;
+        ears.Pack.TakesMs = 2_000;
+        ears.Voice.CommandCommitted += (_, _) => (ears.IsWorking, ears.Pack.TakesMs, ears.Pack.Hears) = (true, 0, "close the other window");
         ears.Hum();
-        ears.Say("open the budget file");
         var type = typeof(WakeAndSttController);
         const BindingFlags inside = BindingFlags.Instance | BindingFlags.NonPublic;
-        // The recognizer starts over once the command is taken.
-        object Generation() => type.GetField("_earlybirdStreamGeneration", inside)!.GetValue(ears.Voice)!;
-        await Task.Delay(200);
+        object Inside(string field) => type.GetField(field, inside)!.GetValue(ears.Voice)!;
+        int before = (int)Inside("_sessionGeneration");
+        ears.Say("open the budget file");
+        // The command is taken, and then the recognizer starts over. What came before that belongs to the command.
+        await NameCheckTests.Until(() => (int)Inside("_sessionGeneration") >= before + 2, "the recognizer starts over");
         ears.Hum();
-        type.GetMethod("OnEarlybirdUpdate", inside)!.Invoke(ears.Voice, [new EarlybirdUpdate(1, "close the other window", [], []), Generation()]);
+        type.GetMethod("OnEarlybirdUpdate", inside)!.Invoke(ears.Voice, [new EarlybirdUpdate(1, "close the other window", [], []), Inside("_earlybirdStreamGeneration")]);
         Assert.That(ears.Heard, Is.Empty);
         await NameCheckTests.Until(() => ears.Heard.Count == 1, "the command is taken");
         Assert.That(ears.Heard[0].Command, Is.EqualTo("open the budget file"));
-        ears.Pack.Hears = "close the other window";
         await NameCheckTests.Until(() => ears.Notes.Count == 1, "what came after it is heard as well");
         Assert.That(ears.Notes[0].Command, Is.EqualTo("close the other window"));
-        Assert.That(ears.Pack.Samples, Is.EqualTo(new[] { 16_000, 16_000 }), "the voice pack hears each on its own");
+        // The live words may have asked it once more.
+        Assert.That(ears.Pack.Samples, Has.Count.GreaterThanOrEqualTo(2).And.All.EqualTo(16_000), "the voice pack hears each on its own");
     }
 }

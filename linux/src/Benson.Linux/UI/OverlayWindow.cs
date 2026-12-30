@@ -2,6 +2,7 @@ using System.ComponentModel;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Shapes;
+using Avalonia.Input;
 using Avalonia.Media;
 using Avalonia.Platform;
 using Avalonia.Threading;
@@ -39,7 +40,6 @@ internal sealed class OverlayWindow : Window
         Topmost = true;
         ShowActivated = false;
         Focusable = false;
-        IsHitTestVisible = false;
         Background = Brushes.Transparent;
         TransparencyLevelHint = [WindowTransparencyLevel.Transparent];
         WindowStartupLocation = WindowStartupLocation.Manual;
@@ -55,11 +55,55 @@ internal sealed class OverlayWindow : Window
             StrokeThickness = 1.4,
             IsVisible = false
         };
-        Content = new Panel { Children = { _ink, _canvas }, IsHitTestVisible = false };
+        // Painted with nothing, or no press would be told of.
+        var all = new Panel { Children = { _ink, _canvas }, Background = Brushes.Transparent };
+        Content = all;
+        PositionChanged += (_, _) => all.Margin = new Thickness(Shift.X / screen.Scaling, Shift.Y / screen.Scaling, -Shift.X / screen.Scaling, -Shift.Y / screen.Scaling);
+        IsOnCross = false;
         WindowHints.SetWindowType(this, "NOTIFICATION");
+        WindowHints.TakeKeyboard(this, false);
         WindowHints.KeepOnEveryDesktop(this);
-        Opened += (_, _) => WindowHints.SetClickThrough(this, true);
+        Opened += (_, _) =>
+        {
+            _taking = null;
+            WindowHints.SetClickThrough(this, true);
+        };
     }
+
+    private static readonly Cursor Move = new(StandardCursorType.SizeAll), Hand = new(StandardCursorType.Hand);
+
+    /// <summary>The pointer says what a press would do.</summary>
+    public bool IsOnCross { set => Cursor = value ? Hand : Move; }
+
+    /// <summary>
+    /// From where the window is to where it should be, in pixels. GNOME puts it below its top panel and leaves it there, so
+    /// what is on it goes as far the other way: a mark belongs on the thing that it is about.
+    /// </summary>
+    private PixelPoint Shift => _screen.Bounds.Position - Position;
+
+    private InkPage? _taking;
+    private PixelPoint _takingAt;
+    private InkChoice? _choice;
+
+    /// <summary>
+    /// The user can take hold of the ink, and of the X of the drawing that they have clicked on. Every other click goes through
+    /// to the app below.
+    /// </summary>
+    public void LetInkBeTaken(bool isOn, IReadOnlySet<Guid> chosen)
+    {
+        var page = isOn && IsVisible ? _pages.Page : InkPage.Empty;
+        var choice = InkGrab.Choice(chosen, _pages.Page, InkSheet.Size, InkView.TextSize);
+        _ink.Choose(chosen, choice);
+        var shift = Shift;
+        if (ReferenceEquals(page, _taking) && choice == _choice && shift == _takingAt) return;
+        (_taking, _choice, _takingAt) = (page, choice, shift);
+        double scale = _screen.Scaling;
+        var areas = InkGrab.Areas(page, InkView.TextSize);
+        if (isOn && choice is not null) areas = [.. areas, new RectD(choice.Cross.X, choice.Cross.Y, 0, 0).InsetBy(-InkGrab.CrossRadius, -InkGrab.CrossRadius)];
+        WindowHints.TakeClicks(this, [.. areas.Select(r => new RectD(r.X * scale + shift.X, r.Y * scale + shift.Y, r.Width * scale, r.Height * scale))]);
+    }
+
+    public InkSheet InkSheet => new(_pages.Page, Bounds_, _screen.Scaling, _ink.Drag);
 
     public RectD Bounds_ => new(_screen.Bounds.X, _screen.Bounds.Y, _screen.Bounds.Width, _screen.Bounds.Height);
 
@@ -72,21 +116,30 @@ internal sealed class OverlayWindow : Window
         double scale = _screen.Scaling;
         var bounds = Bounds_;
         var area = bounds.InsetBy(-80, -80);
-        var here = drawings.Where(d => area.Contains(d.X, d.Y)).Select(d => d with
+        var here = drawings.Where(d => area.Contains(d.X, d.Y) || area.Contains(d.Placed.X, d.Placed.Y)).Select(d => d with
         {
             X = (d.X - bounds.X) / scale,
             Y = (d.Y - bounds.Y) / scale,
             EndX = (d.EndX - bounds.X) / scale,
             EndY = (d.EndY - bounds.Y) / scale,
             Width = d.Width / scale,
-            Height = d.Height / scale
+            Height = d.Height / scale,
+            Dragged = new PointD(d.Dragged.X / scale, d.Dragged.Y / scale)
         }).ToList();
         double? Luminance(RectD r) =>
             _state.RegionLuminanceSampler?.Invoke(new RectD(bounds.X + r.X * scale, bounds.Y + r.Y * scale, r.Width * scale, r.Height * scale));
-        if (_pages.Update(here, new SizeD(bounds.Width / scale, bounds.Height / scale), InkView.TextSize, Luminance))
+        RectD? bar = _state.TopBarPlace is { } place && bounds.Contains(place.Bar.Center)
+            ? new RectD((place.Bar.X - bounds.X) / scale, (place.Bar.Y - bounds.Y) / scale, place.Bar.Width / scale, place.Bar.Height / scale) : null;
+        if (_pages.Update(here, new SizeD(bounds.Width / scale, bounds.Height / scale), InkView.TextSize, Luminance, bar))
+        {
+            InkAreas = [.. _pages.Page.Areas.Select(r => new RectD(bounds.X + r.X * scale, bounds.Y + r.Y * scale, r.Width * scale, r.Height * scale))];
             _ink.Show(_pages.Page, _pages.CameFrom, _state.KeepsStill);
+        }
         return here.Count > 0;
     }
+
+    /// <summary>The room that the ink takes, in the pixels of the whole desktop.</summary>
+    public IReadOnlyList<RectD> InkAreas { get; private set; } = [];
 
     public bool Render(IReadOnlyList<HUDDrawing> drawings, PointD? cursor, GuideStepItem? guideStep, string guideLabel, PendingConfirmation? pending, double? pressed = null)
     {
@@ -192,6 +245,78 @@ internal sealed class OverlayManager : IDisposable
         _state.PropertyChanged += OnState;
         _state.CursorOverlay.PropertyChanged += OnCursor;
         _guide.StateChanged += Refresh;
+        _hand = new InkHand(state, SheetAt, InkView.TextSize, () => IsActing());
+        _hand.ChosenChanged += () =>
+        {
+            LetInkBeTaken();
+            _elsewhere.IsEnabled = _hand.HasChosen;
+        };
+        _elsewhere.Tick += (_, _) => { if (WindowHints.PressedAt() is { } p && !_hand.IsHolding && !_hand.IsOver(p)) _hand.ChooseNone(); };
+    }
+
+    // ---- the user's hand on the drawings ----
+
+    private readonly InkHand _hand;
+    /// <summary>Looks for a press beside the ink, which this layer never gets. Only while a drawing is chosen.</summary>
+    private readonly DispatcherTimer _elsewhere = new(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(33) };
+    /// <summary>A click that was meant for the app below is on its way there.</summary>
+    private int _passing;
+
+    /// <summary>Benson uses the mouse itself.</summary>
+    public Func<bool> IsActing { get; set; } = () => false;
+    /// <summary>Something of Benson's own lies over the ink at a point.</summary>
+    public Func<PointD, bool> IsCovered { get; set; } = _ => false;
+    /// <summary>Clicks where the pointer is: 1 = left, 2 = middle, 3 = right.</summary>
+    public Action<int> Click { get; set; } = _ => { };
+    /// <summary>Turns the wheel there: up and left are positive.</summary>
+    public Action<int, int> Scroll { get; set; } = (_, _) => { };
+
+    private InkSheet? SheetAt(PointD p) => IsCovered(p) ? null : _overlays.FirstOrDefault(o => o.IsVisible && o.Bounds_.Contains(p))?.InkSheet;
+
+    private void Follow(OverlayWindow overlay)
+    {
+        PointD At(PointerEventArgs e)
+        {
+            var p = overlay.PointToScreen(e.GetPosition(overlay));
+            return new PointD(p.X, p.Y);
+        }
+        overlay.PositionChanged += (_, _) => LetInkBeTaken();
+        overlay.PointerPressed += (_, e) =>
+        {
+            e.Pointer.Capture(overlay);
+            if (e.GetCurrentPoint(overlay).Properties.PointerUpdateKind == PointerUpdateKind.LeftButtonPressed) _hand.Press(At(e));
+        };
+        overlay.PointerMoved += (_, e) =>
+        {
+            if (_hand.IsHolding) _hand.Drag(At(e));
+            else overlay.IsOnCross = _hand.IsOnCross(At(e));
+        };
+        overlay.PointerReleased += (_, e) =>
+        {
+            e.Pointer.Capture(null);
+            if (e.InitialPressMouseButton == MouseButton.Left && _hand.Release(At(e))) return;
+            int button = e.InitialPressMouseButton switch { MouseButton.Left => 1, MouseButton.Middle => 2, MouseButton.Right => 3, _ => 0 };
+            if (button > 0) PassOn(() => Click(button));
+        };
+        overlay.PointerWheelChanged += (_, e) => PassOn(() => Scroll(Math.Sign(e.Delta.Y), Math.Sign(e.Delta.X)));
+    }
+
+    /// <summary>What is no drag was meant for the app below. The next click goes there directly.</summary>
+    private async void PassOn(Action again)
+    {
+        _passing++;
+        LetInkBeTaken();
+        // The layer has to let go before the click comes.
+        await Task.Delay(30);
+        _ = Task.Run(again);
+        await Task.Delay(470);
+        _passing--;
+        LetInkBeTaken();
+    }
+
+    private void LetInkBeTaken()
+    {
+        foreach (var o in _overlays) o.LetInkBeTaken(_passing == 0 && _hand.IsFree, _hand.ChosenOn(o.Bounds_));
     }
 
     /// <summary>False when no compositor runs: transparent windows would then paint the screen black.</summary>
@@ -199,9 +324,27 @@ internal sealed class OverlayManager : IDisposable
 
     public IEnumerable<Window> Windows => _overlays;
 
+    /// <summary>The room that the ink on screen takes, in the pixels of the whole desktop.</summary>
+    public IReadOnlyList<RectD> InkAreas => _state.Drawings.Count == 0 ? [] : [.. _overlays.SelectMany(o => o.InkAreas)];
+
+    /// <summary>The ink was drawn, moved or taken away.</summary>
+    public event Action? InkChanged;
+    private object? _drawn;
+
     private void OnState(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName is nameof(AppState.PendingConfirmation)) Refresh();
+        if (e.PropertyName is not nameof(AppState.Phase) || _disposed || !_enabled || _state.Drawings.Count == 0) return;
+        Dispatcher.UIThread.Post(() =>
+        {
+            // Benson starts to work: they stay where they are by now.
+            if (!_hand.IsFree)
+            {
+                _hand.Drop();
+                _hand.ChooseNone();
+            }
+            LetInkBeTaken();
+        });
     }
 
     private const int RingMs = 260;
@@ -238,20 +381,28 @@ internal sealed class OverlayManager : IDisposable
         Dispatcher.UIThread.Post(() =>
         {
             if (_disposed) return;
-            var drawings = _state.DrawingsInSight;
+            var drawings = _state.Drawings;
+            bool isOther = !ReferenceEquals(drawings, _drawn);
+            _drawn = drawings;
             var cursor = _state.CursorOverlay.AgentCursorPoint;
             var step = _guide.IsActive ? _guide.CurrentStep : null;
             var pending = _state.PendingConfirmation;
             bool anything = drawings.Count > 0 || cursor is not null || step is not null || pending?.TargetRect is not null;
             if (!anything)
             {
+                _hand.LetGo();
                 foreach (var o in _overlays) if (o.IsVisible) o.Hide();
+                if (isOther) InkChanged?.Invoke();
                 return;
             }
             if (_overlays.Count == 0)
             {
                 foreach (var s in _anyWindow().Screens.All)
-                    _overlays.Add(new OverlayWindow(s, _state));
+                {
+                    var overlay = new OverlayWindow(s, _state);
+                    Follow(overlay);
+                    _overlays.Add(overlay);
+                }
             }
             foreach (var o in _overlays)
             {
@@ -260,12 +411,15 @@ internal sealed class OverlayManager : IDisposable
                 if (show && !o.IsVisible) o.Show();
                 else if (!show && o.IsVisible) o.Hide();
             }
+            LetInkBeTaken();
+            if (isOther) InkChanged?.Invoke();
         });
     }
 
     public void Dispose()
     {
         _disposed = true;
+        _elsewhere.Stop();
         _state.DrawingsChanged -= Refresh;
         _state.PropertyChanged -= OnState;
         _state.CursorOverlay.PropertyChanged -= OnCursor;

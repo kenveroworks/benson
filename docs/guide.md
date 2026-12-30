@@ -56,24 +56,26 @@ On X11 there is nothing to grant. On Wayland your desktop asks once to share the
 Benson uses your own key, so you pay the model provider directly for what you use and nothing to Benson.
 
 - **Recommended: DeepSeek V4.1 Flash through OpenRouter.** It is the fastest. Sign in from Benson with your browser, or get a key at [openrouter.ai/settings/keys](https://openrouter.ai/settings/keys). New setups start with this model. If yours is older, choose it next to "Quick pick" in Settings.
-- With it, what you send has zero data retention: Benson lets OpenRouter pass it only to American companies that store nothing and do not train on it (Fireworks, Baseten, Inference.net, Modal, Morph and Together), never to DeepSeek itself. OpenRouter does not store it either, unless you switch on logging in your OpenRouter account. This goes for the quick pick, not for another DeepSeek model you search for.
+- With it, Benson lets OpenRouter pass what you send only to American companies that OpenRouter lists as zero data retention: they do not store it once they have answered, and do not train on it (Fireworks, Baseten, Inference.net, Modal and Morph). It never goes to DeepSeek itself. To answer faster, such a company may cache what it has worked out from your request. At [Fireworks](https://fireworks.ai/blog/what-zero-data-retention-means-at-fireworks) that cache holds no raw text and is deleted within 24 hours. OpenRouter does not store what you send either, unless you switch on logging in your OpenRouter account. This goes for the quick pick, not for another DeepSeek model you search for.
 - Rough cost: about half a cent per command, measured over a night of normal use. Benson shows the real running cost.
 - Opening apps and sites, scrolling, tab and window commands, dictation and your own shortcuts run on your computer and cost nothing.
 - Benson asks before paid models cost more than your daily limit ($5 unless you change it in Settings). It also asks when a single command has cost 25 cents, and again each time that cost doubles.
 - **Anthropic** (`Claude Haiku 5.5`, key at [console.anthropic.com/settings/keys](https://console.anthropic.com/settings/keys)) is the second best choice, and **OpenAI** (`GPT-6 Luna`) works too. OpenRouter has a live model picker too, which lists models with image input and tool calling and shows their prices. Local and custom models are experimental.
+- **DeepSeek with its own key** (key at [platform.deepseek.com/api_keys](https://platform.deepseek.com/api_keys)) is under Provider in Settings. This is not the recommended DeepSeek above: your requests and screenshots go straight to DeepSeek. Its [privacy policy](https://cdn.deepseek.com/policies/en-US/deepseek-privacy-policy.html) says that data is stored in China and may be used to train its models. The fastest mode only comes through OpenRouter, and with a key from DeepSeek the model answers without thinking first, so Effort changes little. Benson never goes to DeepSeek unless you choose this.
 
-### Using your ChatGPT plan instead of a key (Mac)
+### Using your ChatGPT plan instead of a key (beta)
 
 With ChatGPT Plus or Pro, Benson can run on your plan. In Settings, choose **OpenAI** under Provider, then **ChatGPT plan**, and press **Continue with ChatGPT**. In setup the button is on the OpenAI tab. Then approve Benson in your browser.
 
-- You can pick any model your plan offers to apps. Where the model has a Fast mode, its switch is under **Show advanced**.
+- It works, but quite slowly, because answers stream slowly on a plan. For speed, use the recommended DeepSeek V4.1 Flash through OpenRouter.
+- You can pick any model your plan offers to apps. Where the model has a Fast mode, its switch is under **Show advanced** on the Mac and below the model on Windows and Linux.
 - What Benson uses counts toward your plan. On Plus, the five-hour limit is shared by all apps that use your plan. **Manage Usage** opens your ChatGPT settings, where you see what Benson has used and can give it a weekly limit. OpenAI does not let apps show what is left.
 - When a limit is reached, Benson stops and says so. It never switches to an API key you have saved, so nothing is charged.
-- The sign-in stays in your Keychain, and Benson sees nothing of your ChatGPT conversations. After your Mac has been asleep for some hours, OpenAI may ask you to sign in again.
-- It is for one account at a time. After signing out, **Use Another Account** switches.
+- The sign-in stays in your Mac's Keychain, Windows Credential Manager or your Linux keyring, and Benson sees nothing of your ChatGPT conversations. After your computer has been asleep for some hours, OpenAI may ask you to sign in again.
+- It is for one account and workspace at a time. After signing out, **Use Another Account** switches. If ChatGPT refuses the sign-in with `3p_login_workspace_scope_denied`, Benson is probably still registered with another account or workspace: go back to Benson and choose **Use Another Account**.
 - Hybrid transcription is not part of the plan and still needs a key.
 
-This is a preview by OpenAI and may change.
+This is a preview by OpenAI and may change. On Windows and Linux it is new: if it does not work for you, please [tell us](https://github.com/kenveroworks/benson/issues).
 
 ## Talking to Benson
 
@@ -85,13 +87,17 @@ To talk without the wake word, press **Option + Space** on a Mac, **Alt + Space*
 
 Prefer typing? Press it twice quickly for a silent command bar at the top of the screen. Without a microphone, one press opens it.
 
-Once you have said it, Benson keeps listening, so you do not have to repeat the wake word. The microphone on the bar shows when that is on. It ends when:
+Once you have said it, Benson keeps listening, so you do not have to repeat the wake word. The face in the bar shows when that is on, and on a Mac a green phone beside it. It ends when:
 
 - you have not used Benson for five minutes. Choose anything from 1 minute to 1 hour under **Keep listening for** in Settings;
 - you are clearly talking with someone else: after three things in a row that were not for Benson, and a minute without using it. Talking to other people never keeps it on;
-- you say "sleep" or click the microphone.
+- you say "sleep", or click the face or the green phone.
 
 Then say its name again.
+
+## What the bar shows
+
+The small face in the bar shows what Benson is doing: it listens, thinks, works, and sleeps while it is muted. While you talk, a small wave moves beside it. On a Mac there is a phone at the other end, as in a call: green while Benson hears you, and a click hangs up. White means that it waits for its name, and a click starts talking. A crossed-out microphone means that it is muted, and the key that ends it stands beside the word. While Benson works, the button that stops it is there instead. Turn off **Show the mascot** in Settings to see the pointer instead. The whole bar turns amber when Benson needs an answer from you, and red when something went wrong.
 
 ## How Benson talks
 
@@ -101,14 +107,38 @@ This changes only how replies are worded. It never changes what Benson does, or 
 
 ### Messages
 
-Before Benson sends a message it wrote, it shows it to you and asks "How does that look?". Say "Benson, yes" to send it, "Benson, no" to leave it, or say what to change, for example "make it friendlier". When everyone can read it, or it holds private details, Benson shows a bigger card that says so, with Allow and Deny.
+Before Benson sends a message to a person, in an app or on a page, it shows it to you with Allow and Deny, also when the words are your own. Say "Benson, yes" to send it, "Benson, no" to leave it, or say what to change, for example "make it friendlier". What you have Benson tell an AI goes out at once, as long as the words are yours.
 
-### Skills (Mac)
+### Memory
+
+Say "remember that I use Notion" and Benson keeps it in `memory.md`, a text file on your computer that goes to your AI model with your requests. "Forget that I use Notion" takes it out again.
+
+Turn on **Remember things by itself** in Settings, below **Personal memory**, and Benson also keeps lasting facts you mention, like where you work. It learns only from what you say, never from your screen. The bar shows each one, with a way to undo it. With **Personal memory** off, nothing is kept and nothing kept is sent.
+
+### Drawings
+
+Ask "where do I change the paper size?" and Benson points at it with a box and an arrow, or say "draw how a heat pump works" or "animate how a four-stroke engine works". It draws on top of your screen, in black or white, whichever can be seen better there. Drag a drawing to move it out of the way. Dragging or clicking it shows a small X that removes it. It stays there while you use other apps, until you take it away or say "clear the drawings". What only points at something goes by itself.
+
+### Step by step
+
+Say "guide me through changing my wallpaper" and Benson marks one place after the other. Say "next", "back" or "done", or press Next and Done in the bar.
+
+### Images (Mac)
+
+Say "make an image of a red boat at sea" and it comes out under the bar. Click it to make it larger, and once more to fill the screen. Then say or type what should be different: "make the sky pink". The arrow at the top right saves it to Downloads, or drag it into another app. "Make that my wallpaper" puts it on your desktop, and "make my wallpaper the same, but at night" starts from the one you have.
+
+- It needs an OpenRouter or OpenAI key. A ChatGPT plan does not cover it. With OpenRouter one image costs about 6 cents, and each one counts toward your daily limit.
+- What you ask for and the image you want changed go to the image model, never your screen. Through OpenRouter, Benson allows only companies that are listed there as zero data retention.
+- Images you have not saved are deleted after 4 hours. Under **Images** in Settings > Model & Keys you can choose another time.
+- The image model and the quality are on Automatic. You can change both in the menu bar or in Settings > Model & Keys.
+
+### Skills
 
 A skill is a few steps under one name. Say "Benson, morning setup" and Benson does them all. There are three ways to make one:
 
 - **Describe it:** say "make a skill called morning setup". Benson asks what it should do, and you tell it the steps.
 - **Show it once:** do the task by voice, then say "save that as a skill called morning setup".
+- **Let Benson ask:** turn on **Suggest skills** in Settings > Skills. Once you have done the same thing three times, Benson asks if it should be a skill.
 - **Write it:** in Settings, under Skills, click New Skill. The same page shows every step of the skills you have, and Edit changes, adds, moves or removes them.
 
 Benson saves a skill only when you ask, and it still asks before anything risky.
@@ -134,16 +164,21 @@ Say "make me a tip calculator". Your AI writes it in the background, and it open
 
 Each mini app is sealed off: it has no internet, and it can't reach your files or your Mac.
 
-### In the background (Mac)
+### In the background
 
 Say "in the background, find the cheapest flight to Lisbon on Friday". Benson does it in a browser of its own while you carry on, and never touches your mouse, keyboard or tabs. You see the page live in a small window in the bottom right corner, with the answer when it is done. Up to three can run at once.
 
-- **Put it where you like:** drag the small window anywhere, and pull at an edge to make it larger or smaller. Its buttons turn it into a thin line, or let it fill the screen until you press Esc. It comes back where you left it.
+- **Put it where you like:** drag the small window anywhere, and pull at an edge or at the marked corner to make it larger or smaller. Its buttons turn it into a thin line, or let it fill the screen until you press Esc. It comes back where you left it.
 - **Click the small page** to open it in full size. Benson waits while you sign in or do something yourself, and goes on when you close it.
 - **Yes and No** come up on the card before it buys, books, sends, posts or signs up for anything. Only the button counts, not something that was said.
 - **Its own cookies:** it is signed in only where you signed in there, and it never types passwords. **Clear** in Settings, under Privacy & Safety, signs it out everywhere.
+- **On Windows and Linux** it is new. Windows 11 has all it needs, and Windows 10 may need Microsoft's WebView2. Linux needs WebKitGTK 4.1 (`libwebkit2gtk-4.1-0`). Settings says so when it is missing.
 
 It suits anything that takes a few web pages. For something in an app or in your own browser, just ask Benson as usual.
+
+### Movies and shows (Mac)
+
+Apple TV, HBO Max, Prime Video and similar go black while anything captures the screen. So Benson takes no pictures of the screen while such a video plays, and works from the buttons and the keyboard instead.
 
 ## How to stop it
 
@@ -154,12 +189,12 @@ It suits anything that takes a few web pages. For something in an app or in your
 | Pause and take over yourself | Move your mouse while Benson is clicking (on Linux, X11 only). It pauses with a Resume button; click it or say "continue" to carry on. After five minutes the paused task ends |
 | Approve or refuse a risky action | Click the card or say "allow" or "deny". A no leaves out only that step, and "stop" ends the whole task. On a Mac you can also press **Control + Option + Return** or **Control + Option + Esc** |
 | Undo what it just did | Say **"undo that"** or click the Undo chip |
-| End open mic early | Say **"sleep"** or click the microphone on the bar |
-| Turn off only the microphone | Say **"mute yourself"** or press **Option + M** (Mac) or **Ctrl + Alt + M** (Windows and Linux). What you had asked for is still done. Click the microphone in the bar to turn it on again. Turned off while muted, Benson comes back muted |
-| Stop something in the background | Click the **x** on its card in the corner, or say "stop" and its name (Mac) |
+| End open mic early | Say **"sleep"** or click the face in the bar (on a Mac also the green phone) |
+| Turn off only the microphone | Say **"mute yourself"** or press **Option + M** (Mac) or **Ctrl + Alt + M** (Windows and Linux). What you had asked for is still done. Click the face or the crossed-out microphone in the bar to turn it on again. It stays muted after a restart or an update. Turned off while muted, Benson comes back muted |
+| Stop something in the background | Click the **x** on its card in the corner, or say "stop" and its name |
 | Stop listening | Turn off **Listening** in the Benson menu (Mac) or the tray menu (Linux), or the wake word in Settings (Windows). **Option + B** (Mac) or **Ctrl + Alt + B** (Windows and Linux) turns Benson off and on |
 
-Benson asks before destructive actions such as deleting files and before it sends a message it wrote, and it refuses to tamper with credentials and system security settings.
+Benson asks before destructive actions such as deleting files and before it sends a message to a person, and it refuses to tamper with credentials and system security settings.
 
 ## Privacy
 
@@ -177,7 +212,7 @@ When you use OpenRouter and say Benson's name, Benson checks whether you were ta
 
 Your last 200 requests and Benson's answers are kept in a file on your computer, so that a restart does not lose them. Screenshots are never in it, and keys and card numbers are masked first. **New Session** in the menu deletes it, and **Settings > Privacy & Safety** turns it off.
 
-A task in the background sends your AI the text of the pages it opens, and no picture of your screen. What it reads on a site where you signed in is not carried to another site without asking you.
+A task in the background sends your AI the text of the pages it opens, and no picture of your screen. What it reads on a site where you signed in is not carried to another site. It asks you before it sends, posts, pays, books, deletes or signs up for anything, also when your request already said so. Sending is any press that would send text on a page, whatever the button says, and the card names the site it goes to. Where you are signed in, and where it has sent something already, it also asks before a button hands in a form with nothing typed, once for the same button. It never asks about searching, opening a page or filling something in: what may be private is left out, unless you give it when it asks. What you answer then is typed only on the site that the card names.
 
 API keys are stored only in the macOS Keychain, Windows Credential Manager or the Linux desktop keyring (Secret Service: GNOME Keyring or KWallet).
 

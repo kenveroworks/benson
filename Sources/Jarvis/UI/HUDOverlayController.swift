@@ -28,6 +28,7 @@ public final class HUDOverlayController {
         let panel: NSPanel
         let cgFrame: CGRect
         let notchHeight: CGFloat
+        let ink: InkPageStore
     }
 
     /// Optional callback fired when the pointer enters or leaves the interactive reply card (for hover-to-pause).
@@ -42,6 +43,9 @@ public final class HUDOverlayController {
     private var hasLockedReplySurface: Bool = false
     private var lockedReplyBaseText: String = ""
     private var isReplyHovered: Bool = false
+    /// Where the card was placed last, on its display.
+    private var lastReplyRect: CGRect?
+    private let inkHandle = InkHandle()
     private var replyDodgeDepth: Int = 0
     private var primaryScreenHeight: CGFloat = 0
     private var observer: NSObjectProtocol?
@@ -83,6 +87,10 @@ public final class HUDOverlayController {
         rebuildOverlays(appState: appState)
 
         cancellables.removeAll()
+        inkHandle.sheet = { [weak self] in self?.inkSheet(at: $0) }
+        appState.$drawings.combineLatest(appState.$areDrawingsAway).map { !$0.isEmpty && !$1 }.removeDuplicates()
+            .sink { [weak self] in self?.inkHandle.follow(appState, isNeeded: $0) }
+            .store(in: &cancellables)
         appState.$drawings.combineLatest(appState.$areDrawingsAway).map { $1 ? [] : $0 }
             .combineLatest(appState.$pendingConfirmation)
             .combineLatest(CursorOverlayState.shared.$agentCursorPoint)
@@ -213,6 +221,15 @@ public final class HUDOverlayController {
         }
     }
 
+    /// The ink on the display at `p`, unless the bar or a reply is there.
+    private func inkSheet(at p: CGPoint) -> InkHandle.Sheet? {
+        guard let entry = panels.first(where: { $0.cgFrame.contains(p) }) else { return nil }
+        let local = CGPoint(x: p.x - entry.cgFrame.minX, y: p.y - entry.cgFrame.minY)
+        if barRectLocal(on: entry.cgFrame)?.rect.contains(local) == true { return nil }
+        if let replyPanel, replyPanel.isVisible, replyPanel.frame.insetBy(dx: Self.replyShadowPad, dy: Self.replyShadowPad).contains(CGPoint(x: p.x, y: primaryScreenHeight - p.y)) { return nil }
+        return .init(ink: entry.ink, screen: entry.cgFrame)
+    }
+
     public func rebuildOverlays(appState: AppState) {
         for task in hideTasks.values { task.cancel() }
         hideTasks.removeAll()
@@ -262,19 +279,22 @@ public final class HUDOverlayController {
             // Convert AppKit bottom-left screen frame into CGEvent / ScreenCaptureKit top-left global coords
             let cgFrame = allCGFrames[idx]
 
+            let ink = InkPageStore()
+            ink.bar = { [weak self] in self?.barRectLocal(on: cgFrame)?.rect }
             let view = HUDCanvasView(
                 appState: appState,
                 cgScreenFrame: cgFrame,
                 allCGScreenFrames: allCGFrames,
                 notchHeight: screen.safeAreaInsets.top,
-                showReplyPill: idx == 0
+                showReplyPill: idx == 0,
+                inkPages: ink
             )
             let host = NSHostingView(rootView: view)
             host.frame = NSRect(origin: .zero, size: screen.frame.size)
             host.autoresizingMask = [.width, .height]
             panel.contentView = host
             // Keep panels ordered out when idle so macOS WindowServer holds 0 VRAM backing store!
-            panels.append(ScreenPanelEntry(panel: panel, cgFrame: cgFrame, notchHeight: screen.safeAreaInsets.top))
+            panels.append(ScreenPanelEntry(panel: panel, cgFrame: cgFrame, notchHeight: screen.safeAreaInsets.top, ink: ink))
         }
 
         syncPanelVisibility(
@@ -536,7 +556,7 @@ public final class HUDOverlayController {
         cardSize: CGSize
     ) -> CGPoint {
         let expanded = entry.cgFrame.insetBy(dx: -80, dy: -80)
-        let localDrawings = drawings.filter { expanded.intersects(HUDCanvasView.globalBoundingRect(for: $0)) }
+        let localDrawings = drawings.map(\.placed).filter { expanded.intersects(HUDCanvasView.globalBoundingRect(for: $0)) }
         var union: CGRect?
         if let first = localDrawings.first {
             var u = HUDCanvasView.drawingRectLocal(for: first, in: entry.cgFrame)
@@ -656,7 +676,8 @@ public final class HUDOverlayController {
             ? measuredReplyCardSize
             : Self.estimatedReplyCardSize(for: currentReply, maxCardWidth: Self.replyMaxCardWidth, hasAction: hasAction, tip: appState.replyTip)
 
-        let localCenter: CGPoint
+        var localCenter: CGPoint
+        var inTheWay = entry.ink.page(for: HUDCanvasView.drawings(drawings, on: entry.cgFrame), in: entry.cgFrame, notchHeight: entry.notchHeight).areas
         if isAnchoredOnTarget, let anchor = replyAnchor {
             localCenter = contextualReplyPosition(for: anchor, in: entry, drawings: drawings, cardSize: cardSize)
         } else {
@@ -706,7 +727,7 @@ public final class HUDOverlayController {
             }
             // Below the bar (or above it when the bar sits in the lower half), centered on it.
             var preferred: CGPoint?
-            if let bar = barRectLocal(in: entry) {
+            if let bar = barRectLocal(on: entry.cgFrame) {
                 let barVisible = statusActive || openMicActive || RestingTypeBarSettings.isEnabled()
                 preferred = HUDCanvasView.barAnchoredReplyCenter(
                     barRectLocal: bar.rect,
@@ -726,7 +747,18 @@ public final class HUDOverlayController {
                 desiredTop: desiredTop,
                 preferredCenter: preferred
             )
+            if !inTheWay.isEmpty, let line = typingLineLocal { inTheWay.append(line.insetBy(dx: -10, dy: -5)) }
         }
+        if let image = ImageWindow.shared.smallFrame, let primaryH = currentPrimaryHeight {
+            inTheWay.append(CGRect(x: image.minX - entry.cgFrame.minX, y: primaryH - image.maxY - entry.cgFrame.minY, width: image.width, height: image.height))
+        }
+        if !inTheWay.isEmpty {
+            if let bar = barRectLocal(on: entry.cgFrame) { inTheWay.append(bar.rect) }
+            localCenter = HUDCanvasView.replyCenter(
+                near: localCenter, clearOf: inTheWay, cardSize: cardSize, last: isContinuation ? lastReplyRect : nil,
+                area: CGRect(x: 8, y: max(entry.notchHeight, 26) + 8, width: entry.cgFrame.width - 16, height: entry.cgFrame.height - max(entry.notchHeight, 26) - 16))
+        }
+        lastReplyRect = CGRect(x: localCenter.x - cardSize.width / 2, y: localCenter.y - cardSize.height / 2, width: cardSize.width, height: cardSize.height)
 
         let primaryH = primaryScreenHeight > 0
             ? primaryScreenHeight
@@ -759,7 +791,7 @@ public final class HUDOverlayController {
             panel.setFrame(targetFrame, display: true)
         }
         if !panel.isVisible {
-            panel.orderFrontRegardless()
+            panel.comeForward()
         }
     }
 
@@ -770,8 +802,8 @@ public final class HUDOverlayController {
         return panels.first(where: { $0.cgFrame.contains(center) })
     }
 
-    /// The top bar's resting rect in an entry's local (top-left) coordinates, if it is on that display.
-    private func barRectLocal(in entry: ScreenPanelEntry) -> (rect: CGRect, opensAbove: Bool)? {
+    /// The top bar's resting rect in a display's local (top-left) coordinates, if it is on that display.
+    private func barRectLocal(on screen: CGRect) -> (rect: CGRect, opensAbove: Bool)? {
         guard let anchor = StatusPillController.shared.currentAnchor(), let primaryH = currentPrimaryHeight else { return nil }
         let global = CGRect(
             x: anchor.barFrame.minX,
@@ -779,8 +811,8 @@ public final class HUDOverlayController {
             width: anchor.barFrame.width,
             height: anchor.barFrame.height
         )
-        guard entry.cgFrame.contains(CGPoint(x: global.midX, y: global.midY)) else { return nil }
-        return (global.offsetBy(dx: -entry.cgFrame.minX, dy: -entry.cgFrame.minY), anchor.opensAbove)
+        guard screen.contains(CGPoint(x: global.midX, y: global.midY)) else { return nil }
+        return (global.offsetBy(dx: -screen.minX, dy: -screen.minY), anchor.opensAbove)
     }
 
     private var currentPrimaryHeight: CGFloat? {
@@ -845,7 +877,7 @@ public final class HUDOverlayController {
                 hideTasks[idx]?.cancel()
                 hideTasks[idx] = nil
                 if !entry.panel.isVisible {
-                    entry.panel.orderFrontRegardless()
+                    entry.panel.comeForward()
                 }
             } else if entry.panel.isVisible && hideTasks[idx] == nil {
                 // Allow spring fade-out transition (~320 ms) to finish cleanly before releasing VRAM backing store
@@ -1066,7 +1098,7 @@ public struct HUDCanvasView: View {
     let allCGScreenFrames: [CGRect]
     let notchHeight: CGFloat
     let showReplyPill: Bool
-    @State private var inkPages = InkPageStore()
+    let inkPages: InkPageStore
 
     /// Returns true when the primary screen should display the default fallback reply card:
     /// either no anchor point was supplied, OR the anchor landed off-edge outside every connected display.
@@ -1131,11 +1163,13 @@ public struct HUDCanvasView: View {
         let localDrawings = drawingsForThisScreen
         ZStack(alignment: .top) {
             // Layer 1: ink drawings on this display
-            InkPageView(page: inkPages.page(for: localDrawings, in: cgScreenFrame, notchHeight: notchHeight))
+            let page = inkPages.page(for: localDrawings, in: cgScreenFrame, notchHeight: notchHeight)
+            InkPageView(page: page, drag: inkPages.drag)
             .animation(
                 NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : .easeOut(duration: 0.28),
                 value: localDrawings.map(\.id)
             )
+            InkChoiceView(drag: inkPages.drag, page: page, items: localDrawings, screen: cgScreenFrame.size)
 
             // Layer 1.5: C10 Interactive "Guide Me" pulsing step ring + arrow + badge
             HUDGuideStepLayerView(guideController: GuideModeController.shared, cgScreenFrame: cgScreenFrame)
@@ -1178,7 +1212,7 @@ public struct HUDCanvasView: View {
             let w = max(32, item.width) * 1.25 + 10
             let h = max(32, item.height) * 1.25 + 10
             return CGRect(x: item.x - w * 0.5, y: item.y - h * 0.5, width: w, height: h)
-        case .ripple:
+        case .ripple, .animation:
             let w = max(32, item.width)
             let h = max(32, item.height)
             return CGRect(x: item.x - w * 0.5, y: item.y - h * 0.5, width: w, height: h)
@@ -1202,11 +1236,13 @@ public struct HUDCanvasView: View {
     }
 
     /// Computes screen-local centers for callout chips, flipping chips below their target when near the notch/status pill
-    /// and greedily nudging vertically so stacked chips do not overlap. `size`: the room its words take as they are written.
+    /// and greedily nudging vertically so stacked chips do not overlap. `marks`: the shapes on the screen, by drawing.
+    /// `size`: the room its words take as they are written.
     public nonisolated static func resolvedCalloutChipLayouts(
         for items: [HUDDrawing],
         in cgScreenFrame: CGRect,
         notchHeight: CGFloat,
+        marks: [UUID: CGRect] = [:],
         size: (String) -> CGSize
     ) -> [UUID: CGPoint] {
         struct Candidate {
@@ -1240,7 +1276,7 @@ public struct HUDCanvasView: View {
             let rawPreferredY: CGFloat
 
             switch item.kind {
-            case .circle, .ripple:
+            case .circle, .ripple, .animation:
                 let baseW: CGFloat = max(32, itemW)
                 let baseH: CGFloat = max(32, itemH)
                 let w: CGFloat = min(item.kind == .circle ? (baseW * 1.25 + 10) : baseW, max(32, sw - 24))
@@ -1315,17 +1351,22 @@ public struct HUDCanvasView: View {
         for cand in sorted {
             func rect(_ y: CGFloat) -> CGRect { CGRect(x: cand.x - cand.halfW, y: y - cand.halfH, width: cand.halfW * 2, height: cand.halfH * 2) }
             /// The free height next to `from` in one direction: past every label that is in the way.
-            func free(_ from: CGFloat, down: Bool) -> CGFloat? {
+            func free(_ from: CGFloat, down: Bool, off marks: [CGRect]) -> CGFloat? {
                 var y = from
-                for _ in 0...placed.count {
+                for _ in 0...(placed.count + marks.count) {
                     guard y >= cand.minY, y <= cand.maxY else { return nil }
-                    guard let hit = placed.first(where: { $0.intersects(rect(y)) }) else { return y }
+                    guard let hit = placed.first(where: { $0.intersects(rect(y)) }) ?? marks.first(where: { $0.intersects(rect(y)) && !$0.contains(rect(y)) }) else { return y }
                     y = down ? hit.maxY + cand.halfH + 0.5 : hit.minY - cand.halfH - 0.5
                 }
                 return nil
             }
-            let below = free(cand.preferredY, down: true), above = free(cand.preferredY, down: false)
-            let y = [below, above].compactMap { $0 }.min { abs($0 - cand.preferredY) < abs($1 - cand.preferredY) } ?? cand.preferredY
+            func nearest(off marks: [CGRect]) -> CGFloat? {
+                [free(cand.preferredY, down: true, off: marks), free(cand.preferredY, down: false, off: marks)].compactMap { $0 }.min { abs($0 - cand.preferredY) < abs($1 - cand.preferredY) }
+            }
+            // Off every mark too, as long as it still stands by its own: a little further, or on the other side of it.
+            let near = nearest(off: Array(marks.values)), other = marks[cand.id].map { 2 * $0.midY - cand.preferredY }
+            func within(_ d: CGFloat) -> CGFloat? { near.flatMap { abs($0 - cand.preferredY) <= d ? $0 : nil } }
+            let y = within(45) ?? other.flatMap { free($0, down: true, off: Array(marks.values)) == $0 ? $0 : nil } ?? within(110) ?? nearest(off: []) ?? cand.preferredY
             placed.append(rect(y))
             result[cand.id] = CGPoint(x: cand.x, y: y)
         }
@@ -1346,13 +1387,13 @@ public struct HUDCanvasView: View {
             let topY = min(max(sy, 28), max(28, cgScreenFrame.height - h - 12))
             rect = CGRect(x: leftX, y: topY, width: w, height: h)
             expandsUpwardForLabel = (item.kind == .box)
-        case .circle, .ripple:
+        case .circle, .ripple, .animation:
             let w = min(max(32, item.width), cgScreenFrame.width - 24)
             let h = min(max(32, item.height), cgScreenFrame.height - 48)
             let cx = min(max(sx, w / 2 + 12), max(w / 2 + 12, cgScreenFrame.width - w / 2 - 12))
             let cy = min(max(sy, h / 2 + 28), max(h / 2 + 28, cgScreenFrame.height - h / 2 - 12))
             rect = CGRect(x: cx - w / 2, y: cy - h / 2, width: w, height: h)
-            expandsUpwardForLabel = true
+            expandsUpwardForLabel = item.kind != .animation
         case .arrow, .line:
             let ex = (item.endX ?? (item.x + 80)) - cgScreenFrame.minX
             let ey = (item.endY ?? item.y) - cgScreenFrame.minY
@@ -1440,6 +1481,32 @@ public struct HUDCanvasView: View {
         return CGPoint(x: clampedX, y: clampedY)
     }
 
+    /// The place nearest to `center` where a card lies on none of the ink, or on as little of it as can be. `last`: where the
+    /// same reply was a moment ago. It grows while it comes in, and does not jump from place to place.
+    nonisolated static func replyCenter(near center: CGPoint, clearOf ink: [CGRect], cardSize: CGSize, last: CGRect? = nil, area: CGRect) -> CGPoint {
+        let halfW = cardSize.width / 2, halfH = cardSize.height / 2, gap: CGFloat = 12
+        func covered(_ c: CGPoint) -> CGFloat {
+            let card = CGRect(x: c.x - halfW, y: c.y - halfH, width: cardSize.width, height: cardSize.height)
+            return ink.reduce(0) { let both = card.intersection($1); return both.isNull ? $0 : $0 + both.width * both.height }
+        }
+        guard covered(center) > 0 else { return center }
+        let left = area.minX + halfW, right = area.maxX - halfW, top = area.minY + halfH, bottom = area.maxY - halfH
+        guard right > left, bottom > top else { return center }
+        if let last, case let stay = CGPoint(x: last.midX, y: last.minY + halfH), stay.x >= left, stay.x <= right, stay.y >= top, stay.y <= bottom, covered(stay) == 0 { return stay }
+        let xs = Set([center.x, left, right] + ink.flatMap { [$0.minX - gap - halfW, $0.maxX + gap + halfW] }).filter { $0 >= left && $0 <= right }
+        let ys = Set([center.y, top, bottom] + ink.flatMap { [$0.minY - gap - halfH, $0.maxY + gap + halfH] }).filter { $0 >= top && $0 <= bottom }
+        var best = center, least = (CGFloat.infinity, CGFloat.infinity)
+        for x in xs {
+            for y in ys {
+                let away = hypot(x - center.x, y - center.y)
+                if least.0 == 0, away >= least.1 { continue }
+                let this = (covered(CGPoint(x: x, y: y)), away)
+                if this < least { (best, least) = (CGPoint(x: x, y: y), this) }
+            }
+        }
+        return best
+    }
+
     /// Picks a screen-local center for a reply that points at nothing on screen: always under the bar, where people look
     /// for it. Only when it would cover the line being typed on does it move, and then no further than it has to: to the
     /// side, or below the line when that is too far.
@@ -1515,11 +1582,11 @@ public struct HUDCanvasView: View {
         )
     }
 
-    private var drawingsForThisScreen: [HUDDrawing] {
-        let expanded = cgScreenFrame.insetBy(dx: -80, dy: -80)
-        return appState.drawingsInSight.filter { item in
-            expanded.intersects(Self.globalBoundingRect(for: item))
-        }
+    private var drawingsForThisScreen: [HUDDrawing] { Self.drawings(appState.drawingsInSight, on: cgScreenFrame) }
+
+    static func drawings(_ all: [HUDDrawing], on screen: CGRect) -> [HUDDrawing] {
+        let expanded = screen.insetBy(dx: -80, dy: -80)
+        return all.filter { expanded.intersects(globalBoundingRect(for: $0)) }
     }
 }
 

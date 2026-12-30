@@ -277,7 +277,7 @@ public sealed class ConfirmCardTests
             (new ActionStep { Op = "right_click", X = 5, Y = 5 }, "Windows Terminal"),
             (new ActionStep { Op = "key", Keys = ["shift", "delete"] }, "File Explorer"),
             (new ActionStep { Op = "key", Keys = ["del"] }, "File Explorer"),
-            (new ActionStep { Op = "key", Keys = ["alt", "f4"] }, "Notepad"),
+            (new ActionStep { Op = "key", Keys = ["alt", "f4"] }, "Firefox"),
             (new ActionStep { Op = "key", Keys = ["win", "r"] }, "Notepad"),
             (new ActionStep { Op = "key", Keys = ["ctrl", "v"] }, "Windows Terminal"),
             (new ActionStep { Op = "key", Keys = ["enter"] }, "Slack"),

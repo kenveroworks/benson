@@ -39,7 +39,7 @@ enum OnOff {
         isOn(now) || (isTyping && !hasMicrophone)
     }
 
-    private static var hasMicrophone: Bool { AudioInputDevices.defaultInputDeviceID() != nil }
+    private static var hasMicrophone: Bool { AudioInputDevices.isThereOne }
 
     /// Only while Benson is on (`InputInjector.setMuteKeyActive`).
     static func mutePressed() {

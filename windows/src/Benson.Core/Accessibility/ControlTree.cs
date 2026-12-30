@@ -321,8 +321,12 @@ public static partial class ControlTree
         (int)Math.Round(f.Box.X), (int)Math.Round(f.Box.Y), (int)Math.Round(f.Box.Width), (int)Math.Round(f.Box.Height),
         f.Node.HasFocus || (f.Role == DateField.Role && f.Node.All().Any(n => n.HasFocus)), f.Node.IsEnabled, f.Role is "CheckBox" or "Button" ? null : f.Node.IsSelected, f.IsExpanded)
     {
-        Key = f.Node.Key, InPopup = inPopup, IsCovered = isCovered, NeedsEnter = f.Role == "Edit" && IsInToolBarList(f.Node)
+        Key = f.Node.Key, InPopup = inPopup, IsCovered = isCovered, NeedsEnter = f.Role == "Edit" && IsInToolBarList(f.Node),
+        Hint = f.IsSecret ? null : HintOf(f.Node, f.Role, f.Title)
     };
+
+    private static string? HintOf(ControlNode n, string role, string title) =>
+        role is "Edit" or "ComboBox" or "Spinner" && FieldHint.Of(n.HelpText, title) is { } hint ? Safe(hint, LongestValue) : null;
 
     /// <summary>The field of a drop-down in a tool bar, such as a font size.</summary>
     private static bool IsInToolBarList(ControlNode n) =>
@@ -355,6 +359,7 @@ public static partial class ControlTree
             Title = isSecret ? SensitiveFields.Title : name.Length == 0 || before.Title.EndsWith(ArrowMark, StringComparison.Ordinal) ? before.Title : Safe(name, LongestTitle),
             // A row's value is what is in it, and that takes a full reading.
             Value = isSecret ? null : n.IsEntry && n.IsOn is null ? before.Value : ValueOf(n, before.Role) is { } value ? Safe(value, LongestValue) : null,
+            Hint = isSecret ? null : HintOf(n, before.Role, before.Title),
             X = (int)Math.Round(box.X), Y = (int)Math.Round(box.Y), W = (int)Math.Round(box.Width), H = (int)Math.Round(box.Height),
             IsFocused = n.HasFocus || (before.Role == DateField.Role && n.All().Any(c => c.HasFocus)),
             IsEnabled = n.IsEnabled,
@@ -498,6 +503,8 @@ public static partial class ControlTree
         if (role == "RadioButton") return (n.IsOn ?? n.IsSelected) is { } chosen ? chosen ? "on" : "off" : null;
         if (role == DateField.Role) return DateOf(n) is { } date ? DateField.Shown(date) : null;
         if (role != "Edit" && n.IsOn is { } on) return on ? "on" : "off";
+        // The number of an empty field is a zero all the same.
+        if (role == "Spinner" && (n.HasText ? n.Value?.Trim() is "" : FieldHint.IsEmpty(n.Value, n.HelpText))) return null;
         string? says = role switch
         {
             "Edit" or "Spinner" or "Slider" => Text(n.Value) ?? n.Number?.ToString("0.####", CultureInfo.InvariantCulture),

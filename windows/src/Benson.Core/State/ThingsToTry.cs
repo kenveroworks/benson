@@ -13,9 +13,11 @@ public static class ThingsToTry
         new($"{AssistantName.Current}, open YouTube", "Instant, handled on your computer"),
         new("What is this?", "Explains what is under your cursor"),
         new("Summarize this page", "Reads the screen and answers in a card"),
+        new("Tell me when this download is done", "Keeps an eye on it for you"),
+        new("Every weekday at 9, open my mail", "Does it by itself from then on"),
+        new("Reply to the last email and say thanks", "A multi-step task across apps"),
         new("Type in the chat: running late", "Types what you say"),
         new("Scroll down... more... up", "Keeps going without the wake word"),
-        new("Reply to the last email and say thanks", "A multi-step task across apps"),
         new("Undo that", $"Rewinds {AssistantName.Current}'s last reversible actions"),
         new("Remember that I use Thunderbird for email", "Saved to memory.md on your computer"),
         new("When I say good morning, open Mail then open Calendar", "Creates a voice shortcut")

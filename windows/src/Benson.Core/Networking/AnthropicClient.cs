@@ -857,7 +857,7 @@ public sealed class AnthropicClient : IJarvisLLMClient
         CancellationToken ct)
     {
         using var req = BuildHttpRequest(payload, options, stream: true);
-        using var resp = await _streamClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        using var resp = await StuckRequest.SendAsync(_streamClient, req, payload.ModelId, payload.OnAskedAgain, ct).ConfigureAwait(false);
         LlmRetryContext.Record(resp);
         int status = (int)resp.StatusCode;
         if (status is < 200 or >= 300)
@@ -1135,6 +1135,8 @@ public sealed class AnthropicClient : IJarvisLLMClient
             req.Headers.TryAddWithoutValidation("Authorization", $"Bearer {apiKey}");
             req.Headers.TryAddWithoutValidation("X-Title", OpenRouterCatalog.AppTitle);
             req.Headers.TryAddWithoutValidation("HTTP-Referer", OpenRouterCatalog.AppReferer);
+            if (OpenRouterCatalog.IsOpenRouter(endpointUri))
+                req.Headers.TryAddWithoutValidation(OpenRouterCatalog.SessionHeader, OpenRouterCatalog.SessionId);
         }
         else
         {

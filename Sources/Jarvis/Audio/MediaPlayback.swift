@@ -342,6 +342,8 @@ final class AudioOutputProbe: @unchecked Sendable {
         var bundleID: String
         /// Devices it plays to; empty when Core Audio does not say (then the default output counts).
         var devices: [UInt32]
+        /// It has a microphone open too.
+        var isListening = false
     }
 
     /// What decides whether the microphone hears a device.
@@ -448,11 +450,15 @@ final class AudioOutputProbe: @unchecked Sendable {
         return processes.values.joined().contains { $0[kIOPMAssertionNameKey] as? String == "Playing audio" }
     }
 
-    /// Whether another app plays something, also into headphones.
+    /// Whether another app plays something that "mute" could be about, also into headphones.
     static func isSomethingPlaying() -> Bool {
         guard #available(macOS 14.2, *) else { return MediaPlaybackMonitor.shared.isPlaying }
-        let own = ProcessInfo.processInfo.processIdentifier
-        return runningOutputs().contains { !isIgnored(bundleID: $0.bundleID, pid: $0.pid, ownPID: own) }
+        return isSomethingPlaying(runningOutputs(), ownPID: ProcessInfo.processInfo.processIdentifier)
+    }
+
+    /// An app that listens as well is in a call, and there "mute" means Benson, which hears the call.
+    static func isSomethingPlaying(_ outputs: [RunningOutput], ownPID: Int32) -> Bool {
+        outputs.contains { !$0.isListening && !isIgnored(bundleID: $0.bundleID, pid: $0.pid, ownPID: ownPID) }
     }
 
     /// The app playing sound into the room (an empty name when unknown), or nil.
@@ -482,7 +488,8 @@ final class AudioOutputProbe: @unchecked Sendable {
             return RunningOutput(
                 pid: Int32(bitPattern: uint32(object, kAudioProcessPropertyPID) ?? 0),
                 bundleID: string(object, kAudioProcessPropertyBundleID) ?? "",
-                devices: objectList(object, kAudioProcessPropertyDevices, scope: kAudioObjectPropertyScopeOutput)
+                devices: objectList(object, kAudioProcessPropertyDevices, scope: kAudioObjectPropertyScopeOutput),
+                isListening: uint32(object, kAudioProcessPropertyIsRunningInput) == 1
             )
         }
     }

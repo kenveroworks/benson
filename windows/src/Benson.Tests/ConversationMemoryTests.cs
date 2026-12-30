@@ -170,7 +170,7 @@ public sealed class ConversationMemoryTests
         await rig.Resting();
         rig.Brain.HandleUserCommand("let us begin again from scratch", preserveTaintSkipHostSeed: isFromAPage);
         await rig.Resting();
-        await NameCheckTests.Until(() => isFromAPage || rig.Replies.Contains(JarvisOrchestrator.NewSessionReply), "the new session");
+        await NameCheckTests.Until(() => isFromAPage || rig.State.BarNote == JarvisOrchestrator.NewSessionReply, "the new session");
         await Task.Delay(200);
         memory.SaveNow();
         Assert.That(File.Exists(_file), Is.EqualTo(isFromAPage));

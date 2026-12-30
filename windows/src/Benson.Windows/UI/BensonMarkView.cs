@@ -19,8 +19,9 @@ internal sealed class BensonMarkView : Wpf.FrameworkElement
     });
     private static readonly WpfMedia.Geometry Disc = WpfHelpers.Freeze(
         new WpfMedia.EllipseGeometry(new Wpf.Point(BensonMark.Side / 2, BensonMark.Side / 2), BensonMark.Side / 2, BensonMark.Side / 2));
+    private static readonly WpfMedia.Geometry Head = WpfHelpers.Freeze(WpfMedia.Geometry.Parse(BensonFace.HeadPath)),
+        SmilingEye = WpfHelpers.Freeze(WpfMedia.Geometry.Parse(BensonFace.SmilingEye)), ClosedEye = WpfHelpers.Freeze(WpfMedia.Geometry.Parse(BensonFace.ClosedEye));
 
-    private readonly bool _showsPointer;
     private readonly WpfThreading.DispatcherTimer _timer;
     private readonly Stopwatch _clock = new();
     private WpfMedia.Brush[] _brushes = Brushes(BensonMark.Palette.Blue);
@@ -28,13 +29,28 @@ internal sealed class BensonMarkView : Wpf.FrameworkElement
     private BensonMark.Motion _motion = BensonMark.Motion.Still;
     private double _level;
     private double _targetLevel;
+    private BensonMark.Figure _figure;
+    /// <summary>Where the face was when its mood changed: it goes on from there.</summary>
+    private BensonFace.Pose _before = BensonFace.At(BensonFace.Mood.Ready, 0);
 
-    public BensonMarkView(double size, bool showsPointer = true)
+    /// <summary>What lies on the rings, as the user likes it.</summary>
+    public BensonMark.Figure Figure
+    {
+        get => _figure;
+        set
+        {
+            if (value == _figure) return;
+            _figure = value;
+            InvalidateVisual();
+        }
+    }
+
+    public BensonMarkView(double size, BensonMark.Figure figure = BensonMark.Figure.Mascot)
     {
         Width = size;
         Height = size;
         IsHitTestVisible = false;
-        _showsPointer = showsPointer;
+        _figure = figure;
         _timer = new WpfThreading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(33) };
         _timer.Tick += (_, _) =>
         {
@@ -48,6 +64,7 @@ internal sealed class BensonMarkView : Wpf.FrameworkElement
     public void Show(BensonMark.Palette palette, BensonMark.Motion motion)
     {
         if (palette == _palette && motion == _motion) return;
+        _before = FaceNow();
         if (palette != _palette) _brushes = Brushes(palette);
         _palette = palette;
         _motion = motion;
@@ -66,10 +83,17 @@ internal sealed class BensonMarkView : Wpf.FrameworkElement
     private void UpdateTimer() =>
         _timer.IsEnabled = IsVisible && Wpf.SystemParameters.ClientAreaAnimation && _motion switch
         {
-            BensonMark.Motion.Still => false,
-            BensonMark.Motion.Voice => Math.Abs(_targetLevel - _level) > 0.005,
+            BensonMark.Motion.Still => _figure == BensonMark.Figure.Mascot && _clock.Elapsed.TotalSeconds < BensonFace.ChangeSeconds,
+            BensonMark.Motion.Voice => Math.Abs(_targetLevel - _level) > 0.005 || _clock.Elapsed.TotalSeconds < BensonFace.ChangeSeconds,
             _ => true
         };
+
+    private BensonFace.Pose FaceNow()
+    {
+        var mood = BensonFace.MoodOf(_palette, _motion);
+        double seconds = _clock.Elapsed.TotalSeconds;
+        return Wpf.SystemParameters.ClientAreaAnimation ? _before.Toward(BensonFace.At(mood, seconds, _level), seconds / BensonFace.ChangeSeconds) : BensonFace.At(mood, 0);
+    }
 
     protected override void OnRender(WpfMedia.DrawingContext dc)
     {
@@ -83,7 +107,8 @@ internal sealed class BensonMarkView : Wpf.FrameworkElement
         DrawRing(_brushes[1], frame.Outer);
         DrawRing(_brushes[2], frame.Middle);
         DrawRing(_brushes[3], frame.Inner);
-        if (_showsPointer)
+        if (_figure == BensonMark.Figure.Mascot) DrawFace(dc, FaceNow());
+        else if (_figure == BensonMark.Figure.Pointer)
         {
             dc.PushTransform(new WpfMedia.TranslateTransform(frame.PointerShift, frame.PointerShift));
             dc.PushTransform(new WpfMedia.ScaleTransform(frame.PointerScale, frame.PointerScale, tip.X, tip.Y));
@@ -101,6 +126,27 @@ internal sealed class BensonMarkView : Wpf.FrameworkElement
             dc.Pop();
         }
     }
+
+    private void DrawFace(WpfMedia.DrawingContext dc, BensonFace.Pose pose)
+    {
+        dc.PushTransform(new WpfMedia.TranslateTransform(0, pose.Lift));
+        dc.DrawGeometry(WpfHelpers.WhiteBrush, null, Head);
+        dc.Pop();
+        var ink = WpfHelpers.HexBrush(BensonFace.Ink(_palette));
+        foreach (double x in (double[])[BensonFace.LeftEye, BensonFace.RightEye])
+        {
+            dc.PushTransform(new WpfMedia.TranslateTransform(x + pose.LookX, BensonFace.EyeLine + pose.Lift + pose.LookY));
+            if (pose.Eyes == BensonFace.Eyes.Open)
+            {
+                var (width, height) = BensonFace.EyeSize(pose.Open);
+                dc.DrawRoundedRectangle(ink, null, new Wpf.Rect(-width / 2, -height / 2, width, height), Math.Min(width, height) / 2, Math.Min(width, height) / 2);
+            }
+            else dc.DrawGeometry(null, Line(ink, pose.Eyes == BensonFace.Eyes.Smiling ? BensonFace.SmilingLine : BensonFace.ClosedLine), pose.Eyes == BensonFace.Eyes.Smiling ? SmilingEye : ClosedEye);
+            dc.Pop();
+        }
+    }
+
+    private static WpfMedia.Pen Line(WpfMedia.Brush ink, double width) => new(ink, width) { StartLineCap = WpfMedia.PenLineCap.Round, EndLineCap = WpfMedia.PenLineCap.Round };
 
     private static WpfMedia.Brush[] Brushes(BensonMark.Palette palette) =>
         BensonMark.Colors(palette).Select(hex => (WpfMedia.Brush)WpfHelpers.HexBrush(hex)).ToArray();

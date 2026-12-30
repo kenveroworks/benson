@@ -46,6 +46,9 @@ public enum TurnReasoningPolicy {
         }
     }
 
+    /// Whether trouble makes the model think harder than the user's setting says. Only then the bar says so.
+    static func thinksHarderInTrouble(configured: ReasoningEffortLevel) -> Bool { turnEffort(configured: configured, hadTrouble: true) != configured }
+
     /// Below the level where a reply is thought about in any case.
     static func isQuick(_ effort: ReasoningEffortLevel) -> Bool { effort == .lowest || effort == .low }
 

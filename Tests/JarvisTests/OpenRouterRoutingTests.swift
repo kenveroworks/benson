@@ -135,6 +135,7 @@ final class OpenRouterRoutingTests: XCTestCase {
         XCTAssertNil(OpenRouterRouting(lowestLatencyFirst: true).serviceTier(endpointURL: url))
         XCTAssertEqual(OpenRouterRouting(fastestFirst: true).providerObject(endpointURL: url)?["only"] as? [String], OpenRouterRouting.fastestServices)
         XCTAssertFalse(OpenRouterRouting.fastestServices.contains("deepseek"), "Settings says that nothing goes to DeepSeek itself")
+        XCTAssertFalse(OpenRouterRouting.fastestServices.contains("together"), "stored prompts were taken there in 2026")
         XCTAssertEqual(OpenRouterRouting(fastestFirst: true).serviceTier(endpointURL: url), "ultrafast")
         XCTAssertNil(OpenRouterRouting.off.providerObject(endpointURL: url))
     }

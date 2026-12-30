@@ -19,7 +19,7 @@ public sealed record ScreenChange(
     IReadOnlyList<AXNodeSnapshot> Updated)
 {
     /// <summary>This many controls gone at once, with nothing in their place, is a page that is still loading.</summary>
-    private const int ManyGone = 3;
+    internal const int ManyGone = 3;
 
     public bool IsEmpty => Appeared.Count + Gone.Count + NewText.Count + GoneText.Count + Updated.Count == 0;
 
@@ -41,9 +41,9 @@ public sealed record ScreenChange(
         var known = old.Where(IsControl).GroupBy(IdentityOf).Where(g => g.Count() == 1).ToDictionary(g => g.Key, g => g.First());
         foreach (var n in current)
         {
-            if (IsControl(n) && known.TryGetValue(IdentityOf(n), out var was) && NameOf(was) == NameOf(n) &&
-                (was.Value ?? string.Empty, was.IsSelected, was.IsExpanded, was.IsEnabled) != (n.Value ?? string.Empty, n.IsSelected, n.IsExpanded, n.IsEnabled))
-                updated.Add(n);
+            if (!IsControl(n) || !known.TryGetValue(IdentityOf(n), out var was) || NameOf(was) != NameOf(n)) continue;
+            bool holdsOther = !was.IsValueLeftOut && !n.IsValueLeftOut && (was.Value ?? string.Empty) != (n.Value ?? string.Empty);
+            if (holdsOther || (was.IsSelected, was.IsExpanded, was.IsEnabled) != (n.IsSelected, n.IsExpanded, n.IsEnabled)) updated.Add(n);
         }
 
         return new ScreenChange(

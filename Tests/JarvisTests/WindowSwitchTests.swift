@@ -109,6 +109,38 @@ final class WindowSwitchTests: XCTestCase {
         XCTAssertNil(next("switch back to clone after I send this"), "the model has all the words")
     }
 
+    // MARK: A tab of that name
+
+    private func tab(_ command: String, seen: SeenInFront = SeenInFront(), tabs: [(title: String, isShown: Bool)]? = nil) -> Int? {
+        let front = open[0].pid
+        guard let window = WindowSwitch.window(in: command, open: open, front: front, isOver: true) ?? WindowSwitch.closest(to: command, open: open, front: front, known: known) else { return nil }
+        return WindowSwitch.tab(
+            in: command, besides: window, tabs: tabs ?? [("Weather in Oslo", true), ("Claude", false), ("Lighthouse | Fares and times", false), ("Obsidian forum", false)], seen: seen
+        )
+    }
+
+    func testATabOfTheBrowserInFrontIsNearerThanAWindow() {
+        for (said, at) in [
+            ("switch back to Claude", 1), ("switch back to clawed", 1), ("switch back to light house", 2), ("switch back to Claude and ask it how far it is", 1),
+            ("switch back to the garden plan", nil), ("switch to the terminal", nil)
+        ] as [(String, Int?)] { XCTAssertEqual(tab(said), at, said) }
+    }
+
+    func testOfAWindowAndATabTheLaterOneIsMeant() {
+        var seen = SeenInFront()
+        seen.note(app: "Firefox", title: "Claude")
+        seen.note(app: "Terminal", title: "atlas — ◐ Slower search — claude — 82×41")
+        XCTAssertNil(tab("switch back to Claude", seen: seen), "the terminal was used after the page")
+        XCTAssertEqual(tab("switch back to lighthouse", seen: seen), 2, "neither was seen")
+        seen.note(app: "Firefox", title: "Claude")
+        seen.note(app: "Firefox", title: "Weather in Oslo")
+        XCTAssertEqual(tab("switch back to Claude", seen: seen), 1)
+    }
+
+    func testSomebodyWhoLooksAtThePageWantsTheWindow() {
+        XCTAssertNil(tab("switch back to Claude", tabs: [("Claude", true), ("New chat | Claude", false)]))
+    }
+
     // MARK: While it is being said
 
     func testANameCountsOnceItIsWhole() {
@@ -146,6 +178,14 @@ final class WindowSwitchTests: XCTestCase {
         ] { XCTAssertNil(sounding(said), said) }
     }
 
+    /// The name was heard right, and the word before it says which one.
+    func testAWordThatSaysWhichOneIsLeftToTheModel() {
+        for said in ["Switch to my first terminal.", "switch to the second terminal", "switch to my third claude", "switch back to the last claude code window"] {
+            XCTAssertNil(sounding(said), said)
+            XCTAssertNil(meant(said), said)
+        }
+    }
+
     /// Prints how alike they are, to choose the limit by.
     func testLikenessTable() throws {
         guard ProcessInfo.processInfo.environment["BENSON_LIKENESS"] != nil else { throw XCTSkip("only to look at") }
@@ -176,6 +216,10 @@ final class WindowSwitchTests: XCTestCase {
         for (said, title) in [("close X", "Payment - Bank"), ("don't close X", "Home / X"), ("read X", "Home / X"), ("close X", "Generation X explained"), ("close that", "Home / X"), ("close", "Home / X")] {
             XCTAssertFalse(TabRequest.asksToClose(said, url: title), "\(said) \(title)")
         }
+        // One letter is a name too when it is all the user said, and the site is called that.
+        for url in ["x.com", "https://x.com/home", "https://www.x.com/"] { XCTAssertTrue(TabRequest.asksToClose("Close X", url: url), url) }
+        XCTAssertFalse(TabRequest.asksToClose("Close X", url: "https://example.com/x"))
+        XCTAssertTrue(TabRequest.asksToClose("close the weather", url: "https://example.com/a", title: "Weather | Oslo"))
     }
 
     // MARK: This Mac

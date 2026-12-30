@@ -523,7 +523,7 @@ final class RestingTypeBarController {
         presentTask = nil
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             model.isPresented = true
-            p.orderFrontRegardless()
+            p.comeForward()
             return
         }
         var snap = Transaction(animation: nil)
@@ -532,7 +532,7 @@ final class RestingTypeBarController {
             model.isPresented = false
         }
         // Ordered front without becoming key or activating Benson.
-        p.orderFrontRegardless()
+        p.comeForward()
         presentTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 16_000_000)
             guard !Task.isCancelled, let self, self.panel?.isVisible == true else { return }

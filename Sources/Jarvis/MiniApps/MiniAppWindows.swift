@@ -275,7 +275,7 @@ final class MiniAppWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, O
         panel.setFrameOrigin(NSPoint(x: screen.maxX - panel.frame.width - Self.margin - step, y: screen.maxY - panel.frame.height - screen.height * 0.18 - step))
     }
 
-    func bringForward() { panel.orderFrontRegardless() }
+    func bringForward() { panel.comeForward() }
 
     fileprivate func rename(_ new: String) {
         app?.name = new

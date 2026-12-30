@@ -220,7 +220,10 @@ public static partial class DiagnosticsReport
         string? customBaseUrl,
         string? customModelId,
         string? anthropicModelId = null,
-        string? openAIModelId = null)
+        string? openAIModelId = null,
+        bool hasChatGPTSignIn = false,
+        bool hasDeepSeekKey = false,
+        string? deepSeekModelId = null)
     {
         return DiagnoseProvider(
             providerChoice,
@@ -232,7 +235,10 @@ public static partial class DiagnosticsReport
             customBaseUrl,
             customModelId,
             anthropicModelId,
-            openAIModelId).Summary;
+            openAIModelId,
+            hasChatGPTSignIn,
+            hasDeepSeekKey,
+            deepSeekModelId).Summary;
     }
 
     /// <summary>
@@ -249,7 +255,10 @@ public static partial class DiagnosticsReport
         string? customBaseUrl,
         string? customModelId,
         string? anthropicModelId = null,
-        string? openAIModelId = null)
+        string? openAIModelId = null,
+        bool hasChatGPTSignIn = false,
+        bool hasDeepSeekKey = false,
+        string? deepSeekModelId = null)
     {
         switch (providerChoice)
         {
@@ -274,6 +283,11 @@ public static partial class DiagnosticsReport
                         "missing key",
                         "Add an OpenAI API key in Settings to get started.");
 
+            case LLMProviderChoice.ChatGPT:
+                return hasChatGPTSignIn
+                    ? new ProviderDiagnosticStatus(true, "ready")
+                    : new ProviderDiagnosticStatus(false, "not signed in", "Sign in to ChatGPT in Settings.");
+
             case LLMProviderChoice.OpenRouter:
             {
                 if (!hasOpenRouterKey)
@@ -290,6 +304,26 @@ public static partial class DiagnosticsReport
                         false,
                         "missing model",
                         "Choose an OpenRouter model in Settings.");
+                }
+                return new ProviderDiagnosticStatus(true, $"ready ({model})");
+            }
+
+            case LLMProviderChoice.DeepSeek:
+            {
+                if (!hasDeepSeekKey)
+                {
+                    return new ProviderDiagnosticStatus(
+                        false,
+                        "missing key",
+                        "Add a DeepSeek API key in Settings to get started.");
+                }
+                string model = (deepSeekModelId ?? string.Empty).Trim();
+                if (model.Length == 0)
+                {
+                    return new ProviderDiagnosticStatus(
+                        false,
+                        "missing model",
+                        "Choose a DeepSeek model in Settings.");
                 }
                 return new ProviderDiagnosticStatus(true, $"ready ({model})");
             }
@@ -352,7 +386,10 @@ public static partial class DiagnosticsReport
         bool hasCustomKey,
         string? openRouterModelId = OpenRouterCatalog.DefaultModel,
         string? customBaseUrl = null,
-        string? customModelId = null)
+        string? customModelId = null,
+        bool hasChatGPTSignIn = false,
+        bool hasDeepSeekKey = false,
+        string? deepSeekModelId = DeepSeekCatalog.DefaultModel)
     {
         return !DiagnoseProvider(
             providerChoice,
@@ -362,7 +399,10 @@ public static partial class DiagnosticsReport
             hasCustomKey,
             openRouterModelId,
             customBaseUrl,
-            customModelId).IsReady;
+            customModelId,
+            hasChatGPTSignIn: hasChatGPTSignIn,
+            hasDeepSeekKey: hasDeepSeekKey,
+            deepSeekModelId: deepSeekModelId).IsReady;
     }
 
     /// <summary>
@@ -377,16 +417,22 @@ public static partial class DiagnosticsReport
         string? customBaseUrl,
         string? customModelId,
         bool hasAccessibility = true,
-        bool hasScreenRecording = true)
+        bool hasScreenRecording = true,
+        bool hasChatGPTSignIn = false,
+        bool hasDeepSeekKey = false)
     {
         bool hasLocalCustomEndpoint = providerChoice == LLMProviderChoice.Custom
             && !string.IsNullOrWhiteSpace(customModelId)
             && CustomOpenAIClient.ResolvedEndpointUrl(customBaseUrl ?? string.Empty) is { } uri
             && CustomOpenAIClient.IsLocalEndpoint(uri);
 
-        bool hasConfiguredProvider = providerChoice == LLMProviderChoice.OpenRouter
-            ? hasOpenRouterKey
-            : hasAnthropicKey || hasOpenAIKey || hasCustomKey || hasLocalCustomEndpoint;
+        bool hasConfiguredProvider = providerChoice switch
+        {
+            LLMProviderChoice.OpenRouter => hasOpenRouterKey,
+            LLMProviderChoice.ChatGPT => hasChatGPTSignIn,
+            LLMProviderChoice.DeepSeek => hasDeepSeekKey,
+            _ => hasAnthropicKey || hasOpenAIKey || hasCustomKey || hasLocalCustomEndpoint
+        };
 
         return !hasConfiguredProvider || !hasAccessibility || !hasScreenRecording;
     }

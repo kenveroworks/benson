@@ -346,7 +346,7 @@ final class SpeechUpgradeTests: XCTestCase {
         StubTranscriptionProtocol.reply = (200, #"{"text":"Switch to Slack."}"#, 0)
         state.dailySpendLimitUSD = 0.0000001
         let before = StubTranscriptionProtocol.requests
-        state.recordUsage(inputTokens: 0, cachedReadTokens: 0, outputTokens: 0, estimatedUSD: 0.000001)
+        state.recordUsage(inputTokens: 0, cachedReadTokens: 0, outputTokens: 0, estimatedUSD: 0.000001, provider: "OpenRouter")
         result = await run(pass(0.4))
         XCTAssertFalse(result.usedCloud)
         XCTAssertEqual(StubTranscriptionProtocol.requests, before)

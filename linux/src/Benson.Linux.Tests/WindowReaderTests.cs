@@ -79,12 +79,12 @@ public class WindowReaderTests
             (2, [(0, "Item"), (2, "Price")]),
             (4, [(1, "two\nlines")])
         ]);
-        Assert.That(text, Is.EqualTo("Sheet1, cells A3 to C5 on screen, B4 selected. `press` or `ax_set_value` a cell by its address (`target`: \"A3\"). `press` \"A3:B4\" marks several, \"4:4\" a whole row, \"B:B\" a whole column\n3: A=Item | C=Price\n5: B=two lines"));
+        Assert.That(text, Is.EqualTo("Sheet1, cells A3 to C5 on screen, B4 selected. `press`, `ax_set_value` or `draw` at a cell by its address (`target`: \"A3\"). `press` \"A3:B4\" marks several, \"4:4\" a whole row, \"B:B\" a whole column\n3: A=Item | C=Price\n5: B=two lines"));
     }
 
     [Test]
     public void AnEmptySheetSaysSo() =>
-        Assert.That(SheetText.Write("", [0, 1], [0], "", []), Is.EqualTo("Sheet, cells A1 to A2 on screen, all empty. `press` or `ax_set_value` a cell by its address (`target`: \"A1\"). `press` \"A1:B2\" marks several, \"2:2\" a whole row, \"B:B\" a whole column"));
+        Assert.That(SheetText.Write("", [0, 1], [0], "", []), Is.EqualTo("Sheet, cells A1 to A2 on screen, all empty. `press`, `ax_set_value` or `draw` at a cell by its address (`target`: \"A1\"). `press` \"A1:B2\" marks several, \"2:2\" a whole row, \"B:B\" a whole column"));
 
     [Test]
     public void ALargeSheetIsCutShort()

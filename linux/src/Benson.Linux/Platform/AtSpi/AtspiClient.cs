@@ -767,6 +767,20 @@ internal sealed class AtspiClient : IDisposable
         }
     }
 
+    /// <summary>How many characters stand before the cursor. Null when the app does not say.</summary>
+    public async Task<int?> GetCaretOffsetAsync(AtspiRef obj)
+    {
+        try
+        {
+            var v = await _bus.GetPropertyAsync(obj.Bus, obj.Path, TextIface, "CaretOffset", CallTimeout).ConfigureAwait(false);
+            return v.Type == VariantValueType.Int32 && v.GetInt32() is >= 0 and var offset ? offset : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     /// <summary>The text as it is shown: dots stay dots.</summary>
     public async Task<string> GetTextAsync(AtspiRef obj, int start, int end) =>
         (Gtk4Of(obj.Bus) is null ? null : await DotsInAsync(obj).ConfigureAwait(false)) ?? await GetTextInItAsync(obj, start, end).ConfigureAwait(false);

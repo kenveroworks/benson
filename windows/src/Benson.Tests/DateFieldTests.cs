@@ -48,6 +48,30 @@ public class DateFieldTests
             Assert.That(Read(text), Is.Null, text);
     }
 
+    /// <summary>The same table as in <c>DateFieldTests.swift</c>.</summary>
+    [Test]
+    public void AShortDateCountsOnlyWhenItIsClear()
+    {
+        DatePart[][] orders = [American, European, [Year, Month, Day]];
+        static string? Short(string text, DatePart[] order) => WrittenDate.Read(text, order, inField: true, thisYear: 2026)?.Text;
+        foreach (var (text, date) in new[]
+        {
+            ("25122027", "2027-12-25"), ("12252027", "2027-12-25"), ("20271225", "2027-12-25"), ("20270705", "2027-07-05"), ("05052027", "2027-05-05"), ("31011999", "1999-01-31"),
+            ("20101112", "2010-11-12"), (" 25122027 14:30", "2027-12-25 14:30"), ("12/25/27", "2027-12-25"), ("7/13/27", "2027-07-13"), ("5/5/27", "2027-05-05"), ("12/25/36", "2036-12-25"),
+            ("2027-07-05", "2027-07-05"), ("July 5, 2027", "2027-07-05")
+        })
+            foreach (var order in orders) Assert.That(Short(text, order), Is.EqualTo(date), text);
+        foreach (string text in new[]
+        {
+            "25/12/27", "25.12.27", "25-12-27", "05/05/27", "30/02/27", "25/12/7",
+            "07052027", "05/07/27", "5.7.27", "050727", "251227", "1430", "14.30", "12345678", "99999999", "01021213", "12/25/37", "12/25/85", "30/02/31", "7/27", "05", "2027", "5 July"
+        })
+            foreach (var order in orders) Assert.That(Short(text, order), Is.Null, text);
+        // What is typed without a field that is named stays the keys that it is.
+        foreach (string text in new[] { "25122027", "20271225", "05052027", "12/25/27", "25.12.27", "5/5/27" })
+            foreach (var order in orders) Assert.That(Read(text, order), Is.Null, text);
+    }
+
     [Test, SetCulture("de-DE")]
     public void KnowsTheMonthsOfTheSystemsLanguage()
     {

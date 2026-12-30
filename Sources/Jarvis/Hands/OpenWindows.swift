@@ -20,19 +20,24 @@ enum OpenWindows {
 
     /// Which of `names` means the window called `title`: the one with all of its words and the fewest others. The signs and
     /// the size in a terminal's title move, and its tabs show the whole folder and no size, so only words with a letter count.
-    static func index(of title: String, among names: [String]) -> Int? {
+    static func index(of title: String, among names: [String]) -> Int? { indices(of: title, among: names).first }
+
+    /// More than one when the words of several fit equally well.
+    static func indices(of title: String, among names: [String]) -> [Int] {
         func words(_ text: String) -> [Substring] { text.lowercased().split { !$0.isLetter && !$0.isNumber }.filter { $0.contains(where: \.isLetter) } }
         let wanted = words(title)
-        guard !wanted.isEmpty else { return nil }
-        var best: (index: Int, others: Int)?
+        guard !wanted.isEmpty else { return [] }
+        var best: [Int] = [], fewest = Int.max
         for (index, name) in names.enumerated() {
             let has = words(name)
             var open = wanted[...]
             for word in has where word == open.first { open = open.dropFirst() }
             let others = has.count - wanted.count
-            if open.isEmpty, best == nil || others < best!.others { best = (index, others) }
+            guard open.isEmpty, others <= fewest else { continue }
+            best = others < fewest ? [index] : best + [index]
+            fewest = others
         }
-        return best?.index
+        return best
     }
 
     /// What is said once an app has come forward. `others`: the titles of its other windows that may be told.
@@ -64,23 +69,44 @@ extension AccessibilityEngine {
 
     /// Brings the tab forward that macOS counts as a window called `title`: it does so for every tab of a terminal, a document
     /// or the Finder, while the app itself only lists the window with the tab in front. Nil when there is no such tab.
-    func showTab(called title: String, of pid: pid_t) -> Bool? {
+    func showTab(called title: String, of pid: pid_t) -> (isInFront: Bool, isOneOfSeveral: Bool)? {
+        for window in windows(of: pid) where !window.isMinimized {
+            let tabs = tabs(of: window)
+            let fit = OpenWindows.indices(of: title, among: tabs.map { stringAttr($0, kAXTitleAttribute) ?? "" })
+            guard let at = fit.first else { continue }
+            return (show(tabs[at], of: window), fit.count > 1)
+        }
+        return nil
+    }
+
+    /// Brings the tab at `place` forward in the front window of `pid`. A window with one tab shows no row of them.
+    func showTab(at place: TabPlace.Place, of pid: pid_t) -> TabPlace.Outcome {
+        guard let window = windows(of: pid).first(where: { !$0.isMinimized }) else { return .unknown }
+        // From left to right, whatever the order they are listed in.
+        let tabs = tabs(of: window).map { (element: $0, x: frameAttr($0)?.minX ?? 0) }.enumerated()
+            .sorted { ($0.element.x, $0.offset) < ($1.element.x, $1.offset) }.map(\.element.element)
+        guard !tabs.isEmpty else { return .unknown }
+        guard let index = place.index(among: tabs.count) else { return .only(tabs.count) }
+        return show(tabs[index], of: window) ? .shown(title: stringAttr(tabs[index], kAXTitleAttribute) ?? "") : .unknown
+    }
+
+    private func tabs(of window: AppWindow) -> [AXUIElement] {
         func inside(_ element: AXUIElement, _ name: String) -> [AXUIElement] {
             multiAttrs(element, [name] as CFArray, count: 1)[0] as? [AXUIElement] ?? []
         }
-        for window in windows(of: pid) where !window.isMinimized {
-            let tabs = inside(window.element, kAXChildrenAttribute).filter { stringAttr($0, kAXRoleAttribute) == kAXTabGroupRole }
-                .flatMap { inside($0, kAXTabsAttribute) }
-            guard let at = OpenWindows.index(of: title, among: tabs.map { stringAttr($0, kAXTitleAttribute) ?? "" }) else { continue }
-            AXUIElementPerformAction(window.element, kAXRaiseAction as CFString)
-            guard AXUIElementPerformAction(tabs[at], kAXPressAction as CFString) == .success else { return false }
-            for _ in 0..<10 {
-                if Self.extractBool(multiAttrs(tabs[at], [kAXValueAttribute] as CFArray, count: 1)[0]) == true { return true }
-                usleep(50_000)
-            }
-            return false
+        return inside(window.element, kAXChildrenAttribute).filter { stringAttr($0, kAXRoleAttribute) == kAXTabGroupRole }
+            .flatMap { inside($0, kAXTabsAttribute) }
+    }
+
+    /// Whether the tab is in front now.
+    private func show(_ tab: AXUIElement, of window: AppWindow) -> Bool {
+        AXUIElementPerformAction(window.element, kAXRaiseAction as CFString)
+        guard AXUIElementPerformAction(tab, kAXPressAction as CFString) == .success else { return false }
+        for _ in 0..<10 {
+            if Self.extractBool(multiAttrs(tab, [kAXValueAttribute] as CFArray, count: 1)[0]) == true { return true }
+            usleep(50_000)
         }
-        return nil
+        return false
     }
 
     /// The titles of an app's windows besides the one in front. Which pages are open behind the others is nobody's business:

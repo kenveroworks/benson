@@ -13,6 +13,8 @@ public sealed partial class WakeAndSttController
     internal Action? MuteItself { get; set; }
     /// <summary>Whether another app plays something, also into headphones.</summary>
     internal Func<bool>? IsSomethingPlaying { get; set; }
+    /// <summary>Whether it moves the guide that is on the screen: a whole command, though it is one word.</summary>
+    internal Func<string, bool>? MovesGuide { get; set; }
 
     private bool HearsWithVoicePack => !_appState.UsesSystemSpeechForCommands && _parakeet.IsModelDownloaded;
 
@@ -96,12 +98,19 @@ public sealed partial class WakeAndSttController
         }
     }
 
-    /// <summary>Whether the words so far are the order to mute itself. The small model and the voice pack have to agree.</summary>
+    /// <summary>
+    /// How loud the user usually is, to compare these words with. Null where that tells nothing: "mute yourself" is said softly
+    /// on purpose, in a meeting or on a call, so there only the voice can speak against it, or somebody who is still talking.
+    /// </summary>
+    internal static float? LoudnessToCompare(float? usual, string said, string wakeWord) => MuteOrders.Read(said, wakeWord) is null ? usual : null;
+
+    /// <summary>Whether the words so far are the order to mute itself, and not in somebody else's voice. The small model and the voice pack have to agree.</summary>
     private MuteOrder? SaidMuteLocked()
     {
         if (_disposed || !_isCommandActive || _isCommittingCommand || _isLiveDictating || _capturedViaPushToTalk || _mutesSomethingElse == _captureBeganAt) return null;
         var order = MuteOrders.Read(_latestCommandText, _appState.WakeWord);
-        if (order is null || _packHeard.Length == 0) return order;
+        if (order is null || IsSomebodyElseTalkingLocked(usual: null)) return null;
+        if (_packHeard.Length == 0) return order;
         return MuteOrders.Read(_packHeard, _appState.WakeWord) is not { } heardWell ? null
             : heardWell == MuteOrder.Alone ? heardWell : order;
     }

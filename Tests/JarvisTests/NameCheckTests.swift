@@ -172,6 +172,24 @@ final class StubJevServer: URLProtocol, @unchecked Sendable {
         XCTAssertTrue(question.isAnswered(at: later), "also with a third part")
     }
 
+    func testTheAnswerKnowsWhatWasAsked() {
+        let asked = Date(), answer = UUID(), joined = UUID(), next = UUID()
+        var question = OpenQuestion()
+        XCTAssertEqual(question.words(answeredBy: answer), "")
+        question.ask("Leave anyway?", at: asked)
+        question.take(by: answer, at: asked.addingTimeInterval(4))
+        XCTAssertEqual(question.words(answeredBy: answer), "Leave anyway?")
+        XCTAssertEqual(question.words(answeredBy: nil), "")
+        question.giveBack(from: answer)
+        question.take(by: joined, at: asked.addingTimeInterval(6))
+        XCTAssertEqual(question.words(answeredBy: joined), "Leave anyway?", "with its second half")
+        question.take(by: next, at: asked.addingTimeInterval(8))
+        XCTAssertEqual(question.words(answeredBy: next), "", "the next command is not an answer too")
+        question.ask("Leave anyway?", at: asked)
+        question.take(by: answer, at: asked.addingTimeInterval(60))
+        XCTAssertEqual(question.words(answeredBy: answer), "", "too long ago")
+    }
+
     /// The second half can come before the first command got as far as taking the question.
     func testAnAnswerCountsWhenItIsJoinedAtOnce() {
         let asked = Date(), earlier = UUID(), first = UUID()

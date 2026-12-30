@@ -19,7 +19,9 @@ internal enum NamedTargetKind
     Tab,
     Window,
     App,
-    Site
+    Site,
+    /// <summary>One that Benson made for the user.</summary>
+    MiniApp
 }
 
 /// <param name="Value">The name of the app, the address of the site, the title of the tab or window.</param>

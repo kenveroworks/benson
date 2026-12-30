@@ -128,6 +128,28 @@ public sealed class OnOffTests
         Assert.That(bench.State.IsMuted, Is.False, "the switch in Settings starts anew");
     }
 
+    /// <summary>An update restarted Benson while it was muted, and it listened again.</summary>
+    [Test]
+    public void ItIsStillMutedAfterARestart()
+    {
+        string folder = Directory.CreateTempSubdirectory("benson-mute-").FullName;
+        try
+        {
+            AppState Started() => new(new InMemorySecretStore(), settingsPath: Path.Combine(folder, "settings.json"), eventsLogPath: Path.Combine(folder, "events.log"));
+            Assert.That(Started().IsMuted, Is.False);
+            Started().IsMuted = true;
+            AppState again = Started();
+            Assert.That(again.IsMuted, Is.True);
+            Assert.That(again.HearsAnswers, Is.False);
+            again.IsMuted = false;
+            Assert.That(Started().IsMuted, Is.False);
+            again.IsMuted = true;
+            again.IsWakeListeningEnabled = false;
+            Assert.That(Started().IsMuted, Is.False, "the switch starts anew");
+        }
+        finally { Directory.Delete(folder, recursive: true); }
+    }
+
     /// <summary>The on/off key leaves alone whether the microphone is muted.</summary>
     [Test]
     public async Task TurnedOffMutedItComesBackMuted()

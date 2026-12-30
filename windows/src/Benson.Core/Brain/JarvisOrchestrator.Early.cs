@@ -23,7 +23,8 @@ public sealed partial class JarvisOrchestrator
 
     private EarlyOpener NewOpener() => new()
     {
-        Find = words => Task.Run(() => EarlyOpen.Mentions(words, EarlyNames)),
+        // A mini app is no reason to open an app with a name like it.
+        Find = words => Task.Run(() => EarlyOpen.Mentions(MiniApps?.LeavingOutNames(words) ?? words, EarlyNames)),
         Ask = SaysYesAsync,
         IsRunning = name => _tools.PresenceOf(name) != AppPresence.NotOpen,
         IsInFront = name => _tools.PresenceOf(name) == AppPresence.InFront,
@@ -63,7 +64,7 @@ public sealed partial class JarvisOrchestrator
     {
         if (EarlyRoute() is not { } route) return null;
         var reply = await EarlyClient.AskAsync(instructions, words, maxTokens, route.ModelId, route.ApiKey).ConfigureAwait(false);
-        if (reply is { } answer) _state.RecordUsage(answer.InputTokens, 0, answer.OutputTokens, answer.CostUsd);
+        if (reply is { } answer) _state.RecordUsage(answer.InputTokens, 0, answer.OutputTokens, answer.CostUsd, route.Label);
         return reply;
     }
 
@@ -95,7 +96,8 @@ public sealed partial class JarvisOrchestrator
     /// <summary>What this computer does by itself needs no plan.</summary>
     private bool NeedsNoModel(string words) =>
         VoiceCommandParsers.ShouldSkipCloudRefine(words) || VoiceCommandParsers.ParseLiveDictation(words) is not null ||
-        DesktopCommand.Matches(words) || SwitchBackCommand.Matches(words) || OpenPhrases.Name(words) is not null || Shortcuts?.Lookup(words) is not null;
+        DesktopCommand.Matches(words) || SwitchBackCommand.Matches(words) || OpenPhrases.Name(words) is not null || Shortcuts?.Lookup(words) is not null ||
+        Skills is { } skills && (skills.IsDescribing(words) || skills.IsAboutSkills(words, _state.WakeWord));
 
     /// <summary>Which window goes where, asked of the model in use. Null where it cannot be asked, or need not be.</summary>
     private async Task<WindowPlan?> WindowPlanAsync(string words, bool isFinished)
@@ -107,18 +109,30 @@ public sealed partial class JarvisOrchestrator
         List<string> open = [.. windows.Select(static w => w.App.AppName).Where(static n => n.Length > 0).Distinct()];
         string? front = windows.FirstOrDefault(w => w.App.Pid == frontApp.Pid)?.App.AppName;
         var installed = Task.Run(EarlyNames);
-        if (await AskEarly(WindowPlan.Instructions, WindowPlan.Question(words, isFinished, open, front), WindowPlan.AnswerTokens).ConfigureAwait(false) is not { } reply) return null;
+        if (await AskEarly(WindowPlan.Instructions, WindowPlan.Question(words, isFinished, open, front, SaidBefore(words)), WindowPlan.AnswerTokens).ConfigureAwait(false) is not { } reply) return null;
         var known = await installed.ConfigureAwait(false);
         var plan = WindowPlan.From(reply.Text, name =>
         {
             string said = NameMatcher.Joined(name);
             return open.FirstOrDefault(a => NameMatcher.Joined(a) == said) ??
                 (known.GetValueOrDefault(said) is { Target.Kind: SpeculativeTargetKind.App } app ? app.Target.Value : null);
-        });
+        }).Meant(words);
+        // "Put this in full screen" is about the video there, which the window plan knows nothing of.
+        if (plan.Places.Any(static p => p.Layout == WindowTileLayout.FullScreen) && HasVideoPageInFront()) return null;
         if (plan.Places.Count > 0)
             _state.AppendLog($"Windows asked for{(isFinished ? "" : " so far")}: {string.Join(", ", plan.Places.Select(static p => $"{p.App} {WindowArranger.Key(p.Layout)}"))}" +
                 $"{(plan.IsAll ? ", nothing else" : "")}, {Stopwatch.GetElapsedTime(began).TotalMilliseconds:0} ms");
         return plan;
+    }
+
+    /// <summary>The last two things the user said before <paramref name="words"/>, for a question about these words alone.</summary>
+    private List<string> SaidBefore(string words)
+    {
+        string now = WakeWordMatcher.NormalizeForTimerComparison(words);
+        bool IsAnother(string said) => WakeWordMatcher.NormalizeForTimerComparison(said) is { Length: > 0 } one &&
+            !now.StartsWith(one, StringComparison.Ordinal) && !one.StartsWith(now, StringComparison.Ordinal);
+        lock (_lock)
+            return [.. _userWords.Where(w => DateTimeOffset.UtcNow - w.At < JustNow).Select(static w => w.Text.ReplaceLineEndings(" ")).Where(IsAnother).TakeLast(2)];
     }
 
     /// <summary>Finishes what the user's words have moved already.</summary>
@@ -168,6 +182,8 @@ public sealed partial class JarvisOrchestrator
             _sessionMessages.Add(new ConversationMessage(ConversationRole.Assistant, $"Done: {RedactIfEnabled(string.Join("; ", moves.Select(static m => m.Detail)))}"));
             SessionChangedLocked();
         }
+        Skills?.Recorder.NoteInstant(command, [.. moves.Where(static m => m.Worked).Select(static m =>
+            new SemanticStep("arrange_window") { Layout = m.Layout is { } side ? WindowArranger.Key(side) : null, App = m.App })]);
         _state.LiveStatusText = string.Empty;
         _state.AppendLog("Windows: done without a look at the screen");
     }

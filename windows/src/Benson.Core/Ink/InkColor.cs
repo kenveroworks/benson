@@ -12,7 +12,12 @@ public readonly record struct InkColor(double Red, double Green, double Blue)
     public InkColor MixedWith(InkColor other, double t) =>
         new(Red + (other.Red - Red) * t, Green + (other.Green - Green) * t, Blue + (other.Blue - Blue) * t);
 
-    public static InkColor Main(bool onDark) => new(onDark ? 0xFFFFFFu : 0x1E2430u);
+    /// <summary>White or black, whichever shows up there. This is what Benson draws with unless a color was asked for.</summary>
+    public static InkColor Main(bool onDark) => new(onDark ? 0xFFFFFFu : 0x111111u);
+
+    /// <summary>What an animation lies on, so that it can be followed over any page: a sheet as dark or as light as the page.</summary>
+    public static InkColor Paper(bool onDark) => new(onDark ? 0x1C1D21u : 0xFCFBF8u);
+    public const double PaperStrength = 0.93;
 
     /// <summary>The color of a highlighter, which has to shine through.</summary>
     public static InkColor Highlighter(string? name) => name?.Trim().ToLowerInvariant() switch

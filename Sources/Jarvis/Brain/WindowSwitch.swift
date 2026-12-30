@@ -2,7 +2,7 @@ import AppKit
 import Foundation
 
 /// "Switch back to Claude" while Claude runs in a terminal window: which open window is meant, by the names in its title.
-/// "Open" and "go to" ask for the app or the site itself and are not looked at here.
+/// "Open" and "go to" ask for the app or the site itself first and are not looked at here.
 enum WindowSwitch {
     typealias Window = NativeOSTools.WindowSummary
 
@@ -48,6 +48,12 @@ enum WindowSwitch {
     }
 
     static func begins(_ command: String) -> Bool { following(DesktopCommand.withoutLeadIn(command)) != nil }
+
+    /// "Go to Claude": the app or the site of that name first. An open window counts when there is none (`openClosestName`).
+    static func goesThere(_ command: String) -> Bool {
+        let words = DesktopCommand.withoutLeadIn(command)
+        return (1...5).contains { $0 < words.count && DesktopCommand.ways.contains(words.prefix($0).joined(separator: " ")) }
+    }
 
     /// The words behind "switch back to", for what is not an open window.
     static func rest(of command: String) -> String? { following(DesktopCommand.withoutLeadIn(command))?.rest.joined(separator: " ") }
@@ -148,6 +154,15 @@ enum WindowSwitch {
         let windows = behind(open, front: front, turns: turns).map { window in
             (window: window, best: names(of: window).map { (name: $0, score: likeness($0)) }.max { $0.score < $1.score })
         }
+        // The name was heard right, and the other words say which one is meant: "my first terminal".
+        let parts = heard.split(separator: " ").map(String.init)
+        func isPart(_ name: String) -> Bool {
+            let name = NameMatcher.joined(name)
+            return name.count >= fewestLetters && parts.indices.contains { from in
+                (from..<parts.count).contains { to in to - from + 1 < parts.count && NameMatcher.joined(parts[from...to].joined()) == name }
+            }
+        }
+        guard !windows.contains(where: { names(of: $0.window).contains(where: isPart) }) else { return nil }
         guard let top = windows.compactMap(\.best).max(by: { $0.score < $1.score }), top.score >= needed,
               let window = windows.first(where: { names(of: $0.window).contains { NameMatcher.joined($0) == NameMatcher.joined(top.name) } })?.window else { return nil }
         let others = windows.filter { !names(of: $0.window).contains { NameMatcher.joined($0) == NameMatcher.joined(top.name) } }.compactMap(\.best?.score)
@@ -159,6 +174,26 @@ enum WindowSwitch {
             next: SpokenPlaces.steps(of: command).count == 1 ? .nothing : next(in: command, behind: before + DesktopCommand.withoutLeadIn(step).count)
         )
     }
+
+    // MARK: - A tab of that name
+
+    /// A tab in the back of the browser in front can go by the name as well as the window `match` does. "Back" means the one
+    /// that was in front later, and the tab when neither was: it is nearer. Its place among `tabs`, nil for the window.
+    static func tab(in command: String, besides match: Match, tabs: [(title: String, isShown: Bool)], seen: SeenInFront) -> Int? {
+        guard !match.isApp, let step = SpokenPlaces.steps(of: command).first,
+              let (rest, _) = following(DesktopCommand.bareWords(of: step) ?? DesktopCommand.withoutLeadIn(step)) else { return nil }
+        let heard = SpokenPlaces.withoutKind(rest.joined(separator: " ")), said = NameMatcher.joined(heard), called = NameMatcher.joined(match.name)
+        let sounds = SoundMatch.pronunciations(of: heard)
+        let enough = max(needed, NameMatcher.likeness(said, sounds, match.name))
+        func isPage(_ title: String) -> Bool {
+            NameCatalog.names(inTitle: title).contains { NameMatcher.joined($0) == called || NameMatcher.likeness(said, sounds, $0) >= enough }
+        }
+        func isWindow(_ title: String) -> Bool { NameCatalog.names(inTitle: title).contains { NameMatcher.joined($0) == called } }
+        // Somebody who looks at such a page already wants the window.
+        guard !tabs.contains(where: { $0.isShown && isPage($0.title) }), let at = tabs.firstIndex(where: { isPage($0.title) }),
+              seen.wasPageLater(isPage, than: isWindow) != false else { return nil }
+        return at
+    }
 }
 
 /// The open windows as they were a moment ago, for the words that are still being said: reading them takes too long to wait
@@ -169,6 +204,8 @@ final class OpenWindowsNow {
     private static let maxAge = 4.0
 
     private var list: [WindowSwitch.Window] = []
+    /// Those of the browser in front, read together with the windows.
+    private(set) var tabs: [(title: String, isShown: Bool)] = []
     private var readAt = -Double.infinity
     private var isReading = false
 
@@ -178,10 +215,16 @@ final class OpenWindowsNow {
         guard !isReading else { return nil }
         isReading = true
         Task {
-            list = await Self.read()
+            async let titles = Self.tabsInFront()
+            (list, tabs) = await (Self.read(), titles)
             (readAt, isReading) = (ProcessInfo.processInfo.systemUptime, false)
         }
         return nil
+    }
+
+    private static func tabsInFront() async -> [(title: String, isShown: Bool)] {
+        guard let front = NSWorkspace.shared.frontmostApplication, SafetyGate.isBrowserApp(front.localizedName ?? ""), let bundleID = front.bundleIdentifier else { return [] }
+        return await BrowserWindowTabs.read(bundleID, showing: false).filter { $0.window == 1 }.map { ($0.title, $0.isActive) }
     }
 
     /// Those on this desktop, front to back, then those elsewhere. Without what is hidden from Benson.

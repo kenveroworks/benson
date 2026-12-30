@@ -195,29 +195,38 @@ public sealed class WindowsAudioInputDevices : IAudioInputDeviceProvider
         }
     }
 
-    /// <summary>Whether another app plays something, also into headphones.</summary>
+    /// <summary>Whether another app plays something, also into headphones. One that has a microphone open too is in a call, which plays nothing.</summary>
     public static bool IsAnotherAppPlaying()
     {
         try
         {
             using var enumerator = new MMDeviceEnumerator();
-            var outputs = enumerator.EnumerateAudioEndPoints(DataFlow.Render, DeviceState.Active);
-            for (int i = 0; i < outputs.Count; i++)
-            {
-                using var output = outputs[i];
-                var sessions = output.AudioSessionManager.Sessions;
-                for (int s = 0; s < (sessions?.Count ?? 0); s++)
-                {
-                    using var session = sessions![s];
-                    if (session.State == AudioSessionState.AudioSessionStateActive && !session.IsSystemSoundsSession && session.GetProcessID != Environment.ProcessId) return true;
-                }
-            }
-            return false;
+            var playing = AppsAt(enumerator, DataFlow.Render);
+            if (playing.Count > 0) playing.ExceptWith(AppsAt(enumerator, DataFlow.Capture));
+            return playing.Count > 0;
         }
         catch
         {
             return false;
         }
+    }
+
+    /// <summary>The apps with a running stream, without Benson and the sounds of Windows itself.</summary>
+    private static HashSet<uint> AppsAt(MMDeviceEnumerator enumerator, DataFlow flow)
+    {
+        var apps = new HashSet<uint>();
+        var devices = enumerator.EnumerateAudioEndPoints(flow, DeviceState.Active);
+        for (int i = 0; i < devices.Count; i++)
+        {
+            using var device = devices[i];
+            var sessions = device.AudioSessionManager.Sessions;
+            for (int s = 0; s < (sessions?.Count ?? 0); s++)
+            {
+                using var session = sessions![s];
+                if (session.State == AudioSessionState.AudioSessionStateActive && !session.IsSystemSoundsSession && session.GetProcessID != Environment.ProcessId) apps.Add(session.GetProcessID);
+            }
+        }
+        return apps;
     }
 
     /// <summary>

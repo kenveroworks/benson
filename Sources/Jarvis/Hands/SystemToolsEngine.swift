@@ -8,6 +8,15 @@ public struct ToolExecResult: Sendable {
     var stillRunning: RunningCommand?
     /// The app was open already, with a window. `wasInFront`: and in front.
     var wasOpen = false, wasInFront = false
+    /// The name fits more windows than the one that came forward.
+    var isUnclear = false
+    /// It ended before it did anything: nothing of that name is there, or it may not be touched.
+    var didNothing = false
+    /// The app it told to close something. It can ask something first, and `isAskedFirst`: it does so now.
+    var closedIn: pid_t?
+    var isAskedFirst = false
+
+    static func nothingDone(_ output: String) -> ToolExecResult { ToolExecResult(ok: false, output: output, didNothing: true) }
 }
 
 private final class SendableBox<T>: @unchecked Sendable {
@@ -699,7 +708,7 @@ public actor SystemToolsEngine {
         privacyShieldEnabled: Bool = true
     ) async -> ToolExecResult {
         var trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return ToolExecResult(ok: false, output: "Empty app name") }
+        guard !trimmed.isEmpty else { return .nothingDone("Empty app name") }
         // Accept standard macOS system bundle paths like "/System/Applications/Utilities/Terminal.app"
         // by normalizing them to their clean app name (still strictly scoped to trusted Applications dirs).
         if (trimmed.hasPrefix("/Applications/") || trimmed.hasPrefix("/System/Applications/")),
@@ -714,25 +723,25 @@ public actor SystemToolsEngine {
             || trimmed.contains("\\")
             || trimmed.contains("..")
             || trimmed.contains("\0") {
-            return ToolExecResult(ok: false, output: "Blocked unsafe app target: \(trimmed)")
+            return .nothingDone("Blocked unsafe app target: \(trimmed)")
         }
 
         if privacyShieldEnabled && PrivacyAppPolicy.isPrivacyBlocked(appName: trimmed, bundleID: "", userExcludedApps: excludedAppNames) {
-            return ToolExecResult(ok: false, output: "Blocked launching Privacy Shield hidden app: \(trimmed)")
+            return .nothingDone("Blocked launching Privacy Shield hidden app: \(trimmed)")
         }
 
         guard let appURL = Self.resolveTrustedAppURL(named: trimmed) else {
             // The title of an open window is as good as the name of its app.
             let title = trimmed
             if let window = await Task.detached(priority: .high, operation: { AccessibilityEngine.shared.bringForward(windowCalled: title, excludedAppNames: excludedAppNames, privacyShieldEnabled: privacyShieldEnabled) }).value { return window }
-            return ToolExecResult(ok: false, output: Self.appNotFound(trimmed, excludedAppNames: excludedAppNames, privacyShieldEnabled: privacyShieldEnabled))
+            return .nothingDone(Self.appNotFound(trimmed, excludedAppNames: excludedAppNames, privacyShieldEnabled: privacyShieldEnabled))
         }
 
         let displayName = appURL.deletingPathExtension().lastPathComponent
         let bid = Bundle(url: appURL)?.bundleIdentifier ?? ""
         if PrivacyAppPolicy.isSystemSecurityOrSelf(bundleID: bid)
             || (privacyShieldEnabled && PrivacyAppPolicy.isPrivacyBlocked(appName: displayName, bundleID: bid, userExcludedApps: excludedAppNames)) {
-            return ToolExecResult(ok: false, output: "Blocked launching protected app: \(trimmed)")
+            return .nothingDone("Blocked launching protected app: \(trimmed)")
         }
 
         let front = NSWorkspace.shared.frontmostApplication
@@ -1046,18 +1055,18 @@ public actor SystemToolsEngine {
     ) -> ToolExecResult {
         let trimmed = appName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !trimmed.contains("/"), !trimmed.contains("\\"), !trimmed.hasPrefix("-") else {
-            return ToolExecResult(ok: false, output: "Invalid app name: \(appName)")
+            return .nothingDone("Invalid app name: \(appName)")
         }
         let low = trimmed.lowercased()
         if low == "jarvis" || low == "benson" {
-            return ToolExecResult(ok: false, output: "Blocked closing protected system/self app: \(trimmed)")
+            return .nothingDone("Blocked closing protected system/self app: \(trimmed)")
         }
         if Self.closesOnlyItsWindows(trimmed), let finder = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first {
             let closed = Self.closeWindows(pid: finder.processIdentifier, onlyFront: onlyFrontWindow)
-            return ToolExecResult(ok: true, output: closed == 0 ? "Finder has no window open on this desktop" : "Closed \(closed) Finder window\(closed == 1 ? "" : "s")")
+            return ToolExecResult(ok: true, output: closed == 0 ? "Finder has no window open on this desktop" : "Closed \(closed) Finder window\(closed == 1 ? "" : "s")", didNothing: closed == 0)
         }
         if privacyShieldEnabled && PrivacyAppPolicy.isPrivacyBlocked(appName: trimmed, bundleID: "", userExcludedApps: excludedAppNames) {
-            return ToolExecResult(ok: false, output: "Blocked closing Privacy Shield app: \(trimmed)")
+            return .nothingDone("Blocked closing Privacy Shield app: \(trimmed)")
         }
 
         let running = NSWorkspace.shared.runningApplications
@@ -1067,23 +1076,23 @@ public actor SystemToolsEngine {
             return name.caseInsensitiveCompare(trimmed) == .orderedSame
                 || bundleBase.caseInsensitiveCompare(trimmed) == .orderedSame
         }) else {
-            return ToolExecResult(ok: false, output: "\(trimmed) is not running")
+            return .nothingDone("\(trimmed) is not running")
         }
 
         let bid = target.bundleIdentifier ?? ""
         if PrivacyAppPolicy.isSystemSecurityOrSelf(bundleID: bid)
             || (privacyShieldEnabled && PrivacyAppPolicy.isPrivacyBlocked(appName: target.localizedName ?? trimmed, bundleID: bid, userExcludedApps: excludedAppNames)) {
-            return ToolExecResult(ok: false, output: "Blocked closing protected app: \(trimmed)")
+            return .nothingDone("Blocked closing protected app: \(trimmed)")
         }
 
         let display = target.localizedName ?? trimmed
         if onlyFrontWindow {
             let isClosed = Self.closeFrontWindow(pid: target.processIdentifier)
-            return ToolExecResult(ok: isClosed, output: isClosed ? "Closed the \(display) window"
-                : "\(display) is still open: it has no window on this desktop to close. To quit the app, leave out `kind`.")
+            return isClosed ? ToolExecResult(ok: true, output: "Closed the \(display) window", closedIn: target.processIdentifier)
+                : .nothingDone("\(display) is still open: it has no window on this desktop to close. To quit the app, leave out `kind`.")
         }
         let ok = target.terminate()
-        return ToolExecResult(ok: ok, output: ok ? "Closed \(display)" : "Could not close \(display)")
+        return ToolExecResult(ok: ok, output: ok ? "Closed \(display)" : "Could not close \(display)", closedIn: target.processIdentifier)
     }
 
     /// Finder cannot be quit. Closing it means its windows, and those in the Dock stay there.
@@ -1134,7 +1143,7 @@ public actor SystemToolsEngine {
 
     private nonisolated static func tabsUnread(_ browser: String) -> ToolExecResult {
         let why = PrecompiledBrowserAppleScriptRunner.shared.whyUnread.map { " (\($0))" } ?? ""
-        return ToolExecResult(ok: false, output: "Could not read tabs from \(browser)\(why).")
+        return .nothingDone("Could not read tabs from \(browser)\(why).")
     }
 
     /// The tabs open now, or nil when the browser cannot be read. Bank, password manager and hidden sites are left out.
@@ -1199,7 +1208,7 @@ public actor SystemToolsEngine {
         }
         let target: BrowserTab
         switch BrowserTabs.pick(query, now: tabs, listed: listedTabs) {
-        case .none: return ToolExecResult(ok: false, output: "No open tab matching \"\(query.prefix(60))\" in \(browser).")
+        case .none: return .nothingDone("No open tab matching \"\(query.prefix(60))\" in \(browser).")
         case .one(let tab): target = tab
         // Showing the wrong one costs nothing, so the first one will do.
         case .several(let several): target = several[0]
@@ -1245,23 +1254,27 @@ public actor SystemToolsEngine {
         if let all = BrowserTabs.pickAll(query, now: tabs), !all.isEmpty {
             var results: [ToolExecResult] = []
             for tab in all { results.append(await close(tab, browser: browser, cdpPort: cdpPort)) }
-            return ToolExecResult(ok: results.allSatisfy(\.ok), output: results.map(\.output).joined(separator: "\n"))
+            return ToolExecResult(ok: results.allSatisfy(\.ok), output: results.map(\.output).joined(separator: "\n"),
+                                  closedIn: Self.pid(ofBrowser: browser), isAskedFirst: results.contains(where: \.isAskedFirst))
         }
         let site = query.contains("://") ? URL(string: query)?.host ?? query : query
         var pick = BrowserTabs.pick(query, now: tabs, listed: listedTabs)
         if pick == .none, site != query { pick = BrowserTabs.pick(site, now: tabs, listed: listedTabs) }
         switch pick {
         case .none:
-            return ToolExecResult(ok: false, output: "No open tab matching \"\(query.prefix(60))\" found in \(browser).")
+            return .nothingDone("No open tab matching \"\(query.prefix(60))\" found in \(browser).")
         case .several(let several):
             listedTabs = tabs
-            return ToolExecResult(ok: false, output: "\(several.count) open tabs match, none closed. Send `close_tab` again with the number of the one that is meant as `target`, or 'all \(query.prefix(40))' for every one:\n" + Self.tabLines(several, of: tabs))
+            return .nothingDone(BrowserTabs.whichOne(several, of: tabs, asked: query) + "\n" + Self.tabLines(several, of: tabs))
         case .one(let tab):
             return await close(tab, browser: browser, cdpPort: cdpPort)
         }
     }
 
     private func close(_ tab: BrowserTab, browser: String, cdpPort: Int?) async -> ToolExecResult {
+        let title = tab.title.prefix(60), pid = Self.pid(ofBrowser: browser)
+        // Told to close once more while it asks, a browser closes the page with all that was written there.
+        if Self.isAsking(pid) { return Self.asksFirst("\"\(title)\"", browser, pid) }
         let closed: Bool
         if let id = tab.portID, let port = cdpPort {
             let safePort = Self.clampedPort(port)
@@ -1269,15 +1282,28 @@ public actor SystemToolsEngine {
             if closed { evictPooledCDPSocket(port: safePort, tabID: id) }
         } else if tab.isFromWindow, let bundleID = Self.browserBundleID(browser) {
             switch await BrowserWindowTabs.close(tab, in: bundleID) {
-            case .done: return ToolExecResult(ok: true, output: "Closed tab \"\(tab.title.prefix(60))\" in \(browser)")
-            case .stillOpen: return ToolExecResult(ok: false, output: "Pressed close on \"\(tab.title.prefix(60))\", but the tab is still open. The page may be asking whether to leave.")
-            case .notFound: return ToolExecResult(ok: false, output: "Failed to close tab in \(browser)")
+            case .done: return ToolExecResult(ok: true, output: "Closed tab \"\(title)\" in \(browser)", closedIn: pid)
+            case .asks: return Self.asksFirst("\"\(title)\"", browser, pid)
+            case .stillOpen: return ToolExecResult(ok: false, output: "Pressed close on \"\(title)\", but the tab is still open.", closedIn: pid)
+            case .notFound: return .nothingDone("\"\(title)\" is no longer among the tabs that \(browser) shows, so nothing was closed.")
+            case .notClosable: return ToolExecResult(ok: false, output: "\(browser) would not close \"\(title)\" from outside. `switch_tab` shows it, then the hotkey cmd+w closes it.")
             }
         } else {
             closed = await PrecompiledBrowserAppleScriptRunner.shared.closeTab(browser: browser, windowIndex: tab.window, tabIndex: tab.index)
         }
-        let name = tab.title.isEmpty ? Self.sanitizedTabURL(tab.url) : "\"\(tab.title.prefix(60))\" (\(Self.sanitizedTabURL(tab.url)))"
-        return ToolExecResult(ok: closed, output: closed ? "Closed tab \(name) in \(browser)" : "Failed to close tab in \(browser)")
+        let name = tab.title.isEmpty ? Self.sanitizedTabURL(tab.url) : "\"\(title)\" (\(Self.sanitizedTabURL(tab.url)))"
+        if !closed, Self.isAsking(pid) { return Self.asksFirst(name, browser, pid) }
+        return ToolExecResult(ok: closed, output: closed ? "Closed tab \(name) in \(browser)" : "Failed to close tab in \(browser)", closedIn: pid)
+    }
+
+    private nonisolated static func isAsking(_ pid: pid_t?) -> Bool { pid.map { AccessibilityEngine.shared.isAsking($0) } ?? false }
+
+    private nonisolated static func asksFirst(_ tab: String, _ browser: String, _ pid: pid_t?) -> ToolExecResult {
+        ToolExecResult(
+            ok: false,
+            output: "\(tab) is still open: \(browser) is asking something first. Leaving a page loses what was not sent or saved there, so ask the user, unless they have already said that it can go.",
+            closedIn: pid, isAskedFirst: true
+        )
     }
 
     /// Asks the debugging port to show or close one tab.
@@ -1287,10 +1313,12 @@ public actor SystemToolsEngine {
         return (200..<300).contains(http.statusCode)
     }
 
-    /// Closes an open browser tab matching a website's exact domain (CDP fast-path or timeout-bounded AppleScript).
-    /// `onlyOther`: "the other X tab", so the one in front stays and a single other one has to fit.
+    /// Closes an open tab of a website (its exact domain): the one in front when it shows that site, else the only one that
+    /// does. Which of several others is meant, the model finds out. `name`: what the user calls the site. `onlyOther`: "the
+    /// other X tab", so the one in front stays.
     public func closeBrowserTab(
         matchingURL raw: String,
+        called name: String = "",
         onlyOther: Bool = false,
         allowAppleScript: Bool = true,
         cdpPort: Int? = nil
@@ -1302,18 +1330,19 @@ public actor SystemToolsEngine {
             return ToolExecResult(ok: false, output: "Invalid URL for tab close: \(raw)")
         }
         let cleanHost = rawHost.hasPrefix("www.") ? String(rawHost.dropFirst(4)) : rawHost
-        let browser = Self.preferredBrowserName()
+        let browser = Self.preferredBrowserName(), pid = Self.pid(ofBrowser: browser)
+        if Self.isAsking(pid) { return Self.asksFirst("The \(cleanHost) tab", browser, pid) }
 
         if onlyOther {
             let tabs = await tabsNow(browser: browser, allowAppleScript: allowAppleScript, cdpPort: cdpPort, mayShow: true) ?? []
-            let others = tabs.filter { !$0.isActive && BrowserTabs.isOn($0, site: cleanHost) }
+            let others = tabs.filter { !$0.isActive && BrowserTabs.isOn($0, site: cleanHost, called: name) }
             guard others.count == 1, tabs.contains(where: \.isActive) else {
                 return ToolExecResult(ok: false, output: "\(others.count) other \(cleanHost) tabs in \(browser)")
             }
             return await close(others[0], browser: browser, cdpPort: cdpPort)
         }
 
-        // Fast-path 1: Loopback CDP tab close (~3 ms)
+        // Fast-path 1: Loopback CDP tab close (~3 ms). The port lists the tab that was used last first.
         if let port = cdpPort {
             let safePort = Self.clampedPort(port)
             let tabs = await listCDPTabs(port: safePort)
@@ -1325,37 +1354,31 @@ public actor SystemToolsEngine {
                    (200..<300).contains(http.statusCode) {
                     evictPooledCDPSocket(port: safePort, tabID: match.id)
                     let cdpBrowser = await resolveCDPBrowserName(port: safePort, fallback: browser)
-                    return ToolExecResult(ok: true, output: "Closed \(cleanHost) tab in \(cdpBrowser)")
+                    return ToolExecResult(ok: true, output: "Closed \(cleanHost) tab in \(cdpBrowser)", closedIn: Self.pid(ofBrowser: cdpBrowser))
                 }
             }
         }
 
         // Fast-path 2: Bulk precompiled NSAppleScript tab scan + exact-hostname close (~8 ms, zero process fork)
         if allowAppleScript, Self.isBrowserRunning(named: browser), Self.isScriptable(browser),
-           let snap = await PrecompiledBrowserAppleScriptRunner.shared.fetchBulkTabSnapshot(browser: browser) {
-            for (wZeroIdx, tabs) in snap.windows.enumerated() {
-                for tZeroIdx in stride(from: tabs.count - 1, through: 0, by: -1) {
-                    if Self.tabURLMatchesHost(tabs[tZeroIdx], targetHost: cleanHost) {
-                        let closed = await PrecompiledBrowserAppleScriptRunner.shared.closeTab(
-                            browser: browser,
-                            windowIndex: wZeroIdx + 1,
-                            tabIndex: tZeroIdx + 1
-                        )
-                        return ToolExecResult(
-                            ok: closed,
-                            output: closed ? "Closed \(cleanHost) tab in \(browser)" : "No open \(cleanHost) tab found in \(browser)"
-                        )
-                    }
-                }
-            }
-            return ToolExecResult(ok: false, output: "No open \(cleanHost) tab found in \(browser)")
+           let snap = await PrecompiledBrowserAppleScriptRunner.shared.fetchBulkTabSnapshot(browser: browser, withTitles: true) {
+            // The user may close what the model never gets to see.
+            let open = BrowserTabs.list(windows: snap.windows, titles: snap.titles, activeURL: snap.activeURL, activeIndex: snap.activeIndex) { _ in false }
+            guard let tab = BrowserTabs.meant(by: cleanHost, called: name, among: open) else { return Self.noneClosed(cleanHost, browser) }
+            let closed = await PrecompiledBrowserAppleScriptRunner.shared.closeTab(browser: browser, windowIndex: tab.window, tabIndex: tab.index)
+            if !closed, Self.isAsking(pid) { return Self.asksFirst("The \(cleanHost) tab", browser, pid) }
+            return ToolExecResult(ok: closed, output: closed ? "Closed \(cleanHost) tab in \(browser)" : "\(browser) did not close its \(cleanHost) tab", closedIn: pid)
         }
-        // The browser could not be asked: its window shows the tabs too. Which of several is meant, the model finds out.
-        if let bundleID = Self.browserBundleID(browser) {
-            let shown = await BrowserWindowTabs.read(bundleID, showing: true).filter { BrowserTabs.isOn($0, site: cleanHost) }
-            if shown.count == 1 { return await close(shown[0], browser: browser, cdpPort: nil) }
+        // The browser could not be asked: its window shows the tabs too.
+        if let bundleID = Self.browserBundleID(browser),
+           let tab = BrowserTabs.meant(by: cleanHost, called: name, among: await BrowserWindowTabs.read(bundleID, showing: true)) {
+            return await close(tab, browser: browser, cdpPort: nil)
         }
-        return ToolExecResult(ok: false, output: "No open \(cleanHost) tab found in \(browser)")
+        return Self.noneClosed(cleanHost, browser)
+    }
+
+    private nonisolated static func noneClosed(_ site: String, _ browser: String) -> ToolExecResult {
+        .nothingDone("No \(site) tab in \(browser) that is certainly the one meant")
     }
 
     private nonisolated static func browserBundleID(_ browser: String) -> String? {
@@ -1369,6 +1392,11 @@ public actor SystemToolsEngine {
         case "Orion": "com.kagi.kagimacOS"
         default: nil
         }
+    }
+
+    private nonisolated static func pid(ofBrowser browser: String) -> pid_t? {
+        let known = browserBundleID(browser).flatMap { NSRunningApplication.runningApplications(withBundleIdentifier: $0).first }
+        return (known ?? NSWorkspace.shared.runningApplications.first { $0.localizedName == browser })?.processIdentifier
     }
 
     private nonisolated static func isBrowserRunning(named browser: String) -> Bool {

@@ -36,8 +36,10 @@ public sealed record PlainWords(IReadOnlyList<string> Effects, bool IsClear)
 /// </summary>
 public static class CommandFacts
 {
-    public static PlainWords? Of(ActionStep step) => step.Op switch
+    /// <param name="runsNext">What a saved skill runs in the terminal that this step opens.</param>
+    public static PlainWords? Of(ActionStep step, string? runsNext = null) => step.Op switch
     {
+        "open_app" when !string.IsNullOrEmpty(runsNext) => Shell(runsNext),
         "shell" => Shell(step.Command),
         "applescript" => Shell(step.Script),
         "cdp_eval" => BrowserScript(step.Script),

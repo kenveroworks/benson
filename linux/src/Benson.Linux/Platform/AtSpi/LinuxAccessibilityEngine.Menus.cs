@@ -80,7 +80,7 @@ internal sealed partial class LinuxAccessibilityEngine
             var entries = ReadMenus(client, app, title);
             // Thunderbird and Electron apps fill a menu only when it opens.
             if (entries.TrueForAll(e => e.Command.Path.Count == 1)) return new ToolExecResult(false, $"{app.AppName} does not tell what is in its menus while they are closed. Press the menu first, then the command in it") { MenusUntold = true };
-            var (index, problem) = MenuCommand.Find(query, entries.ConvertAll(e => e.Command));
+            var (index, problem) = MenuCommand.Find(query, entries.ConvertAll(e => e.Command), app.AppName);
             if (problem is not null) return new ToolExecResult(false, problem);
             entry = entries[index];
         }

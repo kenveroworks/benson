@@ -1,7 +1,7 @@
 import Security
 import SwiftUI
 
-/// Provider (Anthropic, OpenAI by key or on a ChatGPT plan, OpenRouter, or a local or custom endpoint), API keys (saved to
+/// Provider (Anthropic, OpenAI by key or on a ChatGPT plan, OpenRouter, DeepSeek, or a local or custom endpoint), API keys (saved to
 /// the Keychain and checked right away), model and effort. Show advanced holds the click scale for custom models, the one
 /// provider-specific option of the provider in use, and the optional helper keys.
 struct ModelKeysSettingsPage: View {
@@ -9,7 +9,7 @@ struct ModelKeysSettingsPage: View {
     @EnvironmentObject private var navigator: SettingsNavigator
 
     enum Field: Hashable {
-        case anthropicKey, openAIKey, openRouterKey, customBaseURL, customModelID, customKey, jevKey, geminiDecisionKey
+        case anthropicKey, openAIKey, openRouterKey, deepSeekKey, customBaseURL, customModelID, customKey, jevKey, geminiDecisionKey
     }
 
     /// Which section last produced a key message, so it shows next to the field that caused it.
@@ -18,9 +18,13 @@ struct ModelKeysSettingsPage: View {
     }
 
     @FocusState private var focusedField: Field?
+    @AppStorage(ImageSettings.modelKey) private var imageModel = ""
+    @AppStorage(ImageSettings.qualityKey) private var imageQuality = ""
+    @AppStorage(ImageSettings.keptKey) private var keptMinutes = ImageSettings.keptDefault
     @State private var openAIInput = ""
     @State private var openRouterInput = ""
     @State private var anthropicInput = ""
+    @State private var deepSeekInput = ""
     @State private var customKeyInput = ""
     @State private var jevKeyInput = ""
     @State private var geminiDecisionKeyInput = ""
@@ -57,6 +61,7 @@ struct ModelKeysSettingsPage: View {
                 )
             }
             effortSection
+            imageSection
 
             SettingsAdvancedToggle(page: .modelAndKeys)
             if navigator.isAdvancedExpanded(.modelAndKeys) {
@@ -74,6 +79,7 @@ struct ModelKeysSettingsPage: View {
             openAIInput = ""
             openRouterInput = ""
             anthropicInput = ""
+            deepSeekInput = ""
             customKeyInput = ""
             jevKeyInput = ""
             geminiDecisionKeyInput = ""
@@ -121,17 +127,19 @@ struct ModelKeysSettingsPage: View {
 
     private var providerSection: some View {
         Section {
+            SettingsNote(text: OpenRouterCatalog.bestInOurTests, systemImage: "star.fill", tint: .accentColor)
             Picker(selection: Binding(get: { appState.providerChoice.listed }, set: { appState.pickProvider($0) })) {
+                Text("OpenRouter (recommended)").tag(LLMProviderChoice.openRouter)
                 Text("Anthropic").tag(LLMProviderChoice.anthropic)
                 Text("OpenAI").tag(LLMProviderChoice.openAI)
-                Text("OpenRouter").tag(LLMProviderChoice.openRouter)
+                Text("DeepSeek").tag(LLMProviderChoice.deepSeek)
                 Text("Local or custom").tag(LLMProviderChoice.custom)
             } label: {
                 SettingLabel(
                     title: "Provider",
                     detail: appState.providerChoice == .custom
                         ? "Any OpenAI-compatible server, such as Ollama, LM Studio, MLX or vLLM. Experimental."
-                        : "Recommended: OpenRouter with DeepSeek V4.1 Flash."
+                        : nil
                 )
             }
             .accessibilityLabel("Provider")
@@ -142,6 +150,7 @@ struct ModelKeysSettingsPage: View {
                 chatGPTSignIn.cancel()
                 keyStatusNote = ""
                 openRouterInput = ""
+                deepSeekInput = ""
                 dismissFocus()
             }
 
@@ -181,6 +190,8 @@ struct ModelKeysSettingsPage: View {
                 keyStatusRow(.main)
             case .chatGPT:
                 ChatGPTPlanRows(appState: appState, signIn: chatGPTSignIn)
+            case .deepSeek:
+                deepSeekRows
             case .custom:
                 EmptyView()
             default:
@@ -221,7 +232,7 @@ struct ModelKeysSettingsPage: View {
         } label: {
             SettingLabel(
                 title: "Use OpenAI with",
-                detail: appState.providerChoice == .chatGPT ? "Beta. Counts toward ChatGPT Plus or Pro. No API key." : "You pay OpenAI for what \(AssistantName.current) uses."
+                detail: appState.providerChoice == .chatGPT ? "Beta. Counts toward ChatGPT Plus or Pro. No API key. Quite slow, because answers stream slowly on a plan. For speed, pick OpenRouter." : "You pay OpenAI for what \(AssistantName.current) uses."
             )
         }
         .pickerStyle(.segmented)
@@ -296,6 +307,57 @@ struct ModelKeysSettingsPage: View {
         )
     }
 
+    // MARK: - DeepSeek
+
+    @ViewBuilder
+    private var deepSeekRows: some View {
+        Picker(selection: $appState.deepSeekModelID) {
+            ForEach(DeepSeekCatalog.models, id: \.self) { Text(DeepSeekCatalog.displayName($0)).tag($0) }
+        } label: {
+            SettingLabel(title: "Model", detail: DeepSeekCatalog.modelNote(appState.deepSeekModelID))
+        }
+        .accessibilityLabel("DeepSeek model")
+        .settingAnchor(SettingsIndex.deepSeekModel)
+        SettingsKeyRow(
+            title: "DeepSeek API key",
+            detail: "Stored in your Keychain and sent only to DeepSeek.",
+            placeholder: "sk-...",
+            isSaved: appState.hasDeepSeekKey,
+            input: $deepSeekInput,
+            focus: $focusedField,
+            field: .deepSeekKey,
+            entry: SettingsIndex.apiKey,
+            onSave: saveDeepSeekKey,
+            onClear: {
+                cancelPendingKeyVerification()
+                let removed = KeychainStore.delete(.deepSeek)
+                setNote(removed ? "DeepSeek key removed." : "Could not remove DeepSeek key.", .main)
+                appState.refreshKeychainStatus()
+                dismissFocus()
+            }
+        )
+        keyStatusRow(.main)
+        if !appState.hasDeepSeekKey, let url = URL(string: DeepSeekCatalog.keyURL) {
+            Link("Get a DeepSeek key", destination: url)
+        }
+    }
+
+    private func saveDeepSeekKey() {
+        let savedKey = deepSeekInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !savedKey.isEmpty else { return }
+        let status = KeychainStore.saveWithStatus(savedKey, for: .deepSeek)
+        guard status == errSecSuccess else {
+            cancelPendingKeyVerification()
+            setNote("Could not save key: \(KeychainStore.describeError(status))", .main)
+            return
+        }
+        deepSeekInput = ""
+        appState.refreshKeychainStatus()
+        setNote("DeepSeek key saved.", .main)
+        dismissFocus()
+        verifySavedKey(savedKey, provider: .deepSeek, context: .main)
+    }
+
     // MARK: - OpenRouter quick picks
 
     private var openRouterQuickPicks: some View {
@@ -316,7 +378,7 @@ struct ModelKeysSettingsPage: View {
                 }
             }
         } label: {
-            SettingLabel(title: "Quick pick", detail: "DeepSeek runs on OpenRouter\u{2019}s ultrafast tier, so it is the fastest and costs a little more per task. Zero data retention: it runs only at American companies that store nothing, never at DeepSeek itself.")
+            SettingLabel(title: "Quick pick", detail: "DeepSeek runs on OpenRouter\u{2019}s ultrafast tier, so it is the fastest and costs a little more per task. It runs only at American companies that OpenRouter lists as zero data retention, never at DeepSeek itself.")
         }
     }
 
@@ -366,12 +428,44 @@ struct ModelKeysSettingsPage: View {
                     Text(level.displayName).tag(level)
                 }
             } label: {
-                SettingLabel(title: "Effort", detail: SimpleEffortLevel(effort: appState.reasoningEffort).detail)
+                SettingLabel(
+                    title: "Effort",
+                    detail: appState.providerChoice == .deepSeek ? DeepSeekCatalog.effortNote : SimpleEffortLevel(effort: appState.reasoningEffort).detail
+                )
             }
             .pickerStyle(.segmented)
             .accessibilityLabel("Effort")
             .help("How hard the model thinks before acting. You can also say it, for example \u{201C}thorough effort\u{201D}.")
             .settingAnchor(SettingsIndex.effort)
+        }
+    }
+
+    // MARK: - Images
+
+    private var imageSection: some View {
+        Section {
+            Picker(selection: $imageModel) {
+                Text("Automatic").tag("")
+                ForEach(ImageModels.all) { model in Text("\(model.name) (\(model.provider.rawValue))").tag(model.id) }
+            } label: {
+                SettingLabel(title: "Image model", detail: "Say \u{201C}make an image of\u{2026}\u{201D} and it appears under the bar. Needs an OpenRouter or OpenAI key.")
+            }
+            .settingAnchor(SettingsIndex.imageModel)
+            Picker(selection: $imageQuality) {
+                ForEach(ImageQuality.allCases, id: \.rawValue) { Text($0.name).tag($0.rawValue) }
+            } label: {
+                SettingLabel(title: "Image quality", detail: "Best shows more detail, takes longer and costs more. Fast is the cheapest.")
+            }
+            .settingAnchor(SettingsIndex.imageQuality)
+            Picker(selection: $keptMinutes) {
+                ForEach(ImageSettings.kept, id: \.minutes) { Text($0.name).tag($0.minutes) }
+            } label: {
+                SettingLabel(title: "Keep images", detail: "The ones you save go to Downloads and stay there.")
+            }
+            .settingAnchor(SettingsIndex.keepImages)
+            .onChange(of: keptMinutes) { ImageDesk.shared.deleteOld() }
+        } header: {
+            Text("Images")
         }
     }
 
@@ -438,6 +532,8 @@ struct ModelKeysSettingsPage: View {
                     )
                 }
             }
+        case .deepSeek:
+            EmptyView()
         case .chatGPT:
             if let model = appState.chatGPTModel, model.offersFastMode {
                 Section("ChatGPT plan") {

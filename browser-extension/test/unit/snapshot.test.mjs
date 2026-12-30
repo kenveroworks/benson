@@ -175,7 +175,7 @@ function createHarness(buildTree, { modelContext = null, execCommandResult = fal
     screenY: 0,
     devicePixelRatio: 2,
     location: { href: 'https://example.test/checkout' },
-    getComputedStyle: () => ({ cursor: 'default', overflowY: 'visible', overflowX: 'visible' }),
+    getComputedStyle: (el) => ({ cursor: 'default', overflowY: 'visible', overflowX: 'visible', display: 'block', visibility: 'visible', opacity: '1', ...el.look }),
     addEventListener() {},
     removeEventListener() {},
     PointerEvent: FakeEvent,
@@ -234,6 +234,23 @@ test('modal/dialog controls are ordered before nav/body and survive tight maxEle
   assert.equal(snap.elements[0].name, 'Confirm Delete');
   assert.equal(snap.elements[1].name, 'Cancel');
   assert.equal(snap.elements.length, 3);
+});
+
+test('a browser without checkVisibility still tells what is on the page', () => {
+  const { agent } = createHarness((body) => {
+    const add = (tag, name, look, attrs = {}) => {
+      const el = body.appendChild(new MockElement(tag, attrs, { innerText: name, rect: { left: 20, top: 20 + 50 * body.children.length, width: 120, height: 30 } }));
+      return Object.assign(el, { checkVisibility: undefined, look });
+    };
+    add('button', 'Order');
+    add('button', 'Faded out', { opacity: '0' });
+    add('button', 'Hidden', { visibility: 'hidden' });
+    const box = add('input', '', {}, { type: 'radio' });
+    add('label', 'Small').control = Object.assign(box, { type: 'radio' });
+  });
+  const names = Array.from(agent.snapshot({ maxElements: 20 }).elements, (e) => e.name);
+  assert.ok(names.includes('Order'), names.join());
+  assert.ok(!names.includes('Faded out') && !names.includes('Hidden'), names.join());
 });
 
 test('duplicate button labels attach enclosing row/fieldset context while unique labels stay lean', () => {

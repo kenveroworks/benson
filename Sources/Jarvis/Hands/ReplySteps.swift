@@ -5,6 +5,8 @@ import Foundation
 struct ReplySteps {
     var used: [AXNodeSnapshot] = []
     var switches: [(element: AXUIElement?, node: AXNodeSnapshot)] = []
+    /// The box that the last step typed a number into. See `wentOn` and `goOn`.
+    var filled: (box: AXUIElement, text: String, mayPassOn: Bool)?
 }
 
 extension AccessibilityEngine {

@@ -8,7 +8,10 @@ final class ErrandDesk: ObservableObject {
     /// Each has a web page open, which takes memory.
     static let maxWorking = 3
     static let maxShown = 5
-    private static let personalKey = "backgroundBrowserPersonalSites"
+    /// The hosts where the user signed in or helped.
+    private static let personalKey = "backgroundBrowserPersonalHosts"
+    /// Written by earlier versions: only the end of those hosts, such as "example.com".
+    private static let olderKey = "backgroundBrowserPersonalSites"
 
     /// Oldest first.
     @Published private(set) var errands: [Errand] = []
@@ -49,7 +52,12 @@ final class ErrandDesk: ObservableObject {
         while errands.count >= Self.maxShown, let old = errands.first(where: { $0.state.isOver }) { close(old) }
         let page = ErrandPage(agent: agent, store: store(), refusal: means.refusal)
         let errand = Errand(name: title(name, task), task: task, page: page, rules: rules, needs: .init(
-            ask: means.ask, isPersonal: { [weak self] in self?.isPersonal($0) ?? true }, limit: means.limit, explain: SideRequest.explain, log: means.log,
+            ask: means.ask,
+            personalHost: { [weak self] host in
+                guard let self else { return host }
+                return self.personalHost(host)
+            },
+            limit: means.limit, explain: SideRequest.explain, log: means.log,
             changed: { [weak self] in self?.changed($0) }
         ))
         page.wentTo = { [weak self, weak errand] url in
@@ -156,7 +164,8 @@ final class ErrandDesk: ObservableObject {
     func userDidSomething() {
         guard let errand = errands.first(where: { $0.id == openID }) else { return }
         isInHand = true
-        if let url = errand.page.view.url { isPersonalNow(url) }
+        // The page under their hand, and not one that is on its way.
+        if let url = errand.page.shown ?? errand.page.view.url { isPersonalNow(url) }
     }
 
     func letGo() {
@@ -165,21 +174,29 @@ final class ErrandDesk: ObservableObject {
         isInHand = false
     }
 
-    private var personal: Set<String> { Set(defaults.stringArray(forKey: Self.personalKey) ?? []) }
-    var hasPersonal: Bool { !personal.isEmpty }
+    private var personal: [String] { defaults.stringArray(forKey: Self.personalKey) ?? [] }
+    private var older: [String] { defaults.stringArray(forKey: Self.olderKey) ?? [] }
+    var hasPersonal: Bool { !personal.isEmpty || !older.isEmpty }
 
-    func isPersonal(_ host: String) -> Bool { personal.contains(ErrandRules.site(host)) }
+    /// Nil when the user never did anything there, else the host that what it shows may go to, with all below it. A sign-in
+    /// can count for the hosts beside it too, so what those show is taken for the user's as well, and stays on each of them.
+    func personalHost(_ host: String) -> String? {
+        if let theirs = personal.filter({ ErrandRules.isPart(host, of: $0) }).min(by: { $0.count < $1.count }) { return theirs }
+        return (older + personal.map(ErrandRules.site)).contains(ErrandRules.site(host)) ? RequestedSitePolicy.canonical(host) : nil
+    }
+
+    func isPersonal(_ host: String) -> Bool { personalHost(host) != nil }
 
     private func isPersonalNow(_ url: URL) {
-        guard let host = url.host, !isPersonal(host) else { return }
-        defaults.set((personal.union([ErrandRules.site(host)])).sorted(), forKey: Self.personalKey)
+        guard let host = url.host.map(RequestedSitePolicy.canonical), !host.isEmpty, !personal.contains(where: { ErrandRules.isPart(host, of: $0) }) else { return }
+        defaults.set((personal + [host]).sorted(), forKey: Self.personalKey)
     }
 
     /// Signs out everywhere: its cookies and all that pages have kept.
     func clear() async {
         for errand in errands { close(errand) }
         await store().removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
-        defaults.removeObject(forKey: Self.personalKey)
+        for key in [Self.personalKey, Self.olderKey] { defaults.removeObject(forKey: key) }
         objectWillChange.send()
     }
 }

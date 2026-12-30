@@ -291,6 +291,8 @@ public enum DiagnosticsReport {
         hasOpenAIKey: Bool,
         hasOpenRouterKey: Bool,
         hasChatGPTSignIn: Bool = false,
+        hasDeepSeekKey: Bool = false,
+        deepSeekModelID: String = DeepSeekCatalog.defaultModel,
         hasCustomKey: Bool,
         openRouterModelID: String,
         customBaseURL: String,
@@ -307,6 +309,8 @@ public enum DiagnosticsReport {
             return model.isEmpty ? "missing model" : "ready (\(model))"
         case .chatGPT:
             return hasChatGPTSignIn ? "ready" : "not signed in"
+        case .deepSeek:
+            return hasDeepSeekKey ? "ready (\(deepSeekModelID))" : "missing key"
         case .custom:
             let model = customModelID.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !model.isEmpty else { return "missing model" }
@@ -333,6 +337,8 @@ public enum DiagnosticsReport {
             hasOpenAIKey: state.hasOpenAIKey,
             hasOpenRouterKey: state.hasOpenRouterKey,
             hasChatGPTSignIn: state.hasChatGPTSignIn,
+            hasDeepSeekKey: state.hasDeepSeekKey,
+            deepSeekModelID: state.deepSeekModelID,
             hasCustomKey: state.hasCustomKey,
             openRouterModelID: state.openRouterModelID,
             customBaseURL: state.customBaseURL,

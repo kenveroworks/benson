@@ -51,8 +51,8 @@ public enum SkillStepBuilder {
     ]
 
     private static let ignoredOps: Set<String> = lookupOps.union([
-        "zoom", "screen_history", "annotate", "draw", "clear_drawings", "move_drawings", "list_tabs", "list_windows", "list_shortcuts",
-        "cancel_scheduled", "guide_steps", "save_skill", "new_session", "mute_self"
+        "zoom", "screen_history", "annotate", "draw", "animate", "image", "clear_drawings", "move_drawings", "list_tabs", "list_windows", "list_shortcuts",
+        "cancel_scheduled", "guide_steps", "save_skill", "new_session", "mute_self", "reply_voice", "remember", "forget"
     ])
 
     static let fieldRoles: Set<String> = ["textfield", "textarea", "searchfield", "combobox", "field", "input", "securetextfield"]

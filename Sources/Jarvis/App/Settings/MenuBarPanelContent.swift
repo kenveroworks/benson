@@ -19,6 +19,8 @@ enum MenuBarPanelRow: Hashable {
     /// The Fast / Balanced / Thorough control. Left and Right change it.
     case effort
     case model
+    /// The AI that makes images, and how much work goes into one.
+    case images
     case commandBar
     case activity
     case settings
@@ -187,8 +189,12 @@ struct MenuBarPanelInputs: Equatable {
     var hasChatGPTSignIn = false
     var chatGPTModelID = ChatGPTPlanCatalog.preferredModelID
     var chatGPTModels: [ChatGPTPlanModel] = []
+    var hasDeepSeekKey = false
+    var deepSeekModelID = DeepSeekCatalog.defaultModel
     var customBaseURL = ""
     var customModelID = ""
+    var imageModelID = ""
+    var imageQuality = ImageQuality.automatic
     var now = Date()
 }
 
@@ -262,9 +268,20 @@ struct MenuBarPanelContent: Equatable {
         }
     }
 
+    /// Who makes images, and how well.
+    struct Images: Equatable {
+        /// "Images: Automatic", or what the user picked: "Images: Nano Banana 3, Best".
+        var title: String
+        var models: [Model.Choice]
+        /// None for a model that has only one.
+        var qualities: [Model.Choice]
+    }
+
     struct Controls: Equatable {
         var effort: SimpleEffortLevel
         var model: Model
+        /// Nil without a key that makes images.
+        var images: Images?
     }
 
     var statusLine: String
@@ -312,7 +329,7 @@ struct MenuBarPanelContent: Equatable {
         }
 
         controls = (!input.isSetupNeeded || input.hasModel)
-            ? Controls(effort: input.effort, model: Self.model(input))
+            ? Controls(effort: input.effort, model: Self.model(input), images: Self.images(input))
             : nil
 
         hasCommandBar = input.hasCommandBar
@@ -342,8 +359,9 @@ struct MenuBarPanelContent: Equatable {
             if session.showsClearDrawings { rows.append(.clearDrawings) }
             if session.watcherSummary != nil { rows.append(.cancelWatcher) }
         }
-        if controls != nil {
+        if let controls {
             rows.append(contentsOf: [.effort, .model])
+            if controls.images != nil { rows.append(.images) }
         }
         if hasCommandBar { rows.append(.commandBar) }
         rows.append(contentsOf: [.activity, .settings, .quit])
@@ -419,8 +437,8 @@ struct MenuBarPanelContent: Equatable {
     // MARK: - Model
 
     /// The model the next command goes to. Follows the same order as the orchestrator's provider
-    /// route: the chosen provider first, then the other configured ones (OpenRouter and the ChatGPT plan
-    /// never fall back to another provider).
+    /// route: the chosen provider first, then the other configured ones (OpenRouter, the ChatGPT plan and
+    /// DeepSeek never fall back to another provider).
     static func model(_ input: MenuBarPanelInputs) -> Model {
         let customEndpoint = CustomOpenAIClient.resolvedEndpointURL(from: input.customBaseURL)
         let customModel = input.customModelID.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -470,6 +488,13 @@ struct MenuBarPanelContent: Equatable {
                 name: name, place: "ChatGPT plan", title: "\(name) \u{00B7} ChatGPT plan", provider: .chatGPT,
                 status: input.hasChatGPTSignIn ? .ready : .signedOut, choices: choices
             )
+        case .deepSeek:
+            let name = DeepSeekCatalog.displayName(input.deepSeekModelID)
+            model = Model(
+                name: name, place: "DeepSeek", title: "\(name) \u{00B7} DeepSeek", provider: .deepSeek,
+                status: input.hasDeepSeekKey ? .ready : .missingKey,
+                choices: DeepSeekCatalog.models.map { Model.Choice(id: $0, name: DeepSeekCatalog.displayName($0), isCurrent: $0 == input.deepSeekModelID) }
+            )
         case .openAI:
             if input.hasOpenAIKey { model = openAI(.ready) }
             else if input.hasAnthropicKey { model = anthropic(.ready) }
@@ -491,6 +516,20 @@ struct MenuBarPanelContent: Equatable {
             model.status = .keyRejected
         }
         return model
+    }
+
+    static func images(_ input: MenuBarPanelInputs) -> Images? {
+        let there = ImageModels.there(hasOpenRouterKey: input.hasOpenRouterKey, hasOpenAIKey: input.hasOpenAIKey)
+        guard let used = ImageModels.inUse(
+            picked: input.imageModelID, prefersOpenAI: input.providerChoice == .openAI, hasOpenRouterKey: input.hasOpenRouterKey, hasOpenAIKey: input.hasOpenAIKey
+        ) else { return nil }
+        let isPicked = used.id == input.imageModelID, quality = used.hasQualities ? input.imageQuality : .automatic
+        let chosen = [isPicked ? used.name : nil, quality == .automatic ? nil : quality.name].compactMap { $0 }
+        return Images(
+            title: "Images: \(chosen.isEmpty ? "Automatic" : chosen.joined(separator: ", "))",
+            models: [Model.Choice(id: "", name: "Automatic", isCurrent: !isPicked)] + there.map { Model.Choice(id: $0.id, name: $0.name, isCurrent: isPicked && $0.id == used.id) },
+            qualities: used.hasQualities ? ImageQuality.allCases.map { Model.Choice(id: $0.rawValue, name: $0.name, isCurrent: $0 == quality) } : []
+        )
     }
 
     /// True while the last request was turned down for its key and nothing was asked since.

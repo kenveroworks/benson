@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+using Benson.Core.Abstractions;
 using Benson.Core.Brain;
 using Benson.Core.Browser;
 using Benson.Core.Models;
@@ -27,9 +28,12 @@ namespace Benson.Core.Security;
 /// <param name="AskedToSend">The user asked for a message to be sent at some point of this task, whether or not they said in which app.</param>
 /// <param name="MayPassOn">They asked to have words passed on, and have not held that back since.</param>
 /// <param name="IsAssistant">The model in use says that an AI gets what is sent here (<see cref="AssistantJudge"/>).</param>
-/// <param name="UserSaidSend">The message was on screen as a draft, and then the user said to send it.</param>
+/// <param name="UserSaidSend">The prompt for an AI was on screen as a draft, and then the user said to send it.</param>
+/// <param name="SendButton">The button that sends what stands in the field with the keyboard: the one right beside it for Enter, which does the same, or the one that is pressed.</param>
 /// <param name="IsAskedForLater">The user asked for this at that time, or it is planned already (<c>LocalScheduler.IsAskedFor</c>).</param>
 /// <param name="LaterRunsOwnWords">What runs later is what the user said. The command in the step is only a note of the model to itself.</param>
+/// <param name="RunsNext">What a saved skill types into the terminal this step opens, so that one question shows and covers both.</param>
+/// <param name="TypesAllowedText">The user has just said yes to exactly the text that is typed into the terminal now.</param>
 public sealed record SafetyOutboundContext(
     string RecentTypedText = "",
     string WindowTitle = "",
@@ -53,9 +57,22 @@ public sealed record SafetyOutboundContext(
     bool IsAssistant = false,
     bool UserSaidSend = false,
     bool IsAskedForLater = false,
-    bool LaterRunsOwnWords = false)
+    bool LaterRunsOwnWords = false,
+    string RunsNext = "",
+    bool TypesAllowedText = false,
+    ForgetQuestion? Forgetting = null,
+    string SendButton = "")
 {
     public static readonly SafetyOutboundContext Default = new();
+
+    /// <summary>What Benson had asked, when <see cref="UserCommand"/> is the answer to it.</summary>
+    public string AnsweredQuestion { get; init; } = string.Empty;
+
+    /// <summary>The dialog was in sight when the user said <see cref="UserCommand"/>: nothing has been done for it yet.</summary>
+    public bool DialogWasThere { get; init; }
+
+    /// <summary>The names of the mini apps that <c>mini_app</c> would delete, when one of them is kept.</summary>
+    public IReadOnlyList<string> MiniAppsToDelete { get; init; } = [];
 
     /// <summary>
     /// True when Enter alone picks the person or moves on to the next field, so nothing is sent. After web content that
@@ -119,6 +136,8 @@ public sealed class SafetyGate
     /// <summary>The message the user's last answer was about, when that answer may have been a yes in other words.</summary>
     private (string Text, string Place, long At)? _agreedMessage;
     private (AllowedChoice Choice, long At)? _allowedChoice;
+    /// <summary>The pages that commands of this task may read, because the user said yes to one that does.</summary>
+    private PageRead _allowedRead = new();
     private static readonly TimeSpan AgreementLifetime = TimeSpan.FromSeconds(60);
 
     /// <summary>Tests put their own clock here.</summary>
@@ -568,6 +587,15 @@ public sealed class SafetyGate
         bool privacyShieldEnabled = true,
         SafetyOutboundContext? outbound = null)
     {
+        if (ShortcutByShortcut(action) is { Count: > 1 } shortcuts)
+        {
+            var risks = shortcuts.Select(s => EvaluateRisk(
+                s, frontmostApp, frontmostProcessOrBundle, targetElementTitle, targetAppName, targetProcessOrBundle, excludedAppNames, webTainted,
+                allowedWebHosts, frontmostPid, targetPid, privacyShieldEnabled, outbound)).OfType<SafetyRisk>().ToList();
+            // One question is about one thing.
+            return risks.Find(r => r.HardBlocked) ?? (risks.Count < 2 ? risks.FirstOrDefault()
+                : new SafetyRisk("Several shortcuts that each need a yes: press them one at a time", "Blocked shortcuts in one step", "", HardBlocked: true));
+        }
         var risk = Judge(
             action, frontmostApp, frontmostProcessOrBundle, targetElementTitle, targetAppName, targetProcessOrBundle, excludedAppNames, webTainted,
             allowedWebHosts, frontmostPid, targetPid, privacyShieldEnabled, outbound);
@@ -577,7 +605,7 @@ public sealed class SafetyGate
             return action.Sensitive == true && !risk.IsSensitive ? Sensitive(risk, "This message is worth a second look.") : risk;
         // Text for a terminal is a command too, also when a later Enter runs it.
         bool isTyped = risk.Summary.Split(':')[0].EndsWith(" input", StringComparison.Ordinal);
-        return risk with { Plain = isTyped ? CommandFacts.Shell(risk.FullPayload ?? risk.Preview) : CommandFacts.Of(action) };
+        return risk with { Plain = isTyped ? CommandFacts.Shell(risk.FullPayload ?? risk.Preview) : CommandFacts.Of(action, outbound?.RunsNext) };
     }
 
     private static SafetyRisk? Judge(
@@ -671,7 +699,9 @@ public sealed class SafetyGate
                 string command = (action.Command ?? string.Empty).Trim();
                 if (CredentialRisk(command, "shell") is { } secret) return secret;
                 // What only looks something up harms nothing, whoever thought of it.
-                return LookUpCommand.Is(command, OperatingSystem.IsWindows()) ? null : EvaluateShellLikeText(command, "shell", webTainted);
+                bool onWindows = OperatingSystem.IsWindows();
+                return LookUpCommand.Is(command, onWindows) || OwnFilesCommand.OpensADocument(command, onWindows) || OwnFilesCommand.Searches(command, effectiveOutbound.UserCommand, onWindows)
+                    ? null : EvaluateShellLikeText(command, "shell", webTainted) is { } risk ? risk with { PageRead = PageRead.Of(command, onWindows, WebSearchEngine.IsSafePublicHttpUrl) } : null;
             }
 
             case "applescript":
@@ -782,9 +812,40 @@ public sealed class SafetyGate
                 break;
             }
 
+            case "mini_app" when effectiveOutbound.MiniAppsToDelete is { Count: > 0 } deleted:
+                return new SafetyRisk(
+                    "Irreversible delete",
+                    deleted.Count == 1 ? $"Delete the mini app \"{deleted[0]}\"" : $"Delete {deleted.Count} mini apps",
+                    string.Join(", ", deleted),
+                    IgnoresGlobalToggle: webTainted);
+
+            case "remember":
+            {
+                // It goes along with every later request, so words that a page may have put there are shown first.
+                static string[] Spoken(string s) => new string([.. s.ToLowerInvariant().Select(c => char.IsLetterOrDigit(c) ? c : ' ')]).Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                string fact = (action.Text ?? action.Target ?? action.Label ?? string.Empty).Trim();
+                // What Benson noticed by itself is never asked about: only the user's own words are kept (Forgetting.Notice).
+                if (string.Equals(action.Kind, "noticed", StringComparison.OrdinalIgnoreCase)) return null;
+                if (!webTainted || Spoken(fact).All(Spoken(effectiveOutbound.UserCommand).Contains)) return null;
+                return new SafetyRisk("I will use this in everything you ask later", "Remember this", Truncate(fact, 160), FullPayload: fact, IgnoresGlobalToggle: true);
+            }
+
+            case "forget":
+            {
+                if (effectiveOutbound.Forgetting is { } known) return known.Risk;
+                // One thing goes at once: the user reads what it was and can say it again.
+                string wanted = (action.Target ?? action.Text ?? action.Label ?? string.Empty).Trim();
+                bool all = wanted.Equals("all", StringComparison.OrdinalIgnoreCase);
+                if (!all && !webTainted) return null;
+                return new SafetyRisk("This can't be undone", all ? "Forget everything I remember of you" : $"Forget: {Truncate(wanted, 80)}", all ? "Everything" : Truncate(wanted, 160), IgnoresGlobalToggle: true);
+            }
+
+            case "mini_app":
+            case "background":
             case "cancel_scheduled":
             case "new_session":
             case "mute_self":
+            case "reply_voice":
             case "read_text":
                 break;
 
@@ -800,7 +861,7 @@ public sealed class SafetyGate
                     return new SafetyRisk($"Blocked closing a protected or hidden app ({Truncate(app, 40)})", "Blocked close_app", Truncate(app, 80), HardBlocked: true);
                 }
                 if ((webTainted || effectiveOutbound.UserCommand.Length > 0) &&
-                    !AppCloseRequest.Asks(effectiveOutbound.UserCommand, app, frontmostApp, frontmostProcessOrBundle))
+                    AppCloseRequest.NeedsYes(effectiveOutbound.UserCommand, app, null, frontmostApp, frontmostProcessOrBundle))
                 {
                     return new SafetyRisk(
                         webTainted ? "Closing an app was requested after web content" : "You did not ask to close this app",
@@ -889,7 +950,13 @@ public sealed class SafetyGate
                 {
                     return new SafetyRisk($"Blocked launching Privacy Shield hidden app ({target})", $"Blocked open_app {target}", target, HardBlocked: true);
                 }
-                // Opening an app harms nothing, a terminal neither. What is typed there is judged by itself.
+                // Opening an app harms nothing, a terminal neither. What is typed there is judged by itself. What a saved skill
+                // runs in the terminal it opens is asked about here, so that one question covers both.
+                if (action.Op == "open_app" && webTainted && effectiveOutbound.RunsNext is { Length: > 0 } line && !TerminalInputPolicy.OnlyStartsProgram(line) &&
+                    IsTerminalOrScriptingApp(target, fileBase) && effectiveAppNorm != normName && effectiveAppNorm != fileBase)
+                {
+                    return new SafetyRisk("Opening Terminal/scripting app after web content", $"Open {target} and run: {Truncate(line, 60)}", line, FullPayload: $"open|{target}|{line}", IgnoresGlobalToggle: true);
+                }
                 break;
             }
 
@@ -979,8 +1046,10 @@ public sealed class SafetyGate
                 {
                     return new SafetyRisk("Deleting file in Explorer requires confirmation", $"Press {preview} in {effectiveDisplayApp}", preview);
                 }
+                // On the desktop itself these keys are for shutting down.
                 if (webTainted && QuitsApp(action) &&
-                    !AppCloseRequest.Asks(effectiveOutbound.UserCommand, frontmostApp, frontmostApp, frontmostProcessOrBundle))
+                    (AppCloseRequest.NeedsYes(effectiveOutbound.UserCommand, frontmostApp, frontmostProcessOrBundle, frontmostApp, frontmostProcessOrBundle) ||
+                     (IsRunBox(frontmostApp, frontmostProcessOrBundle) && !AppCloseRequest.Asks(effectiveOutbound.UserCommand, frontmostApp, frontmostApp, frontmostProcessOrBundle))))
                 {
                     return new SafetyRisk("Closing application after web content requires confirmation", $"Press {preview}", preview, IgnoresGlobalToggle: true);
                 }
@@ -1028,9 +1097,11 @@ public sealed class SafetyGate
                 // Return, Enter, Ctrl+Enter, or Cmd+Return after typing in a chat or mail app sends the message: show it,
                 // and ask whether to send it.
                 if ((effectiveOutbound.ConfirmSends || webTainted) &&
-                    IsSendKeyCombo(keyList) &&
+                    (IsSendKeyCombo(keyList) || SendsLetter(keyList, effectiveDisplayApp) || SendsLetter(keyList, effectiveProc)) &&
                     !effectiveOutbound.EnterOnlyPicks(keyList, webTainted) &&
-                    SendRiskIfMessaging(effectiveDisplayApp, effectiveProc, effectiveOutbound, webTainted) is { } sendKeyRisk)
+                    SendRiskIfMessaging(effectiveDisplayApp, effectiveProc, effectiveOutbound, webTainted,
+                        isPost: IsPostButton(effectiveOutbound.SendButton.ToLowerInvariant()) && !OutboundSendPolicy.IsGrokPage(effectiveOutbound.WindowTitle, effectiveOutbound.BrowserUrl),
+                        isAnywhere: effectiveOutbound.SendButton.Length > 0) is { } sendKeyRisk)
                 {
                     return sendKeyRisk;
                 }
@@ -1060,7 +1131,8 @@ public sealed class SafetyGate
                     var query = uri.Query.TrimStart('?');
                     var fragment = uri.Fragment.TrimStart('#');
                     var hostLow = uri.Host.ToLowerInvariant();
-                    bool isKnownHost = HostMatchesAllowed(hostLow, allowedWebHosts);
+                    // A search says no more than `web_search` does, which is never asked about. Packed text still is, below.
+                    bool isKnownHost = HostMatchesAllowed(hostLow, allowedWebHosts) || WordsLookedFor(uri) is not null;
                     if (!isKnownHost && !WebSearchEngine.IsSafePublicHttpUrl(uri))
                     {
                         return new SafetyRisk(
@@ -1217,10 +1289,11 @@ public sealed class SafetyGate
             {
                 string?[] rawCandidates = [targetElementTitle, action.Label, action.Target];
                 // The same assistants as for Enter, also those only their address tells.
-                bool isOwnPrompt = effectiveOutbound.IsOwnPromptToAssistant(
-                                       effectiveDisplayApp, anySite: !IsMessagingContext(effectiveDisplayApp, effectiveProc, effectiveOutbound)) ||
-                                   effectiveOutbound.RecentTypedText.Trim().Length > 0 &&
-                                   effectiveOutbound.PassesOnWhatTheySaid(effectiveOutbound.Prompt, effectiveDisplayApp, effectiveProc);
+                bool isOwnPrompt = IsForAssistant(effectiveDisplayApp, effectiveProc, effectiveOutbound) &&
+                                   (effectiveOutbound.IsOwnPromptToAssistant(
+                                        effectiveDisplayApp, anySite: !IsMessagingContext(effectiveDisplayApp, effectiveProc, effectiveOutbound)) ||
+                                    effectiveOutbound.RecentTypedText.Trim().Length > 0 &&
+                                    effectiveOutbound.PassesOnWhatTheySaid(effectiveOutbound.Prompt, effectiveDisplayApp, effectiveProc));
                 foreach (var c in rawCandidates)
                 {
                     var trimmed = (c ?? string.Empty).Trim();
@@ -1235,8 +1308,9 @@ public sealed class SafetyGate
                     bool matchedUnambiguous = UnambiguousDangerousUIPhrases.Any(p => ContainsWholePhrase(p, low));
                     bool matchedShort = trimmed.Length <= 36 && ShortButtonDangerousWords.Any(w => ContainsWholePhrase(w, low));
                     // A plain Send button after typing is about that message, wherever it is. The user's own words to an AI
-                    // need no question, and neither does a draft they said to send.
-                    if (matchedShort && !matchedUnambiguous && IsPlainSendButton(low) && effectiveOutbound.RecentTypedText.Trim().Length > 0)
+                    // need no question.
+                    bool isReply = effectiveOutbound.SendButton.Length > 0 && (effectiveOutbound.ConfirmSends || webTainted) && IsReplyButton(low);
+                    if ((matchedShort && !matchedUnambiguous && IsPlainSendButton(low) || isReply) && effectiveOutbound.RecentTypedText.Trim().Length > 0)
                     {
                         if (!isOwnPrompt && SendRiskIfMessaging(effectiveDisplayApp, effectiveProc, effectiveOutbound, webTainted, isAnywhere: true) is { } message)
                             return message;
@@ -1281,10 +1355,13 @@ public sealed class SafetyGate
                             IgnoresGlobalToggle: webTainted);
                     }
                 }
-                // "OK" says nothing about what it does; the dialog around it does. The name the app gives the button
+                // Closing an app is no question, so this is: what was not saved is gone, and so is what still runs in a terminal.
+                if (rawCandidates.FirstOrDefault(DialogConsequencePolicy.LosesWork)?.Trim() is { } loses && !DialogConsequencePolicy.CommandLosesWork(effectiveOutbound.UserCommand, loses))
+                    return new SafetyRisk("What was not saved, or is still running, would be lost.", $"Click \"{Truncate(loses, 40)}\"", loses, IgnoresGlobalToggle: webTainted) { Control = loses };
+                // "OK" and "Leave" say nothing about what they do; the dialog around them does. The name the app gives the button
                 // comes first: a step labelled "OK" that lands on "Cancel" agrees to nothing.
-                if (rawCandidates.FirstOrDefault(DialogConsequencePolicy.IsBareAssent)?.Trim() is { } agrees &&
-                    (DialogConsequencePolicy.IsBareAssent(targetElementTitle) || !DialogConsequencePolicy.LeadsOut(targetElementTitle)) &&
+                if (rawCandidates.FirstOrDefault(DialogConsequencePolicy.IsUnclear)?.Trim() is { } agrees &&
+                    (DialogConsequencePolicy.IsUnclear(targetElementTitle) || !DialogConsequencePolicy.LeadsOut(targetElementTitle)) &&
                     DialogRisk(effectiveOutbound, agrees, $"Click \"{Truncate(agrees, 40)}\"", webTainted) is { } dialogRisk)
                 {
                     return dialogRisk;
@@ -1301,6 +1378,7 @@ public sealed class SafetyGate
             case "ax_menu":
             {
                 string?[] rawCandidates = [targetElementTitle, action.Target, action.Label];
+                bool onlyQuits = QuitsApp(action) && !AppCloseRequest.NeedsYes(effectiveOutbound.UserCommand, effectiveApp, effectiveProc, effectiveApp, effectiveProc);
                 foreach (var c in rawCandidates)
                 {
                     var trimmed = (c ?? string.Empty).Trim();
@@ -1319,7 +1397,7 @@ public sealed class SafetyGate
                     {
                         return new SafetyRisk("Potentially destructive or outbound menu item", $"Menu \"{Truncate(trimmed, 40)}\"", trimmed, IgnoresGlobalToggle: webTainted) { Control = LastItem(trimmed) };
                     }
-                    if (webTainted && WebTaintDestructiveMenuWords.Any(w => ContainsWholePhrase(w, low)))
+                    if (webTainted && WebTaintDestructiveMenuWords.Any(w => !(onlyQuits && w is "quit" or "exit") && ContainsWholePhrase(w, low)))
                     {
                         return new SafetyRisk("Destructive or outbound menu command requested in web-tainted session", $"Menu \"{Truncate(trimmed, 40)}\"", trimmed, IgnoresGlobalToggle: true) { Control = LastItem(trimmed) };
                     }
@@ -1531,7 +1609,9 @@ public sealed class SafetyGate
     private static SafetyRisk? DialogRisk(SafetyOutboundContext outbound, string button, string summary, bool webTainted)
     {
         if (outbound.Dialog is not { } dialog || DialogConsequencePolicy.AnnouncementIn(dialog.Text) is not { } announced) return null;
-        if (DialogConsequencePolicy.CommandAsksFor(announced, button, outbound.UserCommand)) return null;
+        // "Close" puts away a dialog about anything else.
+        if (!announced.Acts.HasFlag(DialogAct.Lose) && DialogConsequencePolicy.Leaves(button) && !DialogConsequencePolicy.IsBareAssent(button)) return null;
+        if (DialogConsequencePolicy.CommandAsksFor(announced, button, outbound.UserCommand, outbound.AnsweredQuestion, outbound.DialogWasThere)) return null;
         return new SafetyRisk(
             $"Agrees to a dialog that {announced.Consequence}",
             summary,
@@ -1543,8 +1623,36 @@ public sealed class SafetyGate
     /// <summary>The item at the end of a menu's path: "File > Move to Trash" is "Move to Trash".</summary>
     private static string LastItem(string path) => path.Split('>', StringSplitOptions.RemoveEmptyEntries).LastOrDefault()?.Trim() ?? path;
 
-    public static bool IsSendKeyAction(ActionStep action) =>
-        action is { Op: "key" or "hotkey" } && IsSendKeyCombo(KeyTokens(action));
+    /// <param name="app">The one in front, for the shortcut that sends a letter only in a mail app.</param>
+    public static bool IsSendKeyAction(ActionStep action, string? app = "") =>
+        ShortcutByShortcut(action).Exists(s => s is { Op: "key" or "hotkey" } && KeyTokens(s) is var keys && (IsSendKeyCombo(keys) || SendsLetter(keys, app)));
+
+    private static readonly string[] MailApps =
+        ["mail", "hxmail", "hxoutlook", "microsoft outlook", "outlook", "olk", "spark", "superhuman", "thunderbird", "betterbird", "evolution", "geary", "kmail", "proton mail", "protonmail"];
+
+    /// <summary>Enter alone begins a new line in a letter and sends nothing. It goes with Ctrl+Enter, Alt+S or its button.</summary>
+    internal static bool IsMail(string? app, string? windowTitle = "", string? browserUrl = "")
+    {
+        string name = PrivacyAppPolicy.NormalizeProcessName(app);
+        if (MailApps.Any(m => name.Equals(m, StringComparison.OrdinalIgnoreCase) || name.StartsWith(m + " ", StringComparison.OrdinalIgnoreCase))) return true;
+        if (!IsBrowserApp(app)) return false;
+        if (TryNormalizeHttpUrl((browserUrl ?? string.Empty).Trim(), out var page) && page is not null)
+            return CanonicalHost(page.Host) is var host && (host.StartsWith("mail.", StringComparison.Ordinal) || host.StartsWith("outlook.", StringComparison.Ordinal));
+        string title = (windowTitle ?? string.Empty).ToLowerInvariant();
+        return new[] { "gmail", "outlook", "proton mail", "yahoo mail", "icloud mail" }.Any(title.Contains);
+    }
+
+    /// <summary>Alt+S is "Send" in Outlook and in others like it.</summary>
+    internal static bool SendsLetter(IReadOnlyList<string> keys, string? app) =>
+        keys.Count == 2 && keys.Contains("s") && keys.Any(IsAltModifier) && !IsBrowserApp(app) && IsMail(app);
+
+    /// <summary>"Ctrl+X Ctrl+S" as a step for each of its shortcuts, so that each is judged. The step itself when it presses only one.</summary>
+    internal static List<ActionStep> ShortcutByShortcut(ActionStep action)
+    {
+        if (action.Op is not ("key" or "hotkey")) return [action];
+        var shortcuts = InputChordParser.Shortcuts(KeysPressed(action));
+        return shortcuts.Count > 1 ? [.. shortcuts.Select(static keys => new ActionStep { Op = "hotkey", Keys = keys })] : [action];
+    }
 
     /// <summary>The keys of a key step, one by one and under one name each: "Ctrl+Enter" is "ctrl" and "enter".</summary>
     internal static List<string> KeyTokens(ActionStep action)
@@ -1572,9 +1680,11 @@ public sealed class SafetyGate
                (keys.Contains("insert") && keys.Any(IsShiftModifier));
     }
 
-    /// <summary>Alt+F4, Ctrl+Q or Cmd+Q. Whether the user asked to close the app in front settles it.</summary>
+    /// <summary>Alt+F4, Ctrl+Q or Cmd+Q, or "Quit" and "Exit" in the app's menu: the same as closing the app in front.</summary>
     internal static bool QuitsApp(ActionStep action)
     {
+        if (action.Op == "ax_menu")
+            return LastItem(action.Target ?? action.Label ?? string.Empty) is var item && item.ToLowerInvariant().Split(' ') is ["quit" or "exit", ..] && !DialogConsequencePolicy.LosesWork(item);
         if (action.Op is not ("key" or "hotkey")) return false;
         var keys = KeyTokens(action);
         return (keys.Contains("f4") && keys.Any(IsAltModifier)) || (keys.Contains("q") && keys.Any(k => IsWinModifier(k) || IsCtrlModifier(k)));
@@ -1585,6 +1695,16 @@ public sealed class SafetyGate
         var norm = PrivacyAppPolicy.NormalizeProcessName(app);
         if (norm.Length == 0) return false;
         return BrowserApps.Contains(norm) || BrowserApps.Any(b => norm.StartsWith(b + " ", StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>
+    /// Enter beside this button does what the button does: it sends a message or posts it. "Submit" sends a form, which
+    /// <see cref="SubmitPolicy"/> knows about.
+    /// </summary>
+    public static bool SendsWhatIsTyped(string button)
+    {
+        string low = StripFormatChars(button).ToLowerInvariant();
+        return IsPostButton(low) || IsReplyButton(low) || IsPlainSendButton(low) && (ContainsWholePhrase("send", low) || ContainsWholePhrase("reply", low));
     }
 
     public static bool IsMessagingContext(string? app, string? windowTitle, string? browserUrl = "")
@@ -1620,6 +1740,18 @@ public sealed class SafetyGate
         IsMessagingContext(app, outbound.WindowTitle, outbound.BrowserUrl) || IsMessagingContext(process, outbound.WindowTitle, outbound.BrowserUrl);
 
     /// <summary>
+    /// An AI gets what is sent here. Everything else goes to people and waits for Allow or Deny each time, also the user's own
+    /// words and what they said to send. The address tells when it is known; without it a chat with the name of an
+    /// assistant is one with a person.
+    /// </summary>
+    internal static bool IsForAssistant(string? app, string? process, SafetyOutboundContext outbound)
+    {
+        bool isChat = IsMessagingContext(app ?? string.Empty, process ?? string.Empty, outbound);
+        return outbound.IsAssistant && !isChat ||
+               (!isChat || outbound.BrowserUrl.Trim().Length > 0) && OutboundSendPolicy.IsAssistantDestination(app, outbound.WindowTitle, outbound.BrowserUrl);
+    }
+
+    /// <summary>
     /// A button whose whole job is to send what was typed: "Send", "Send message", "Submit", "Reply". Anything that also
     /// names money, deleting or accounts is not one.
     /// </summary>
@@ -1640,6 +1772,15 @@ public sealed class SafetyGate
                words.All(w => w is "post" or "tweet" or "publish" or "reply" or "comment" or "all" or "now" or "button" or "it");
     }
 
+    /// <summary>"Reply", "Comment", "Reply all". It sends what stands in the field, and with nothing there it opens one.</summary>
+    internal static bool IsReplyButton(string lowLabel)
+    {
+        var words = SubmitPolicy.Words(lowLabel, keepDigits: false);
+        return words.Any(w => w is "reply" or "comment") && words.All(w => w is "reply" or "comment" or "all" or "now" or "button");
+    }
+
+    internal const string EveryMessageReason = "Every message needs your OK first.";
+
     /// <summary>The question about a typed message. Its key is the message and the place, however the button is called.</summary>
     private static SafetyRisk? SendRiskIfMessaging(string app, string process, SafetyOutboundContext outbound, bool webTainted, bool isPost = false, bool isAnywhere = false)
     {
@@ -1647,7 +1788,8 @@ public sealed class SafetyGate
         bool isToPeople = isPost || IsMessagingContext(app, process, outbound);
         if (typed.Length == 0 || (!isToPeople && !isAnywhere && !OutboundSendPolicy.IsAssistantDestination(app, outbound.WindowTitle, outbound.BrowserUrl)))
             return null;
-        if (outbound.IsOwnPromptToAssistant(app, anySite: !isToPeople) || outbound.PassesOnWhatTheySaid(outbound.Prompt, app, process)) return null;
+        bool isForAssistant = !isPost && IsForAssistant(app, process, outbound);
+        if (isForAssistant && (outbound.IsOwnPromptToAssistant(app, anySite: !isToPeople) || outbound.PassesOnWhatTheySaid(outbound.Prompt, app, process))) return null;
 
         var whole = (outbound.Message ?? string.Empty).Trim();
         var message = whole.Length > 0 ? whole : typed;
@@ -1664,7 +1806,8 @@ public sealed class SafetyGate
             AutoProceedSeconds: null,
             IgnoresGlobalToggle: outbound.ConfirmSends || webTainted,
             Message: message), app, outbound, webTainted, isPost);
-        // They read it and said to send it. What everyone can read, or what holds private details, still has its card.
+        if (!isForAssistant) return risk.IsSensitive ? risk : Sensitive(risk, EveryMessageReason);
+        // They read it and said to send it. What holds private details still has its card.
         return outbound.UserSaidSend && !risk.IsSensitive ? null : risk;
     }
 
@@ -1850,6 +1993,23 @@ public sealed class SafetyGate
     }
 
     public static bool HostMatchesAllowed(string host, IReadOnlySet<string> allowedWebHosts) => RequestedSitePolicy.IsAllowed(host, allowedWebHosts);
+
+    private static readonly Dictionary<string, string> SearchPages = new()
+    {
+        ["google.com"] = "/search", ["bing.com"] = "/search", ["search.brave.com"] = "/search", ["duckduckgo.com"] = "/"
+    };
+
+    /// <summary>What is looked for, when the address is a search engine's page of results and holds nothing besides. Such a
+    /// search is the same as `web_search`. One that sends the visitor straight on to another site ("!") is none.</summary>
+    internal static string? WordsLookedFor(Uri url)
+    {
+        if (url.Scheme != Uri.UriSchemeHttps || !url.IsDefaultPort || url.UserInfo.Length > 0 || url.Fragment.Length > 1) return null;
+        if (!SearchPages.TryGetValue(CanonicalHost(url.Host), out var page) || page != url.AbsolutePath) return null;
+        string query = url.Query.TrimStart('?');
+        if (!query.StartsWith("q=", StringComparison.Ordinal) || query.Contains('&')) return null;
+        string words = Uri.UnescapeDataString(query[2..].Replace('+', ' ')).Trim();
+        return words.Length == 0 || words.Contains('!') || words.StartsWith('\\') ? null : words;
+    }
 
     internal static string CanonicalHost(string raw)
     {
@@ -2187,7 +2347,7 @@ public sealed class SafetyGate
         return AppCloseRequest.HoldsWholeName(said, BrowserUrlHelpers.CanonicalAppName(name)) && (IsTerminalApp(name, null) || !CouldDoHarm(name));
     }
 
-    private static bool IsTerminalApp(string? app, string? process) =>
+    internal static bool IsTerminalApp(string? app, string? process = null) =>
         TerminalApps.Contains(PrivacyAppPolicy.NormalizeProcessName(app)) || TerminalApps.Contains(PrivacyAppPolicy.NormalizeProcessName(process));
 
     /// <summary>
@@ -2222,6 +2382,8 @@ public sealed class SafetyGate
                 // "claude" opens it, no more.
                 if (program is not null && TerminalInputPolicy.OnlyStartsProgram(text)) return null;
                 if (trimmed.Length == 0) return isSent ? enter : null;
+                // The user saw this line on the card that opened the terminal. What could do harm is asked about by itself.
+                if (outbound.TypesAllowedText && !CouldDoHarm(trimmed) && CredentialRisk(trimmed, $"{app} input") is null) return null;
                 // What could do harm there is a question whoever said it.
                 return EvaluateShellLikeText(text, $"{app} input", webTainted && (isSent || !isOwn(text)), requireReadOnlyAllowlist: false);
         }
@@ -2235,7 +2397,7 @@ public sealed class SafetyGate
     {
         string prompt = text.Trim();
         if (prompt.Length == 0 || !(webTainted || NamesDangerousCommand(prompt))) return null;
-        var risk = new SafetyRisk("Sends this to an assistant that can act on your computer.", agent.Sending(app), prompt, IgnoresGlobalToggle: webTainted, Message: prompt);
+        var risk = new SafetyRisk("Sends this to an assistant that can act on your computer.", agent.Sending(app, TerminalInputPolicy.Folder(outbound.WindowTitle)), prompt, IgnoresGlobalToggle: webTainted, Message: prompt);
         if (Holds(PipesIntoAShell, DestructiveInPrompts, NormalizeForInspection(prompt)) || HoldsWindowsCommand(prompt))
             return Sensitive(risk, "It asks for something that could change or delete things on your computer.");
         // The user may have named the agent, or the terminal it runs in.
@@ -2343,6 +2505,11 @@ public sealed class SafetyGate
     {
         if (risk.HardBlocked) return false;
         if (!ShouldAsk(risk, requireVoiceConfirmation)) return true;
+        if (risk.PageRead is { } read && IsAllowed(read))
+        {
+            log($"SafetyGate: reads the page you allowed ({risk.Summary})");
+            return true;
+        }
         if (risk.Message is { } sending && TakeAgreement(sending, risk.Summary))
         {
             log("SafetyGate: sending the message you agreed to");
@@ -2361,7 +2528,9 @@ public sealed class SafetyGate
             Purpose: risk.Purpose,
             Question: risk.Message is null ? null : Interlocked.Exchange(ref _ownQuestion, null),
             IsSensitive: risk.IsSensitive,
-            Plain: risk.Plain);
+            Plain: risk.Plain,
+            Leaves: DialogConsequencePolicy.Leaves(risk.Control) || DialogConsequencePolicy.LosesWork(risk.Control) ? risk.Control : null,
+            Stays: risk.Stays);
         // Never auto-confirm on a timer. Production calls (timeout == null) wait until the user allows or denies.
         TaskCompletionSource<bool> tcs;
         CancellationTokenSource timeoutCts;
@@ -2406,8 +2575,26 @@ public sealed class SafetyGate
         }
         if (shouldClearPending) setPending(null);
         if (approved) Interlocked.Increment(ref _yeses);
+        if (approved && risk.PageRead is { } allowed) lock (_lock) _allowedRead.Add(allowed);
         timeoutCts.Dispose();
         return approved;
+    }
+
+    /// <summary>What the user said no to last.</summary>
+    private SafetyRisk? _turnedDown;
+
+    /// <summary>Whether the user said no to this. Its card can also just go, because another one took its place or something else came first.</summary>
+    internal bool IsTurnedDown(SafetyRisk risk)
+    {
+        lock (_lock) return ReferenceEquals(_turnedDown, risk);
+    }
+
+    /// <summary>Nothing waits for this answer any more: its card goes, when it is the one that is open.</summary>
+    internal void TakeBack(SafetyRisk risk, Action<PendingConfirmation?>? setPending = null, Action? stopTts = null)
+    {
+        TaskCompletionSource<bool>? asked;
+        lock (_lock) asked = ReferenceEquals(_pendingRisk, risk) ? _confirmationTcs : null;
+        if (asked is not null) ResolveIfCurrent(asked, approved: false, setPending, stopTts);
     }
 
     private void ResolveIfCurrent(
@@ -2465,6 +2652,22 @@ public sealed class SafetyGate
         lock (_lock) (_agreedMessage, _allowedChoice) = (null, null);
     }
 
+    /// <summary>A new task, or the user stopped: every page is asked about again.</summary>
+    internal void ForgetPages()
+    {
+        lock (_lock) _allowedRead = new PageRead();
+    }
+
+    private bool IsAllowed(PageRead read)
+    {
+        lock (_lock)
+        {
+            if (!read.IsCoveredBy(_allowedRead)) return false;
+            _allowedRead.Add(read);
+            return true;
+        }
+    }
+
     /// <summary>A yes to a button or menu item. Only for one outside a dialog: a yes inside one has answered it.</summary>
     internal void Allowed(AllowedChoice choice)
     {
@@ -2499,11 +2702,18 @@ public sealed class SafetyGate
         }
     }
 
+    /// <summary>For the log. What was said at a card stands there too, and without this line a no could have come from anywhere.</summary>
+    public const string TurnedDownWithClick = "SafetyGate: turned down with a click";
+
     /// <summary>The user's own yes or no, which the card shows. When a question ends in another way, its card just goes.</summary>
     public void Answer(bool approved, Action<PendingConfirmation?>? setPending = null, Action? stopTts = null)
     {
         bool isAsking;
-        lock (_lock) isAsking = _confirmationTcs is not null;
+        lock (_lock)
+        {
+            isAsking = _confirmationTcs is not null;
+            if (isAsking && !approved) _turnedDown = _pendingRisk;
+        }
         if (isAsking && !approved) SaidNo?.Invoke();
         ResolveConfirmation(approved, setPending, stopTts);
     }

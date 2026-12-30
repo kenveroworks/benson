@@ -15,6 +15,7 @@ internal sealed class SchedulePage : StackPanel
 {
     private readonly LocalScheduler _scheduler;
     private readonly Action<ScheduledItem> _runNow;
+    private readonly SkillStore? _skills;
     private readonly StackPanel _list = new() { Spacing = 8 };
     private readonly StackPanel _editor = new() { Spacing = 8 };
     private readonly Border _editorCard;
@@ -22,10 +23,11 @@ internal sealed class SchedulePage : StackPanel
     private readonly Button _new;
     private ScheduleDraft? _draft;
 
-    public SchedulePage(LocalScheduler scheduler, Action<ScheduledItem> runNow)
+    public SchedulePage(LocalScheduler scheduler, Action<ScheduledItem> runNow, SkillStore? skills = null)
     {
         _scheduler = scheduler;
         _runNow = runNow;
+        _skills = skills;
         _new = UiKit.Button("New\u2026", () => Edit(new ScheduleDraft()));
         _new.HorizontalAlignment = HorizontalAlignment.Right;
         _editorCard = UiKit.Section("New", _editor);
@@ -183,7 +185,7 @@ internal sealed class SchedulePage : StackPanel
 
     private void Save()
     {
-        if (_draft?.SaveTo(_scheduler) is { } problem)
+        if (_draft?.SaveTo(_scheduler, skills: _skills) is { } problem)
         {
             _problem.Text = ScheduleText.Of(problem);
             _problem.IsVisible = true;

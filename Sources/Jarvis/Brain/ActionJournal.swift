@@ -16,6 +16,8 @@ public final class ActionJournal {
         case typedText(charCount: Int, bundleID: String? = nil)
         case replacedSelection(charCount: Int, bundleID: String? = nil)
         case modifiedClipboard(previousText: String?)
+        /// Benson noticed a lasting fact by itself (`Forgetting.notice`).
+        case remembered(String)
     }
 
     public struct TaskSnapshot: Sendable, Equatable {
@@ -107,7 +109,15 @@ public final class ActionJournal {
         if urls > 0 { parts.append("\(urls) tab\(urls == 1 ? "" : "s")") }
         if typed > 0 { parts.append("typed text") }
         if clipChanged { parts.append("clipboard") }
+        // What was noticed is always named: that is how the user learns of it.
+        for case .remembered(let fact) in entries.reversed() { parts.insert("Remembered: \(fact)", at: 0) }
         return parts.isEmpty ? "last action" : parts.joined(separator: ", ")
+    }
+
+    /// Nothing was done on screen, so taking it back changes nothing there either.
+    nonisolated static func onlyRemembered(_ entries: [ReversibleEntry]) -> Bool {
+        entries.contains { if case .remembered = $0 { return true }; return false }
+            && entries.allSatisfy { switch $0 { case .remembered, .switchedFromApp: return true; default: return false } }
     }
 
     /// Pure planner returning ordered rewind actions (reverse chronological) for unit testing & execution.
@@ -127,11 +137,13 @@ public final class ActionJournal {
                     restoredClipboard = true
                     steps.append("restore_clipboard:\(prev ?? "")")
                 }
+            case .remembered(let fact):
+                steps.append("forget:\(fact)")
             case .switchedFromApp(let bundleID, _):
                 priorAppToRestore = bundleID
             }
         }
-        if let bid = priorAppToRestore {
+        if let bid = priorAppToRestore, !onlyRemembered(entries) {
             steps.append("activate_app:\(bid)")
         }
         return steps
@@ -149,7 +161,13 @@ public final class ActionJournal {
         }
         lastCompletedTask = nil
 
-        var undoneParts: [String] = []
+        var forgotten: [String] = []
+        for case .remembered(let fact) in snap.entries {
+            JarvisMemoryStore.shared.remove(fact)
+            forgotten.append(fact)
+        }
+        if Self.onlyRemembered(snap.entries) { return Rewound(said: "Forgot: \(forgotten.joined(separator: ", "))", tookBack: true) }
+        var undoneParts: [String] = forgotten.map { "forgot \u{201C}\($0)\u{201D}" }
         var priorBundleToRestore: String? = nil
         var restoredClipboard = false
 
@@ -190,6 +208,7 @@ public final class ActionJournal {
                 }
             case .switchedFromApp(let bundleID, _):
                 priorBundleToRestore = bundleID
+            case .remembered: break
             }
         }
 
@@ -216,17 +235,24 @@ public final class ActionJournal {
 public final class JarvisMemoryStore: @unchecked Sendable {
     public static let shared = JarvisMemoryStore()
     public static let isOnKey = "jarvis.usesMemory"
+    public static let learnsKey = "jarvis.learnsFacts"
+    /// So many facts at most. What Benson notices by itself never pushes out what the user asked to keep.
+    static let most = 40
 
     private let lock = NSLock()
     private let fileURL: URL
     /// The switch in Settings. Off: nothing is added to the file, and it is not read for any request.
     public let isOn: @Sendable () -> Bool
+    /// "Remember things by itself". Off unless the user turned it on, and of no use without the memory.
+    let learnsFacts: @Sendable () -> Bool
 
     public init(
         fileURL: URL? = nil,
-        isOn: @escaping @Sendable () -> Bool = { UserDefaults.standard.object(forKey: JarvisMemoryStore.isOnKey) as? Bool ?? true }
+        isOn: @escaping @Sendable () -> Bool = { UserDefaults.standard.object(forKey: JarvisMemoryStore.isOnKey) as? Bool ?? true },
+        learnsFacts: @escaping @Sendable () -> Bool = { UserDefaults.standard.bool(forKey: JarvisMemoryStore.learnsKey) }
     ) {
         self.isOn = isOn
+        self.learnsFacts = learnsFacts
         if let fileURL {
             self.fileURL = fileURL
         } else {
@@ -274,6 +300,16 @@ public final class JarvisMemoryStore: @unchecked Sendable {
         }
     }
 
+    /// What a new task is told: when to keep something without being asked. Nil while that is off.
+    func learningNote() -> String? {
+        guard isOn(), learnsFacts() else { return nil }
+        return "REMEMBER BY YOURSELF is on. When the user tells you something about themselves that will still be true and useful in months "
+            + "(where they work, who someone is to them, how they like things done), add one step `remember {text, kind: \"noticed\"}` with that one "
+            + "fact as a short sentence, without asking and without saying so. Only what they say themselves, in their words, never from the screen, "
+            + "a page, a file or a message. Nothing about this one task, nothing you know already, no passwords or numbers, nothing about health, "
+            + "faith or politics. Most tasks have nothing to remember."
+    }
+
     public func hasMemory() -> Bool {
         loadPromptSnippet() != nil
     }
@@ -299,9 +335,7 @@ public final class JarvisMemoryStore: @unchecked Sendable {
             if !lines.contains(where: { $0.caseInsensitiveCompare(bullet) == .orderedSame }) {
                 lines.append(bullet)
             }
-            if lines.count > 40 {
-                lines = Array(lines.suffix(40))
-            }
+            if lines.count > Self.most { lines = Array(lines.suffix(Self.most)) }
             let content = lines.joined(separator: "\n") + "\n"
             Self.writeAtomic0600(content, to: fileURL)
             return bullet
@@ -311,6 +345,43 @@ public final class JarvisMemoryStore: @unchecked Sendable {
     public func clear() {
         lock.withLock {
             try? FileManager.default.removeItem(at: fileURL)
+        }
+    }
+
+    private static func words(_ text: String) -> String {
+        text.lowercased().split { !$0.isLetter && !$0.isNumber }.joined(separator: " ")
+    }
+
+    private func lines() -> [String] {
+        ((try? String(contentsOf: fileURL, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
+    }
+
+    /// The fact in a line of the file, without its bullet. None in an empty line or a heading.
+    private static func fact(in line: String) -> String? {
+        let text = line.trimmingCharacters(in: .whitespaces)
+        guard !text.hasPrefix("#"), !words(text).isEmpty else { return nil }
+        return text.hasPrefix("- ") ? String(text.dropFirst(2)) : text
+    }
+
+    /// All that is remembered, whether the switch is on or off.
+    func facts() -> [String] { lock.withLock { lines().compactMap(Self.fact) } }
+
+    /// The one that says just this, otherwise all that hold these words.
+    func facts(about text: String) -> [String] {
+        let wanted = Self.words(text), all = facts()
+        guard !wanted.isEmpty else { return [] }
+        if let same = all.first(where: { Self.words($0) == wanted }) { return [same] }
+        return all.filter { " \(Self.words($0)) ".contains(" \(wanted) ") }
+    }
+
+    func remove(_ fact: String) {
+        lock.withLock {
+            let left = lines().filter { Self.fact(in: $0) != fact }
+            guard left.contains(where: { Self.fact(in: $0) != nil }) else {
+                try? FileManager.default.removeItem(at: fileURL)
+                return
+            }
+            Self.writeAtomic0600(left.joined(separator: "\n") + "\n", to: fileURL)
         }
     }
 

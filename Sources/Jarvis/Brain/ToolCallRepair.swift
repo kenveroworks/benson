@@ -9,9 +9,9 @@ import Foundation
 /// Used only after the strict decode fails, except `correctedOp`, which also runs on decoded steps because
 /// any string decodes as an op.
 public enum ToolCallRepair {
-    /// Every op the executor accepts: the schema's enum plus the legacy inline drawing ops.
+    /// Every op the executor accepts: the schema's enum, and the other name of `draw`.
     public static let validOps: Set<String> = {
-        var ops: Set<String> = ["annotate", "draw"]
+        var ops: Set<String> = ["annotate"]
         if let props = JarvisPrompts.executeBatchJSONSchema["properties"] as? [String: Any],
            let actions = props["actions"] as? [String: Any],
            let items = actions["items"] as? [String: Any],
@@ -122,6 +122,9 @@ public enum ToolCallRepair {
             return (words(step.command) ?? words(step.text)).map { step.holding(script: $0) }
         case "ax_menu" where words(step.target) == nil:
             return [step.query, step.command, step.path, step.text, step.key].lazy.compactMap(words).first.map { step.holding(target: $0) }
+        // It named the app, and the command stands in another field.
+        case "ax_menu" where !MenuCommand.isWay(step.target ?? ""):
+            return [step.query, step.command, step.path, step.text, step.label].lazy.compactMap(words).first(where: MenuCommand.isWay).map { step.holding(target: $0) }
         case "press" where words(step.target) == nil && words(step.label) == nil && step.id == nil && step.x == nil:
             if let key = words(step.key) { return ActionStep(op: "key", key: key, expect: step.expect) }
             return step.keys.flatMap { $0.isEmpty ? nil : ActionStep(op: "hotkey", keys: $0, expect: step.expect) }
@@ -148,7 +151,7 @@ public enum ToolCallRepair {
         return !host.lowercased().hasSuffix(".app") && NameMatcher.isAddress(String(host)) && host.allSatisfy { $0.isLetter || $0.isNumber || $0 == "." || $0 == "-" }
     }
 
-    // MARK: - A step that only says something
+    // MARK: - A step that only says or draws something
 
     static func isSaying(_ step: ActionStep) -> Bool { step.op == "say" }
 
@@ -160,6 +163,23 @@ public enum ToolCallRepair {
         func words(_ text: String?) -> String { (text ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
         let said = words(plan.say).isEmpty ? plan.actions.filter(isSaying).map { words($0.text) }.filter { !$0.isEmpty }.joined(separator: " ") : plan.say ?? ""
         return said.isEmpty && others.isEmpty ? plan : plan.with(say: said, actions: others)
+    }
+
+    /// A shape, which is drawn together with the others of the reply. One that says neither where it goes nor what it is about
+    /// stays a step, so that the model hears of it.
+    static func isDrawing(_ step: ActionStep) -> Bool {
+        guard step.op == "draw" || step.op == "annotate" else { return false }
+        let shape = PlanAnnotation(step: step)
+        return shape.hasPlace || shape.hasTarget
+    }
+
+    /// A drawing is one thing, however it is written. Shape by shape, each would be moved onto the words next to it and get
+    /// an ink of its own. What a later step clears away is not drawn first.
+    static func withWhatItDraws(_ plan: ModelPlanResponse) -> ModelPlanResponse {
+        guard plan.actions.contains(where: isDrawing) else { return plan }
+        let cleared = plan.actions.lastIndex { $0.op == "clear_drawings" }.map { plan.actions[$0...].filter(isDrawing) } ?? []
+        let shapes = (cleared.isEmpty ? plan.actions.filter(isDrawing) : cleared).map(PlanAnnotation.init(step:))
+        return plan.with(say: plan.say, actions: plan.actions.filter { !isDrawing($0) }, annotate: shapes + (plan.annotate ?? []))
     }
 
     /// The plan with every correctable op fixed, plus a repair note per fix.
@@ -196,7 +216,7 @@ public enum ToolCallRepair {
     private static let actionBoolKeys: Set<String> = ["persist"]
     private static let actionStringKeys: Set<String> = [
         "text", "key", "target", "url", "query", "script", "command", "label", "condition", "then_command",
-        "kind", "color", "target_text", "end_target_text", "role", "near", "expect", "path", "at"
+        "kind", "color", "asked_color", "target_text", "end_target_text", "role", "near", "expect", "path", "at"
     ]
     private static let opAliasKeys: [String] = ["action", "type", "name", "tool", "operation"]
 
@@ -458,15 +478,26 @@ public enum ToolCallRepair {
 }
 
 extension ModelPlanResponse {
-    func with(say: String?, actions: [ActionStep]) -> ModelPlanResponse {
+    func with(say: String?, actions: [ActionStep], annotate: [PlanAnnotation]? = nil) -> ModelPlanResponse {
         ModelPlanResponse(
-            say: say, annotate: annotate, actions: actions, done: done, need_screenshot: need_screenshot, ignore: ignore,
+            say: say, annotate: annotate ?? self.annotate, actions: actions, done: done, need_screenshot: need_screenshot, ignore: ignore,
             sleep_listening: sleep_listening, outline: outline, tells_how: tells_how, expect: expect
         )
     }
 }
 
-private extension ActionStep {
+extension PlanAnnotation {
+    /// The shape that a step draws.
+    init(step: ActionStep) {
+        self.init(
+            kind: step.kind.flatMap { $0.isEmpty ? nil : $0 } ?? "circle", x: step.x, y: step.y, end_x: step.end_x, end_y: step.end_y,
+            width: step.width, height: step.height, label: step.label ?? step.text, color: step.asked_color ?? step.color, persist: step.persist,
+            ax_id: step.ax_id ?? step.id, target_text: step.target_text ?? step.target, end_target_text: step.end_target_text
+        )
+    }
+}
+
+extension ActionStep {
     /// The step with these words in the field they belong to, and in no other.
     func holding(target: String? = nil, script: String? = nil, command: String? = nil) -> ActionStep {
         ActionStep(

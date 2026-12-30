@@ -26,6 +26,8 @@ public sealed class LookUpCommandTests
 
     [TestCase("ls | grep -r password")]
     [TestCase("ls | grep x ~/notes.txt")]
+    [TestCase("ls | grep 5 ~/notes.txt")]
+    [TestCase("ls | grep -n 5 ~/notes.txt")]
     [TestCase("ls | grep -f ~/list.txt")]
     [TestCase("ls | tail -f")]
     [TestCase("ls | tail -F")]
@@ -123,6 +125,55 @@ public sealed class LookUpCommandTests
     [TestCase("find . x", false)]
     [TestCase("pgrep x", false)]
     public void OnWindowsItIsOneCommandWithoutSigns(string command, bool isLookUp) => Assert.That(LookUpCommand.Is(command, onWindows: true), Is.EqualTo(isLookUp));
+
+    // What models wrote when they were asked for a file in a folder.
+    [TestCase(@"Get-ChildItem -Path C:\Windows\Media -Filter '*tada*' | Select-Object -ExpandProperty Name")]
+    [TestCase(@"Get-ChildItem -Path 'C:\Windows\Media' | Where-Object { $_.Name -like '*tada*' } | Select-Object Name, Length")]
+    [TestCase(@"Get-ChildItem C:\ -Filter Alarm03* -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 5 -ExpandProperty FullName")]
+    [TestCase(@"gci ""C:\Program Files\My App"" *.txt | sort LastWriteTime -Descending | select -First 1")]
+    [TestCase(@"dir C:\Data | ? { $_.Length -gt 10MB -and $_.Extension -eq "".mp4"" } | measure -Property Length -Sum")]
+    [TestCase(@"Get-ChildItem C:\Data | Where-Object Name -match 'plan' | Format-Table Name, Length -AutoSize")]
+    [TestCase(@"(Get-Item 'C:\Windows\Media\ringout.wav').Length")]
+    [TestCase(@"Get-Item C:\Windows\Media\ringout.wav | Select-Object Length")]
+    [TestCase(@"Test-Path C:\Windows\Media\tada.wav")]
+    [TestCase(@"(Get-ChildItem C:\Data -File).Count")]
+    public void NamesOutOfAFolderNeedNoQuestionOnWindows(string command)
+    {
+        Assert.That(LookUpCommand.Is(command, onWindows: true), Is.True);
+        Assert.That(LookUpCommand.Is(command + "; calc", onWindows: true), Is.False);
+        Assert.That(LookUpCommand.Is(command + " | ForEach-Object Delete", onWindows: true), Is.False);
+        Assert.That(LookUpCommand.Is(command + " > C:\\Data\\x.txt", onWindows: true), Is.False);
+    }
+
+    [TestCase(@"Get-ChildItem C:\Data | Remove-Item")]
+    [TestCase(@"Get-ChildItem C:\Data | ForEach-Object { $_.Delete() }")]
+    [TestCase(@"Get-ChildItem C:\Data | Where-Object { $_.Delete() }")]
+    [TestCase(@"Get-ChildItem C:\Data | Where-Object { calc }")]
+    [TestCase(@"Get-ChildItem C:\Data | Where-Object { $_.Name -like (calc) }")]
+    [TestCase(@"Get-ChildItem C:\Data | Where-Object { $_.Name -like ""$(calc)"" }")]
+    [TestCase(@"Get-ChildItem C:\Data | Where-Object { $_.Name -replace 'a', 'b' }")]
+    [TestCase(@"Get-ChildItem C:\Data | Select-Object @{ n = 'x'; e = { calc } }")]
+    [TestCase(@"Get-ChildItem C:\Data | Select-String token")]
+    [TestCase(@"Get-ChildItem C:\Data | Get-Content")]
+    [TestCase(@"Get-ChildItem C:\Data | Copy-Item -Destination D:\")]
+    [TestCase(@"Get-ChildItem C:\Data | Out-File C:\x.txt")]
+    [TestCase(@"Get-ChildItem C:\Data | clip")]
+    [TestCase(@"Get-ChildItem C:\Data -Filter 'a’; calc; ‘b'")]
+    [TestCase("Get-ChildItem C:\\Data | Select-Object Name\ncalc")]
+    [TestCase("Get-ChildItem C:\\Data | Select-Object Name\n")]
+    [TestCase(@"Get-ChildItem \\evil.example\share | Select-Object Name")]
+    [TestCase(@"Get-ChildItem C:\Data -Filter '\\evil.example\share\*' | Select-Object Name")]
+    [TestCase(@"Get-ChildItem Env: | Select-Object Name, Value")]
+    [TestCase(@"Get-ChildItem HKCU:\Software | Select-Object Name")]
+    [TestCase(@"Get-ChildItem C:\Users\sam\.ssh | Select-Object Name")]
+    [TestCase(@"Get-ChildItem 'C:\Users\sam\.ssh\' | Select-Object Name")]
+    [TestCase(@"(Get-Item C:\Data\a.txt).Delete()")]
+    [TestCase(@"(Get-Item C:\Data\a.txt).IsReadOnly = $true")]
+    [TestCase(@"Get-Content C:\Data\a.txt | Select-Object -First 5")]
+    [TestCase(@"Get-Process | Select-Object Name")]
+    [TestCase(@"calc | Select-Object Name")]
+    [TestCase(@"C:\Data\a.exe | Select-Object Name")]
+    public void WhateverDoesMoreThanLookIsStillAskedAboutOnWindows(string command) => Assert.That(LookUpCommand.Is(command, onWindows: true), Is.False);
 
     [Test]
     public void TheGateAsksTheSameBeforeAndAfterTheWeb()

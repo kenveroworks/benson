@@ -101,8 +101,13 @@ while (!quitting)
             SecondsSinceInput = () => 0,
             IsFilmOrTalk = () => false,
             IsPointerOnCard = () => false,
-            Open = page => Log($"opens {page}"),
-            Write = () => { },
+            Open = page =>
+            {
+                Log($"opens {page}");
+                return Task.FromResult(true);
+            },
+            Secrets = new InMemorySecretStore(),
+            OpenSettings = () => { },
             OnAppThread = change => change()
         }).UpdateAsync("v1.0.1");
     }

@@ -101,6 +101,23 @@ public sealed class MuteOrderTests
         Assert.That(ears.Heard.Single().Command, Is.EqualTo("mute the video"));
     }
 
+    /// <summary>"Open the calendar", a breath, "mute": the second one is an order of its own, and the first goes on.</summary>
+    [Test]
+    public async Task RightBehindACommandItCountsAtOnceToo()
+    {
+        List<string> did = [];
+        using var ears = Listening(did);
+        ears.Hum();
+        ears.Say("open the calendar");
+        await NameCheckTests.Until(() => ears.Heard.Count > 0, "the command is sent off");
+        ears.IsWorking = true;
+        ears.Hum();
+        ears.Partial("mute");
+        await NameCheckTests.Until(() => did.Count > 0, "it is muted");
+        Assert.That(ears.Heard, Has.Count.EqualTo(1));
+        Assert.That(ears.Notes, Is.Empty);
+    }
+
     [Test]
     public async Task WithMusicOnItIsAboutTheMusic()
     {
@@ -125,5 +142,34 @@ public sealed class MuteOrderTests
         ears.Partial("mute");
         await Task.Delay(1_500);
         Assert.That(did, Is.Empty);
+    }
+
+    // ---------------- said softly ----------------
+
+    /// <summary>In a meeting or on a call it is said softly, so that nobody else hears it. Only another voice speaks against it.</summary>
+    [Test]
+    public void ItMayBeSaidSoftly()
+    {
+        static CallerVoice.Heard Voice(double degrees, double seconds) =>
+            new([(float)Math.Cos(degrees * Math.PI / 180), (float)Math.Sin(degrees * Math.PI / 180)], seconds);
+        var caller = new CallerVoice();
+        caller.Took(Voice(0, seconds: 2), called: true);
+        bool IsLeftOut(string said, float loudness = -52, CallerVoice.Heard? heard = null, OthersHeard? after = null)
+        {
+            float? usual = WakeAndSttController.LoudnessToCompare(-30, said, "benson");
+            var who = caller.WhoSpoke(SpeechLoudness.WhoSpoke(loudness, usual), heard, loudness, began: 100, after, after?.Until, isAnswer: false);
+            return SpeechLoudness.IsLeftOut(who, noticed: true, hasName: false, stops: false);
+        }
+        foreach (string said in new[] { "mute yourself", "Mute.", "please mute the microphone" })
+            foreach (float loudness in new[] { -30f, -34, -39, -52 })
+                Assert.That(IsLeftOut(said, loudness), Is.False, $"{said} at {loudness}");
+        foreach (string said in new[] { "mute the video", "open the calendar", "she said mute yourself" }) Assert.That(IsLeftOut(said), Is.True, said);
+
+        const string mute = "mute yourself";
+        var talk = new OthersHeard(-50, 99);
+        Assert.That(IsLeftOut(mute, -52, Voice(88, seconds: 1.6)), Is.True, "another voice");
+        Assert.That(IsLeftOut(mute, -52, after: talk), Is.True, "somebody across the room talks on");
+        Assert.That(IsLeftOut(mute, -52, Voice(40, seconds: 0.7), after: talk), Is.False, "half a second shows that it is the user");
+        Assert.That(IsLeftOut(mute, -40, after: talk), Is.False, "somebody much closer speaks up");
     }
 }

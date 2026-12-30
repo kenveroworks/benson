@@ -275,6 +275,22 @@ final class ScreenRestTests: XCTestCase {
         XCTAssertFalse(SettleChangeClassifier.keepsMoving([20, 90, 600, 660], nowMs: 700), "twice a little")
     }
 
+    /// A terminal at work next to the browser: it changes in nearly every picture, and says nothing about a step in the browser.
+    func testWhatMovesBesideTheAppInFrontIsNoAnswer() {
+        let browser = CGRect(x: 0, y: 33, width: 756, height: 862), terminal = CGRect(x: 768, y: 33, width: 758, height: 844)
+        let lines = CGRect(x: 768, y: 733, width: 744, height: 78), sign = CGRect(x: 60, y: 44, width: 16, height: 16)
+        func moves(_ rects: [CGRect]?, in windows: [CGRect], before: [CGRect] = []) -> Bool {
+            SettleChangeClassifier.keepsMoving([96, 179, 264, 348].map { ($0, rects) }, in: windows, movingBefore: before, nowMs: 400)
+        }
+        XCTAssertFalse(moves([lines], in: [browser]))
+        XCTAssertTrue(moves([lines], in: [terminal]))
+        XCTAssertTrue(moves([lines, sign], in: [browser], before: [terminal]), "the sign in the browser's own tab still counts")
+        XCTAssertFalse(moves([sign], in: [browser], before: [sign]), "it was turning before the step")
+        XCTAssertTrue(moves(nil, in: [browser]), "the compositor did not say where")
+        XCTAssertFalse(moves([lines], in: []), "an app without a window")
+        XCTAssertFalse(SettleChangeClassifier.touches(CGRect(x: 756, y: 33, width: 12, height: 862), [browser]), "side by side")
+    }
+
     func testAnAppThatOpensNeedsSomethingInItsWindow() {
         let old = screen(list), empty = screen([], title: "", app: 8), new = screen([node(1, "New document")], title: "Untitled", app: 8)
         let result = run(RestWatch(seen: old, before: old, byPress: false), [(0, old), (100, empty), (600, new)])

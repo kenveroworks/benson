@@ -31,27 +31,29 @@ final class MessageAnswerTests: XCTestCase {
         XCTAssertNotNil(try XCTUnwrap(risk("Shipping today", app: "Google Chrome", title: "Home / X", button: "Post all", said: "post shipping today on X")).message)
     }
 
-    /// Most messages only need "how does that look?". One that could hurt gets Allow and Deny.
-    func testWhichMessagesAreSensitive() throws {
-        let said = "message Anna in Messages that I will be there at noon"
-        func isSensitive(_ typed: String, said: String = said, app: String = "Messages", button: String? = nil, tainted: Bool = true) throws -> Bool {
-            try XCTUnwrap(risk(typed, app: app, button: button, said: said, tainted: tainted)).isSensitive
+    /// Every message gets Allow and Deny. What is special about one is said first.
+    func testWhatTheCardSaysAboutAMessage() throws {
+        let said = "message Anna in Messages that I will be there at noon", usual = "Every message needs your OK first."
+        func reason(_ typed: String, said: String = said, app: String = "Messages", button: String? = nil, tainted: Bool = true) throws -> String {
+            let asked = try XCTUnwrap(risk(typed, app: app, button: button, said: said, tainted: tainted))
+            XCTAssertTrue(asked.isSensitive, typed)
+            return asked.reason
         }
-        XCTAssertFalse(try isSensitive("I will be there at noon"))
-        XCTAssertFalse(try isSensitive("See you at 12:30, bus 45 or 101"))
-        XCTAssertTrue(try isSensitive("the code is 482913"))
-        XCTAssertFalse(try isSensitive("the code is 482913", said: "tell Anna the code is 482913"), "their own number")
-        XCTAssertTrue(try isSensitive("my card is 4111 1111 1111 1111"))
-        XCTAssertTrue(try isSensitive("Shipping today", said: "post shipping today on X", app: "Google Chrome", button: "Post"), "everyone can read a post")
+        XCTAssertEqual(try reason("I will be there at noon"), usual)
+        XCTAssertEqual(try reason("See you at 12:30, bus 45 or 101"), usual)
+        XCTAssertTrue(try reason("the code is 482913").contains("private"))
+        XCTAssertEqual(try reason("the code is 482913", said: "tell Anna the code is 482913"), usual, "their own number")
+        XCTAssertTrue(try reason("my card is 4111 1111 1111 1111").contains("private"))
+        XCTAssertTrue(try reason("Shipping today", said: "post shipping today on X", app: "Google Chrome", button: "Post").contains("Everyone"))
 
         // Nobody asked for a message, or for this app.
-        func afterAPage(asked: Bool) -> Bool? {
+        func afterAPage(asked: Bool) -> String? {
             var context = SafetyOutboundContext(recentTypedText: "Hello", windowTitle: "Anna")
             context.askedToSend = asked
-            return SafetyGate.evaluateRisk(for: ActionStep(op: "key", key: "return"), frontmostApp: "Messages", webTainted: true, outbound: context)?.isSensitive
+            return SafetyGate.evaluateRisk(for: ActionStep(op: "key", key: "return"), frontmostApp: "Messages", webTainted: true, outbound: context)?.reason
         }
-        XCTAssertEqual(afterAPage(asked: false), true)
-        XCTAssertEqual(afterAPage(asked: true), false)
+        XCTAssertNotEqual(afterAPage(asked: false), usual)
+        XCTAssertEqual(afterAPage(asked: true), usual)
 
         // The model can ask for more care, never for less.
         var step = ActionStep(op: "key", key: "return")
@@ -131,7 +133,7 @@ final class MessageAnswerTests: XCTestCase {
         typed.add("Anna", bundleID: "mail")
         typed.add("Hi there,", bundleID: "mail")
         typed.add("lunch on Friday?", bundleID: "mail")
-        typed.field = "Hi there, lunch on Friday?"
+        typed.read("Hi there, lunch on Friday?", name: "Message")
         var searched = typed
         typed.isBeingReworded = true
         typed.add("Fancy lunch?", bundleID: "mail")
@@ -139,11 +141,32 @@ final class MessageAnswerTests: XCTestCase {
 
         // Return in a search field uses up what was searched for, and nothing else.
         searched.add("Bob", bundleID: "mail")
-        searched.field = "Bob"
+        searched.read("Bob", name: "Search")
         searched.removeWhatIsInField()
         XCTAssertEqual(searched.text, "Anna\nHi there,\nlunch on Friday?")
         XCTAssertEqual(searched.isIn("another chat"), false)
         XCTAssertNil(searched.isIn(nil))
+    }
+
+    func testWordsThatWereReplacedAreNotShownAgain() {
+        var typed = JarvisOrchestrator.TypedText()
+        typed.add("I'm late", bundleID: "chat")
+        typed.read("I'm late", name: "Message Anna")
+        // "No", and then the message is said anew.
+        typed.add("I'm ten minutes late", bundleID: "chat")
+        typed.read("I'm ten minutes late", name: "Message Anna")
+        XCTAssertEqual(typed.message(inField: "I'm ten minutes late"), "I'm ten minutes late")
+        XCTAssertEqual(typed.text, "I'm ten minutes late")
+
+        // Who it goes to stands in another field, and stays.
+        var mail = JarvisOrchestrator.TypedText()
+        mail.add("Anna", bundleID: "mail")
+        mail.read("Anna", name: "To")
+        mail.add("Lunch?", bundleID: "mail")
+        mail.read("Lunch?", name: "Message")
+        XCTAssertEqual(mail.message(inField: "Lunch?"), "Anna\nLunch?")
+        mail.read("", name: "Message")
+        XCTAssertEqual(mail.text, "Anna\nLunch?", "a field that reads empty says nothing")
     }
 
     /// Pasted words that may not be read are still a message, and the field shows them.

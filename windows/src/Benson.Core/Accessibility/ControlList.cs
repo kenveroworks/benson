@@ -16,6 +16,22 @@ public static class ControlList
     private const int LongestName = 60;
 
     /// <summary>
+    /// A name as it is told to the model. A long one ends in "…", so that it can be seen that it goes on, and so that a
+    /// press by it finds the control (<see cref="NameMatching.IsCutOff"/>).
+    /// </summary>
+    public static string Short(string name) => Cut(name, LongestName);
+
+    private static string Cut(string name, int most) =>
+        name.Length <= most ? name : name[..(char.IsHighSurrogate(name[most - 2]) ? most - 2 : most - 1)] + "…";
+
+    /// <summary>Names to choose between. Where the beginning does not tell them apart, the model gets more of them.</summary>
+    public static List<string> ToChoose(IEnumerable<string> names)
+    {
+        List<string> all = [.. names.Distinct(StringComparer.Ordinal)], told = [.. all.Select(Short).Distinct(StringComparer.Ordinal)];
+        return told.Count == all.Count ? told : [.. all.Select(n => Cut(n, 3 * LongestName))];
+    }
+
+    /// <summary>
     /// An open menu stays, because it is what the next step is about. So does what can be written in or chosen from: in a
     /// picture an empty box says nothing about itself, and it often sits deep in a window and so comes last. What cannot be
     /// used now goes first. The order stays as it was.
@@ -40,7 +56,7 @@ public static class ControlList
         var known = inFull.Select(ScreenReceipt.NameFor).ToHashSet(StringComparer.Ordinal);
         var names = all.Where(n => !told.Contains(n.Id) && ScreenChange.IsControl(n) && n.CanBeUsed && !n.IsCovered)
             .Select(ScreenReceipt.NameFor).Where(n => n.Any(char.IsLetterOrDigit) && !known.Contains(n))
-            .Distinct(StringComparer.Ordinal).Take(MostNames).Select(n => $"'{(n.Length > LongestName ? n[..LongestName] : n)}'").ToList();
+            .Distinct(StringComparer.Ordinal).Take(MostNames).Select(n => $"'{Short(n)}'").ToList();
         return names.Count == 0 ? null : $"MORE CONTROLS IN THIS WINDOW, by name only (`press` finds them): {string.Join(", ", names)}";
     }
 }

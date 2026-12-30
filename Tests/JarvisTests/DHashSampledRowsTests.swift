@@ -183,6 +183,30 @@ final class DHashSampledRowsTests: XCTestCase {
         assertMatchesReference(try XCTUnwrap(grayCtx.makeImage()), "gray")
     }
 
+    /// A step makes the last picture too old to act on. How bright the screen is behind a drawing it still tells: without that
+    /// Benson drew in white on a white page.
+    func testHowBrightTheScreenIsStaysKnownAfterAStep() throws {
+        let engine = ScreenVisionEngine.shared, bounds = CGRect(x: 0, y: 0, width: 1000, height: 600)
+        defer { engine.privacyFilterChanged() }
+        // Half the size of the screen it shows: the left half is black, the right half white.
+        let context = try XCTUnwrap(CGContext(data: nil, width: 500, height: 300, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 250, height: 300))
+        context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        context.fill(CGRect(x: 250, y: 0, width: 250, height: 300))
+        engine.privacyFilterChanged()
+        XCTAssertNil(engine.regionLuminance(in: CGRect(x: 600, y: 100, width: 200, height: 200)), "nothing was looked at yet")
+        engine.recordOCRSnapshot(frameID: UUID(), cgImage: try XCTUnwrap(context.makeImage()), logicalBounds: bounds, observations: nil, dHash: 1)
+        for step in ["before a step", "after a step"] {
+            XCTAssertEqual(try XCTUnwrap(engine.regionLuminance(in: CGRect(x: 100, y: 100, width: 200, height: 200)), step), 0, accuracy: 0.05, step)
+            XCTAssertEqual(try XCTUnwrap(engine.regionLuminance(in: CGRect(x: 600, y: 100, width: 200, height: 200)), step), 1, accuracy: 0.05, step)
+            engine.invalidateBufferedFrame()
+        }
+        XCTAssertNil(engine.regionLuminance(in: CGRect(x: 1200, y: 100, width: 200, height: 200)), "another display")
+        engine.privacyFilterChanged()
+        XCTAssertNil(engine.regionLuminance(in: CGRect(x: 600, y: 100, width: 200, height: 200)), "a hidden page leaves nothing behind")
+    }
+
     func testLargerImagesKeepTheDownscalePath() throws {
         // Above 4,194,304 pixels the hash is still taken from the downscaled render, unchanged.
         let srgb = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))

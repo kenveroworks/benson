@@ -332,6 +332,15 @@ public sealed class SensitiveSiteGuard
         bool isInUse, SensitiveSiteMatch? page, IReadOnlyDictionary<IntPtr, SensitiveSiteMatch> others) =>
         page is not null ? (page, []) : isInUse ? (null, [.. others.Keys]) : (others.Count > 0 ? others.Values.First() : null, []);
 
+    /// <summary>What the front tab of <paramref name="browser"/> shows now, as far as that can be told.</summary>
+    public BrowserTabAddress AddressOf(RunningAppInfo browser)
+    {
+        Func<RunningAppInfo, BrowserTabAddress>? read;
+        lock (_lock) read = _readAddress;
+        try { return read?.Invoke(browser) ?? BrowserTabAddress.Unknown; }
+        catch { return BrowserTabAddress.Unknown; }
+    }
+
     // MARK: - The user's sites
 
     /// <summary>Takes the sites from the user's hidden list. Returns true when they changed.</summary>

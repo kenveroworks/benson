@@ -55,12 +55,12 @@ final class ErrandCards: NSObject, NSWindowDelegate {
         reshape()
         if panel == nil { make(desk) }
         if desk.question != nil { place() }
-        panel?.orderFrontRegardless()
+        panel?.comeForward()
     }
 
     private func make(_ desk: ErrandDesk) {
         home = NSScreen.main.map(TopBarDisplay.key)
-        (look.width, look.isTop) = (spot.width, spot.isTop)
+        (look.width, look.isTop, look.isRight) = (spot.width, spot.isTop, spot.isRight)
         // `resizable` gives the edges their pointers. The pulling itself is done here.
         let panel = ErrandPanel(contentRect: NSRect(x: 0, y: 0, width: look.width, height: 300), styleMask: [.borderless, .nonactivatingPanel, .resizable], backing: .buffered, defer: false)
         panel.level = .floating
@@ -174,6 +174,7 @@ final class ErrandCards: NSObject, NSWindowDelegate {
         spot = ErrandSpot(panel.frame, width: look.width, in: screen.visibleFrame, display: TopBarDisplay.key(for: screen))
         spot.save(to: defaults)
         if look.isTop != spot.isTop { look.isTop = spot.isTop }
+        if look.isRight != spot.isRight { look.isRight = spot.isRight }
         place()
     }
 
@@ -224,7 +225,7 @@ final class ErrandCards: NSObject, NSWindowDelegate {
         // The app in front gets the keyboard back.
         if panel?.isKeyWindow == true {
             panel?.orderOut(nil)
-            panel?.orderFrontRegardless()
+            panel?.comeForward()
         }
     }
 
@@ -252,7 +253,7 @@ final class ErrandCards: NSObject, NSWindowDelegate {
         browser = window
         window.window.delegate = self
         NSApp.activate()
-        window.window.makeKeyAndOrderFront(nil)
+        window.window.comeForward(withKeyboard: true)
     }
 
     func closeBrowser() { browser?.window.performClose(nil) }
@@ -293,6 +294,8 @@ final class ErrandCardLook: ObservableObject {
     @Published var width = ErrandSpot.usualWidth
     /// It hangs from the top of the screen and grows downwards. The other tasks stand below it then.
     @Published var isTop = false
+    /// It stands on the right of the screen and grows to the left.
+    @Published var isRight = true
     /// The screen that it fills, and what the notch and the menu bar take of its top.
     @Published var room = CGSize.zero
     @Published var top: CGFloat = 0
@@ -324,6 +327,16 @@ struct ErrandCard: View {
         .padding([.horizontal, .bottom], isFull ? 20 : 0)
         .frame(width: isFull ? look.room.width : look.shape == .folded ? Self.lineWidth : look.width, height: isFull ? look.room.height : nil)
         .fixedSize(horizontal: false, vertical: !isFull)
+        .overlay {
+            if look.shape == .card, desk.errands.count == 1 {
+                ErrandCorner(isLeft: look.isRight, isTop: !look.isTop)
+                    .stroke(.white.opacity(0.75), style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                    // The page behind it can be white.
+                    .shadow(color: .black.opacity(0.7), radius: 1.5)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
         .background(isFull ? Color.black : .clear)
         .background(GeometryReader { box in Color.clear.onChange(of: box.size, initial: true) { fit?(box.size) } })
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: look.isTop ? .top : .bottom)
@@ -335,6 +348,20 @@ struct ErrandCard: View {
     }
 
     static func shape(_ radius: CGFloat = 18) -> some InsettableShape { RoundedRectangle(cornerRadius: radius, style: .continuous) }
+}
+
+/// Shows that the card can be pulled larger, in the corner that moves then.
+struct ErrandCorner: Shape {
+    let isLeft: Bool, isTop: Bool
+
+    func path(in rect: CGRect) -> Path {
+        let round: CGFloat = 18, inside: CGFloat = 6
+        let middle = CGPoint(x: isLeft ? rect.minX + round : rect.maxX - round, y: isTop ? rect.minY + round : rect.maxY - round)
+        let start: Double = isTop ? (isLeft ? 180 : 270) : (isLeft ? 90 : 0)
+        var path = Path()
+        path.addArc(center: middle, radius: round - inside, startAngle: .degrees(start + 8), endAngle: .degrees(start + 82), clockwise: false)
+        return path
+    }
 }
 
 /// The task whose page shows.
@@ -459,6 +486,9 @@ private struct ErrandFront: View {
                     .background(.white.opacity(0.1), in: Capsule())
                     .onSubmit(send)
                 Button(answer.isEmpty ? "Go On" : "Send", action: send).buttonStyle(ConfirmCardButton(fill: ConfirmCard.blue, isSmall: true))
+            }
+            if !errand.asksFor.isEmpty {
+                Text("Your answer is only for \(errand.asksFor).").font(.system(size: 11)).foregroundStyle(.white.opacity(0.62)).fixedSize(horizontal: false, vertical: true)
             }
         case .done(let text):
             HStack(spacing: 6) {

@@ -51,11 +51,96 @@ public class DoneGateTests
         Assert.That(why, Does.Contain(question).And.Contain("[A, B]"));
     }
 
+    /// <summary>A chat shows the message that was just sent, and its "Send" button is new because something was typed.</summary>
+    [TestCase("How is my latest post doing?", "How is my latest post doing?", false)]
+    [TestCase("Hi Anna,\nare you free on Friday?\n", "are you free on Friday?", false)]
+    [TestCase("How is my latest post doing?", "Send it without a picture?", true)]
+    [TestCase("Delete", "Delete 3 photos?", true)]
+    public void WhatTheStepsWroteThemselvesIsNoQuestion(string wrote, string shows, bool isAsked)
+    {
+        var seen = Screen(Photos);
+        var gate = GateThatSaw(seen);
+        gate.Wrote([wrote]);
+        string? why = gate.StillOpen(seen, Screen([.. Photos, Text(shows, 300, 300), Button("Attach", 300, 360)]), arrivedOnly: false);
+        Assert.That(why, isAsked ? Does.Contain(shows) : Is.Null);
+    }
+
     [Test]
     public void AQuestionInOrdinaryTextIsNone()
     {
         var seen = Screen(Photos);
         Assert.That(GateThatSaw(seen).StillOpen(seen, Screen([.. Photos, Text("Why is the sky blue?", 300, 300)]), arrivedOnly: false), Is.Null);
+    }
+
+    /// <summary>A post in a feed that ends in a question mark, with buttons elsewhere on the page.</summary>
+    [Test]
+    public void AQuestionThatNothingNearCouldAnswerIsNone()
+    {
+        var seen = Screen(Photos);
+        string? Why(params AXNodeSnapshot[] more) => GateThatSaw(seen).StillOpen(seen, Screen([.. Photos, .. more]), arrivedOnly: false);
+        var asked = Text("Which one would you pick?", 300, 300);
+        Assert.That(Why(asked, Button("New tab", 300, 20)), Is.Null, "above it");
+        Assert.That(Why(asked, Button("Scan free", 300, 700)), Is.Null, "far below it");
+        Assert.That(Why(asked, Button("Open menu", 900, 320)), Is.Null, "far beside it");
+        Assert.That(Why(asked, Button("New tab", 300, 20), Button("This one", 300, 360)), Does.Contain("[This one]"), "only what stands with it is told");
+        Assert.That(Why(asked, Text("Was it any good?", 300, 700), Button("This one", 300, 340)), Does.Contain("Which one would you pick? [This one]"), "the question that can be answered");
+        var feed = Text("What\u2019s happening?", 300, 300);
+        Assert.That(Why(feed, Button("For you", 300, 330) with { Role = "TabItem" }, Button("Following", 400, 330) with { Role = "TabItem" }), Is.Null, "a tab leads to another page and answers nothing");
+    }
+
+    /// <summary>The steps scrolled to "Send" and pressed it, and it still stands there. Told as news, it would be pressed twice.</summary>
+    [Test]
+    public void TheButtonThatWasPressedIsNoNews()
+    {
+        var seen = Screen(Photos);
+        string? Why(AXNodeSnapshot pressed, AXNodeSnapshot now)
+        {
+            var gate = GateThatSaw(seen);
+            gate.Pressed([pressed]);
+            var after = Screen([.. Photos, now]);
+            string? why = gate.StillOpen(seen, after, arrivedOnly: false);
+            gate.Saw(after);
+            return why ?? gate.LeftUnpressed(after);
+        }
+
+        var send = Button("Send", 100, 700);
+        Assert.That(Why(send, send), Is.Null);
+        Assert.That(Why(send, Button("Send", 100, 730)), Is.Null, "the page has put a new one there");
+        Assert.That(Why(Photos[1], send), Does.Contain("'Send'"), "another one was pressed");
+        Assert.That(Why(Button("Delete all", 100, 700), send), Does.Contain("'Send'"), "it says something else now");
+    }
+
+    /// <summary>"Delete account" asks "Delete your account?", and the button for that is called the same.</summary>
+    [Test]
+    public void WhatAPressAsksIsTold_AlsoWhereItsButtonIsCalledLikeTheOneThatWasPressed()
+    {
+        var seen = Screen(Photos);
+        var delete = Button("Delete account", 10, 700);
+        AccessibilitySnapshot now = Screen([.. Photos, Text("Delete your account?", 300, 300), Button("Cancel", 300, 360), Button("Delete account", 400, 360), delete]);
+        foreach (var asks in new[] { now, now with { Dialogs = [new OpenDialog("", new RectD(280, 280, 300, 120))] } })
+        {
+            var gate = GateThatSaw(seen);
+            gate.Pressed([delete]);
+            Assert.That(gate.StillOpen(seen, asks, arrivedOnly: false), Does.Contain("Delete your account? [Cancel, Delete account]"));
+        }
+    }
+
+    [Test]
+    public void AQuestionThatTheStepsHaveAnsweredIsNone()
+    {
+        var seen = Screen(Photos);
+        AXNodeSnapshot Choice(string name, int x, int y) => Button(name, x, y) with { Role = "RadioButton" };
+        AXNodeSnapshot yes = Choice("Yes", 300, 360), other = Choice("Full time", 300, 260);
+        var now = Screen([.. Photos, other, Text("Are you open to relocating?", 300, 300), yes, Choice("No", 400, 360)]);
+        string? Why(AXNodeSnapshot chosen)
+        {
+            var gate = GateThatSaw(seen);
+            gate.Pressed([chosen]);
+            return gate.StillOpen(seen, now, arrivedOnly: false);
+        }
+
+        Assert.That(Why(yes), Is.Null);
+        Assert.That(Why(other), Does.Contain("Are you open to relocating? [Yes, No]"), "what was chosen stands above the question");
     }
 
     /// <summary>The form went on to "Check your transfer". The model looks at that page and ends without a word.</summary>
@@ -189,6 +274,13 @@ public class DoneGateTests
         }
         Assert.That(JarvisOrchestrator.ShowsWhatWasBehind(new ActionStep { Op = "press", Target = "Next" }, Window("Inbox"), Window("Benson")), Is.False);
         Assert.That(JarvisOrchestrator.ShowsWhatWasBehind(null, Window("Inbox"), Window("Benson")), Is.False);
+
+        // Going to a tab or a window that is open already.
+        var tabs = Window("Inbox") with { Nodes = [Button("Benson", 10, 10) with { Role = "TabItem" }, Button("Next", 10, 60)] };
+        Assert.That(JarvisOrchestrator.ShowsWhatWasBehind(new ActionStep { Op = "press", Target = "Benson" }, tabs, Window("Benson")), Is.True);
+        Assert.That(JarvisOrchestrator.ShowsWhatWasBehind(new ActionStep { Op = "press", Target = "Next" }, tabs, Window("Benson")), Is.False);
+        Assert.That(JarvisOrchestrator.ShowsWhatWasBehind(new ActionStep { Op = "press", Target = "Benson" }, tabs, tabs), Is.False, "a tab inside the window");
+        Assert.That(JarvisOrchestrator.ShowsWhatWasBehind(new ActionStep { Op = "focus_window", Target = "Benson" }, Window("Inbox"), Window("Benson")), Is.True);
     }
 
     [TestCase(true, "ctrl", "w")]

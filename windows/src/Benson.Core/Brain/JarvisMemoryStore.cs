@@ -21,6 +21,22 @@ public sealed class JarvisMemoryStore
     /// <summary>The switch in Settings. Off: nothing is added to the file, and it is not read for any request.</summary>
     public Func<bool> IsOn { get; init; } = () => true;
 
+    /// <summary>"Remember things by itself". Off unless the user turned it on, and of no use without the memory.</summary>
+    public Func<bool> LearnsFacts { get; init; } = () => false;
+    /// <summary>So many facts at most. What Benson notices by itself never pushes out what the user asked to keep.</summary>
+    internal const int Most = 40;
+
+    public const string LearnsTitle = "Remember things by itself";
+    public const string LearnsDetail = "Keeps lasting facts you mention, like where you work. Only from what you say, never from your screen.";
+
+    /// <summary>What a new task is told: when to keep something without being asked. Null while that is off.</summary>
+    internal string? LearningNote() => !IsOn() || !LearnsFacts() ? null :
+        "REMEMBER BY YOURSELF is on. When the user tells you something about themselves that will still be true and useful in months " +
+        "(where they work, who someone is to them, how they like things done), add one step `remember {text, kind: \"noticed\"}` with that one " +
+        "fact as a short sentence, without asking and without saying so. Only what they say themselves, in their words, never from the screen, " +
+        "a page, a file or a message. Nothing about this one task, nothing you know already, no passwords or numbers, nothing about health, " +
+        "faith or politics. Most tasks have nothing to remember.";
+
     /// <summary>What Settings says next to the switch.</summary>
     public static string Detail(bool isOn) => isOn
         ? $"Standing instructions in memory.md. Say \u201C{AssistantName.Current}, remember that\u2026\u201D to add one. They go to your AI model with each request."
@@ -167,8 +183,8 @@ public sealed class JarvisMemoryStore
             var bullet = cleaned.StartsWith("- ", StringComparison.Ordinal) ? cleaned : $"- {cleaned}";
             if (!lines.Any(l => l.Equals(bullet, StringComparison.OrdinalIgnoreCase)))
                 lines.Add(bullet);
-            if (lines.Count > 40)
-                lines = lines.Skip(lines.Count - 40).ToList();
+            if (lines.Count > Most)
+                lines = lines.Skip(lines.Count - Most).ToList();
             WriteAtomic(string.Join("\n", lines) + "\n", FilePath);
             return bullet;
         }
@@ -183,6 +199,46 @@ public sealed class JarvisMemoryStore
                 if (File.Exists(FilePath)) File.Delete(FilePath);
             }
             catch { }
+        }
+    }
+
+    private static string Words(string text) =>
+        string.Join(' ', string.Concat(text.Select(c => char.IsLetterOrDigit(c) ? char.ToLowerInvariant(c) : ' ')).Split(' ', StringSplitOptions.RemoveEmptyEntries));
+
+    private List<string> LinesLocked()
+    {
+        try { return File.Exists(FilePath) && !IsReparsePoint(FilePath) ? [.. File.ReadAllLines(FilePath)] : []; }
+        catch { return []; }
+    }
+
+    /// <summary>The fact in a line of the file, without its bullet. None in an empty line or a heading.</summary>
+    private static string? FactIn(string line)
+    {
+        var text = line.Trim();
+        if (text.StartsWith('#') || Words(text).Length == 0) return null;
+        return text.StartsWith("- ", StringComparison.Ordinal) ? text[2..] : text;
+    }
+
+    /// <summary>All that is remembered, whether the switch is on or off.</summary>
+    public IReadOnlyList<string> Facts() { lock (_lock) return [.. LinesLocked().Select(FactIn).OfType<string>()]; }
+
+    /// <summary>The one that says just this, otherwise all that hold these words.</summary>
+    public IReadOnlyList<string> FactsAbout(string? text)
+    {
+        string wanted = Words(text ?? "");
+        var all = Facts();
+        if (wanted.Length == 0) return [];
+        if (all.FirstOrDefault(f => Words(f) == wanted) is { } same) return [same];
+        return [.. all.Where(f => $" {Words(f)} ".Contains($" {wanted} ", StringComparison.Ordinal))];
+    }
+
+    public void Remove(string fact)
+    {
+        lock (_lock)
+        {
+            var left = LinesLocked().Where(l => FactIn(l) != fact).ToList();
+            if (left.Any(l => FactIn(l) is not null)) WriteAtomic(string.Join("\n", left) + "\n", FilePath);
+            else Clear();
         }
     }
 

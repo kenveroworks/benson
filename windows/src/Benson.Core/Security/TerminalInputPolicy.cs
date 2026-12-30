@@ -16,9 +16,10 @@ internal enum TerminalProgramKind
 internal readonly record struct TerminalProgram(TerminalProgramKind Kind, string Name = "")
 {
     /// <summary>What Enter does with the text typed there: it sends a message to an agent, and runs anything else.</summary>
-    public string Sending(string app) => Kind switch
+    /// <param name="folder">The one the agent works in, so that two of them can be told apart.</param>
+    public string Sending(string app, string? folder = null) => Kind switch
     {
-        TerminalProgramKind.Assistant => $"Send in {char.ToUpperInvariant(Name[0])}{Name[1..]}",
+        TerminalProgramKind.Assistant => $"Send to {char.ToUpperInvariant(Name[0])}{Name[1..]}{(folder is null ? string.Empty : $" in {folder}")}",
         TerminalProgramKind.Interpreter => $"Run in {Name}",
         _ => $"Run {app} input"
     };
@@ -54,6 +55,10 @@ internal static class TerminalInputPolicy
     private static readonly char[] Dashes = ['\u2014', '\u2013'];
     private static readonly char[] Separators = [' ', '\t', '\u00A0', '(', ')', '[', ']', ':', ',', ';', '|', '\u2726', '\u2733', '*'];
 
+    /// <summary>True for a line that starts one of these programs ("claude", "cd app &amp;&amp; codex"), which only a shell can do.</summary>
+    public static bool StartsProgram(string? line) => (line ?? string.Empty).Split('&', '|', ';', '\n')
+        .Any(static c => c.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) is [var first, ..] && ProgramIn(first).Kind != TerminalProgramKind.Unknown);
+
     /// <summary>The line is the name of an AI agent or a language prompt and nothing else ("claude"): Enter opens it, no more.</summary>
     public static bool OnlyStartsProgram(string? line)
     {
@@ -69,12 +74,29 @@ internal static class TerminalInputPolicy
         return parts[^2].ToLowerInvariant().Split(Separators, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
     }
 
+    /// <summary>
+    /// The folder a terminal is in, where its window title says it: "website \u2014 claude \u2014 90\u00D741", and Konsole's
+    /// "website : claude \u2014 Konsole".
+    /// </summary>
+    public static string? Folder(string? windowTitle)
+    {
+        string[] parts = (windowTitle ?? string.Empty).Split(Dashes, StringSplitOptions.TrimEntries);
+        string? folder = parts.Length >= 3 && IsSize(parts[^1]) ? parts[0]
+            : parts is [var tab, var app] && app.Equals("Konsole", StringComparison.OrdinalIgnoreCase) && tab.Split(" : ") is [var place, _] ? place.Trim() : null;
+        return folder is { Length: > 0 and <= 40 } ? folder : null;
+    }
+
     /// <summary>The program in front, read from the title of the terminal's window.</summary>
     public static TerminalProgram ForegroundProgram(string? windowTitle)
     {
         string[] parts = (windowTitle ?? string.Empty).Split(Dashes, StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
         // Folder, program, size: the one before the size decides, whatever the folder is called.
-        if (parts.Length >= 2 && IsSize(parts[^1]) && Programs(parts[^2]) is [var named, ..]) return named;
+        if (parts.Length >= 2 && IsSize(parts[^1]) && Programs(parts[^2]) is [var named, ..] programs)
+        {
+            // "zsh \u25C2 claude": what an AI agent runs is named before it, and the keys still go to the agent.
+            int agent = parts[^2].Contains('\u25C2') ? programs.FindIndex(static p => p.Kind == TerminalProgramKind.Assistant) : -1;
+            return agent >= 0 ? programs[agent] : named;
+        }
         // Elsewhere ("1. claude (node)", "cmd.exe - gemini") an assistant wins, then a language prompt.
         return parts.SelectMany(p => Programs(p)).DefaultIfEmpty(Nothing).MinBy(p => p.Kind switch
         {

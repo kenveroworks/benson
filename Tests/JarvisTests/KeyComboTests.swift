@@ -174,6 +174,21 @@ final class OnOffTests: XCTestCase {
         }
     }
 
+    /// An update restarted Benson while it was muted, and it listened again.
+    func testItIsStillMutedAfterARestart() async {
+        await withRunningTask { _ in
+            func isSaved() -> Bool { UserDefaults.standard.bool(forKey: AppState.mutedKey) }
+            OnOff.mutePressed()
+            XCTAssertTrue(isSaved())
+            OnOff.unmute()
+            XCTAssertFalse(isSaved())
+            OnOff.mute()
+            XCTAssertTrue(isSaved())
+            OnOff.onOffPressed()
+            XCTAssertFalse(isSaved(), "off is off")
+        }
+    }
+
     /// The on/off key leaves alone whether the microphone is muted.
     func testTurnedOffMutedItComesBackMuted() async {
         await withRunningTask { _ in

@@ -137,35 +137,81 @@ public sealed class DrawingsOnScreenTests
     }
 
     [Test]
-    public void APictureStaysLongEnoughToRead()
+    public void WhatIsDrawnOverAnOldDrawingTakesItsPlace()
     {
-        Assert.That(DrawingsOnScreen.SecondsToLook([Mark(100)]), Is.LessThan(9));
-        Assert.That(DrawingsOnScreen.SecondsToLook(Sketch(["Read", "Listen", "Write"])), Is.GreaterThan(30));
-        var wordy = Sketch(Enumerable.Repeat("read something out loud every day", 8));
-        Assert.That(DrawingsOnScreen.SecondsToLook(wordy), Is.GreaterThan(80));
-        Assert.That(DrawingsOnScreen.SecondsToLook([.. wordy, .. wordy, .. wordy]), Is.LessThan(125));
+        // As models draw: a box, and its words as a label of their own.
+        static List<HUDDrawing> Steps(string[] words, double x, double y = 200, double w = 180) => [.. words.SelectMany((text, i) => new[]
+        {
+            Make(HUDDrawingKind.Box, x, y + i * 90, width: w, height: 60),
+            Make(HUDDrawingKind.Label, x + w / 2, y + i * 90 + 30, label: text)
+        })];
+        var picture = Steps(["Read", "Listen", "Write"], 200);
+        foreach (bool sameTask in new[] { true, false })
+        {
+            Assert.That(DrawingsOnScreen.Kept(picture, Steps(["Sun", "Earth", "Moon"], 320, 190, 260), sameTask), Is.Empty, "across it");
+            Assert.That(DrawingsOnScreen.Kept(picture, Steps(["Sun", "Earth", "Moon"], 700), sameTask), Is.EqualTo(picture), "beside it");
+            var rings = Enumerable.Range(0, 3).Select(i => Make(HUDDrawingKind.Circle, 290, 230 + i * 90, width: 200, height: 70)).ToList();
+            Assert.That(DrawingsOnScreen.Kept(picture, rings, sameTask), Is.EqualTo(picture), "rings around its steps belong to it");
+        }
+        // A mark that was to stay gives way to one drawn over it, or to itself drawn again.
+        static HUDDrawing Stays(double x, string label) => Make(HUDDrawingKind.Box, x, 500, width: 120, height: 40, label: label, persist: true);
+        Assert.That(DrawingsOnScreen.Kept([Stays(100, "one"), Stays(600, "two")], [Stays(140, "three")], sameTask: false).Select(item => item.Label), Is.EqualTo(new[] { "two" }));
+        Assert.That(DrawingsOnScreen.Kept([Stays(100, "one")], [Stays(900, "one")], sameTask: false), Is.Empty);
     }
 
     [Test]
-    public void AShortReplyDoesNotTakeAPictureAwaySooner()
+    public void MarksGoByThemselvesAndAPictureStays()
+    {
+        Assert.That(DrawingsOnScreen.SecondsToLook([Mark(100)]), Is.LessThan(9));
+        var picture = Sketch(["Read", "Listen", "Write"]);
+        var mark = Mark(100);
+        Assert.That(DrawingsOnScreen.Passing([mark]), Is.EqualTo(new[] { mark }));
+        Assert.That(DrawingsOnScreen.Passing([.. picture.Take(2)]), Has.Count.EqualTo(2), "a shape or two is no picture");
+        Assert.That(DrawingsOnScreen.Passing(picture), Is.Empty);
+        Assert.That(DrawingsOnScreen.Passing([.. picture, mark]), Is.EqualTo(new[] { mark }));
+    }
+
+    [Test]
+    public void APictureStaysUntilItIsTakenAway()
     {
         using var folder = new NameCheckTests.TempFolder();
         var state = folder.NewState(new InMemorySecretStore());
         var request = new object();
         state.Draw(Sketch(["Read", "Listen", "Write"]), request);
-        Assert.That(state.SecondsUntilDrawingsFade, Is.GreaterThan(29));
+        Assert.That(state.SecondsUntilDrawingsFade, Is.Null);
         state.ShowReply("There you go.", autoHideAfter: 6, speak: false);
-        Assert.That(state.SecondsUntilDrawingsFade, Is.GreaterThan(29));
+        Assert.That(state.SecondsUntilDrawingsFade, Is.Null);
         state.Draw([Make(HUDDrawingKind.Label, 600, 100, label: "Every day")], request);
+        // The next command scrolls or does something else.
+        state.ClearEphemeralDrawings();
         Assert.That(state.Drawings, Has.Count.EqualTo(4));
         Assert.That(state.DrawingsMadeBy, Is.SameAs(request));
+        // A mark beside it goes again.
+        state.Draw([Mark(900)], new object());
+        Assert.That(state.SecondsUntilDrawingsFade, Is.GreaterThan(7));
         state.ClearEphemeralDrawings();
+        Assert.That(state.Drawings, Has.Count.EqualTo(4));
         Assert.That(state.SecondsUntilDrawingsFade, Is.Null);
+        state.ClearDrawings();
         Assert.That(state.DrawingsMadeBy, Is.Null);
     }
 
     [Test]
-    public void APictureWaitsWhereItWasDrawn_AMarkIsGone()
+    public void AShortReplyDoesNotTakeAMarkAwaySooner()
+    {
+        using var folder = new NameCheckTests.TempFolder();
+        var state = folder.NewState(new InMemorySecretStore());
+        state.Draw([Mark(100)], null);
+        double left = state.SecondsUntilDrawingsFade ?? 0;
+        Assert.That(left, Is.GreaterThan(7));
+        state.ShowReply("There you go.", autoHideAfter: 3, speak: false);
+        Assert.That(state.SecondsUntilDrawingsFade, Is.GreaterThan(left - 1));
+        state.ClearEphemeralDrawings();
+        Assert.That(state.SecondsUntilDrawingsFade, Is.Null);
+    }
+
+    [Test]
+    public void APictureStaysOverEveryApp_AMarkIsGone()
     {
         const int App = 1001, Other = 2002, Benson = 9999;
         using var folder = new NameCheckTests.TempFolder();
@@ -173,20 +219,17 @@ public sealed class DrawingsOnScreenTests
         state.Draw([Mark(100)], request: null, ownerPid: App);
         state.HandleForegroundAppChanged(Other, ownPid: Benson);
         Assert.That(state.Drawings, Is.Empty);
-
-        state.Draw(Sketch(["Read", "Listen", "Write"]), request: null, ownerPid: App);
-        state.HandleForegroundAppChanged(Benson, ownPid: Benson);
-        Assert.That(state.DrawingsInSight, Has.Count.EqualTo(3), "Benson itself doesn't count");
-        state.HandleForegroundAppChanged(Other, ownPid: Benson);
-        Assert.That(state.DrawingsInSight, Is.Empty);
-        Assert.That(state.Drawings, Has.Count.EqualTo(3));
-        state.HandleForegroundAppChanged(Benson, ownPid: Benson);
-        Assert.That(state.DrawingsInSight, Is.Empty, "still away");
-        state.HandleForegroundAppChanged(App, ownPid: Benson);
-        Assert.That(state.DrawingsInSight, Has.Count.EqualTo(3));
-        Assert.That(state.SecondsUntilDrawingsFade, Is.GreaterThan(9), "back again, there is time to look");
-        state.HandleForegroundAppChanged(Other, terminatedPid: App, ownPid: Benson);
-        Assert.That(state.Drawings, Is.Empty, "the app is closed");
+        foreach (var picture in new[] { Sketch(["Read", "Listen", "Write"]), [Make(HUDDrawingKind.Animation, 700, 400, width: 420, height: 300)] })
+        {
+            state.ClearDrawings();
+            state.AddDrawings([.. picture, Mark(100)], ownerPid: App);
+            state.HandleForegroundAppChanged(Benson, ownPid: Benson);
+            Assert.That(state.Drawings, Has.Count.EqualTo(picture.Count + 1), "Benson itself doesn't count");
+            state.HandleForegroundAppChanged(Other, ownPid: Benson);
+            Assert.That(state.Drawings.Select(item => item.Id), Is.EqualTo(picture.Select(item => item.Id)), "the mark was for the other app");
+            state.HandleForegroundAppChanged(Other, terminatedPid: App, ownPid: Benson);
+            Assert.That(state.Drawings, Has.Count.EqualTo(picture.Count));
+        }
     }
 
     // ---------------- in a task ----------------
@@ -201,7 +244,7 @@ public sealed class DrawingsOnScreenTests
         desk.App.Set(Button("Save", 100, 100));
         await desk.Do("save this and sketch the two steps");
         Assert.That(desk.Model.Asked(1), Does.Not.Contain("YOUR DRAWINGS"));
-        Assert.That(desk.Model.Asked(2), Does.Contain("OK annotate: drew 2 shapes, and the user sees them").And.Contain("Shapes: 2, center: ").And.Contain("don't draw them again").And.Contain("\"Two\""));
+        Assert.That(desk.Model.Asked(2), Does.Contain("OK draw: drew 2 shapes, and the user sees them").And.Contain("Shapes: 2, center: ").And.Contain("don't draw them again").And.Contain("\"Two\""));
         Assert.That(desk.State.Drawings, Has.Count.EqualTo(2));
     }
 
@@ -218,14 +261,14 @@ public sealed class DrawingsOnScreenTests
         Assert.That(desk.Questions, Is.Empty);
     }
 
-    /// <summary>It would lie over what is being done now.</summary>
+    /// <summary>What marks something for an earlier request would lie over what is being done now. A picture is the user's.</summary>
     [Test, CancelAfter(30_000)]
-    public async Task ADrawingForAnEarlierRequestGoesWithTheNextStep()
+    public async Task MarksForAnEarlierRequestGoWithTheNextStep_APictureStays()
     {
         using var desk = Desk("""{"actions":[{"op":"press","target":"Save"}],"more_steps":true}""");
         desk.App.Set(Button("Save", 100, 100));
-        desk.State.Draw(Sketch(["Read", "Listen", "Write"]), Guid.NewGuid());
+        desk.State.Draw([.. Sketch(["Read", "Listen", "Write"]), Mark(900)], Guid.NewGuid());
         await desk.Do("save this one");
-        Assert.That(desk.State.Drawings, Is.Empty, desk.Told());
+        Assert.That(desk.State.Drawings.Select(item => item.Label), Is.EqualTo(new[] { "Read", "Listen", "Write" }), desk.Told());
     }
 }

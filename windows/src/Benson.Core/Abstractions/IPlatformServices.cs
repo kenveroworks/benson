@@ -41,17 +41,38 @@ public interface IAccessibilityEngine
     /// </summary>
     DialogFacts? DialogWithKeyboard(bool bySpace = false) => null;
     /// <summary>
+    /// What the app asks in a dialog of its own before it goes on, such as "Leave site?". Null when it asks nothing, is hidden,
+    /// or does not tell. A dialog that a web page has drawn is the page's own business.
+    /// </summary>
+    AppQuestion? QuestionOf(int pid) => null;
+    /// <summary>Whether that app has to be answered before it takes keys. Takes no time that anyone could notice.</summary>
+    bool IsAsking(int pid) => false;
+    /// <summary>Presses that button of the app's question. False when it no longer asks this, or goes on asking.</summary>
+    bool Answer(AppQuestion question, string button, int pid) => false;
+    /// <summary>
     /// What is in the text field with the keyboard, and what the field is called. Null when that is not a text field, a
     /// password field, or in a protected or hidden app. The text is compared, or shown to the user before a message
     /// goes, and never logged.
     /// </summary>
     FocusedField? ReadFocusedField() => null;
+    /// <summary>
+    /// What the button right beside the field with the keyboard is called, when it sends what stands there. Read live, as it
+    /// often comes only once something is typed. Null when there is none, when the app is slow to tell, or when Enter alone
+    /// only begins a new line.
+    /// </summary>
+    string? SendButtonBesideField(string text, bool isEnterAlone) => null;
 
     /// <summary>
     /// The text field of the browser in front that has the keyboard, when it belongs to the browser itself and not to a
     /// page. Null for anything else, and when the app does not tell.
     /// </summary>
     AddressField? ReadAddressBar() => null;
+
+    /// <summary>
+    /// The last <see cref="Brain.TerminalLine.ReadsBack"/> characters before the cursor of the terminal in front. Null when
+    /// that does not tell where its cursor is, or its text and its cursor by different counts. Never logged.
+    /// </summary>
+    string? TextBeforeCursor() => null;
 
     /// <summary>
     /// Reads the front window again while waiting for it to change or settle. May leave out what is slow to read and
@@ -141,6 +162,9 @@ public interface IAccessibilityEngine
     /// <summary>Asks a window to leave full screen. False when the system has no way to do that.</summary>
     bool LeaveFullScreen(IntPtr window) => false;
 
+    /// <summary>Asks a window to go into full screen. False when the system has no way to do that.</summary>
+    bool EnterFullScreen(IntPtr window) => false;
+
     /// <summary>Why the window in front cannot be moved here, in words for the model. Null when nothing speaks against it.</summary>
     string? WhyWindowsStay => null;
 
@@ -206,6 +230,9 @@ public interface IInputInjector : IDisposable
     Task ClickAsync(PointD point, bool rightClick = false, bool doubleClick = false, CancellationToken ct = default);
     Task ClickPreservingCursorAsync(PointD point, bool rightClick = false, bool doubleClick = false, CancellationToken ct = default);
     Task HoverAsync(PointD point, bool preserveCursor = false, CancellationToken ct = default);
+    /// <summary>The app has dealt with the last click, so the pointer can go back to where the user had it.</summary>
+    /// <param name="broughtMore">The click brought up controls that may only be there while the pointer is over them.</param>
+    void ScreenIsAtRest(bool broughtMore = false) { }
     Task DragAsync(PointD start, PointD end, bool preserveCursor = false, CancellationToken ct = default);
     void Scroll(int dx, int dy, PointD? at = null, bool preserveCursor = false);
     Task ScrollSmoothAsync(int dxPixels, int dyPixels, int steps, PointD? at = null, CancellationToken ct = default);
@@ -366,6 +393,8 @@ public interface ISystemToolsEngine
     Task<ToolExecResult> OpenAppAsync(string nameOrPath, IReadOnlySet<string>? excludedAppNames = null, CancellationToken ct = default);
     /// <summary>What the installed apps are called, as the menu of apps shows them. Kept for a while, so it is quick.</summary>
     IReadOnlyList<string> InstalledAppNames() => [];
+    /// <summary>What an installed app is called that the user names like this ("vs code"). Null when <see cref="OpenAppAsync"/> would find none.</summary>
+    string? InstalledApp(string name) => InstalledAppNames().FirstOrDefault(n => n.Equals(name.Trim(), StringComparison.OrdinalIgnoreCase));
     /// <summary>Whether an app has a window open, by its name.</summary>
     AppPresence PresenceOf(string name) => AppPresence.NotOpen;
     /// <summary>Starts an app and leaves what is in front where it is. It takes the apps that <see cref="OpenAppAsync"/> takes, and no others.</summary>

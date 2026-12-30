@@ -181,8 +181,8 @@ public sealed class StreamingActionScanner
                                 if (JarvisPrompts.TryDecodeActionStep(rawAction, out ActionStep? step))
                                 {
                                     _phase = Phase.InsideActionsArray;
-                                    // Its words are the answer, and the finished plan has no such step.
-                                    if (JarvisPrompts.IsSaying(step!)) continue;
+                                    // Its words are the answer, or its shape belongs to the drawing: the finished plan has no such step.
+                                    if (JarvisPrompts.IsSaying(step!) || JarvisPrompts.IsDrawing(step!)) continue;
                                     EmittedCount++;
                                     onActionReady(step!);
                                 }

@@ -169,6 +169,30 @@ public enum SettleChangeClassifier {
         times.count >= keepsMovingFrames && nowMs - (times.last ?? 0) < 250 && zip(times, times.dropFirst()).suffix(keepsMovingFrames - 1).allSatisfy { $1 - $0 < 250 }
     }
 
+    /// The same for the windows of the app in front. What moves beside them, such as a terminal at work, says nothing about
+    /// the step, and nor does what moved in them before it. `frames`: `rects` is nil when the compositor did not say where.
+    static func keepsMoving(_ frames: [(ms: Int, rects: [CGRect]?)], in windows: @autoclosure () -> [CGRect], movingBefore: [CGRect], nowMs: Int) -> Bool {
+        guard frames.count >= keepsMovingFrames, case let windows = windows(), !windows.isEmpty, !movingBefore.contains(where: { touches($0, windows) }) else { return false }
+        return keepsMoving(frames.filter { $0.rects?.contains { touches($0, windows) } ?? true }.map(\.ms), nowMs: nowMs)
+    }
+
+    /// A page goes on for a moment after the wheel, whoever turned it, and that is no movement of its own.
+    static func stillGlides(secondsSinceWheel: Double) -> Bool { secondsSinceWheel < 1.2 }
+
+    /// Whether what moves by itself takes up less than half of the windows, so that a page that scrolls shows beside it.
+    static func leaveRoom(_ moving: [CGRect], in windows: [CGRect]) -> Bool {
+        func area(_ rects: [CGRect]) -> CGFloat { rects.reduce(0) { $0 + $1.width * $1.height } }
+        return area(windows.flatMap { window in moving.map { $0.intersection(window) }.filter { !$0.isNull } }) < area(windows) / 2
+    }
+
+    /// Two windows side by side share an edge, and that is no overlap.
+    static func touches(_ rect: CGRect, _ windows: [CGRect]) -> Bool {
+        windows.contains {
+            let shared = $0.intersection(rect)
+            return shared.width > 1 && shared.height > 1
+        }
+    }
+
     /// Merges the changed rectangles of frames before a step into the few regions that kept moving.
     public static func movingRegions(_ frames: [[CGRect]], pointerPath: [CGPoint], maxRegions: Int = 8,
                                      minFrames: Int = movingMinFrames) -> [CGRect] {
@@ -479,24 +503,36 @@ public final class SettleDetector: @unchecked Sendable {
         lock.lock()
         let blinking = pixels.filter { !$0.idle && $0.uptime >= now - SettleChangeClassifier.caretWindowSeconds && $0.uptime <= now }
         lock.unlock()
-        if trackMoving {
-            let recent = blinking.filter { $0.uptime >= now - Self.movingWindowSeconds }
-            moving = SettleChangeClassifier.movingRegions(recent.compactMap(\.rects), pointerPath: [pointer])
-        }
+        if trackMoving { moving = Self.moving(in: blinking, at: now, pointer: pointer) }
         let carets = SettleChangeClassifier.slivers(blinking.compactMap(\.rects))
             + (AccessibilityEngine.shared.focusedTextFrame(pid: front).map { [$0] } ?? [])
         return Mark(uptime: now, pid: front, pointer: pointer, actionPoint: actionPoint, moving: moving, carets: carets,
                     pixelsAvailable: pixelsOK, accessibilityAvailable: axOK, actedAt: nil)
     }
 
-    /// The screen was already moving when the step at `mark` began (a playing video, a page streaming in), so a change
-    /// after it is not proof that the step did it.
-    public func wasBusy(before mark: Mark) -> Bool {
-        if !mark.moving.isEmpty { return true }
-        lock.lock()
-        defer { lock.unlock() }
-        return axEvents.filter { $0.pid == mark.pid && $0.uptime <= mark.uptime && $0.uptime > mark.uptime - 1.5 }.count >= 4
+    private static func moving(in frames: [PixelRecord], at now: Double, pointer: CGPoint) -> [CGRect] {
+        SettleChangeClassifier.movingRegions(frames.filter { !$0.idle && $0.uptime >= now - movingWindowSeconds && $0.uptime <= now }.compactMap(\.rects), pointerPath: [pointer])
     }
+
+    /// What moves by itself right now in the app in front, such as a video beside a text, for `waitForChange`. Empty when that is
+    /// most of its windows: then a page that scrolls could not be told from it.
+    func movingByItself() -> [CGRect] {
+        guard !SettleChangeClassifier.stillGlides(secondsSinceWheel: CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .scrollWheel)) else { return [] }
+        let now = Self.now(), pointer = CGEvent(source: nil)?.location ?? .zero
+        let moving = Self.moving(in: lock.withLock { pixels }, at: now, pointer: pointer)
+        guard !moving.isEmpty else { return [] }
+        return SettleChangeClassifier.leaveRoom(moving, in: Self.windowFrames(of: [NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0])) ? moving : []
+    }
+
+    /// The windows of the app in front stood still when the step at `mark` began, so that no movement in them means that the
+    /// step did nothing.
+    func wasStill(before mark: Mark) -> Bool {
+        guard !mark.moving.isEmpty else { return true }
+        let windows = Self.frontWindows(since: mark)
+        return !windows.isEmpty && !mark.moving.contains { SettleChangeClassifier.touches($0, windows) }
+    }
+
+    private static func frontWindows(since mark: Mark) -> [CGRect] { windowFrames(of: [NSWorkspace.shared.frontmostApplication?.processIdentifier ?? mark.pid]) }
 
     /// On-screen windows of `pids` (global points, top-left origin). Menus and popovers count: they are windows
     /// of the app too. The desktop is left out.
@@ -552,14 +588,14 @@ public final class SettleDetector: @unchecked Sendable {
     /// pixels away from the pointer), or `timeoutMs`. For polling loops such as `wait_for`, so they look
     /// again as soon as the screen changes instead of on a fixed beat.
     @discardableResult
-    public func waitForChange(since: Double, timeoutMs: Int) async -> Bool {
+    public func waitForChange(since: Double, timeoutMs: Int, besides: [CGRect] = []) async -> Bool {
         let deadline = Self.now() + Double(timeoutMs) / 1000
         let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0
         ax.ensureObserving(pid: pid)
         let pointer = CGEvent(source: nil)?.location ?? .zero
         while !Task.isCancelled {
             let focus = Self.windowFrames(of: [pid])
-            if changedSince(since, pid: pid, pointer: pointer, focus: focus) { return true }
+            if changedSince(since, pid: pid, pointer: pointer, focus: focus, besides: besides) { return true }
             let left = Int(((deadline - Self.now()) * 1000).rounded())
             if left <= 0 { return false }
             await nextEvent(timeoutMs: left)
@@ -567,21 +603,22 @@ public final class SettleDetector: @unchecked Sendable {
         return false
     }
 
-    private func changedSince(_ since: Double, pid: pid_t, pointer: CGPoint, focus: [CGRect]) -> Bool {
+    /// `besides`: what moves by itself. It may tell of itself in accessibility events too, so those say nothing then.
+    private func changedSince(_ since: Double, pid: pid_t, pointer: CGPoint, focus: [CGRect], besides: [CGRect] = []) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        return axEvents.contains { $0.uptime > since && $0.pid == pid }
+        return besides.isEmpty && axEvents.contains { $0.uptime > since && $0.pid == pid }
             || activations.contains { $0.uptime > since }
             || pixels.contains { r in
                 r.uptime > since && !r.idle
-                    && SettleChangeClassifier.classify(rects: r.rects, pointerPath: [pointer], background: [], focus: focus, streamShowsCursor: false) == .pixels
+                    && SettleChangeClassifier.classify(rects: r.rects, pointerPath: [pointer], background: besides, focus: focus, streamShowsCursor: false) == .pixels
             }
     }
 
     /// When the screen last changed after `since`, leaving out `quiet`, what was moving before the step at `mark`, and
     /// what has kept moving since (a video). nil when it did not, or when the stream is not running.
     public func lastPixelChange(after mark: Mark, since: Double, quiet: [CGRect]) -> Double? {
-        let focus = Self.windowFrames(of: [NSWorkspace.shared.frontmostApplication?.processIdentifier ?? mark.pid])
+        let focus = Self.frontWindows(since: mark)
         let frames = lock.withLock { pixels.filter { !$0.idle && $0.uptime > since } }
         let playing = SettleChangeClassifier.movingRegions(frames.compactMap(\.rects), pointerPath: [], minFrames: 6)
         return frames.last {
@@ -591,12 +628,11 @@ public final class SettleDetector: @unchecked Sendable {
         }?.uptime
     }
 
-    /// Whether the window has kept changing since the step at `mark` and was still before it. A browser turns a sign in the
-    /// tab while it waits for a page. Where on screen it is cannot be told: macOS often reports large areas as changed.
+    /// Whether the app in front has kept changing since the step at `mark` and was still before it. A browser turns a sign in
+    /// the tab while it waits for a page. Where in the window it is cannot be told: macOS often reports large areas as changed.
     public func keepsMoving(after mark: Mark, since: Double) -> Bool {
-        guard mark.moving.isEmpty else { return false }
-        let times = lock.withLock { pixels.filter { !$0.idle && $0.uptime > since && $0.rects?.isEmpty != true }.map { Int((($0.uptime - since) * 1000).rounded()) } }
-        return SettleChangeClassifier.keepsMoving(times, nowMs: Int(((Self.now() - since) * 1000).rounded()))
+        let frames = lock.withLock { pixels.filter { !$0.idle && $0.uptime > since && $0.rects?.isEmpty != true }.map { (ms: Int((($0.uptime - since) * 1000).rounded()), rects: $0.rects) } }
+        return SettleChangeClassifier.keepsMoving(frames, in: Self.frontWindows(since: mark), movingBefore: mark.moving, nowMs: Int(((Self.now() - since) * 1000).rounded()))
     }
 
     /// What was opened is at rest when the screen has been still for so long, and is given so long for its first change.

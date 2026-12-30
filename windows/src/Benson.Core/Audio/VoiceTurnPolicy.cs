@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using Benson.Core.Abstractions;
+using Benson.Core.Models;
 using Benson.Core.Security;
 
 namespace Benson.Core.Audio;
@@ -609,8 +610,11 @@ public static class VoiceTurnPolicy
         ConfirmationAnswer(raw, lexicon) == true && MessageAnswer.Read(raw, wakeWord, lexicon).Kind == MessageAnswerKind.Yes;
 
     /// <summary>"No", "don't do that", "stop", with nothing else in it: it needs no thought.</summary>
-    public static bool IsPlainNo(string? raw, string wakeWord, VoiceLexicon.Resolved lexicon) =>
-        IsExplicitStopIntent(raw ?? string.Empty, wakeWord, lexicon) || MessageAnswer.Read(raw, wakeWord, lexicon).Kind == MessageAnswerKind.No;
+    /// <param name="card">The card it was said at, whose buttons can be named.</param>
+    public static bool IsPlainNo(string? raw, string wakeWord, VoiceLexicon.Resolved lexicon, PendingConfirmation? card = null) =>
+        card?.ButtonNamedIn(raw, wakeWord) is { } goesOn
+            ? !goesOn
+            : IsExplicitStopIntent(raw ?? string.Empty, wakeWord, lexicon) || MessageAnswer.Read(raw, wakeWord, lexicon, leaves: card?.Leaves).Kind == MessageAnswerKind.No;
 
     /// <summary>A video says "go ahead" too. While something plays it takes Benson's name, or "allow" and nothing else.</summary>
     internal static bool ApprovesWhileMediaPlays(string? raw, string wakeWord, VoiceLexicon.Resolved lexicon)
@@ -632,15 +636,16 @@ public static class VoiceTurnPolicy
     /// "Yes" and nothing else, except "please" and Benson's name. "Okay" and "sure" are left out: people mutter them
     /// while they read.
     /// </summary>
-    public static bool IsPlainYes(string? raw, string wakeWord, VoiceLexicon.Resolved lexicon, bool needsName = false)
+    /// <param name="card">The card it was said at: the name of the button that goes on counts just as much.</param>
+    public static bool IsPlainYes(string? raw, string wakeWord, VoiceLexicon.Resolved lexicon, bool needsName = false, PendingConfirmation? card = null)
     {
         static string[] Words(string? s) =>
             Regex.Matches((s ?? string.Empty).ToLowerInvariant(), @"\p{L}+").Select(m => m.Value).ToArray();
         var said = Words(raw);
         var name = Words(wakeWord);
-        return said.Any(lexicon.YesWords.Contains)
-            && said.All(w => lexicon.YesWords.Contains(w) || w == "please" || name.Contains(w))
-            && (!needsName || (name.Length > 0 && name.All(said.Contains)));
+        bool isYes = card?.ButtonNamedIn(raw, wakeWord) ??
+            (said.Any(lexicon.YesWords.Contains) && said.All(w => lexicon.YesWords.Contains(w) || w == "please" || name.Contains(w)));
+        return isYes && (!needsName || (name.Length > 0 && name.All(said.Contains)));
     }
 
     /// <summary>"Not", "never", or a verb with "not" in it. Speech recognition may leave out the apostrophe ("cant").</summary>
@@ -1722,7 +1727,8 @@ public static class VoiceIntentClassifier
         if (VoiceTurnPolicy.TrimWhitespaceAndPunctuation(text).Length == 0)
             return new Result(Intent.None);
 
-        bool hypothetical = WakeWordMatcher.LooksLikeThirdPersonOrHypothetical(text);
+        bool hypothetical = WakeWordMatcher.LooksLikeThirdPersonOrHypothetical(text) &&
+            !(VoiceTurnPolicy.StripLeadingWakeWord(text, wakeWord, lex) is { } told && Brain.VoiceShortcutStore.IsOrder(told, wakeWord));
 
         switch (context)
         {

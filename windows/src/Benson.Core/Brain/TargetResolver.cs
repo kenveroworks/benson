@@ -1,5 +1,6 @@
 using System.Text;
 using Benson.Core.Abstractions;
+using Benson.Core.Accessibility;
 using Benson.Core.Models;
 using Benson.Core.Security;
 
@@ -106,6 +107,13 @@ public static partial class TargetResolver
     /// <summary>A control that takes typed text as soon as it has the keyboard.</summary>
     public static bool IsTextField(string? role) => NormalizedRole(role) is "edit" or "textfield" or "textarea" or "searchfield";
 
+    /// <summary>A field for a number. It takes typed text too, but only what it likes.</summary>
+    public static bool IsNumberField(string? role) => NormalizedRole(role) is "spinner" or "stepper" or "incrementor";
+
+    public static bool IsTab(string? role) => NormalizedRole(role) is "tab" or "tabbutton" or "tabitem";
+
+    public static bool TakesTyping(string? role) => IsTextField(role) || IsNumberField(role);
+
     /// <summary>The ladder for text read from a picture and for finding what `near` names.</summary>
     public static int TextScore(string? label, string? candidate) => NameMatching.Fit(label, candidate) switch
     {
@@ -136,7 +144,8 @@ public static partial class TargetResolver
     /// <summary>
     /// The control called <paramref name="label"/>: only one with that very name. When none has it and
     /// <paramref name="orLonger"/> is set, one whose name has it as a whole part or begins with it will do; that is for a
-    /// name shortened by someone who has the screen in front of them. <paramref name="role"/> and <paramref name="near"/> choose between
+    /// name shortened by someone who has the screen in front of them. For a tab its whole part will always do: it is called
+    /// like its page, and the browser writes more behind that. <paramref name="role"/> and <paramref name="near"/> choose between
     /// several of one name, and then how it is written. Whoever presses has to check <see cref="TargetMatch.Ties"/> and whether it is greyed out.
     /// </summary>
     public static TargetMatch? BestMatch(
@@ -151,11 +160,26 @@ public static partial class TargetResolver
 
         var fit = NameFit.Same;
         var called = Called(label, elements, fit);
-        if (called.Count == 0 && orLonger) called = Called(label, elements, fit = NameFit.Part);
+        if (called.Count == 0) called = [.. Called(label, elements, fit = NameFit.Part).Where(n => orLonger || IsTab(n.Role))];
         if (called.Count == 0 && orLonger) called = Called(label, elements, fit = NameFit.Longer);
         if (called.Count == 0)
             return null;
+        called = FieldsOfWords(called, label, role, elements, orLonger) ?? called;
+        return BestOf(called, fit, label, elements, role, near);
+    }
 
+    /// <summary>
+    /// For a name that nothing is called: the control whose name differs from it in signs alone, see
+    /// <see cref="NameMatching.DiffersOnlyInSigns"/>. It counts like a longer name, because the very name may still come.
+    /// </summary>
+    public static TargetMatch? DifferingInSigns(string label, IReadOnlyList<AXNodeSnapshot> elements, string? role = null, string? near = null)
+    {
+        var called = elements.Where(n => n is { W: > 0, H: > 0 } && IsInteractive(n.Role) && NameMatching.DiffersOnlyInSigns(label, n.Title)).ToList();
+        return called.Count > 0 ? BestOf(called, NameFit.Longer, label, elements, role, near) : null;
+    }
+
+    private static TargetMatch BestOf(List<AXNodeSnapshot> called, NameFit fit, string label, IReadOnlyList<AXNodeSnapshot> elements, string? role, string? near)
+    {
         var anchor = PlaceOf(near, elements);
         // What was asked for comes first, then what can be pressed at all, then the nearest, then what nothing lies over. A
         // greyed-out one only gives way to another in the same place: the "Delete" of the next row is not what was asked for.
@@ -186,12 +210,30 @@ public static partial class TargetResolver
         foreach (var fit in (ReadOnlySpan<NameFit>)[NameFit.Same, NameFit.Part, NameFit.Longer, NameFit.Inside])
         {
             if (fit == NameFit.Inside && !anywhere && !isNumber) break;
-            var called = offered.Where(n => NameMatching.Fit(name, n.Title) == fit).ToList();
+            var called = offered.Where(n => NameMatching.Fits(name, n.Title, fit)).ToList();
             // A field and the words in front of it are often called the same. The words are not what is meant.
             Prefer(called, n => IsInteractive(n.Role));
+            called = FieldsOfWords(called, name, role, offered, orLonger: true) ?? called;
             if (!string.IsNullOrWhiteSpace(role)) Prefer(called, n => RoleMatches(role, n));
             Prefer(called, n => IsAsWritten(name, n));
             if (WithoutNested(called) is { Count: > 0 } options) return new TargetMatch(options[0], fit, options);
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// A value is for a field, and never for the words in front of it. Those can have the very name that was asked for while
+    /// the field is called something longer: a browser adds the hint under the words to its name. Null when it is not like that.
+    /// </summary>
+    /// <param name="orLonger">Such a name will do anyway. Without it nobody has looked at this screen, so the words have to stand at the field.</param>
+    private static List<AXNodeSnapshot>? FieldsOfWords(List<AXNodeSnapshot> called, string name, string? role, IReadOnlyList<AXNodeSnapshot> elements, bool orLonger)
+    {
+        // What is called "document" is a letter that is being written.
+        if (called.Count == 0 || NormalizedRole(role) is not (RoleWithValue or "field") || called.Exists(n => IsInteractive(n.Role) || NormalizedRole(n.Role) == "document")) return null;
+        foreach (var fit in (ReadOnlySpan<NameFit>)[NameFit.Part, NameFit.Longer])
+        {
+            var fields = elements.Where(n => n is { W: > 0, H: > 0 } && HoldsAChoice(n) && RoleMatches(role!, n) && NameMatching.Fit(name, n.Title) == fit).ToList();
+            if (fields.Exists(field => orLonger || called.Exists(words => LabelBeside.Belong(words, field)))) return fields;
         }
         return null;
     }
@@ -213,10 +255,13 @@ public static partial class TargetResolver
                             NormalizedRole(n.Role) is not ("row" or "cell" or "listitem" or "treeitem" or "dataitem" or "slider"))
             .MinBy(n => (long)n.W * n.H);
 
-    /// <summary>Controls whose name fits like that. A field without a name is known by what it holds ("Type a message").</summary>
+    /// <summary>
+    /// Controls whose name fits like that. A field without a name is known by what it holds ("Type a message"). A name that
+    /// was cut off at its end has a longer one, also where it was cut in the middle of a word.
+    /// </summary>
     private static List<AXNodeSnapshot> Called(string label, IReadOnlyList<AXNodeSnapshot> elements, NameFit fit)
     {
-        var byTitle = elements.Where(el => el is { W: > 0, H: > 0 } && NameMatching.Fit(label, el.Title) == fit).ToList();
+        var byTitle = elements.Where(el => el is { W: > 0, H: > 0 } && NameMatching.Fits(label, el.Title, fit)).ToList();
         return byTitle.Count > 0 || fit != NameFit.Same
             ? byTitle
             : elements.Where(el => el is { W: > 0, H: > 0 } && NameMatching.Fit(label, el.Value) == fit).ToList();
@@ -231,7 +276,7 @@ public static partial class TargetResolver
             .Select(el => (el.Title, Shared: WordsOf(el.Title).Count(words.Contains)))
             .Where(x => x.Shared > 0)
             .OrderByDescending(x => x.Shared)
-            .Select(x => x.Title.Length > 60 ? x.Title[..60] : x.Title)
+            .Select(x => ControlList.Short(x.Title))
             .Distinct(StringComparer.Ordinal)
             .Take(atMost)
             .ToList();
@@ -255,6 +300,17 @@ public static partial class TargetResolver
             place = el.Center;
         }
         return place;
+    }
+
+    /// <summary>The one of <paramref name="nodes"/> beside the text <paramref name="near"/>. Null when that text is not there, or two are as near.</summary>
+    internal static AXNodeSnapshot? Beside(string near, IReadOnlyList<AXNodeSnapshot> nodes, IReadOnlyList<AXNodeSnapshot> elements)
+    {
+        static NameFit FitOf(string near, AXNodeSnapshot el) => (NameFit)Math.Max((int)NameMatching.Fit(near, el.Title), (int)NameMatching.Fit(near, el.Value));
+        var fits = elements.Select(el => (Fit: FitOf(near, el), el.Center)).Where(static x => x.Fit > NameFit.PartOfAsked).ToList();
+        if (fits.Count == 0) return null;
+        var best = fits.Max(static x => x.Fit);
+        var ranked = nodes.Select(n => (Node: n, Away: fits.Where(x => x.Fit == best).Min(x => DistanceFrom(x.Center, n)))).OrderBy(static x => x.Away).ToList();
+        return ranked.Count > 1 && ranked[1].Away <= ranked[0].Away ? null : ranked[0].Node;
     }
 
     /// <summary>

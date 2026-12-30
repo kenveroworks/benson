@@ -1,4 +1,5 @@
 using System.Globalization;
+using Benson.Core.Accessibility;
 using Benson.Core.Models;
 
 namespace Benson.Core.Brain;
@@ -10,7 +11,6 @@ namespace Benson.Core.Brain;
 public static class ScreenReceipt
 {
     public const string Heading = "WHAT CHANGED ON SCREEN AFTER THOSE STEPS (seen by Benson): ";
-    private const int MaxLength = 60;
     private const int MaxOnPage = 30;
     /// <summary>What is above has been on screen before, so a few names of it do when there is more below.</summary>
     private const int FewAbove = 10;
@@ -18,7 +18,8 @@ public static class ScreenReceipt
     private const int MaxEntries = 300;
 
     /// <param name="passed">Messages that were there at some moment in between and are not there now.</param>
-    public static string Write(ScreenChange change, IReadOnlyCollection<string> passed)
+    /// <param name="title">What the window was called and is called now. That is told when it is all that has changed, as after saving in some editors.</param>
+    public static string Write(ScreenChange change, IReadOnlyCollection<string> passed, (string Was, string Now) title = default)
     {
         // What a person would notice first: words on screen, then the buttons that came with them.
         var appeared = change.NewText.Concat(change.Appeared.Select(NameFor)).Where(HasWords).Distinct(StringComparer.Ordinal).ToList();
@@ -29,6 +30,7 @@ public static class ScreenReceipt
         if (gone.Count > 0) parts.Add("gone: " + Quoted(gone, 4));
         var updated = change.Updated.Select(StateOf).Where(s => s.Length > 0).Distinct(StringComparer.Ordinal).Take(3).ToList();
         if (updated.Count > 0) parts.Add("changed: " + string.Join(", ", updated));
+        if (parts.Count == 0 && title is ({ } was, { } now) && was != now && HasWords(now)) parts.Add($"only the window's title: it was \"{Short(was)}\" and is \"{Short(now)}\" now");
         return Heading + (parts.Count > 0 ? string.Join("; ", parts) : "nothing yet");
     }
 
@@ -65,9 +67,5 @@ public static class ScreenReceipt
     private static string Quoted(IReadOnlyList<string> names, int atMost) =>
         string.Join(", ", names.Take(atMost).Select(n => $"'{Short(n)}'")) + (names.Count > atMost ? $" and {names.Count - atMost} more" : string.Empty);
 
-    private static string Short(string s)
-    {
-        s = string.Join(' ', s.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
-        return s.Length <= MaxLength ? s : s[..MaxLength];
-    }
+    private static string Short(string s) => ControlList.Short(string.Join(' ', s.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)));
 }

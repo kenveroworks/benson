@@ -231,6 +231,24 @@ public final class AppUpdater: NSObject {
         }
     }
 
+    /// Ends Benson and opens it again, with the update that waits, if there is one.
+    public func reopen() {
+        if case .ready = status, mayUpdate { return installNow() }
+        let opener = Process()
+        opener.executableURL = URL(fileURLWithPath: "/bin/sh")
+        // Not for longer than 10 seconds: should this quit be refused, a later one is meant to end Benson.
+        opener.arguments = [
+            "-c", "for i in $(seq 100); do sleep 0.1; kill -0 \(getpid()) 2>/dev/null || { sleep 0.5; exec /usr/bin/open \"$0\"; }; done",
+            Bundle.main.bundlePath
+        ]
+        do {
+            try opener.run()
+            NSApplication.shared.terminate(nil)
+        } catch {
+            host?.log("Could not open Benson again: \(error.localizedDescription)")
+        }
+    }
+
     private func pollUntilIdle(for version: String) {
         pollTask?.cancel()
         clock.noteActivity()

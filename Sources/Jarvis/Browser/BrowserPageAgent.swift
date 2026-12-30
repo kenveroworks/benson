@@ -85,6 +85,8 @@ public final class BrowserPageAgent: @unchecked Sendable {
         let node: AXNodeSnapshot
         /// The options of a drop-down list of the page. Empty when it is none, or when the page did not send them all.
         var options: [String] = []
+        /// A field for a number. The list calls it a text field.
+        var isNumber = false
     }
 
     struct PageContext: Sendable {
@@ -260,7 +262,7 @@ public final class BrowserPageAgent: @unchecked Sendable {
             if allocatedNew { nextID += 1 }
             usedIDs.insert(assignedID)
             nodes.append(node)
-            refs[assignedID] = ElementRef(connection: connection, tabId: snapshot.tab.id, docId: snapshot.docId, elementID: element.id, node: node, options: Self.wholeOptions(element.options))
+            refs[assignedID] = ElementRef(connection: connection, tabId: snapshot.tab.id, docId: snapshot.docId, elementID: element.id, node: node, options: Self.wholeOptions(element.options), isNumber: element.role == "spinbutton")
             domRefToID[element.id] = assignedID
             if let ctx = node.context, !ctx.isEmpty {
                 anchors.append(AXNodeSnapshot(
@@ -579,6 +581,10 @@ public final class BrowserPageAgent: @unchecked Sendable {
             if result.value != nil || result.unchanged == true {
                 return (true, ref.node.center, "Set #\(id) in the page to \(result.value ?? value)")
             }
+            if value.isEmpty { return emptied(ref, id: id, left: result.length == 0 ? "" : liveValue(id: id) ?? nil) }
+            if ref.isNumber, result.matches == false, let now = liveValue(id: id) ?? nil, NumberText.took(value, was: ref.node.value, now: now, isInPage: true) == false {
+                return (false, ref.node.center, NumberText.told(value, "#\(id)", now: now))
+            }
             return (true, ref.node.center, "Typed into #\(id) in the page")
         } catch let error as BrowserBridgeError {
             // Typing a text again replaces it with the same text. A switch or a list would be changed back.
@@ -606,13 +612,40 @@ public final class BrowserPageAgent: @unchecked Sendable {
                 InputInjector.shared.click(at: pt)
             }
             usleep(50_000)
-            InputInjector.shared.pressHotkey(["cmd", "a"])
-            usleep(20_000)
-            InputInjector.shared.typeText(value)
+            if value.isEmpty {
+                // In another place the same keys would delete something else.
+                guard (try? ref.connection.requestSync(.inspect, params, as: InspectResult.self, timeout: 1))?.focused == true else {
+                    return (false, pt, "#\(id) did not get the keyboard, so nothing was deleted.")
+                }
+                InputInjector.shared.pressHotkey(["cmd", "a"])
+                usleep(20_000)
+                InputInjector.shared.pressHotkey(["delete"])
+                usleep(50_000)
+                return emptied(ref, id: id, left: liveValue(id: id) ?? nil)
+            }
+            func typeOverAll(_ text: String) {
+                InputInjector.shared.pressHotkey(["cmd", "a"])
+                usleep(20_000)
+                InputInjector.shared.typeText(text)
+            }
+            if ref.isNumber, let (inside, behind) = NumberTyping.split(value) {
+                let made = NumberTyping(
+                    text: inside, isInPage: true, row: { [self.liveValue(id: id) ?? nil] }, type: { _ in typeOverAll(inside) }, keyboard: { .notTold }
+                ).run(overAll: true, isNamed: true)
+                if made.took == false { return (false, pt, NumberText.told(inside, "#\(id)", now: made.holds, behind: !behind.isEmpty)) }
+                if let next = AccessibilityEngine.shared.typeOn(behind).next, !next.ok { return (false, pt, "Focused & typed into #\(id). \(next.detail)") }
+            } else {
+                typeOverAll(value)
+            }
             return (true, pt, "Focused & typed into #\(id)")
         } catch {
             return (false, nil, "Could not type into #\(id): \(error)")
         }
+    }
+
+    private func emptied(_ ref: ElementRef, id: Int, left: String?) -> (ok: Bool, point: CGPoint?, detail: String) {
+        let told = EmptiedField.told("#\(id)", was: ref.node.value, left: left, isNumber: TargetResolver.isNumberField(role: ref.node.role))
+        return (told.ok, ref.node.center, told.detail)
     }
 
     /// The live value of page element `id` ("on"/"off" for a switch). Outer nil when `id` is not a page

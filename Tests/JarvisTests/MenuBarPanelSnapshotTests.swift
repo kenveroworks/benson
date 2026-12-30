@@ -93,7 +93,8 @@ final class MenuBarPanelSnapshotTests: XCTestCase {
             ("setup-needed", applySetupNeeded),
             ("listening-off", applyListeningOff),
             ("controls", applyControls),
-            ("key-rejected", applyKeyRejected)
+            ("key-rejected", applyKeyRejected),
+            ("images", applyImages)
         ]
         for appearance in [NSAppearance.Name.aqua, .darkAqua] {
             let mode = appearance == .aqua ? "light" : "dark"
@@ -169,6 +170,13 @@ final class MenuBarPanelSnapshotTests: XCTestCase {
         state.hasCompletedOnboarding = false
         state.availableUpdateTag = "v0.6.0"
         state.monthlyUsageStats = TokenUsageStats()
+    }
+
+    /// With a key that makes images, the panel says what makes them.
+    private func applyImages() {
+        applyCommon()
+        AppState.shared.providerChoice = .openRouter
+        AppState.shared.hasOpenRouterKey = true
     }
 
     private func applyListeningOff() {

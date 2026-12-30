@@ -421,8 +421,7 @@ final class OpenMicRigTests: XCTestCase {
         let trials = try buildTrials(dir: URL(fileURLWithPath: dirPath, isDirectory: true), groups: groups, limit: limit, scratch: scratch)
 
         let manager = WakeAndSTTManager.shared
-        let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 1, interleaved: false)!
-        let started = await manager.startWithoutMicrophone(format: format)
+        let started = await manager.startWithoutMicrophone()
         try XCTSkipUnless(started, "Earlybird did not start")
         ParakeetLocalSTT.shared.warmLoadIfInstalled()
         _ = await ParakeetLocalSTT.shared.transcribeDetailed(pcm16k: [Int16](repeating: 0, count: 16_000))
@@ -533,7 +532,7 @@ final class OpenMicRigTests: XCTestCase {
             muting.cancel()
             await muting.value
             state.isMuted = false
-            _ = await manager.startWithoutMicrophone(format: AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 1, interleaved: false)!)
+            _ = await manager.startWithoutMicrophone()
         }
         record.cloudCalls = RefusingProtocol.calls.withLock { $0 }
         if let start = state.recentLog.lastIndex(where: { $0.contains(marker) }) {

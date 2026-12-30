@@ -19,6 +19,32 @@ final class TerminalAndFollowUpTests: XCTestCase {
         SafetyOutboundContext(windowTitle: title, userDictation: dictation, destinationRequested: requested)
     }
 
+    // MARK: - What waits at the cursor
+
+    func testAMessageThatStandsAtTheCursorHasNotGone() {
+        let message = "please run the tests again, and tell me what fails"
+        XCTAssertTrue(TerminalLine.waits(message, before: "earlier words\n\u{276F} please run the tests again, and tell me what fails "))
+        XCTAssertTrue(TerminalLine.waits(message, before: "\u{2502} > please run the tests again, and tell \u{2502}\n\u{2502}   me what fails"), "over two lines, with a border")
+        XCTAssertFalse(TerminalLine.waits(message, before: "\u{276F} please run the tests again, and tell me what fails\n\nOn it.\n\n\u{276F} "), "it went")
+        XCTAssertFalse(TerminalLine.waits(message, before: ">>> please run the tests again, and tell me what fails\n"), "it went, and nobody has answered yet")
+        XCTAssertFalse(TerminalLine.waits(message, before: "Do you want to run this?\n\u{276F} 1. Yes"), "a question of the agent")
+        XCTAssertFalse(TerminalLine.waits("", before: "\u{276F} "))
+        XCTAssertFalse(TerminalLine.waits("?!", before: "\u{276F} ?!"), "nothing to know it by")
+    }
+
+    func testATextHasArrivedWhenItsEndIsThere() {
+        XCTAssertFalse(TerminalLine.hasArrived("open the garden page", before: "\u{276F} open the gar"))
+        XCTAssertTrue(TerminalLine.hasArrived("open the garden page", before: "\u{276F} open the garden page"))
+        XCTAssertTrue(TerminalLine.hasArrived("Open the garden page.", before: "\u{276F} Open the garden\n  page."))
+    }
+
+    func testWhatAnAgentRunsDoesNotHideTheAgent() {
+        for child in ["zsh", "bash", "node", "git", "caffeinate"] {
+            XCTAssertEqual(TerminalInputPolicy.foregroundProgram(windowTitle: "atlas \u{2014} \(child) \u{25C2} claude \u{2014} 80\u{00D7}24"), .assistant("claude"), child)
+        }
+        XCTAssertEqual(TerminalInputPolicy.foregroundProgram(windowTitle: "claude \u{2014} zsh \u{25C2} login \u{2014} 80\u{00D7}24"), .shell, "a folder with that name")
+    }
+
     func testForegroundProgramFromTheTitle() {
         XCTAssertEqual(TerminalInputPolicy.foregroundProgram(windowTitle: "benson \u{2014} claude \u{2014} 90\u{00D7}41"), .assistant("claude"))
         XCTAssertEqual(TerminalInputPolicy.foregroundProgram(windowTitle: "benson \u{2014} gemini \u{2014} 90\u{00D7}41"), .assistant("gemini"))
@@ -48,6 +74,8 @@ final class TerminalAndFollowUpTests: XCTestCase {
         XCTAssertNil(OpenWindows.index(of: "kitchen \u{2014} -zsh", among: tabs))
         XCTAssertNil(OpenWindows.index(of: "80\u{00D7}24", among: tabs))
         XCTAssertNil(OpenWindows.index(of: "", among: tabs))
+        let twins = ["~/Work/website — ◐ Fix the menu — claude", "~/Work/garden — -zsh", "~/Other/website — ✳ Fix the menu — claude"]
+        XCTAssertEqual(OpenWindows.indices(of: "website — ✳ Fix the menu — claude — 90×41", among: twins), [0, 2], "the sign moves, so nothing tells them apart")
     }
 
     func testQuestionTypedIntoGeminiCLIIsNotAShellCommand() {

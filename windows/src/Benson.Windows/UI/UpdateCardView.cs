@@ -1,3 +1,4 @@
+using Benson.Core.State;
 using Benson.Core.Updates;
 using Wpf = System.Windows;
 using WpfControls = System.Windows.Controls;
@@ -36,10 +37,13 @@ internal sealed class UpdateCardView : WpfControls.Border
         Child = Content(card);
     }
 
+    /// <summary>What lies on the mark's rings, as the user likes it.</summary>
+    public BensonMark.Figure Figure { get; set; }
+
     private WpfControls.StackPanel Content(UpdateCard card)
     {
         var header = new WpfControls.DockPanel();
-        var mark = new BensonMarkView(22) { Margin = new Wpf.Thickness(0, 0, 10, 0), VerticalAlignment = Wpf.VerticalAlignment.Top };
+        var mark = new BensonMarkView(22, Figure) { Margin = new Wpf.Thickness(0, 0, 10, 0), VerticalAlignment = Wpf.VerticalAlignment.Top };
         header.Children.Add(mark);
         header.Children.Add(Text(card.Title, 17, "#FFFFFFFF", Wpf.FontWeights.SemiBold));
         var stack = new WpfControls.StackPanel { Children = { header } };

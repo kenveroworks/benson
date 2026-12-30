@@ -28,6 +28,16 @@ public static class StepStory
         return string.Join(' ', parts);
     }
 
+    /// <summary>Which steps were taken, for the log: only their names, never what they pressed or wrote.</summary>
+    public static string Names(IEnumerable<ActionStep> steps)
+    {
+        var all = new List<(string Op, int Times)>();
+        foreach (var step in steps)
+            if (all.Count > 0 && all[^1].Op == step.Op) all[^1] = (step.Op, all[^1].Times + 1);
+            else all.Add((step.Op, 1));
+        return string.Join(", ", all.Select(s => (s.Op.Length > 24 ? s.Op[..24] : s.Op) + (s.Times > 1 ? $" x{s.Times}" : string.Empty)));
+    }
+
     /// <summary>What the reply did, for the place of the model's own message in the conversation.</summary>
     public static string Ran(IReadOnlyList<StepOutcome> steps) =>
         steps.Count == 0 ? string.Empty

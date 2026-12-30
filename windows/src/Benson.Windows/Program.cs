@@ -40,6 +40,15 @@ public static class Program
             return Audio.ParadeeVoice.Check(Console.Out);
         }
 
+        if (args.Contains("--web-check", StringComparer.Ordinal))
+        {
+            if (!Console.IsOutputRedirected)
+            {
+                _ = WpfHelpers.AttachConsole(AttachParentProcess);
+            }
+            return Web.WebCheck.Run(Console.WriteLine);
+        }
+
         if (args.Contains("--mcp", StringComparer.Ordinal))
         {
             return RunMcpServer();

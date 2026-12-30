@@ -174,6 +174,10 @@ internal sealed class LinuxSystemToolsEngine : ISystemToolsEngine, IDisposable
 
     public IReadOnlyList<string> InstalledAppNames() => [.. DesktopEntries.Where(static e => !e.NoDisplay).Select(static e => e.Name.Trim())];
 
+    /// <summary>"Terminal" and "files" stay what they are: each desktop has its own app for them.</summary>
+    public string? InstalledApp(string name) =>
+        ResolveApp(name) is not { Terminal: false } entry ? null : Apps.DesktopEntries.AliasCategory(name.Trim()) is null ? entry.Name.Trim() : name.Trim();
+
     public Task<ToolExecResult> OpenAppAsync(string nameOrPath, IReadOnlySet<string>? excludedAppNames = null, CancellationToken ct = default)
     {
         return Task.Run(() =>
@@ -190,7 +194,7 @@ internal sealed class LinuxSystemToolsEngine : ISystemToolsEngine, IDisposable
                 var titled = _ax.WindowsOf(null, raw).FirstOrDefault(w => !OpenWindows.IsPrivate(w.Title, w.App, excluded));
                 if (titled is not null) return BringForward(titled.Title, titled.App);
             }
-            if (entry is null) return new ToolExecResult(false, $"No installed app matches \"{raw}\"");
+            if (entry is null) return new ToolExecResult(false, $"No installed app matches \"{raw}\"") { IsMissing = true };
 
             string exe = entry.ExecutableName;
             if (PrivacyAppPolicy.IsSystemSecurityOrSelf(exe) ||
@@ -260,7 +264,9 @@ internal sealed class LinuxSystemToolsEngine : ISystemToolsEngine, IDisposable
             var excluded = excludedAppNames ?? new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var entry = ResolveApp(raw);
             string want = Apps.DesktopEntries.Normalize(raw);
+            string label = entry?.Name ?? raw;
             int requested = 0;
+            int? closedIn = null;
             foreach (var (title, app, _) in _ax.VisibleWindows())
             {
                 string proc = PrivacyAppPolicy.NormalizeProcessName(app.ProcessName);
@@ -272,13 +278,15 @@ internal sealed class LinuxSystemToolsEngine : ISystemToolsEngine, IDisposable
                 if (PrivacyAppPolicy.IsPrivacyBlocked(app.AppName, app.ProcessName, excluded)) return new ToolExecResult(false, "Blocked by Privacy Shield");
                 if (_ax is { } && app.MainWindowHandle != IntPtr.Zero)
                 {
+                    // Told to close once more while it asks something, an app may close with all that was not saved.
+                    if (closedIn is null && _ax.IsAsking(app.Pid)) return ToolExecResult.AskedFirst(label, label, app.Pid);
                     _closer?.Invoke(app.MainWindowHandle);
+                    closedIn ??= app.Pid;
                     requested++;
                 }
             }
-            string label = entry?.Name ?? raw;
             return requested > 0
-                ? new ToolExecResult(true, $"Requested close for {label}")
+                ? new ToolExecResult(true, $"Requested close for {label}") { ClosedIn = closedIn }
                 : new ToolExecResult(false, $"{label} has no open windows");
         }, ct);
     }
@@ -325,7 +333,10 @@ internal sealed class LinuxSystemToolsEngine : ISystemToolsEngine, IDisposable
             var tabs = await _cdp.ListTabsAsync(port, ct).ConfigureAwait(false);
             var match = tabs.FirstOrDefault(t => BrowserUrlHelpers.TabUrlMatchesHost(t.Url, target) || t.Title.Contains(target, StringComparison.OrdinalIgnoreCase));
             if (match is not null && await _cdp.CloseTabAsync(port, match.Id, ct).ConfigureAwait(false))
-                return new ToolExecResult(true, $"Closed tab: {PrivacyRedactor.RedactText(match.Title)}");
+            {
+                var browser = _ax.GetFrontmostApp();
+                return new ToolExecResult(true, $"Closed tab: {PrivacyRedactor.RedactText(match.Title)}") { ClosedIn = SafetyGate.IsBrowserApp(browser.AppName) ? browser.Pid : null };
+            }
         }
         if (allowScriptReuse)
         {
@@ -333,8 +344,11 @@ internal sealed class LinuxSystemToolsEngine : ISystemToolsEngine, IDisposable
             string title = _ax.FocusedWindowHint(front.Pid);
             if (SafetyGate.IsBrowserApp(front.AppName) && title.Contains(target.Replace("https://", string.Empty).Replace("http://", string.Empty).Split('/')[0], StringComparison.OrdinalIgnoreCase))
             {
+                string tab = PrivacyRedactor.RedactText(title);
+                // Told to close once more while it asks, a browser may close the page with all that was written there.
+                if (_ax.IsAsking(front.Pid)) return ToolExecResult.AskedFirst($"\"{tab}\"", front.AppName, front.Pid);
                 _input.PressHotkey(["ctrl", "w"]);
-                return new ToolExecResult(true, $"Closed tab: {PrivacyRedactor.RedactText(title)}");
+                return new ToolExecResult(true, $"Closed tab: {tab}") { ClosedIn = front.Pid };
             }
         }
         return new ToolExecResult(false, $"No matching open browser tab found for '{target}'");

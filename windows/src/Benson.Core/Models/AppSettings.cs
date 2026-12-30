@@ -30,8 +30,16 @@ public sealed class AppSettings
     public string CallMe { get; set; } = "";
     /// <summary>Off: nothing is added to memory.md, and it goes to no model.</summary>
     public bool UsesMemory { get; set; } = true;
+    /// <summary>"Remember things by itself". Off until someone turns it on.</summary>
+    public bool LearnsFacts { get; set; }
     /// <summary>Off until someone turns them on. A reminder sounds all the same (<c>ISoundCuePlayer.Play</c>).</summary>
     public bool EnableChimes { get; set; } = false;
+    /// <summary>Where the cards of the background tasks are (<c>ErrandSpot.Written</c>).</summary>
+    public string BackgroundTaskCard { get; set; } = "";
+    /// <summary>The web view whose seal was tried and held (<c>OwnWebViews</c>). Not a setting.</summary>
+    public string MiniAppSealHeld { get; set; } = "";
+    /// <summary>The microphone was muted when Benson last ran. Not a setting: see <c>AppState.IsMuted</c>.</summary>
+    public bool IsMuted { get; set; }
     /// <summary>Which of the changes that are made once to saved settings have been made: see <see cref="SettingsStore"/>. Not a setting.</summary>
     public int SettingsVersion { get; set; } = 0;
     /// <summary>
@@ -45,6 +53,8 @@ public sealed class AppSettings
     public string LastRunVersion { get; set; } = "";
     /// <summary>What <c>UpdateNews</c> keeps over a restart. Not a setting.</summary>
     public Benson.Core.Updates.UpdateCardMemory? UpdateCards { get; set; }
+    /// <summary>What <c>Tips</c> keeps over a restart. Not a setting.</summary>
+    public Dictionary<string, Benson.Core.State.TipMemory>? Tips { get; set; }
     public DarianVoiceChoice VoiceReplyChoice { get; set; } = DarianVoiceChoice.Off;
     public ReplyVoiceSpeed ReplyVoiceSpeed { get; set; } = ReplyVoiceSpeed.Normal;
     /// <summary>The voice "voice on" brings back. Not a setting.</summary>
@@ -66,6 +76,9 @@ public sealed class AppSettings
     public bool StealthOnScreenShare { get; set; } = false;
     /// <summary>Keeps the conversation over a restart (<c>ConversationMemory</c>). Off deletes what was kept.</summary>
     public bool RemembersConversation { get; set; } = true;
+    public bool UsesSkills { get; set; } = true;
+    /// <summary>"Suggest skills" (<c>SkillHabits</c>). Off until someone turns it on.</summary>
+    public bool SuggestsSkills { get; set; }
     /// <summary>The keys to talk and to stop, as <see cref="KeyCombo.Text"/>. Null: the usual ones.</summary>
     [JsonConverter(typeof(SavedKeysConverter))] public string? CommandBarHotkey { get; set; }
     [JsonConverter(typeof(SavedKeysConverter))] public string? AbortHotkey { get; set; }
@@ -78,6 +91,17 @@ public sealed class AppSettings
     [JsonIgnore] public string OpenAIVisionModel { get; set; } = TunedOpenAIModel;
     [JsonIgnore] public string AnthropicFastModel { get; set; } = TunedAnthropicModel;
     public string OpenRouterModelId { get; set; } = Networking.OpenRouterCatalog.DefaultModel;
+    public string DeepSeekModelId { get; set; } = Networking.DeepSeekCatalog.DefaultModel;
+    /// <summary>How OpenAI was used last: on the ChatGPT plan, or with a key. Null: never yet.</summary>
+    public bool? OpenAIUsesPlan { get; set; }
+    public string ChatGPTModelId { get; set; } = Networking.ChatGPTPlanCatalog.PreferredModelId;
+    public bool ChatGPTFastMode { get; set; }
+    /// <summary>What the signed-in account may use, from the last time OpenAI was asked.</summary>
+    public List<Networking.ChatGPTPlanModel> ChatGPTModels { get; set; } = [];
+    /// <summary>What OpenAI is told about this computer: a random name.</summary>
+    public string? ChatGPTHostId { get; set; }
+    /// <summary>The first ChatGPT sign-in has been explained.</summary>
+    public bool ChatGPTWelcomed { get; set; }
     public string CustomBaseUrl { get; set; } = "https://openrouter.ai/api/v1";
     public string CustomModelId { get; set; } = "anthropic/claude-haiku-5-5";
     public ModelCoordinateSpace CustomCoordinateSpace { get; set; } = ModelCoordinateSpace.Auto;
@@ -98,6 +122,7 @@ public sealed class AppSettings
     /// <summary>Where the bar was dragged to, by display (see <c>TopBarSpot.Written</c>).</summary>
     public Dictionary<string, string> TopBarSpots { get; set; } = new();
     public bool AlwaysShowCommandBar { get; set; } = true;
+    public bool ShowsMascot { get; set; } = true;
 
     public List<DailyUsageBucket> MonthlyUsageBuckets { get; set; } = [];
     /// <summary>Benson stops before the next paid model call once today's spend reaches this (see <c>SpendingGuard</c>).</summary>
@@ -179,6 +204,13 @@ public static class BensonPaths
     public static string OpenedSitesFilePath => Path.Combine(DataDirectory, "opened_sites.json");
     public static string PersonaFilePath => Path.Combine(DataDirectory, "persona.md");
     public static string ShortcutsFilePath => Path.Combine(DataDirectory, "shortcuts.md");
+    public static string SkillsFilePath => Path.Combine(DataDirectory, "skills.json");
+    public static string SkillHabitsFilePath => Path.Combine(DataDirectory, "skill-habits.json");
+    /// <summary>Everything of the background browser: its cookies, and where the user signed in.</summary>
+    public static string BrowserDirectory => Path.Combine(DataDirectory, "Browser");
+    public static string MiniAppsDirectory => Path.Combine(DataDirectory, "Mini Apps");
+    /// <summary>What the web view makes of the rules that seal off the mini apps. Made anew when it is gone.</summary>
+    public static string WebFiltersDirectory => Path.Combine(DataDirectory, "Web Filters");
     public static string LogsDirectory => Path.Combine(DataDirectory, "Logs");
     public static string EventsLogPath => Path.Combine(LogsDirectory, "events.log");
     public static string ModelsDirectory => Path.Combine(DataDirectory, "Models");
@@ -332,6 +364,9 @@ public static class SettingsStore
         if (string.IsNullOrWhiteSpace(s.WakeWord)) s.WakeWord = "benson";
         s.ExcludedPrivacyApps ??= AppSettings.DefaultExcludedApps;
         if (string.IsNullOrWhiteSpace(s.OpenRouterModelId)) s.OpenRouterModelId = Networking.OpenRouterCatalog.DefaultModel;
+        if (string.IsNullOrWhiteSpace(s.DeepSeekModelId)) s.DeepSeekModelId = Networking.DeepSeekCatalog.DefaultModel;
+        if (string.IsNullOrWhiteSpace(s.ChatGPTModelId)) s.ChatGPTModelId = Networking.ChatGPTPlanCatalog.PreferredModelId;
+        s.ChatGPTModels = [.. (s.ChatGPTModels ?? []).Where(model => !string.IsNullOrWhiteSpace(model?.Id))];
         if (string.IsNullOrWhiteSpace(s.CustomBaseUrl)) s.CustomBaseUrl = "https://openrouter.ai/api/v1";
         if (string.IsNullOrWhiteSpace(s.CustomModelId)) s.CustomModelId = "anthropic/claude-haiku-5-5";
         if (string.IsNullOrWhiteSpace(s.SelectedAudioInputDeviceId)) s.SelectedAudioInputDeviceId = null;

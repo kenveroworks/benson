@@ -57,8 +57,9 @@ public struct OpenRouterRouting: Equatable, Sendable {
     public static let off = OpenRouterRouting()
 
     /// The only companies that may run the DeepSeek quick pick. OpenRouter's lists of 25 December 2026 (`GET /providers`,
-    /// `GET /endpoints/zdr`) name each of them as American, and as keeping no data. DeepSeek itself is not among them.
-    public static let fastestServices = ["fireworks", "baseten", "inference-net", "modal", "morph", "together"]
+    /// `GET /endpoints/zdr`) name each of them as American, and as keeping no data. DeepSeek itself is not among them,
+    /// and neither is Together: in November 2026 it reported that stored prompts of its customers had been taken.
+    public static let fastestServices = ["fireworks", "baseten", "inference-net", "modal", "morph"]
 
     public var isOff: Bool { !denyDataCollection && !zeroRetention && !fastestFirst && !lowestLatencyFirst }
 

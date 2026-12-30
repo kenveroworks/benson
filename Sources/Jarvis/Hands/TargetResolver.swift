@@ -87,6 +87,8 @@ public enum TargetResolver {
     /// A field for a number, with or without arrows to change it.
     static func isNumberField(role: String) -> Bool { kinds(role).contains { ["spinner", "stepper", "incrementor"].contains($0) } }
 
+    static func takesTyping(role: String) -> Bool { isTextField(role: role) || isNumberField(role: role) }
+
     /// A control that holds something the user can set: a field, a switch, a list, an amount.
     static func holdsAChoice(_ node: AXNodeSnapshot) -> Bool { holdsAChoice(role: node.role, value: node.value) }
 
@@ -128,7 +130,8 @@ public enum TargetResolver {
     }
 
     /// The control called `label`: only one with that very name. When none has it and `orLonger` is set, one whose name
-    /// has it as a whole part or begins with it will do; that is for a name shortened by someone who has the screen in front of them. `role` and
+    /// has it as a whole part or begins with it will do; that is for a name shortened by someone who has the screen in front of them.
+    /// For a tab its whole part will always do: it is called like its page, and the browser writes more behind that. `role` and
     /// `near` choose between several of one name. `anchors` are texts that are no controls, for `near`.
     /// Whoever presses has to check `ties` and whether it is greyed out.
     public static func bestMatch(
@@ -141,12 +144,28 @@ public enum TargetResolver {
     ) -> Match? {
         var fit = NameFit.same
         var called = called(label, in: elements, anchors: anchors, fit: fit)
-        for shortened in [NameFit.part, .longer] where called.isEmpty && orLonger {
-            fit = shortened
-            called = self.called(label, in: elements, anchors: anchors, fit: fit)
+        for shortened in [NameFit.part, .longer] where called.isEmpty && (orLonger || shortened == .part) {
+            called = self.called(label, in: elements, anchors: anchors, fit: shortened).filter { orLonger || isTab(role: $0.role) }
+            // When there is no such tab, a field that the words at it name is as certain as before.
+            if orLonger || !called.isEmpty { fit = shortened }
         }
-        guard !called.isEmpty else { return nil }
+        if let fields = fields(ofWords: called, label, role: role, in: elements, anchors: anchors, orLonger: orLonger) { called = fields }
+        return best(of: called, fit: fit, label: label, role: role, near: near, in: elements, anchors: anchors)
+    }
 
+    /// For a name that nothing is called: the control whose name differs from it in signs alone (`NameMatching.differsOnlyInSigns`).
+    /// It counts like a longer name, because the very name may still come.
+    static func differingInSigns(
+        label: String, role: String? = nil, near: String? = nil, in elements: [AXNodeSnapshot], anchors: [AXNodeSnapshot] = []
+    ) -> Match? {
+        let called = elements.filter { $0.w > 0 && $0.h > 0 && isInteractive(role: $0.role) && NameMatching.differsOnlyInSigns(label, $0.title) }
+        return best(of: called, fit: .longer, label: label, role: role, near: near, in: elements, anchors: anchors)
+    }
+
+    private static func best(
+        of called: [AXNodeSnapshot], fit: NameFit, label: String, role: String?, near: String?, in elements: [AXNodeSnapshot], anchors: [AXNodeSnapshot]
+    ) -> Match? {
+        guard !called.isEmpty else { return nil }
         let spots = places(of: near, in: elements, anchors: anchors)
         let wanted = (role ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         // What was asked for comes first, then what can be pressed at all, then the nearest. A greyed-out one only gives
@@ -175,10 +194,28 @@ public enum TargetResolver {
         let isNumber = name.contains(where: \.isNumber) && !name.contains(where: \.isLetter)
         for fit in [NameFit.same, .part, .longer, .inside] where fit != .inside || anywhere || isNumber {
             // A field and the words in front of it are often called the same. The words are not what is meant.
-            var called = preferring(offered.filter { NameMatching.fit(name, $0.title) == fit }) { isInteractive(role: $0.role) }
+            var called = preferring(offered.filter { NameMatching.fits(name, $0.title, fit) }) { isInteractive(role: $0.role) }
+            if let fields = fields(ofWords: called, name, role: role, in: offered, orLonger: true) { called = fields }
             if let role, !role.isEmpty { called = preferring(called) { roleMatches(role, $0) } }
             let options = withoutNested(preferring(called) { isAsWritten(name, $0) })
             if !options.isEmpty { return Match(node: options[0], fit: fit, rivals: options) }
+        }
+        return nil
+    }
+
+    /// A value is for a field, and never for the words in front of it. Those can have the very name that was asked for while
+    /// the field is called something longer: a browser adds the hint under the words to its name. With `orLonger` such a name
+    /// will do anyway. Without it nobody has looked at this screen, so the words have to stand at the field. nil when it is not
+    /// like that.
+    private static func fields(
+        ofWords called: [AXNodeSnapshot], _ name: String, role: String?, in elements: [AXNodeSnapshot], anchors: [AXNodeSnapshot] = [], orLonger: Bool
+    ) -> [AXNodeSnapshot]? {
+        guard let role, [roleWithValue, "field"].contains(normalizedRole(role)), !called.contains(where: { isInteractive(role: $0.role) }) else { return nil }
+        let words = called.isEmpty ? anchors.filter { NameMatching.fit(name, $0.title) == .same } : called
+        guard !words.isEmpty else { return nil }
+        for fit in [NameFit.part, .longer] {
+            let fields = elements.filter { $0.w > 0 && $0.h > 0 && holdsAChoice($0) && roleMatches(role, $0) && NameMatching.fit(name, $0.title) == fit }
+            if fields.contains(where: { field in orLonger || words.contains { LabelBeside.belong($0, to: field) } }) { return fields }
         }
         return nil
     }
@@ -210,37 +247,43 @@ public enum TargetResolver {
     }
 
     /// The field to write in that is called `label`. Writing in a field does nothing by itself, so "Album name" may be the
-    /// one called "New album name", when there is only one like that.
+    /// one called "New album name", when there is only one like that. With a list called "Country" there, "Country code" is
+    /// not it.
     static func field(called label: String, near: String? = nil, in elements: [AXNodeSnapshot], anchors: [AXNodeSnapshot] = []) -> AXNodeSnapshot? {
         let fields = elements.filter { isTextField(role: $0.role) }
-        if let match = bestMatch(label: label, near: near, in: fields, anchors: anchors, orLonger: true) { return match.ties == 0 ? match.node : nil }
+        let isAnother = elements.contains { $0.w > 0 && $0.h > 0 && !isTextField(role: $0.role) && holdsAChoice($0) && NameMatching.fit(label, $0.title) == .same }
+        if let match = bestMatch(label: label, near: near, in: fields, anchors: anchors, orLonger: !isAnother) { return match.ties == 0 ? match.node : nil }
+        if isAnother { return nil }
         let near = fields.filter { [.inside, .partOfAsked].contains(NameMatching.fit(label, $0.title)) }
         return near.count == 1 ? near[0] : nil
     }
 
-    /// A number typed into a number field, or a date into a date field, or right after one was pressed, replaces the old one. The app keeps the old one
-    /// there when it was no mouse that pressed it, and "3" would become "23". `pressed`: what the step before pressed.
+    /// A number typed into a number field, or a date into a date field, or right after one was pressed, replaces the old one.
+    /// The app keeps the old one there when it was no mouse that pressed it, and "3" would become "23". `pressed`: what the
+    /// step before pressed.
     static func numberField(for step: ActionStep, pressed: AXNodeSnapshot?, in seen: [AXNodeSnapshot]) -> AXNodeSnapshot? {
         guard let text = step.text?.trimmingCharacters(in: .whitespaces), !text.isEmpty else { return nil }
-        let isDate = WrittenDate(text, order: DateField.order()) != nil
-        let isNumber = !isDate && text.allSatisfy { $0.isNumber || ".,-".contains($0) } && text.contains(where: \.isNumber)
+        let isDate = WrittenDate(text, order: DateField.order()) != nil, isNumber = NumberText.isPlain(text)
         func takesIt(_ node: AXNodeSnapshot) -> Bool { isNumber && isNumberField(role: node.role) || isDate && DateField.isOne(role: node.role) }
         let fields = seen.filter(takesIt), pressed = pressed.flatMap { takesIt($0) ? $0 : nil }
-        // One that is named is a date field whatever the text is, and tells then what it takes.
-        let dates = seen.filter { DateField.isOne(role: $0.role) }
-        if let id = step.id { return (fields + dates).first { $0.id == id } }
+        // One that is named is meant whatever the text is, and tells then what it takes.
+        let dates = seen.filter { DateField.isOne(role: $0.role) }, numbers = step.text.flatMap(NumberTyping.split) == nil ? [] : seen.filter { isNumberField(role: $0.role) }
+        if let id = step.id { return (fields + dates + numbers).first { $0.id == id } }
         let name = (step.target ?? step.label ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if name.isEmpty || pressed.map({ NameMatching.fit(name, $0.title) != .none }) == true { return pressed }
         if let best = bestMatch(label: name, near: step.near, in: fields), best.ties == 0 { return best.node }
-        let called = dates.filter { NameMatching.fit(name, $0.title) == .same }
-        return called.count == 1 ? called[0] : nil
+        func isCalledSo(_ node: AXNodeSnapshot) -> Bool { NameMatching.fit(name, node.title) == .same }
+        // The arrows beside a text field can have its name.
+        let called = dates.contains(where: isCalledSo) || seen.contains { isTextField(role: $0.role) && isCalledSo($0) } ? dates : numbers
+        return called.count(where: isCalledSo) == 1 ? called.first(where: isCalledSo) : nil
     }
 
     /// Controls whose name fits like that. A field without a name is known by what it holds ("Type a message"), unless words
-    /// outside of it are called so: after "Oslo" was typed, "Oslo" is what the app suggests under the field.
+    /// outside of it are called so: after "Oslo" was typed, "Oslo" is what the app suggests under the field. A name that was
+    /// cut off at its end has a longer one, also where it was cut in the middle of a word.
     private static func called(_ label: String, in elements: [AXNodeSnapshot], anchors: [AXNodeSnapshot], fit: NameFit) -> [AXNodeSnapshot] {
         let shown = elements.filter { $0.w > 0 && $0.h > 0 }
-        let byTitle = shown.filter { NameMatching.fit(label, $0.title) == fit }
+        let byTitle = shown.filter { NameMatching.fits(label, $0.title, fit) }
         guard byTitle.isEmpty, fit == .same else { return byTitle }
         let words = anchors.filter { NameMatching.fit(label, $0.title) == .same }
         return shown.filter { node in
@@ -255,7 +298,7 @@ public enum TargetResolver {
         var seen: Set<String> = []
         return elements.enumerated()
             .filter { $0.element.w > 0 && $0.element.h > 0 && isInteractive(role: $0.element.role) && $0.element.title != "(unlabeled)" }
-            .map { (at: $0.offset, title: String($0.element.title.prefix(60)), shared: words($0.element.title).intersection(asked).count) }
+            .map { (at: $0.offset, title: NamesOnly.short($0.element.title), shared: words($0.element.title).intersection(asked).count) }
             .filter { $0.shared > 0 }
             .sorted { ($1.shared, $0.at) < ($0.shared, $1.at) }
             .map(\.title).filter { seen.insert($0).inserted }
@@ -352,10 +395,11 @@ public enum TargetResolver {
 
     /// The words for a press that would have been a guess between `controls`.
     public static func severalDetail(label: String, controls: [AXNodeSnapshot], elements: [AXNodeSnapshot], anchors: [AXNodeSnapshot]) -> String {
-        PressTargetPolicy.severalDetail(
+        let names = NamesOnly.toChoose(controls.map { PrivacyRedactor.redactText($0.title) })
+        return PressTargetPolicy.severalDetail(
             asked: label,
-            controls: controls.map { node in
-                (name: describe(role: node.role, title: node.title, maxTitleLength: 60), near: tellingText(for: node, among: controls, elements: elements, anchors: anchors))
+            controls: zip(controls, names).map { node, name in
+                (name: describe(role: node.role, title: name, redactSecrets: false, maxTitleLength: name.count), near: tellingText(for: node, among: controls, elements: elements, anchors: anchors))
             }
         )
     }

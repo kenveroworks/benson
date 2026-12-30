@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
+using Benson.Core.Accessibility;
 using Benson.Core.Vision;
 
 namespace Benson.Core.Brain;
@@ -15,7 +16,7 @@ public enum NameFit
     Inside,
     /// <summary>It begins with the words asked for and goes on ("Save as…" for "Save").</summary>
     Longer,
-    /// <summary>One whole part of a name that an app has put together says just that ("Dates: Choose dates" for "Choose dates").</summary>
+    /// <summary>One whole part of a name that an app has put together says just that ("Dates: Choose dates" for "Choose dates"), or its first few parts do ("Oslo - Maps - 512 MB" for "Oslo - Maps").</summary>
     Part,
     Same
 }
@@ -34,7 +35,8 @@ public static partial class NameMatching
         if (IsSame(want, have)) return NameFit.Same;
         if (WithoutKeys(name!) is var bare && bare.Length < name!.Length && IsSame(want, Plain(bare))) return NameFit.Part;
         if (PartsOf(name!) is { Count: > 1 } parts && parts.Exists(p => IsSame(want, p))) return NameFit.Part;
-        if (have.StartsWith(want, StringComparison.Ordinal) && IsWordEdge(have, want.Length)) return NameFit.Longer;
+        if (have.StartsWith(want, StringComparison.Ordinal) && IsWordEdge(have, want.Length))
+            return EndsIn(name!).Any(end => Plain(name![..end]) == want) ? NameFit.Part : NameFit.Longer;
         if (HoldsWords(want, have)) return NameFit.Inside;
         return HoldsWords(have, want) ? NameFit.PartOfAsked : NameFit.None;
     }
@@ -60,6 +62,94 @@ public static partial class NameMatching
     public static bool AsksForMore(string? name) =>
         name is not null && WithoutKeys(name).TrimEnd(' ', '\'', '"') is var end && (end.EndsWith('…') || end.EndsWith("...", StringComparison.Ordinal));
 
+    // ---------------- names that change by themselves ----------------
+
+    /// <summary>
+    /// The same letters and digits, only the signs are others. Some programs turn a small sign in front of a name while
+    /// they work: "* Fix the menu" is "· Fix the menu" a moment later. Only for a name that nothing fits as it stands,
+    /// because "Save!" is another control than "Save" where both are there. Short names stay out of it: "1" is not the "1)"
+    /// of a list.
+    /// </summary>
+    public static bool DiffersOnlyInSigns(string? asked, string? name)
+    {
+        string want = WithoutSigns(asked);
+        return SaysEnough(want) && want == WithoutSigns(name);
+    }
+
+    /// <summary>
+    /// The name that was asked for was cut off at its end, also in the middle of a word, and this is how the whole one goes
+    /// on: "Fix the men…" for "Fix the menu". A single word with dots behind it is a command: "Delete…" is not the beginning
+    /// of "Deleted items". And a number is not the beginning of a longer one.
+    /// </summary>
+    public static bool IsCutOff(string? asked, string? name)
+    {
+        if (!AsksForMore(asked)) return false;
+        string words = Plain(asked), want = WithoutSigns(asked), have = WithoutSigns(name);
+        if (Enumerable.Range(0, words.Length).Count(i => IsOfWord(words[i]) && (i == 0 || !IsOfWord(words[i - 1]))) < 2) return false;
+        if (!SaysEnough(want) || have.Length <= want.Length || !have.StartsWith(want, StringComparison.Ordinal) || IsMark(have[want.Length])) return false;
+        return !char.IsNumber(want[^1]) || char.IsLetter(have[want.Length]);
+    }
+
+    /// <summary>
+    /// The model is told only the beginning of a long name (<see cref="ControlList.Short"/>), so that is how it asks for it,
+    /// with the dots at its end or without them.
+    /// </summary>
+    public static bool IsAsTold(string? asked, string? name)
+    {
+        if (name is null || ControlList.Short(name) == name || Plain(asked) is not { Length: > 0 } want) return false;
+        return want == Plain(ControlList.Short(name)) || (OneSpaced(name) is var whole && ControlList.Short(whole) is var told && told != whole && want == Plain(told));
+    }
+
+    /// <summary>Like <see cref="Fit"/>, for looking a control up by its name: one that was cut off stands for the whole.</summary>
+    internal static bool Fits(string asked, string? name, NameFit wanted) =>
+        Fit(asked, name) == wanted || (wanted == NameFit.Same && IsAsTold(asked, name)) || (wanted == NameFit.Longer && IsCutOff(asked, name));
+
+    private static bool SaysEnough(string letters) => letters.Any(IsLetter) && letters.Count(c => IsLetter(c) || char.IsNumber(c)) >= 3;
+
+    private static bool IsOfWord(char c) => IsLetter(c) || char.IsNumber(c) || IsMark(c);
+
+    /// <summary>Also one that takes two places. What is drawn in two, <see cref="Plain"/> has left out already.</summary>
+    private static bool IsLetter(char c) => char.IsLetter(c) || char.IsSurrogate(c);
+
+    /// <summary>A vowel or an accent that is written on the letter before it.</summary>
+    private static bool IsMark(char c) => char.GetUnicodeCategory(c) is UnicodeCategory.NonSpacingMark or UnicodeCategory.SpacingCombiningMark or UnicodeCategory.EnclosingMark;
+
+    /// <summary>The letters and digits of a name, and the few signs without which it would say something else.</summary>
+    private static string WithoutSigns(string? name)
+    {
+        string text = Plain(name).Replace('\u2013', '-').Replace('\u2014', '-').Replace('\u2212', '-');
+        var kept = new StringBuilder(text.Length);
+        int from = 0;
+        for (int i = 0; i < text.Length; i++)
+        {
+            if (!IsOfWord(text[i]) && !SaysSomething(text, i)) continue;
+            // "1.5" is not "15", and nor is "1 - 5".
+            if (char.IsNumber(text[i]) && kept.Length > 0 && char.IsNumber(kept[^1])) kept.Append(text, from, i - from);
+            kept.Append(text[i]);
+            from = i + 1;
+        }
+        return kept.ToString();
+    }
+
+    /// <summary>"5 €", "50 %", "Volume +", "C++", "Volume -", "Level -1", "&gt; 5 km" and "C#".</summary>
+    private static bool SaysSomething(string text, int i)
+    {
+        char before = i > 0 ? text[i - 1] : ' ';
+        string rest = text[(i + 1)..], next = rest.TrimStart(' ');
+        bool isLast = rest.Length == 0, isBeforeNumber = next.Length > 0 && char.IsNumber(next[0]);
+        return text[i] switch
+        {
+            '+' => isLast || IsOfWord(before) || isBeforeNumber,
+            '-' => isLast || (!IsOfWord(before) && char.IsNumber(rest[0])),
+            '<' or '>' or '\u2264' or '\u2265' => isBeforeNumber,
+            '#' => IsLetter(before),
+            '%' or '\u2030' => true,
+            _ => char.GetUnicodeCategory(text[i]) == UnicodeCategory.CurrencySymbol
+        };
+    }
+
+    // ---------------- parts of a comparison ----------------
+
     private static bool IsSame(string want, string have) => want == have || Joined(want) == Joined(have);
 
     /// <summary>
@@ -70,6 +160,17 @@ public static partial class NameMatching
     {
         var parts = new List<string>();
         int from = 0;
+        foreach (int end in EndsIn(name))
+        {
+            if (Plain(name[from..end]) is { Length: > 0 } part) parts.Add(part);
+            from = end + 1;
+        }
+        return parts;
+    }
+
+    /// <summary>Where each of its parts ends.</summary>
+    private static IEnumerable<int> EndsIn(string name)
+    {
         for (int i = 0; i <= name.Length; i++)
         {
             bool before = i == 0 || char.IsWhiteSpace(name[i - 1]), after = i + 1 >= name.Length || char.IsWhiteSpace(name[i + 1]);
@@ -80,11 +181,8 @@ public static partial class NameMatching
                 '-' or '\u2013' or '\u2014' => before && after,
                 _ => false
             };
-            if (!splits) continue;
-            if (Plain(name[from..i]) is { Length: > 0 } part) parts.Add(part);
-            from = i + 1;
+            if (splits) yield return i;
         }
-        return parts;
     }
 
     /// <summary>

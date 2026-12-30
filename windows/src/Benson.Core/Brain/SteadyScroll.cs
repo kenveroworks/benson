@@ -57,13 +57,21 @@ internal sealed class SteadyScroll(int lines)
     /// <param name="ended">Why to stop, if so.</param>
     /// <returns>What ended it, in words for the model.</returns>
     internal async Task<string> RunAsync(
-        IInputInjector input, PointD? start, Func<PointD?> middle, Func<int> frontPid, Func<ScreenPrint?> takePrint, Func<string?> ended, CancellationToken ct)
+        IInputInjector input, PointD? start, Func<PointD[]> otherPlaces, Func<int> frontPid, Func<ScreenPrint?> takePrint, Func<string?> ended, CancellationToken ct)
     {
         if (start is { } at) await input.GlideMouseAsync(at, ct).ConfigureAwait(false);
         int front = frontPid();
+        // What moves before the wheel turns, such as a video, does so by itself.
         var seen = takePrint();
-        long began = Environment.TickCount64, movedAt = began, lookedAt = began;
-        bool hasMoved = false, triedMiddle = start is not null;
+        await Task.Delay(120, ct).ConfigureAwait(false);
+        var still = takePrint();
+        List<RectD> own = still is null || seen is null ? [] : still.MovedSince(seen);
+        // Around the pointer it is the page itself, not yet at rest.
+        if (ScrollAim.IsAround(own, input.CurrentMouseLocation())) own = [];
+        seen = still;
+        long began = Environment.TickCount64, movedAt = began, lookedAt = began, placedAt = began;
+        bool hasMoved = false;
+        Queue<PointD>? places = start is null ? null : [];
         using var isOver = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var turning = TurnWheelAsync(input, isOver.Token);
         try
@@ -80,17 +88,17 @@ internal sealed class SteadyScroll(int lines)
                 lookedAt = now;
                 var shown = takePrint();
                 // Without a picture there is no telling, so it goes on.
-                if (shown is null || seen is null || shown.MovedSince(seen).Count > 0)
+                if (shown is null || seen is null || ScrollAim.Besides(own, shown.MovedSince(seen)).Any())
                 {
                     movedAt = now;
                     hasMoved = true;
                 }
                 seen = shown;
                 // The pointer rests on something that does not scroll, such as a tab.
-                if (!hasMoved && !triedMiddle && now - began > 900)
+                if (!hasMoved && now - placedAt > 900 && (places ??= new(otherPlaces())).TryDequeue(out var place))
                 {
-                    triedMiddle = true;
-                    if (middle() is { } centre) await input.GlideMouseAsync(centre, ct).ConfigureAwait(false);
+                    placedAt = now;
+                    await input.GlideMouseAsync(place, ct).ConfigureAwait(false);
                 }
                 if (now - movedAt >= StillMs) return PageEnd;
             }

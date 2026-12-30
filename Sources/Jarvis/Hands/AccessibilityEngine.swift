@@ -99,6 +99,8 @@ public struct AXNodeSnapshot: Sendable, Codable {
     /// An entry of the open list that one would have to scroll to. The app chooses it when it is asked to press it. There is
     /// no place for a click, and its frame is that of the list.
     var isOutOfView = false
+    /// What an empty field shows in grey, see `FieldHint`. nil when something is in it.
+    var hint: String?
 
     public init(
         id: Int,
@@ -169,12 +171,12 @@ public struct AXNodeSnapshot: Sendable, Codable {
         imageEncodedSize: CGSize? = nil
     ) -> String {
         let id = number ?? id
-        let safeTitle = redactSecrets ? PrivacyRedactor.redactText(title) : title
+        let name = NamesOnly.short(redactSecrets ? PrivacyRedactor.redactText(title) : title)
         let valPart: String = {
             guard let v = value else { return "" }
             let safeV = redactSecrets ? PrivacyRedactor.redactText(v) : v
             return " val=\"\(safeV.prefix(40))\""
-        }()
+        }() + (hint.map { " hint=\"\(redactSecrets ? PrivacyRedactor.redactText($0) : $0)\"" } ?? "")
         var statePart = ""
         if let ctx = context?.trimmingCharacters(in: .whitespacesAndNewlines), !ctx.isEmpty {
             let safeCtx = redactSecrets ? PrivacyRedactor.redactText(ctx) : ctx
@@ -197,17 +199,17 @@ public struct AXNodeSnapshot: Sendable, Codable {
                     let fy = String(format: "%.3f", Double((cy - bounds.origin.y) * sy))
                     let fw = String(format: "%.3f", Double(CGFloat(w) * sx))
                     let fh = String(format: "%.3f", Double(CGFloat(h) * sy))
-                    return "[\(id)] \(role) \"\(safeTitle.prefix(60))\"\(valPart)\(statePart) @(\(fx),\(fy)) \(fw)x\(fh)"
+                    return "[\(id)] \(role) \"\(name)\"\(valPart)\(statePart) @(\(fx),\(fy)) \(fw)x\(fh)"
                 }
                 let px = Int(((cx - bounds.origin.x) * sx).rounded())
                 let py = Int(((cy - bounds.origin.y) * sy).rounded())
                 let pw = max(1, Int((CGFloat(w) * sx).rounded()))
                 let ph = max(1, Int((CGFloat(h) * sy).rounded()))
-                return "[\(id)] \(role) \"\(safeTitle.prefix(60))\"\(valPart)\(statePart) @(\(px),\(py)) \(pw)x\(ph)"
+                return "[\(id)] \(role) \"\(name)\"\(valPart)\(statePart) @(\(px),\(py)) \(pw)x\(ph)"
             }
-            return "[\(id)] \(role) \"\(safeTitle.prefix(60))\"\(valPart)\(statePart) [off-crop — use ax_press]"
+            return "[\(id)] \(role) \"\(name)\"\(valPart)\(statePart) [off-crop — use ax_press]"
         }
-        return "[\(id)] \(role) \"\(safeTitle.prefix(60))\"\(valPart)\(statePart) @(\(x + w/2),\(y + h/2)) \(w)x\(h)"
+        return "[\(id)] \(role) \"\(name)\"\(valPart)\(statePart) @(\(x + w/2),\(y + h/2)) \(w)x\(h)"
     }
 }
 
@@ -495,9 +497,16 @@ final class AXStaticAttrs: @unchecked Sendable {
 public final class AccessibilityEngine: @unchecked Sendable {
     public static let shared = AccessibilityEngine()
 
-    private struct CachedMenuItem {
+    struct CachedMenuItem: @unchecked Sendable {
         let command: MenuCommand
-        let element: AXUIElement
+        fileprivate let element: AXUIElement
+        fileprivate let app: pid_t
+    }
+
+    /// The menu command that a step means, or why it cannot be chosen.
+    enum MenuTarget: Sendable {
+        case found(CachedMenuItem)
+        case refused(String)
     }
 
     /// A window or scroll area around a control, linked outwards, so that what shows of the control can be read again.
@@ -836,11 +845,15 @@ public final class AccessibilityEngine: @unchecked Sendable {
 
     /// The controls behind a list that was read without replacing the one the model saw.
     final class AsideList {
+        /// A whole look, which the model gets when nothing happened since (`adoptLastLook`). Other lists serve one step only.
+        let mayBecomeTheList: Bool
         var elements: [Int: AXUIElement] = [:]
         var boxes: [Int: ScrollBox] = [:]
         var webIDs: Set<Int> = []
         /// Makes it the list that the model sees.
         var install: () -> Void = {}
+
+        init(mayBecomeTheList: Bool = false) { self.mayBecomeTheList = mayBecomeTheList }
     }
 
     /// From this limit on a list also names what does not fit in it and what is further down.
@@ -1027,7 +1040,9 @@ public final class AccessibilityEngine: @unchecked Sendable {
         let desktop = Self.desktopBounds() ?? CGRect(origin: .zero, size: screenSize)
         let rootBox = ScrollBox(rootEl, frame: hasFocusedWindow ? windowFrame : nil, parent: nil, app: pid, screen: desktop)
 
-        let windowsThen = aside == nil && !keepingSeen ? windowsOnScreen() : []
+        // The windows belong to every list that the model may get. Without them a click into the app beside the one in front
+        // counts as a click into the one in front, and is refused.
+        let windowsThen = keepingSeen || aside?.mayBecomeTheList == false ? [] : windowsOnScreen()
         // Next to the list the model saw, new controls get numbers of their own.
         let firstID = keepingSeen ? (lock.withLock { snapshotCache.keys.lazy.filter { !SheetGrid.isCell($0) }.max() } ?? 0) + 1 : 1
         var got = Walked(nextId: firstID)
@@ -1500,7 +1515,8 @@ public final class AccessibilityEngine: @unchecked Sendable {
                         }
                     } else if isInteractive, got.nodes.count < mostRead, listsRest || !isTool, let frame = shownPart {
                         let wantsValue = !isSensitiveInput && !isItem && (Self.valueBearingRoles.contains(role) || Self.valueBearingRoles.contains(subrole))
-                        let valStr: String? = wantsValue ? formattedValueAttr(el, role: role) : nil
+                        var valStr: String? = wantsValue ? formattedValueAttr(el, role: role) : nil
+                        if FieldHint.isEmpty(number: valStr, shown: attrs[base + 4] as? String) { valStr = nil }
                         let trimmedVal = valStr?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                         let isEmptyRowOrCell = Self.rowOrCellRoles.contains(role) && title.isEmpty && trimmedVal.isEmpty
 
@@ -1512,7 +1528,7 @@ public final class AccessibilityEngine: @unchecked Sendable {
 
                             let id = got.nextId
                             got.nextId += 1
-                            let snap = AXNodeSnapshot(
+                            var snap = AXNodeSnapshot(
                                 id: id,
                                 role: effectiveRole.replacingOccurrences(of: "AX", with: ""),
                                 title: title.isEmpty ? "(unlabeled)" : title,
@@ -1526,6 +1542,7 @@ public final class AccessibilityEngine: @unchecked Sendable {
                                 isSelected: isSelected,
                                 isExpanded: isExpanded
                             )
+                            if wantsValue, trimmedVal.isEmpty { snap.hint = FieldHint.of(attrs[base + 4] as? String, name: title) }
                             got.nodes.append(snap)
                             got.cache[id] = el
                             got.snaps[id] = snap
@@ -1693,8 +1710,9 @@ public final class AccessibilityEngine: @unchecked Sendable {
             var field = got.nodes[i]
             guard let name = LabelBeside.name(of: field, controls: got.nodes, texts: got.anchors) else { continue }
             field.title = name
+            field.hint = FieldHint.of(field.hint, name: name)
             if TargetResolver.isTextField(role: field.role), SensitiveFields.suggests(name) {
-                field.value = nil
+                (field.value, field.hint) = (nil, nil)
                 got.secureRects.append(field.frame)
             }
             got.nodes[i] = field
@@ -1801,7 +1819,7 @@ public final class AccessibilityEngine: @unchecked Sendable {
     /// the model right after (`adoptLastLook`).
     func lookAside(maxElements: Int, excludedAppNames: Set<String> = [], privacyShieldEnabled: Bool = true) -> (reading: ScreenReading, snapshot: DesktopContextSnapshot) {
         let startedAt = ProcessInfo.processInfo.systemUptime
-        let list = AsideList()
+        let list = AsideList(mayBecomeTheList: true)
         let snapshot = readFrontmost(
             maxElements: maxElements, excludedAppNames: excludedAppNames, privacyShieldEnabled: privacyShieldEnabled, aside: list
         )
@@ -2248,18 +2266,121 @@ public final class AccessibilityEngine: @unchecked Sendable {
         return EnterButton(frame: frame, isEnabled: Self.extractBool(multiAttrs(button, [kAXEnabledAttribute] as CFArray, count: 1)[0]) != false)
     }
 
-    /// Reads live dialogs. A slow app gets 350 ms in all.
-    private func dialogReader() -> DialogReader<AXUIElement> {
-        let deadline = ProcessInfo.processInfo.systemUptime + 0.35
-        let names = [kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute, kAXModalAttribute] as CFArray
+    /// What an app wants answered before it goes on. nil when it asks nothing.
+    func question(of pid: pid_t, privacyShieldEnabled: Bool = true, excludedAppNames: Set<String> = []) -> AppQuestion? {
+        liveQuestion(of: pid, privacyShieldEnabled: privacyShieldEnabled, excludedAppNames: excludedAppNames)?.question
+    }
+
+    /// Whether it asks something at this moment. Keys that are about to go to it wait for this, so it is one quick look at the
+    /// window in front, and an app that is slow to answer counts as one that asks nothing.
+    func isAsking(_ pid: pid_t, privacyShieldEnabled: Bool = true, excludedAppNames: Set<String> = []) -> Bool {
+        guard isTrusted(prompt: false) else { return false }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.015)
+        var ref: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &ref) == .success, let window = Self.asAXElement(ref),
+              dialogReader(within: 0.045, each: 0.015).question(on: window) != nil else { return false }
+        return question(of: pid, privacyShieldEnabled: privacyShieldEnabled, excludedAppNames: excludedAppNames) != nil
+    }
+
+    /// Presses that button in it, and clicks it when that did nothing. False when the app no longer asks this, or goes on asking.
+    func press(_ button: String, in question: AppQuestion, of pid: pid_t, privacyShieldEnabled: Bool = true, excludedAppNames: Set<String> = []) -> Bool {
+        func now() -> (question: AppQuestion, buttons: [AXUIElement])? {
+            liveQuestion(of: pid, privacyShieldEnabled: privacyShieldEnabled, excludedAppNames: excludedAppNames)
+        }
+        guard let there = now(), there.question == question, let at = question.buttons.firstIndex(of: button) else { return false }
+        let control = there.buttons[at]
+        // The next page of a browser that quits asks in the same words: only this very button says that nothing has happened.
+        func isGone(within seconds: TimeInterval) -> Bool {
+            let until = ProcessInfo.processInfo.systemUptime + seconds
+            repeat {
+                guard let still = now(), still.buttons.contains(where: { CFEqual($0, control) }) else { return true }
+                usleep(60_000)
+            } while ProcessInfo.processInfo.systemUptime < until
+            return false
+        }
+        if pressOnce(control, in: pid).outcome != .notPressed, isGone(within: 0.8) { return true }
+        guard let frame = frameAttr(control) else { return false }
+        let point = CGPoint(x: frame.midX, y: frame.midY), reader = dialogReader()
+        guard refusal(toPressAt: point, for: [pid], bringForward: true) == nil else { return false }
+        // Were it gone by now, the click would go to the page behind it.
+        var hit = liveElement(at: point)?.element
+        for _ in 0..<4 {
+            guard let here = hit, !CFEqual(here, control) else { break }
+            hit = reader.parent(here)
+        }
+        guard let hit, CFEqual(hit, control) else { return false }
+        InputInjector.shared.clickPreservingCursor(at: point)
+        return isGone(within: 0.8)
+    }
+
+    /// The question of an app and its buttons. It is on the window in front, or on one of the first: a browser asks in a window
+    /// of its own. An app can be slow to answer while it asks, and nothing waits for this.
+    private func liveQuestion(of pid: pid_t, privacyShieldEnabled: Bool, excludedAppNames: Set<String>) -> (question: AppQuestion, buttons: [AXUIElement])? {
+        guard isTrusted(prompt: false) else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 1)
+        guard blockedAppReason(for: app, privacyShieldEnabled: privacyShieldEnabled, excludedAppNames: excludedAppNames) == nil else { return nil }
+        func attribute(_ name: String) -> CFTypeRef? {
+            var ref: CFTypeRef?
+            return AXUIElementCopyAttributeValue(app, name as CFString, &ref) == .success ? ref : nil
+        }
+        let reader = dialogReader(within: 3, each: 1)
+        var seen: [AXUIElement] = []
+        func asked(on window: AXUIElement) -> (question: AppQuestion, buttons: [AXUIElement])? {
+            guard !seen.contains(where: { CFEqual($0, window) }) else { return nil }
+            seen.append(window)
+            guard let dialog = reader.question(on: window) else { return nil }
+            let buttons = reader.buttons(in: dialog), question = AppQuestion(text: reader.read(dialog).text, buttons: buttons.map(\.name))
+            return question.isAsked ? (question, buttons.map(\.node)) : nil
+        }
+        if let front = Self.asAXElement(attribute(kAXFocusedWindowAttribute)), let found = asked(on: front) { return found }
+        for window in (attribute(kAXWindowsAttribute) as? [AXUIElement] ?? []).prefix(4) {
+            if let found = asked(on: window) { return found }
+        }
+        return nil
+    }
+
+    /// What the button right beside the field with the keyboard is called, when it sends what stands there. Read live, as it
+    /// often comes only once something is typed. nil when there is none, or when Return alone only begins a new line.
+    /// A slow app gets 200 ms in all.
+    func sendButton(for text: String, isReturnAlone: Bool, sends: (String) -> Bool) -> String? {
+        guard isTrusted(prompt: false), let field = focused(), let frame = frameAttr(field), stringAttr(field, kAXSubroleAttribute) != "AXSearchField",
+              OutboundSendPolicy.field(label: stringAttr(field, kAXDescriptionAttribute) ?? stringAttr(field, kAXTitleAttribute) ?? "", isSearchField: false) == .message,
+              !isReturnAlone || SendButtonReader<AXUIElement>.returnSends(in: frame, text: text) else { return nil }
+        let deadline = ProcessInfo.processInfo.systemUptime + 0.20
+        let names = [kAXRoleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXPositionAttribute, kAXSizeAttribute] as CFArray
         func related(_ el: AXUIElement, _ attribute: String) -> CFTypeRef? {
             AXUIElementSetMessagingTimeout(el, 0.10)
             var ref: CFTypeRef?
             return AXUIElementCopyAttributeValue(el, attribute as CFString, &ref) == .success ? ref : nil
         }
-        return DialogReader(
+        return SendButtonReader<AXUIElement>(
             traits: { el in
                 AXUIElementSetMessagingTimeout(el, 0.10)
+                let a = self.multiAttrs(el, names, count: 5)
+                return .init(isButton: a[0] as? String == "AXButton", name: Self.firstNonEmptyStrings(a[1], a[2], nil, nil) ?? "",
+                             frame: Self.extractFrame(posRaw: a[3], sizeRaw: a[4]))
+            },
+            parent: { Self.asAXElement(related($0, kAXParentAttribute)) },
+            children: { related($0, kAXChildrenAttribute) as? [AXUIElement] ?? [] },
+            isSame: { CFEqual($0, $1) },
+            isOutOfTime: { ProcessInfo.processInfo.systemUptime > deadline }
+        ).name(beside: field, sends: sends)
+    }
+
+    /// Reads live dialogs. A slow app gets 350 ms in all, unless there is more time.
+    private func dialogReader(within seconds: TimeInterval = 0.35, each: Float = 0.10) -> DialogReader<AXUIElement> {
+        let deadline = ProcessInfo.processInfo.systemUptime + seconds
+        let names = [kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute, kAXModalAttribute] as CFArray
+        func related(_ el: AXUIElement, _ attribute: String) -> CFTypeRef? {
+            AXUIElementSetMessagingTimeout(el, each)
+            var ref: CFTypeRef?
+            return AXUIElementCopyAttributeValue(el, attribute as CFString, &ref) == .success ? ref : nil
+        }
+        return DialogReader(
+            traits: { el in
+                AXUIElementSetMessagingTimeout(el, each)
                 let raw = self.multiAttrs(el, names, count: 6), a = raw.map { $0 as? String ?? "" }
                 return .init(role: a[0], subrole: a[1], title: a[2], label: a[3], value: a[4], isModal: Self.extractBool(raw[5]) ?? false)
             },
@@ -2539,7 +2660,7 @@ public final class AccessibilityEngine: @unchecked Sendable {
                         shortcut: MenuCommand.shortcut(character: got[5] as? String, modifiers: (got[6] as? NSNumber)?.intValue ?? 0, virtualKey: (got[7] as? NSNumber)?.intValue),
                         action: got[4] as? String, isOn: (got[8] as? String)?.isEmpty == false
                     ),
-                    element: element
+                    element: element, app: pid
                 ))
             }
             for child in children { walk(child, path: path, depth: depth + 1) }
@@ -2580,41 +2701,48 @@ public final class AccessibilityEngine: @unchecked Sendable {
         return item
     }
 
-    /// Invoke a frontmost app's native macOS menu bar item in ~15 ms via `kAXPressAction` with zero cursor movement.
-    public func invokeMenuItem(
-        matching query: String,
-        excludedAppNames: Set<String> = [],
-        privacyShieldEnabled: Bool = true
-    ) -> PressResult {
-        func refused(_ why: String) -> PressResult { PressResult(.notPressed, detail: why) }
-        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty else { return refused("Empty menu target") }
-        guard isTrusted(prompt: false) else { return refused("Accessibility permission not granted") }
-        guard let front = NSWorkspace.shared.frontmostApplication else { return refused("No frontmost app") }
-
+    /// The app in front when its menus may be used, or why not.
+    private func menusInFront(excludedAppNames: Set<String>, privacyShieldEnabled: Bool) -> (app: (pid: pid_t, name: String)?, refusal: String) {
+        guard isTrusted(prompt: false) else { return (nil, "Accessibility permission not granted") }
+        guard let front = NSWorkspace.shared.frontmostApplication else { return (nil, "No frontmost app") }
         let appName = front.localizedName ?? ""
         let bundleID = front.bundleIdentifier ?? ""
         if PrivacyAppPolicy.isSystemSecurityOrSelf(bundleID: bundleID) {
-            return refused("Blocked menu access on protected/self app")
+            return (nil, "Blocked menu access on protected/self app")
         }
         if privacyShieldEnabled && PrivacyAppPolicy.isPrivacyBlocked(appName: appName, bundleID: bundleID, userExcludedApps: excludedAppNames) {
-            return refused("Blocked menu access on Privacy Shield app (\(appName))")
+            return (nil, "Blocked menu access on Privacy Shield app (\(appName))")
         }
+        return ((front.processIdentifier, appName), "")
+    }
 
-        let target: CachedMenuItem
-        if let known = knownMenuItem(q, of: front.processIdentifier) {
-            target = known
-        } else {
-            let items = readMenuItems(of: front.processIdentifier)
-            guard !items.isEmpty else { return refused(MenuCommand.closedDetail(app: appName)) }
-            switch MenuCommand.find(q, in: items.map(\.command)) {
-            case .one(let index): target = items[index]
-            case .refused(let why): return refused(why)
-            }
+    /// The way to the command that a step means but does not name itself: `MenuCommand.way(meantBy:in:app:)`.
+    func menuWay(meantBy step: ActionStep, excludedAppNames: Set<String> = [], privacyShieldEnabled: Bool = true) -> String? {
+        guard let asked = step.target ?? step.label, let app = menusInFront(excludedAppNames: excludedAppNames, privacyShieldEnabled: privacyShieldEnabled).app,
+              knownMenuItem(asked, of: app.pid) == nil else { return nil }
+        return MenuCommand.way(meantBy: step, in: readMenuItems(of: app.pid).map(\.command), app: app.name)
+    }
+
+    /// The command in the menus of the app in front that a step names. Nothing is touched yet, so a step that is refused here
+    /// has changed nothing.
+    func menuItem(matching query: String, excludedAppNames: Set<String> = [], privacyShieldEnabled: Bool = true) -> MenuTarget {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return .refused("Empty menu target") }
+        let front = menusInFront(excludedAppNames: excludedAppNames, privacyShieldEnabled: privacyShieldEnabled)
+        guard let app = front.app else { return .refused(front.refusal) }
+        if let known = knownMenuItem(q, of: app.pid) { return .found(known) }
+        let items = readMenuItems(of: app.pid)
+        guard !items.isEmpty else { return .refused(MenuCommand.closedDetail(app: app.name)) }
+        switch MenuCommand.find(q, in: items.map(\.command), app: app.name) {
+        case .one(let index): return .found(items[index])
+        case .refused(let why): return .refused(why)
         }
+    }
 
+    /// Chooses it in ~15 ms via `kAXPressAction`, with zero cursor movement.
+    func choose(_ target: CachedMenuItem) -> PressResult {
         // Many menu items open a dialog, and then the app answers only once that dialog is closed.
-        let tried = pressOnce(target.element, in: front.processIdentifier)
+        let tried = pressOnce(target.element, in: target.app)
         switch tried.outcome {
         case .pressed:
             // A switch says what it is now, when the app keeps that up to date while the menu is closed.
@@ -2625,7 +2753,7 @@ public final class AccessibilityEngine: @unchecked Sendable {
             }
             return PressResult(.pressed, detail: "Menu '\(target.command.fullPath)' invoked\(MenuCommand.onDetail(was: target.command.isOn, now: now))")
         case .uncertain: return .uncertain("Menu '\(target.command.fullPath)'")
-        case .notPressed: return refused("Menu '\(target.command.fullPath)' could not be invoked (\(tried.error.rawValue))")
+        case .notPressed: return PressResult(.notPressed, detail: "Menu '\(target.command.fullPath)' could not be invoked (\(tried.error.rawValue))")
         }
     }
 
@@ -2983,7 +3111,7 @@ public final class AccessibilityEngine: @unchecked Sendable {
                 chooseOption(in: $0, what: TargetResolver.describe(role: node.role, title: node.title, redactSecrets: privacyShieldEnabled), app: browser)
             }
         }) {
-            return pageResult
+            return (pageResult.ok, pageResult.point, privacyShieldEnabled ? PrivacyRedactor.redactText(pageResult.detail) : pageResult.detail)
         }
         lock.lock()
         let el = elementCache[id]
@@ -3010,7 +3138,7 @@ public final class AccessibilityEngine: @unchecked Sendable {
             switch makeReady(id: id, privacyShieldEnabled: privacyShieldEnabled, excludedAppNames: excludedAppNames) {
             case .refused(let why): return (false, snap?.center, why)
             case .ready(let node):
-                let written = writeDate(value, in: el, what: what)
+                let written = value.isEmpty ? emptyDate(in: el, what: what) : writeDate(value, in: el, what: what)
                 return (written.ok, node.center, written.detail)
             }
         }
@@ -3031,13 +3159,15 @@ public final class AccessibilityEngine: @unchecked Sendable {
         if !needsEnter, !value.isEmpty, stringAttr(el, kAXValueAttribute) == value, Self.extractBool(multiAttrs(el, [kAXFocusedAttribute] as CFArray, count: 1)[0]) == true {
             return (true, snap?.center, "\(what) already reads \"\(value.prefix(60))\"")
         }
+        // A value that is only set has no Tab or line break behind it.
+        let isNumber = TargetResolver.isNumberField(role: snap?.role ?? ""), goesOn = isNumber && NumberTyping.split(value)?.behind.isEmpty == false
         // Some apps show a value that is put into a box of a tool bar and take no notice of it. What is typed there counts.
-        if !preferClickAndType, !needsEnter || backgroundOnly {
+        if !preferClickAndType, !goesOn, !needsEnter || backgroundOnly {
             if !backgroundOnly {
                 AXUIElementSetAttributeValue(el, kAXFocusedAttribute as CFString, kCFBooleanTrue)
             }
             InputClock.noteInput()
-            if let number = Double(value), TargetResolver.isNumberField(role: snap?.role ?? ""),
+            if isNumber, let number = Double(value),
                AXUIElementSetAttributeValue(el, kAXValueAttribute as CFString, number as CFNumber) == .success {
                 var nowRef: CFTypeRef?
                 if AXUIElementCopyAttributeValue(el, kAXValueAttribute as CFString, &nowRef) == .success, (nowRef as? NSNumber)?.doubleValue == number { return (true, snap?.center, "AXSetValue #\(id)") }
@@ -3050,6 +3180,7 @@ public final class AccessibilityEngine: @unchecked Sendable {
                     : nil
                 // Strictly require `readBack == value` (do NOT treat `readBack == nil` as success).
                 if let readBack, readBack == value {
+                    if value.isEmpty { return (true, snap?.center, "\(what) is empty now") }
                     return needsEnter ? enter() : (true, snap?.center, "AXSetValue #\(id)")
                 }
             }
@@ -3074,7 +3205,20 @@ public final class AccessibilityEngine: @unchecked Sendable {
             } else if let why = enterField(id: id, privacyShieldEnabled: privacyShieldEnabled, excludedAppNames: excludedAppNames) {
                 return (false, pt, why)
             }
-            if !isSecureField(el, snap: snap) {
+            let isSecret = isSecureField(el, snap: snap)
+            if value.isEmpty {
+                let emptied = empty(el, what: what, isNumber: isNumber, isSecret: isSecret)
+                return (emptied.ok, pt, privacyShieldEnabled ? PrivacyRedactor.redactText(emptied.detail) : emptied.detail)
+            }
+            // A box of a date does not take every number, and can get more than its own part.
+            if isNumber, let date = typeDate(value) { return (date.ok, pt, date.detail) }
+            if !isSecret, isNumber, let snap, let typed = typeNumber(
+                value, into: el, snap, isInPage: inWebArea, overAll: true, isNamed: true, privacyShieldEnabled: privacyShieldEnabled
+            ) {
+                let inside = (NumberTyping.split(value)?.inside ?? value).prefix(60)
+                return (typed.took != false, pt, typed.took == false ? typed.detail : "Focused & typed into #\(id): \"\(inside)\" is now the whole text of \(what)\(typed.detail)")
+            }
+            if !isSecret {
                 InputInjector.shared.pressHotkey(["cmd", "a"])
                 usleep(20_000)
             }
@@ -3092,7 +3236,7 @@ public final class AccessibilityEngine: @unchecked Sendable {
                 if AXUIElementCopyAttributeValue(el, kAXValueAttribute as CFString, &readBackRef) == .success,
                    let readBack = readBackRef as? String,
                    readBack == value {
-                    return (true, snap?.center, "AXSetValue #\(id)")
+                    return (true, snap?.center, value.isEmpty ? "\(what) is empty now" : "AXSetValue #\(id)")
                 }
             }
         }
@@ -3266,7 +3410,7 @@ public final class AccessibilityEngine: @unchecked Sendable {
         return (nil, "AX #\(snap.id) is gone: the screen changed since it was listed. Re-check the screen and use a current id or x/y.")
     }
 
-    private func isSecureField(_ el: AXUIElement, snap: AXNodeSnapshot?) -> Bool {
+    func isSecureField(_ el: AXUIElement, snap: AXNodeSnapshot?) -> Bool {
         if IsSecureEventInputEnabled() { return true }
         let role = stringAttr(el, kAXRoleAttribute) ?? ""
         let subrole = stringAttr(el, kAXSubroleAttribute) ?? ""

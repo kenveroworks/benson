@@ -22,6 +22,7 @@ using Benson.Linux.Platform.Portal;
 using Benson.Linux.Platform.Security;
 using Benson.Linux.Platform.Tools;
 using Benson.Linux.Platform.Vision;
+using Benson.Linux.Platform.Web;
 using Benson.Linux.UI;
 using Benson.Windows.Audio;
 
@@ -97,7 +98,7 @@ internal sealed class AvaloniaClipboardBridge : IClipboardBridge
 /// Benson on Linux: owns the platform engines, the shared core (state, wake and speech, orchestrator,
 /// safety) and the windows, and wires them together the same way the Windows app does.
 /// </summary>
-internal sealed class LinuxBensonApplication : IOverlayHost, IOwnWindowsProvider, IDisposable
+internal sealed partial class LinuxBensonApplication : IOverlayHost, IOwnWindowsProvider, IDisposable
 {
     private readonly IClassicDesktopStyleApplicationLifetime _lifetime;
     private readonly LinuxPlatform _platform;
@@ -154,7 +155,7 @@ internal sealed class LinuxBensonApplication : IOverlayHost, IOwnWindowsProvider
         _secrets = secrets;
         _state = state;
         AssistantName.Follow(_state);
-        _memory = new JarvisMemoryStore { IsOn = () => state.UsesMemory };
+        _memory = new JarvisMemoryStore { IsOn = () => state.UsesMemory, LearnsFacts = () => state.LearnsFacts };
         _channel = channel;
 
         _platform.Accessibility.UpdateExcludedApps(_state.ExcludedAppNameSet());
@@ -180,6 +181,7 @@ internal sealed class LinuxBensonApplication : IOverlayHost, IOwnWindowsProvider
 
         OpenRouterPrivacyStore.Begin();
         if (_state.ProviderChoice == LLMProviderChoice.OpenRouter) _ = OpenRouterPrivacyStore.Shared.RefreshIfStale();
+        _state.ChatGPT.StartKeepingFresh();
         _orchestrator = new JarvisOrchestrator(
             _state, _secrets, _safety, _journal, _memory, _guide,
             _platform.Accessibility, _platform.Input, _platform.Vision, _platform.Recorder, _platform.Tools,
@@ -191,6 +193,7 @@ internal sealed class LinuxBensonApplication : IOverlayHost, IOwnWindowsProvider
             OpenedSites = new OpenedSites(BensonPaths.OpenedSitesFilePath),
             Conversation = new ConversationMemory(BensonPaths.ConversationFilePath, () => _state.RemembersConversation),
             Shortcuts = new VoiceShortcutStore(),
+            Skills = new(new SkillStore(BensonPaths.SkillsFilePath, () => _state.UsesSkills), new SkillRecorder(() => _state.UsesSkills)) { Habits = new SkillHabits(BensonPaths.SkillHabitsFilePath, () => _state.SuggestsSkills) },
             CurrentAddress = _wakeStt.CurrentAddress,
             ConsumeLatestAddress = _wakeStt.ConsumeLatestAddress,
             SecondsSinceLastWord = _wakeStt.SecondsSinceLastWord,
@@ -238,8 +241,9 @@ internal sealed class LinuxBensonApplication : IOverlayHost, IOwnWindowsProvider
             SecondsSinceInput = () => _platform.Input.HasGlobalMonitor ? (Environment.TickCount64 - _platform.Input.LastInputAt) / 1000.0 : 0,
             IsFilmOrTalk = () => _platform.Accessibility.HasFullScreenAppInFront,
             IsPointerOnCard = () => _topBar.IsPointerOnUpdateCard,
-            Open = page => _ = OpenInBrowser(page),
-            Write = () => OpenLink(AboutBenson.Feedback),
+            Open = OpenInBrowser,
+            Secrets = _secrets,
+            OpenSettings = ShowSettingsWindow,
             OnAppThread = action => Dispatcher.UIThread.Post(action)
         });
         _updateTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
@@ -290,7 +294,11 @@ internal sealed class LinuxBensonApplication : IOverlayHost, IOwnWindowsProvider
                 else _orchestrator.EmergencyStop();
             },
             onUndo: () => _ = _orchestrator.UndoLastTaskAsync(),
-            onResolveConfirmation: approved => _safety.Answer(approved, p => _state.PendingConfirmation = p, _tts.Stop),
+            onResolveConfirmation: approved =>
+            {
+                if (!approved && _state.PendingConfirmation is not null) _state.AppendLog(SafetyGate.TurnedDownWithClick);
+                _safety.Answer(approved, p => _state.PendingConfirmation = p, _tts.Stop);
+            },
             onResume: () => _orchestrator.ResumeFromUserPause(),
             onSubmit: cmd =>
             {
@@ -309,6 +317,12 @@ internal sealed class LinuxBensonApplication : IOverlayHost, IOwnWindowsProvider
             isPointerKnown: !_platform.Session.IsWayland) { News = _news };
         _reply = new ReplyCardWindow(_state, () => _topBar.ScreenRect(), text => _platform.Tools.SetClipboard(text));
         _overlays = new OverlayManager(_state, _guide, () => _topBar);
+        _reply.InkAreas = () => _overlays.InkAreas;
+        _overlays.IsActing = () => _platform.Input.IsCurrentlyActing;
+        _overlays.IsCovered = p => _topBar.ScreenRect()?.Contains(p) == true || _reply.ScreenRect()?.InsetBy(12, 12).Contains(p) == true;
+        _overlays.Click = _platform.Input.PassOnClick;
+        _overlays.Scroll = _platform.Input.PassOnScroll;
+        _overlays.InkChanged += _reply.KeepOffInk;
         _settings = new SettingsWindow(BuildSettingsHost());
 
         var avaloniaClipboard = new AvaloniaClipboardBridge(() => TopLevel.GetTopLevel(_topBar)?.Clipboard, _platform.Tools.Clipboard);
@@ -422,6 +436,7 @@ internal sealed class LinuxBensonApplication : IOverlayHost, IOwnWindowsProvider
         if (!_state.HasUsablePrimaryProvider || !_state.HasCompletedOnboarding)
             DispatcherTimer.RunOnce(() => _settings.ShowTab(0), TimeSpan.FromMilliseconds(300));
         _news.AfterStart(_state, Program.Version);
+        _ = GiveWebViewsAsync();
     }
 
     private SettingsHost BuildSettingsHost() => new(
@@ -438,7 +453,7 @@ internal sealed class LinuxBensonApplication : IOverlayHost, IOwnWindowsProvider
         NewSession: () =>
         {
             _orchestrator.ClearSession();
-            _state.ShowReply(JarvisOrchestrator.NewSessionReply, autoHideAfter: 2.0, speak: false);
+            _state.ShowBarNote(JarvisOrchestrator.NewSessionReply, 2);
         },
         DownloadParakeet: () => _ = DownloadParakeetAsync(),
         RemoveParakeet: () => _ = RemoveParakeetAsync(),
@@ -456,12 +471,16 @@ internal sealed class LinuxBensonApplication : IOverlayHost, IOwnWindowsProvider
         VoiceShortcuts: _orchestrator.Shortcuts,
         OpenShortcutsFile: () => _orchestrator.Shortcuts?.OpenInDefaultEditor(_platform.Tools),
         OpenFile: _platform.Tools.OpenFileInDefaultEditor,
+        Skills: _orchestrator.SkillEditing,
         RunScheduled: item => _orchestrator.ScheduledItemIsDue(item, secondsLate: 0),
         SeesInput: _platform.Input.HasGlobalMonitor,
         Input: _platform.Input,
         OpenBrowser: OpenInBrowser,
         OpenLink: OpenLink,
         News: _news,
+        MiniApps: () => _orchestrator.MiniApps,
+        BackgroundTasks: () => _orchestrator.Errands,
+        NoOwnBrowser: () => _noOwnBrowser,
         PrivacyMaskingWarning: () => _masking.Warning(true),
         LoadModels: () => OpenRouterCatalog.FetchCatalogAsync(),
         PreviewVoice: () => _tts.Speak($"Hi, I'm {AssistantName.Current}. This is how replies will sound.", _state.VoiceReplyChoice, _wakeStt.SetOutputSpeechMuted),
@@ -528,7 +547,7 @@ internal sealed class LinuxBensonApplication : IOverlayHost, IOwnWindowsProvider
                 ("Browser hidden for a site", SensitiveSiteGuard.Shared.HiddenBrowsers.Count > 0 ? "yes" : "no"),
                 ("Listening", _state.IsWakeListeningEnabled ? "on" : "off")
             ],
-            Models: [("Anthropic", _state.AnthropicFastModel), ("OpenAI", _state.OpenAIFastModel), ("OpenRouter", _state.OpenRouterModelId)],
+            Models: [("Anthropic", _state.AnthropicFastModel), ("OpenAI", _state.OpenAIFastModel), ("ChatGPT", _state.ChatGPTModelId), ("OpenRouter", _state.OpenRouterModelId), ("DeepSeek", _state.DeepSeekModelId)],
             Permissions: Capabilities().Concat([("Microphone", perms.Microphone ? "ok" : "unavailable")]).ToList(),
             Timings: [],
             LastError: _state.LastErrorMessage,
@@ -782,13 +801,13 @@ internal sealed class LinuxBensonApplication : IOverlayHost, IOwnWindowsProvider
         else _drawingTimer.Stop();
     });
 
-    /// <summary>Drawings go, or wait, when the user leaves the app they were made on.</summary>
+    /// <summary>What marks something in an app goes when the user leaves that.</summary>
     private void WatchDrawings()
     {
         if (_disposed || Interlocked.Exchange(ref _drawingCheckBusy, 1) != 0) return;
         _ = Task.Run(() =>
         {
-            try { _state.WatchDrawings(_platform.Accessibility.GetFrontmostApp().Pid); }
+            try { _state.HandleForegroundAppChanged(_platform.Accessibility.GetFrontmostApp().Pid); }
             catch { }
             finally { Interlocked.Exchange(ref _drawingCheckBusy, 0); }
         });
@@ -935,13 +954,15 @@ internal sealed class LinuxBensonApplication : IOverlayHost, IOwnWindowsProvider
 
     public async Task<(int Closed, IReadOnlyList<string> StillOpen)> CloseOwnWindowsAsync() => await Dispatcher.UIThread.InvokeAsync<(int, IReadOnlyList<string>)>(() =>
     {
-        int closed = (_settingsWentWithCommand ? 1 : 0) + (_settings.IsVisible ? 1 : 0);
+        int closed = (_settingsWentWithCommand ? 1 : 0) + (_settings.IsVisible ? 1 : 0) + (_pageWindow is null ? 0 : 1);
+        ClosePageWindow();
         _settingsWentWithCommand = false;
         _settings.Hide();
         return (closed, []);
     });
     public void RecordCommandHistory(string command) => _topBar.RecordCommandHistory(command);
-    public Task<T> WithStatusPillDodgeAsync<T>(PointD globalPoint, Func<Task<T>> action) => _topBar.WithTemporaryDodgeAsync(globalPoint, action);
+    public Task<T> WithStatusPillDodgeAsync<T>(PointD globalPoint, Func<Task<T>> action) =>
+        _topBar.WithTemporaryDodgeAsync(globalPoint, _errandCards is { } cards ? () => cards.WithDodgeAsync(globalPoint, action) : action);
     public void SyncStatusPillNow() => _topBar?.SyncNow();
     public Task LeaveTypingAsync() => _topBar.LeaveTypingAsync();
     public bool IsTyping => _topBar is { IsTypingMode: true };
@@ -968,7 +989,7 @@ internal sealed class LinuxBensonApplication : IOverlayHost, IOwnWindowsProvider
     public void NewSession()
     {
         _orchestrator.ClearSession();
-        _state.ShowReply(JarvisOrchestrator.NewSessionReply, autoHideAfter: 2.0, speak: false);
+        _state.ShowBarNote(JarvisOrchestrator.NewSessionReply, 2);
     }
     public void ToggleListening() => SetListening(!_state.IsWakeListeningEnabled);
     public string? MicFailure => _wakeStt.LastMicFailureDetail;
@@ -993,6 +1014,8 @@ internal sealed class LinuxBensonApplication : IOverlayHost, IOwnWindowsProvider
                 var list = new List<RectD>();
                 if (_topBar.ScreenRect() is { } t) list.Add(t);
                 if (_reply.ScreenRect() is { } r) list.Add(r);
+                if (_errandCards?.ScreenRect() is { } c) list.Add(c);
+                list.AddRange(GtkFrame.Frames);
                 if (_settings.IsVisible)
                 {
                     double s = _settings.Screens.Primary?.Scaling ?? 1.0;
@@ -1012,13 +1035,9 @@ internal sealed class LinuxBensonApplication : IOverlayHost, IOwnWindowsProvider
         if (!_overlays.IsEnabled) return null; // no compositor: the screenshot masks Benson's windows instead
         var hidden = await Dispatcher.UIThread.InvokeAsync(() =>
         {
-            var list = new List<Window>();
-            foreach (var w in new Window[] { _topBar, _reply }.Concat(_overlays.Windows))
-            {
-                if (!w.IsVisible) continue;
-                WindowHints.SetOpacity(w, 0);
-                list.Add(w);
-            }
+            var list = new Window?[] { _topBar, _reply, _errandCards }.Concat(_overlays.Windows).Where(static w => w is { IsVisible: true })
+                .Select(static w => WindowHints.Xid(w!)).Concat(GtkFrame.Numbers).ToList();
+            foreach (nuint window in list) WindowHints.SetOpacity(window, 0);
             return list;
         });
         if (hidden.Count == 0) return null;
@@ -1026,13 +1045,13 @@ internal sealed class LinuxBensonApplication : IOverlayHost, IOwnWindowsProvider
         return new RestoreOpacity(hidden);
     }
 
-    private sealed class RestoreOpacity(List<Window> windows) : IAsyncDisposable
+    private sealed class RestoreOpacity(List<nuint> windows) : IAsyncDisposable
     {
         public async ValueTask DisposeAsync()
         {
             await Dispatcher.UIThread.InvokeAsync(() =>
             {
-                foreach (var w in windows) WindowHints.SetOpacity(w, 1);
+                foreach (nuint w in windows) WindowHints.SetOpacity(w, 1);
             });
         }
     }
@@ -1055,6 +1074,7 @@ internal sealed class LinuxBensonApplication : IOverlayHost, IOwnWindowsProvider
         _liveScreen.Dispose();
         try { _platform.Vision.StopLiveBuffer(); } catch { }
         try { _earlybird.StopAndSuppress(); } catch { }
+        try { CloseWebViews(); } catch { }
         try { _tray?.Dispose(); } catch { }
         try { _topBar.DisposeBar(); } catch { }
         try { _reply.DisposeCard(); } catch { }

@@ -93,7 +93,28 @@ public sealed partial class JarvisOrchestrator
         if (!cameForward && !(await _tools.OpenAppAsync(name, excluded, ct).ConfigureAwait(false)).Ok) return false;
         _vision.InvalidateBuffer();
         _state.AppendLog($"Switched back to {name}");
-        RecordTier0(command, $"open_app {name}");
+        RecordTier0(command, $"open_app {name}", new() { Op = "open_app", Target = name });
+        return true;
+    }
+
+    /// <summary>"Switch to the second terminal tab". False when another thing is asked for, or when the app has no keys for it: then the model looks.</summary>
+    private async Task<bool> WentToTabAsync(string command, IReadOnlySet<string> excluded, CancellationToken ct)
+    {
+        if (TabPlace.Asked(command) is not { } asked) return false;
+        var (open, front) = WindowsNow();
+        if (asked.AppAmong(open.Select(static w => w.App).Prepend(front)) is not { } app || asked.KeysIn(app, HostPlatform.IsLinux) is not { } keys ||
+            IsAppProtectedOrPrivacyBlocked(app.AppName, app.ProcessName, app.Pid, excluded)) return false;
+        if (app.Pid != front.Pid)
+        {
+            if (SafetyGate.EvaluateRisk(new ActionStep { Op = "open_app", Target = app.AppName }, excludedAppNames: excluded, privacyShieldEnabled: _state.EnablePrivacyShield) is not null ||
+                !await ComeForwardAsync(app, ct).ConfigureAwait(false)) return false;
+            lock (_lock) _unsent.OpenedApp();
+        }
+        if (IsFrontmostProtectedOrPrivacyBlocked(out var now, excluded) || now.Pid != app.Pid) return false;
+        _input.PressHotkey(keys);
+        _vision.InvalidateBuffer();
+        _state.AppendLog($"Went to a tab of {app.AppName} by its place");
+        RecordTier0(command, $"went to that tab of {app.AppName}", new() { Op = "hotkey", Keys = [.. keys] });
         return true;
     }
 
@@ -116,13 +137,15 @@ public sealed partial class JarvisOrchestrator
 
     /// <summary>Puts the window in front, or that of the app or title in <paramref name="target"/>, in its place. The app is opened if needed.</summary>
     /// <param name="isAgain">It was put there before the first step, and now it has to be in front as well.</param>
-    private async Task<WindowMove> ArrangeWindowAsync(WindowTileLayout layout, string? target, CancellationToken ct, bool isAgain = false)
+    /// <param name="leavesFullScreen">Making it fill the screen is meant to end its full screen, too.</param>
+    private async Task<WindowMove> ArrangeWindowAsync(WindowTileLayout layout, string? target, CancellationToken ct, bool isAgain = false, bool leavesFullScreen = false)
     {
         lock (_lock) _windowsArrangedBy = _activeTaskId;
-        var move = BeginMove(layout, target, isAgain);
+        var move = BeginMove(layout, target, isAgain, leavesFullScreen);
         await using var stop = ct.Register(move.Stop);
         var result = await move.Result.ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
+        _lastArrangedApp = result.Worked ? result.App ?? target : null;
         return result;
     }
 
@@ -131,7 +154,7 @@ public sealed partial class JarvisOrchestrator
     /// front one after the other, in the order they were named. The same move asked for again while it goes on, or right
     /// after it, is that move.
     /// </summary>
-    private MovingWindow BeginMove(WindowTileLayout layout, string? target, bool isAgain = false)
+    private MovingWindow BeginMove(WindowTileLayout layout, string? target, bool isAgain = false, bool leavesFullScreen = false)
     {
         string key = target is null ? string.Empty : NameMatcher.Joined(target);
         long began = Stopwatch.GetTimestamp();
@@ -161,7 +184,7 @@ public sealed partial class JarvisOrchestrator
                     var opened = await opening.ConfigureAwait(false);
                     if (before is not null) await before.Move.Result.ConfigureAwait(false);
                     stop.Token.ThrowIfCancellationRequested();
-                    moved = await CarryOutAsync(opened, layout, stop.Token).ConfigureAwait(false);
+                    moved = await CarryOutAsync(opened, layout, leavesFullScreen, stop.Token).ConfigureAwait(false);
                     if (moved.Worked) moved = moved with { Layout = layout };
                 }
                 catch (OperationCanceledException) { moved = WindowMove.Failed($"{target ?? "The window"} was asked for in another place, or not any more"); }
@@ -171,10 +194,10 @@ public sealed partial class JarvisOrchestrator
                 _state.AppendLog($"Window: {RedactIfEnabled(moved.Detail)}, {Stopwatch.GetElapsedTime(began).TotalMilliseconds:0} ms");
                 return moved;
             });
-            // While a window leaves full screen, the next app waits: it would take the keys, and the place in front.
+            // While a window leaves full screen or goes into it, the next app waits: it would take the keys, and the place in front.
             _windowTurn = Task.Run(async () =>
             {
-                try { if (!(await opening.ConfigureAwait(false)).IsFullScreen) return; }
+                try { if (!(await opening.ConfigureAwait(false)).IsFullScreen && layout != WindowTileLayout.FullScreen) return; }
                 catch (Exception) { return; }
                 await result.ConfigureAwait(false);
             });
@@ -212,7 +235,7 @@ public sealed partial class JarvisOrchestrator
 
     /// <summary>The move that did this step before the first one, if there was one.</summary>
     private static MovingWindow? WentFirst(StepRun run, ActionStep step) =>
-        step.Op == "arrange_window" && !string.IsNullOrWhiteSpace(step.Target) && WindowArranger.LayoutOf(step.Layout) is { } layout && layout != WindowTileLayout.Maximize &&
+        step.Op == "arrange_window" && !string.IsNullOrWhiteSpace(step.Target) && WindowArranger.LayoutOf(step.Layout) is { } layout && !WindowArranger.IsWholeScreen(layout) &&
         run.SaidFirst.TryGetValue(NameOfApp(step.Target), out var first) && first.Layout == layout ? first.Move : null;
 
     /// <summary>What the model has to know about them, when it did not ask for them itself.</summary>
@@ -247,13 +270,51 @@ public sealed partial class JarvisOrchestrator
             : new(app, name, _ax.PlacementOf(app.MainWindowHandle)?.IsFullScreen ?? false);
     }
 
-    private async Task<WindowMove> CarryOutAsync(WindowToMove opened, WindowTileLayout layout, CancellationToken ct)
+    private async Task<WindowMove> CarryOutAsync(WindowToMove opened, WindowTileLayout layout, bool leavesFullScreen, CancellationToken ct)
     {
         if (opened.App is not { } app) return opened.Over ?? WindowMove.Failed("There is no window to arrange");
-        var outcome = await WindowArranger.RunAsync(layout, new LiveWindow(_ax, _input, app.MainWindowHandle, ct)).ConfigureAwait(false);
+        // It is across the screen already. Taking it out of full screen is for who sees what is there.
+        if (layout == WindowTileLayout.Maximize && !leavesFullScreen && opened.IsFullScreen)
+            return new(true, $"{opened.Name} is in full screen already", string.Empty, opened.Name);
+        var outcome = await WindowArranger.RunAsync(layout, new LiveWindow(_ax, _input, app, ct)).ConfigureAwait(false);
         return outcome.Result == ArrangeResult.NoWindow && _ax.WhyWindowsStay is { } why
             ? WindowMove.Failed(why)
             : new(outcome.Worked, outcome.Detail(layout, opened.Name), outcome.Reply(opened.Name), outcome.Worked ? opened.Name : null);
+    }
+
+    /// <summary>A site that plays videos is in front. There, full screen is the video's, with a key of its own.</summary>
+    private bool HasVideoPageInFront()
+    {
+        if (!IsBrowserFrontmost()) return false;
+        string title = _ax.FocusedWindowHint(_ax.GetFrontmostApp().Pid);
+        return VideoSites.Any(s => title.Contains(s, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static readonly string[] VideoSites = ["youtube", "twitch", "netflix", "vimeo", "prime video", "disney"];
+
+    /// <summary>The ways to ask for full screen that need no model. Null for anything else.</summary>
+    private static bool? IntoFullScreen(string command) => command switch
+    {
+        "full screen" or "fullscreen" or "go full screen" or "make it full screen" or "enter full screen" => true,
+        "exit full screen" or "leave full screen" => false,
+        _ => null
+    };
+
+    /// <summary>Full screen for what is in front. Returns what the user has to know.</summary>
+    private async Task<string> FullScreenAsync(bool isInto, CancellationToken ct)
+    {
+        if (HasVideoPageInFront())
+        {
+            _input.PressKey("f");
+            return string.Empty;
+        }
+        if (isInto) return (await ArrangeWindowAsync(WindowTileLayout.FullScreen, null, ct).ConfigureAwait(false)).Reply;
+        var app = _ax.GetFrontmostApp();
+        string name = app.AppName is { Length: > 0 } called ? called : "The window";
+        var window = new LiveWindow(_ax, _input, app, ct);
+        // The key goes both ways: pressed for a window that is not in it, it would bring it there.
+        if (window.State() is { IsFullScreen: false }) return $"{name} isn't in full screen.";
+        return await WindowArranger.LeaveFullScreenAsync(window).ConfigureAwait(false) ? string.Empty : new ArrangeOutcome(ArrangeResult.StillFullScreen).Reply(name);
     }
 
     /// <summary>The window of an app, which is opened if needed, or the one that a title means. Null when there is neither.</summary>
@@ -283,18 +344,24 @@ public sealed partial class JarvisOrchestrator
     }
 
     /// <summary>The window that a title or the name of its app means, of those that are open and not hidden from Benson.</summary>
-    private OpenWindow? WindowNamed(string name, IReadOnlySet<string> excluded) =>
-        OpenWindows.Named(name, [.. _ax.SwitchableWindows().Where(w => !IsHidden(w, excluded))]);
+    private OpenWindow? WindowNamed(string name, IReadOnlySet<string> excluded) => OpenWindows.Named(name, OpenToSee(excluded));
 
-    private async Task<SingleExecResult> FocusWindowAsync(string name, IReadOnlySet<string> excluded, CancellationToken ct)
+    private List<OpenWindow> OpenToSee(IReadOnlySet<string> excluded) => [.. _ax.SwitchableWindows().Where(w => !IsHidden(w, excluded))];
+
+    private async Task<SingleExecResult> FocusWindowAsync(string name, RunTracker task, IReadOnlySet<string> excluded, CancellationToken ct)
     {
-        if (WindowNamed(name, excluded) is not { } window) return new(false, RedactIfEnabled($"No open window matching \"{(name.Length > 60 ? name[..60] : name)}\""));
+        IntPtr front = _ax.GetFrontmostApp().MainWindowHandle;
+        if (OpenWindows.Meant(name, OpenToSee(excluded), front, w => _ax.PlacementOf(w)?.IsMinimized == true) is not var (window, others))
+            return new(false, RedactIfEnabled($"No open window matching \"{(name.Length > 60 ? name[..60] : name)}\""));
         string title = window.Title.Length > 60 ? window.Title[..60] : window.Title;
         string called = title.Length == 0 ? window.App.AppName : $"{window.App.AppName}: \"{title}\"";
-        if (_ax.GetFrontmostApp().MainWindowHandle == window.App.MainWindowHandle) return new(true, RedactIfEnabled($"{called} is in front already"), Instead: Expected.Nothing);
+        string more = others.Count == 0 ? string.Empty : $". {OpenWindows.FitAsWell(others, excluded)}";
+        bool isUnclear = others.Count > 0 && task.UnclearWindow != name;
+        if (others.Count > 0) task.UnclearWindow = name;
+        if (front == window.App.MainWindowHandle) return new(true, RedactIfEnabled($"{called} is in front already{more}"), Instead: Expected.Nothing, IsUnclear: isUnclear);
         bool came = await ComeForwardAsync(window.App, ct).ConfigureAwait(false);
         if (came) lock (_lock) _unsent.OpenedApp();
-        return new(came, RedactIfEnabled(came ? $"Focused window: {called}" : $"{called} is open, but its window did not come forward"));
+        return new(came, RedactIfEnabled(came ? $"Focused window: {called}{more}" : $"{called} is open, but its window did not come forward"), IsUnclear: isUnclear);
     }
 
     /// <summary>What an app shows while it starts is no window to switch to. Without a list of those, any window counts.</summary>

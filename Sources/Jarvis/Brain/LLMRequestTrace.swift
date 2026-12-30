@@ -177,6 +177,7 @@ public final class LLMRequestTrace: @unchecked Sendable {
     }
 
     private let state: OSAllocatedUnfairLock<State>
+    let model: String
     private let startUptime: Double
     private let now: @Sendable () -> Double
 
@@ -197,6 +198,7 @@ public final class LLMRequestTrace: @unchecked Sendable {
         rec.startUptime = start
         rec.sinceSpeechEndMs = StageTimingRecorder.shared.msSinceSpeechEnd(atUptime: start)
         self.state = OSAllocatedUnfairLock(initialState: State(record: rec))
+        self.model = model
     }
 
     /// Convenience for a client: provider label from the endpoint, perception from the payload.

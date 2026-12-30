@@ -4,7 +4,7 @@ import Combine
 import QuartzCore
 import SwiftUI
 
-/// The user's words in the unified top bar while they speak (`LivePreviewText`): agreed words, then a dimmed tail.
+/// The user's words while they speak (`LivePreviewText`): agreed words, then a dimmed tail. A card shows them, the bar a wave.
 /// Observes ONLY live hearing text so partial speech updates never redraw `AppState` or unrelated bar controls.
 @MainActor
 public final class LiveCaptionState: ObservableObject {
@@ -215,6 +215,20 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
     ]
 
     public nonisolated static let voiceHoldLabel = "Listening"
+    /// Benson is stuck, and its effort is higher than the user's setting until the task is over.
+    nonisolated static let thinkingHarderLabel = "Thinking harder"
+
+    /// The whole bar while Benson waits for an answer: a deep amber that white words stay easy to read on.
+    nonisolated static let askingFill = Color(red: 0x8A / 255, green: 0x55 / 255, blue: 0)
+    /// The whole bar when something went wrong.
+    nonisolated static let errorFill = Color(red: 0x7D / 255, green: 0x1B / 255, blue: 0x20 / 255)
+
+    /// A question comes before an old error.
+    nonisolated static func barFill(isAsking: Bool, isError: Bool) -> Color {
+        isAsking ? askingFill : isError ? errorFill : .black
+    }
+    nonisolated static func effortLabel(_ level: SimpleEffortLevel) -> String { "Effort: \(level.displayName)" }
+    nonisolated static func isEffortLabel(_ text: String) -> Bool { SimpleEffortLevel.allCases.contains { effortLabel($0) == text } }
 
     /// Resolves the floating status title to a strict fixed-word vocabulary so spoken user transcripts
     /// or arbitrary target strings never flash inside the bar.
@@ -227,7 +241,8 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
         guideProgressLabel: String,
         liveStatusTarget: String = "",
         errorLabel: String? = nil,
-        isHoldingForVoice: Bool = false
+        isHoldingForVoice: Bool = false,
+        isMicrophoneStarting: Bool = false
     ) -> String {
         if let cd = recordingCountdown, cd > 0 {
             return "Recording in \(cd)…"
@@ -244,11 +259,13 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
         if isHoldingForVoice && (phase == .thinking || phase == .acting) {
             return voiceHoldLabel
         }
+        // The user has just changed it, and the task goes on.
+        if phase == .thinking || phase == .acting, isEffortLabel(liveStatusText) { return liveStatusText }
         switch phase {
         case .listening:
-            return "Listening"
+            return isMicrophoneStarting ? "Starting" : "Listening"
         case .thinking:
-            return "Thinking"
+            return liveStatusText == thinkingHarderLabel ? thinkingHarderLabel : "Thinking"
         case .acting:
             let live = liveStatusText.trimmingCharacters(in: .whitespacesAndNewlines)
             guard allowedActingLabels.contains(live) else { return "Working" }
@@ -526,6 +543,16 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
             }
             .store(in: &cancellables)
 
+        // At once when the setup was done before, else at its end.
+        if !isRenderingSnapshot {
+            appState.$hasCompletedOnboarding
+                .removeDuplicates()
+                .filter { $0 }
+                .receive(on: RunLoop.main)
+                .sink { [weak self] _ in self?.greet() }
+                .store(in: &cancellables)
+        }
+
         appState.$notchBarHotkey
             .combineLatest(appState.$failedHotkeys)
             .receive(on: RunLoop.main)
@@ -558,7 +585,7 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
             }
             controller.sync(appState: appState)
             if let panel = controller.panel, controller.isActiveState(appState: appState), !controller.isTemporarilyDodged, !controller.isSyntheticBackedOff {
-                panel.orderFrontRegardless()
+                panel.comeForward()
             }
         }
 
@@ -748,7 +775,7 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
         // `ignoresMouseEvents` is never set on this window, so clicks on its transparent parts
         // pass through to whatever is underneath.
         NSApp.activate(ignoringOtherApps: true)
-        panel.makeKeyAndOrderFront(nil)
+        panel.comeForward(withKeyboard: true)
         JarvisOrchestrator.shared.prewarmActiveProvider(forSpeech: false)
     }
 
@@ -851,7 +878,7 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
 
     /// Listens at once. `staysOn`: until it is turned off, not only for as long as Settings says.
     func listen(staysOn: Bool) {
-        guard AudioInputDevices.defaultInputDeviceID() != nil else { return showCommandBar() }
+        guard AudioInputDevices.isThereOne else { return showCommandBar() }
         triggerVoice {
             WakeAndSTTManager.shared.listenFromShortcut()
             AppState.shared.staysOn = staysOn
@@ -868,8 +895,7 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
             if status == .authorized {
                 state.isListeningPausedForLock = false
                 state.isWakeListeningEnabled = true
-                state.micFailureNote = nil
-                WakeAndSTTManager.shared.startListening()
+                WakeAndSTTManager.shared.retryMicrophone()
             } else {
                 PopoverMetricsState.shared.onRequestOpenSettingsPopover?()
                 return
@@ -964,7 +990,7 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
         defer {
             self.isTemporarilyDodged = false
             if !self.isSyntheticBackedOff && self.isActiveState(appState: AppState.shared) {
-                panel.orderFrontRegardless()
+                panel.comeForward()
             }
         }
         return await body()
@@ -1351,6 +1377,23 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
         }
     }
 
+    /// The bar shows itself for a moment, when Benson starts and at the end of its setup: at rest it sits in the notch, where
+    /// nobody would see that it is there.
+    func greet(for seconds: Double = 5) {
+        collapseHoldTask?.cancel()
+        collapseHoldTask = Task { @MainActor [weak self] in
+            // A bar that is only just appearing is not held open, so it comes out of the notch after that.
+            for _ in 0..<60 where self?.barState.isPresented == false { try? await Task.sleep(for: .milliseconds(50)) }
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled else { return }
+            self?.sync(appState: AppState.shared)
+            try? await Task.sleep(for: .seconds(seconds))
+            guard !Task.isCancelled, let self else { return }
+            self.collapseHoldTask = nil
+            self.sync(appState: AppState.shared)
+        }
+    }
+
     // MARK: - Window frame
 
     /// Sets the window frame. When the bar shrinks in place, the window keeps its size until the
@@ -1672,14 +1715,14 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
         if !existing.isVisible && !isTemporarilyDodged {
             if reduceMotion {
                 barState.isPresented = true
-                existing.orderFrontRegardless()
+                existing.comeForward()
             } else {
                 var snap = Transaction(animation: nil)
                 snap.disablesAnimations = true
                 withTransaction(snap) {
                     barState.isPresented = false
                 }
-                existing.orderFrontRegardless()
+                existing.comeForward()
                 presentTask = Task { @MainActor [weak self] in
                     try? await Task.sleep(nanoseconds: 16_000_000)
                     guard !Task.isCancelled, let self, self.visibilityToken == token, self.barState.isVisible else { return }
@@ -1695,6 +1738,7 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
         if lastAnnouncedRestFrame != rest {
             lastAnnouncedRestFrame = rest
             HUDOverlayController.shared.topBarDidMove()
+            ImageWindow.shared.barDidMove()
         }
     }
 
@@ -1769,43 +1813,28 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
     var snapshotCardRect: CGRect? { layout?.cardRect }
 }
 
-// MARK: - Inline Live Voice Captions Subview (Isolated from AppState)
+// MARK: - Inline Voice Wave (Isolated from AppState)
 
-/// Renders live heard words subtly inside the top bar while speaking (dimming uncertain trailing tokens),
-/// automatically falling back to the fixed status verb / resting prompt when silent.
-private struct LiveCaptionInlineView: View {
-    let fallbackText: String
-    let fallbackColor: Color
-    let fallbackWeight: Font.Weight
+/// While the user speaks the bar shows a wave that follows their voice, not their words, and otherwise its own text.
+private struct HearingLine: View {
+    let usual: String
+    let color: Color
+    let weight: Font.Weight
 
     @ObservedObject private var caption = LiveCaptionState.shared
 
     var body: some View {
         if caption.hasText {
-            HStack(spacing: 0) {
-                if !caption.confirmedText.isEmpty {
-                    Text(caption.confirmedText)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(Color.white.opacity(0.92))
-                }
-                if !caption.confirmedText.isEmpty && !caption.uncertainText.isEmpty {
-                    Text(" ")
-                        .font(.system(size: 12, weight: .regular))
-                }
-                if !caption.uncertainText.isEmpty {
-                    Text(caption.uncertainText)
-                        .font(.system(size: 12, weight: .regular))
-                        .foregroundStyle(Color.white.opacity(0.46))
-                }
-            }
-            .lineLimit(1)
-            .truncationMode(.head)
-            .accessibilityLabel("Hearing: \(caption.confirmedText) \(caption.uncertainText)")
+            VoiceWave(isWide: true)
+                .accessibilityHidden(false)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Hearing: \(caption.confirmedText) \(caption.uncertainText)")
         } else {
-            Text(fallbackText)
-                .font(.system(size: 12.5, weight: fallbackWeight))
-                .foregroundStyle(fallbackColor)
+            Text(usual)
+                .font(.system(size: 12.5, weight: weight))
+                .foregroundStyle(color)
                 .lineLimit(1)
+                .minimumScaleFactor(0.85)
                 .truncationMode(.tail)
         }
     }
@@ -1821,14 +1850,19 @@ private struct UnifiedVoiceIndicatorButton: View {
     let isPausedForLock: Bool
     let isMuted: Bool
     let isBarVisible: Bool
+    /// The words beside it say what it works on, so the sign alone has to say that it is muted.
+    var isWorking = false
+    var isSmiling = false
     let onTap: () -> Void
 
     @State private var isHovered: Bool = false
+    @AppStorage(MascotSettings.defaultsKey) private var showsMascot: Bool = MascotSettings.defaultValue
 
     var body: some View {
         let micAvailable = isListeningEnabled && !isPausedForLock && !isMuted
+        let look = BensonMark.restingLook(isOpenMic: isOpenMic, isListening: isListeningEnabled && !isPausedForLock, isMuted: isMuted, isSmiling: isSmiling)
         Button(action: onTap) {
-            if isMuted {
+            if isMuted, isWorking || !showsMascot {
                 Image(systemName: "mic.slash.fill")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(Color.white.opacity(isHovered ? 1 : 0.85))
@@ -1837,8 +1871,8 @@ private struct UnifiedVoiceIndicatorButton: View {
             } else {
                 BensonMark(
                     size: UnifiedTopBarView.markSize,
-                    palette: isOpenMic || micAvailable ? .blue : .softBlue,
-                    motion: isOpenMic && isBarVisible ? .voice : .still,
+                    palette: look.palette,
+                    motion: isBarVisible ? look.motion : .still,
                     strength: isOpenMic || isHovered ? 1 : 0.92
                 )
                 .contentShape(Rectangle())
@@ -1944,7 +1978,8 @@ private struct UnifiedTopBarView: View {
             guideProgressLabel: guideController.stepProgressLabel,
             liveStatusTarget: appState.liveStatusTarget,
             errorLabel: appState.errorPillLabel,
-            isHoldingForVoice: appState.isHoldingForVoice
+            isHoldingForVoice: appState.isHoldingForVoice,
+            isMicrophoneStarting: appState.isMicrophoneStarting
         )
     }
 
@@ -2042,6 +2077,24 @@ private struct UnifiedTopBarView: View {
             return Color(red: 1.0, green: 0.72, blue: 0.30).opacity(0.45)
         }
         return Color.white.opacity(0.12)
+    }
+
+    /// Black at rest and at work. The whole bar turns amber while Benson waits for an answer and red when something went
+    /// wrong. Around the notch it stays black, so the colour comes out below it.
+    @ViewBuilder
+    private var shellFill: some View {
+        let fill = StatusPillController.barFill(
+            isAsking: displayMode == .working && appState.pendingConfirmation != nil,
+            isError: displayMode == .working && isErrorState
+        )
+        VStack(spacing: 0) {
+            Color.black.frame(height: topSpacerHeight)
+            if topSpacerHeight > 0 {
+                LinearGradient(colors: [.black, fill], startPoint: .top, endPoint: .bottom).frame(height: 8)
+            }
+            fill
+        }
+        .accessibilityHidden(true)
     }
 
     private var topSpacerHeight: CGFloat {
@@ -2205,7 +2258,7 @@ private struct UnifiedTopBarView: View {
             }
         }
         .frame(width: shellSize?.width, height: shellSize?.height)
-        .background(Color.black)
+        .background(shellFill)
         .overlay(alignment: .bottom) {
             if isFull && displayMode == .undoChip && appState.undoAnswer == .none {
                 DrainingHairlineBar(
@@ -2291,20 +2344,51 @@ private struct UnifiedTopBarView: View {
         if let note = appState.barNote { return note }
         // At the notch's width there is room for its first word. The rest is in the tooltip and in the menu.
         if let watching = appState.activeWatcherSummary { return barState.isNotchWide ? watching.prefix { $0.isLetter } + "…" : watching }
-        if appState.isMuted { return barState.isNotchWide ? "Muted" : "Muted. Click to type…" }
+        if appState.isMuted { return "Muted" }
         if appState.isVoiceIDRejectionShown { return appState.voiceIDRejectionNote }
         // Follow-ups need the wake word while something plays.
-        return appState.isOpenMicHeldForMedia ? "Say \(appState.wakeWord.capitalized) first" : "Ask \(assistantName)…"
+        guard appState.isOpenMicHeldForMedia else { return "Ask \(assistantName)…" }
+        return "Say \(appState.wakeWord.capitalized)" + (barState.isNotchWide ? "" : " first")
     }
 
+    /// What turns the microphone on again.
+    private var unmuteKey: String? {
+        guard appState.isMuted, appState.barNote == nil, appState.activeWatcherSummary == nil else { return nil }
+        return appState.muteHotkey?.name
+    }
+
+    private var readyHelp: String {
+        if let watching = appState.activeWatcherSummary { return watching }
+        let name = AssistantName.current
+        if appState.isMuted { return "Click to type to \(name)." + (unmuteKey.map { " \($0) turns the microphone on." } ?? "") + " Drag to move the bar." }
+        return barState.hotkeySpokenName.map { "Click to type to \(name), or press \($0) to talk. Drag to move the bar." } ?? "Click to type to \(name). Drag to move the bar."
+    }
+
+    private func keycap(_ keys: String) -> some View {
+        Text(keys)
+            .font(.system(size: 10, weight: .semibold, design: .rounded))
+            .foregroundStyle(Color.white.opacity(isHoveringReady ? 0.56 : 0.42))
+            .lineLimit(1)
+            .fixedSize()
+            .padding(.horizontal, 6.5)
+            .padding(.vertical, 2.5)
+            .background(Color.white.opacity(0.08), in: Capsule())
+            .transition(.opacity)
+    }
+
+    /// A note needs its place.
+    private var showsCallButton: Bool { appState.activeWatcherSummary == nil && appState.barNote == nil && !appState.isVoiceIDRejectionShown }
+
     private func readyRow(isOpenMic: Bool) -> some View {
-        HStack(spacing: 8) {
+        let line = CallButton.Line.now(isOpenMic: isOpenMic, isMuted: appState.isMuted, isHeldForMedia: appState.isOpenMicHeldForMedia)
+        return HStack(spacing: 8) {
             UnifiedVoiceIndicatorButton(
                 isOpenMic: isOpenMic,
                 isListeningEnabled: appState.isWakeListeningEnabled,
                 isPausedForLock: appState.isListeningPausedForLock,
                 isMuted: appState.isMuted,
                 isBarVisible: barState.isVisible,
+                isSmiling: appState.isSmiling,
                 onTap: {
                     StatusPillController.shared.handleVoiceIndicatorTap(isOpenMic: isOpenMic)
                 }
@@ -2313,31 +2397,22 @@ private struct UnifiedTopBarView: View {
 
             HStack(spacing: 6) {
                 if isOpenMic {
-                    LiveCaptionInlineView(
-                        fallbackText: readyText,
-                        fallbackColor: Color.white.opacity(isHoveringReady ? 0.88 : 0.58),
-                        fallbackWeight: .medium
-                    )
+                    HearingLine(usual: readyText, color: Color.white.opacity(isHoveringReady ? 0.88 : 0.58), weight: .medium)
                 } else {
                     Text(appState.isVoiceIDRejectionShown || appState.isMuted || appState.barNote != nil || appState.activeWatcherSummary != nil ? readyText : "Ask \(assistantName)…")
                         .font(.system(size: 12.5, weight: .medium))
                         .foregroundStyle(Color.white.opacity(isHoveringReady ? 0.88 : 0.58))
                         .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                 }
+
+                if let unmuteKey { keycap(RestingTypeBarLayout.keycapHint(forHotkeyName: unmuteKey)).padding(.leading, 2) }
 
                 Spacer(minLength: 6)
 
                 // No room for both at the notch's width; the shortcut is also in the tooltip. A note needs the room, and there may be no key.
-                if !barState.isNotchWide, appState.barNote == nil, appState.activeWatcherSummary == nil, !barState.hotkeyHint.isEmpty {
-                    Text(barState.hotkeyHint)
-                        .font(.system(size: 10, weight: .semibold, design: .rounded))
-                        .foregroundStyle(Color.white.opacity(isHoveringReady ? 0.56 : 0.42))
-                        .lineLimit(1)
-                        .fixedSize()
-                        .padding(.horizontal, 6.5)
-                        .padding(.vertical, 2.5)
-                        .background(Color.white.opacity(0.08), in: Capsule())
-                        .transition(.opacity)
+                if !barState.isNotchWide, !appState.isMuted, appState.barNote == nil, appState.activeWatcherSummary == nil, !barState.hotkeyHint.isEmpty {
+                    keycap(barState.hotkeyHint)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -2345,10 +2420,7 @@ private struct UnifiedTopBarView: View {
             // One gesture for both: a press that never moves is a click (type), one that moves
             // drags the bar. A drag never counts as a click.
             .gesture(barPointerGesture { StatusPillController.shared.handleReadyBarTap() })
-            .help(
-                appState.activeWatcherSummary ?? barState.hotkeySpokenName.map { "Click to type to \(AssistantName.current), or press \($0) to talk. Drag to move the bar." }
-                    ?? "Click to type to \(AssistantName.current). Drag to move the bar."
-            )
+            .help(readyHelp)
             .accessibilityLabel("Ask \(assistantName)")
             .accessibilityHint("Opens inline typing")
             .accessibilityAddTraits(.isButton)
@@ -2356,21 +2428,18 @@ private struct UnifiedTopBarView: View {
 
             if appState.activeWatcherSummary != nil {
                 Button { WatchDesk.stopNow() } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(Color.white.opacity(0.86))
-                        .frame(width: 20, height: 20)
-                        .background(Color.white.opacity(0.16), in: Circle())
-                        .frame(width: 28, height: 28)
+                    CallButton.face(CallButton.cross)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Stop watching")
                 .help("Stop watching")
+            } else if showsCallButton {
+                CallButton(line: line) { StatusPillController.shared.handleVoiceIndicatorTap(isOpenMic: line == .open) }
             }
         }
         .padding(.leading, markInset)
-        .padding(.trailing, appState.activeWatcherSummary == nil ? 10 : 5.5)
+        .padding(.trailing, appState.activeWatcherSummary == nil && !showsCallButton ? 10 : 5)
         .frame(width: barState.isNotchWide ? barState.notchWidth : readyBarWidth)
         .onHover { isHoveringReady = $0 }
         .contextMenu { moveToTopCenterMenuItem }
@@ -2454,7 +2523,7 @@ private struct UnifiedTopBarView: View {
             if appState.isMuted, !isErrorState, !isRecActive {
                 // The task goes on, but nothing is heard: the same sign as while it waits.
                 UnifiedVoiceIndicatorButton(
-                    isOpenMic: false, isListeningEnabled: true, isPausedForLock: false, isMuted: true, isBarVisible: barState.isVisible
+                    isOpenMic: false, isListeningEnabled: true, isPausedForLock: false, isMuted: true, isBarVisible: barState.isVisible, isWorking: true
                 ) { OnOff.unmute() }
                 .padding(.trailing, 1)
             } else {
@@ -2476,12 +2545,8 @@ private struct UnifiedTopBarView: View {
                 }
 
                 if (appState.phase == .listening || appState.isHoldingForVoice) && !isRecActive && !isErrorState {
-                    LiveCaptionInlineView(
-                        fallbackText: statusTitle,
-                        fallbackColor: Color.white,
-                        fallbackWeight: .semibold
-                    )
-                    .fixedSize(horizontal: false, vertical: true)
+                    HearingLine(usual: statusTitle, color: .white, weight: .semibold)
+                        .fixedSize(horizontal: false, vertical: true)
                 } else {
                     Text(statusTitle)
                         .font(.system(size: 12.5, weight: .semibold))
@@ -2521,17 +2586,16 @@ private struct UnifiedTopBarView: View {
                     }
                     StatusPillController.shared.syncNow(appState: appState)
                 } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(Color.white.opacity(0.86))
-                        .frame(width: 20, height: 20)
-                        .background(Color.white.opacity(0.16), in: Circle())
-                        .frame(width: 28, height: 28)
+                    CallButton.face(CallButton.cross)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Dismiss error")
                 .help("Dismiss")
+            } else if appState.phase == .listening, !isRecActive, !appState.pausedByUserTakeover {
+                CallButton(line: .open, isRinging: appState.isMicrophoneStarting) {
+                    JarvisOrchestrator.shared.sleepListening(reason: "Hung up in the bar.")
+                }
             } else {
                 Button {
                     if isRecActive && !JarvisOrchestrator.shared.hasRunningTask {
@@ -2543,12 +2607,11 @@ private struct UnifiedTopBarView: View {
                     ZStack {
                         Circle()
                             .fill(isHoveringStop ? Color.white : Color.white.opacity(0.94))
-                            .frame(width: 20, height: 20)
-                        RoundedRectangle(cornerRadius: 2.0, style: .continuous)
+                        RoundedRectangle(cornerRadius: 2.6, style: .continuous)
                             .fill(Color(red: 0.08, green: 0.09, blue: 0.12))
-                            .frame(width: 7, height: 7)
+                            .frame(width: 9.5, height: 9.5)
                     }
-                    .frame(width: 28, height: 28)
+                    .frame(width: CallButton.side, height: CallButton.side)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -2558,7 +2621,7 @@ private struct UnifiedTopBarView: View {
             }
         }
         .padding(.leading, markInset)
-        .padding(.trailing, 5.5)
+        .padding(.trailing, 5)
         .frame(width: rowWidth)
         .contextMenu { moveToTopCenterMenuItem }
     }
@@ -2694,7 +2757,7 @@ private struct UnifiedTopBarView: View {
             canSay: appState.hearsAnswers,
             answer: appState.questionAnswer,
             reply: appState.cardTalk.words,
-            onDeny: { SafetyGate.shared.answer(approved: false) },
+            onDeny: { SafetyGate.shared.answer(approved: false, with: "a click") },
             onAllow: { approveConfirmation(always: false) },
             onAlwaysAllow: pending.canAlwaysAllow ? { approveConfirmation(always: true) } : nil
         )

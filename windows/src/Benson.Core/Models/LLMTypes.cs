@@ -75,8 +75,8 @@ public sealed class ConversationMessage
 
 public sealed record PlanAnnotation(
     [property: JsonPropertyName("kind")] string Kind,
-    [property: JsonPropertyName("x")] double X,
-    [property: JsonPropertyName("y")] double Y,
+    [property: JsonPropertyName("x")] double? X = null,
+    [property: JsonPropertyName("y")] double? Y = null,
     [property: JsonPropertyName("end_x")] double? EndX = null,
     [property: JsonPropertyName("end_y")] double? EndY = null,
     [property: JsonPropertyName("width")] double? Width = null,
@@ -86,7 +86,14 @@ public sealed record PlanAnnotation(
     [property: JsonPropertyName("persist")] bool? Persist = null,
     [property: JsonPropertyName("ax_id")] int? AxId = null,
     [property: JsonPropertyName("target_text")] string? TargetText = null,
-    [property: JsonPropertyName("end_target_text")] string? EndTargetText = null);
+    [property: JsonPropertyName("end_target_text")] string? EndTargetText = null)
+{
+    /// <summary>It says where it goes. Without that it goes where the control or the words are that it names.</summary>
+    [JsonIgnore] public bool HasPlace => X is { } x && Y is { } y && double.IsFinite(x) && double.IsFinite(y);
+
+    /// <summary>It names a control or words on the screen.</summary>
+    [JsonIgnore] public bool HasTarget => AxId is not null || !string.IsNullOrWhiteSpace(TargetText) || !string.IsNullOrWhiteSpace(EndTargetText);
+}
 
 public sealed record GuideStepSpec(
     [property: JsonPropertyName("x")] double X,
@@ -123,6 +130,8 @@ public sealed record ActionStep
     [JsonPropertyName("sensitive")] public bool? Sensitive { get; init; }
     [JsonPropertyName("kind")] public string? Kind { get; init; }
     [JsonPropertyName("color")] public string? Color { get; init; }
+    /// <summary>`draw`: the color the user named. Called just "color", models fill it in unasked.</summary>
+    [JsonPropertyName("asked_color")] public string? AskedColor { get; init; }
     [JsonPropertyName("persist")] public bool? Persist { get; init; }
     [JsonPropertyName("ax_id")] public int? AxId { get; init; }
     [JsonPropertyName("target_text")] public string? TargetText { get; init; }
@@ -143,6 +152,8 @@ public sealed record ActionStep
     [JsonPropertyName("steps")] public List<GuideStepSpec>? Steps { get; init; }
     [JsonPropertyName("condition")] public string? Condition { get; init; }
     [JsonPropertyName("then_command")] public string? ThenCommand { get; init; }
+    /// <summary><c>save_skill</c>: its steps, as a list in JSON.</summary>
+    [JsonPropertyName("arguments_json")] public string? ArgumentsJson { get; init; }
 
     public ActionStep Retargeted(string newOp, double? newX, double? newY) =>
         this with { Op = newOp, X = newX, Y = newY };
@@ -193,7 +204,8 @@ public sealed record LLMRequestPayload(
     bool HoldsHowTo = false,
     bool MoreRoom = false,
     bool ActsAtOnce = false,
-    IReadOnlySet<string>? SwitchedOff = null)
+    IReadOnlySet<string>? SwitchedOff = null,
+    Action<double>? OnAskedAgain = null)
 {
     /// <summary>How long the reply may be: twice as long as usual after one that was cut off.</summary>
     public int Room(int tokens) => MoreRoom ? tokens * 2 : tokens;

@@ -12,7 +12,7 @@ namespace Benson.Core.Brain;
 /// </summary>
 internal static class DirectStepFirst
 {
-    internal const string Ways = "Windows and full screen: `arrange_window` (a half, a corner or maximize; it also leaves full screen). Keys: `key` or `hotkey`. "
+    internal const string Ways = "Windows and full screen: `arrange_window` (a half, a corner, maximize or full_screen; all others leave full screen). Keys: `key` or `hotkey`. "
         + "Buttons, fields and menus: `press`, `click`, `type_text`, `ax_menu`. Apps and pages: `open_app`, `open_url`";
 
     /// <summary>Programs that do nothing but press keys, move the mouse or arrange windows.</summary>

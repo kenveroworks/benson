@@ -59,7 +59,7 @@ struct WebTrail: Equatable, Sendable {
 }
 
 /// Keeps the tips rare: each of them comes twice at most and a week apart, not at all to somebody who knows what it is about,
-/// and there is no more than one a day.
+/// and there is no more than one a day. Only where one task after another goes wrong does the one about it come sooner again.
 @MainActor
 final class Tips {
     static let shared = Tips(memory: .standard)
@@ -71,6 +71,9 @@ final class Tips {
     static let longWait = 20.0
     /// One task that goes wrong says nothing yet.
     static let troubleNeeded = 2, troubleWithin = 600.0
+    /// This many in an hour is somebody who gets nowhere.
+    static let muchTrouble = 5, muchTroubleWithin = 3600.0
+    static let mostInMuchTrouble = 4, apartInMuchTrouble = 2 * day
 
     private let memory: UserDefaults
     private var troubles: [Date] = []
@@ -82,16 +85,20 @@ final class Tips {
         if !end.wasOnFast {
             troubles = []
         } else if end.how != .done {
-            troubles = troubles.filter { now.timeIntervalSince($0) < Self.troubleWithin } + [now]
+            troubles = troubles.filter { now.timeIntervalSince($0) < Self.muchTroubleWithin } + [now]
         }
-        if end.how != .done { return troubles.count >= Self.troubleNeeded && mayShow(.balanced, at: now) ? .balanced : nil }
+        if end.how != .done {
+            let isMuch = troubles.count >= Self.muchTrouble
+            let isEnough = isMuch || troubles.filter { now.timeIntervalSince($0) < Self.troubleWithin }.count >= Self.troubleNeeded
+            return isEnough && mayShow(.balanced, at: now, inMuchTrouble: isMuch) ? .balanced : nil
+        }
         return end.wasOnTheWeb && end.seconds >= Self.longWait && mayShow(.background, at: now) ? .background : nil
     }
 
-    func mayShow(_ tip: Tip, at now: Date = Date()) -> Bool {
+    func mayShow(_ tip: Tip, at now: Date = Date(), inMuchTrouble: Bool = false) -> Bool {
         guard !memory.bool(forKey: Self.usedKey(tip)) else { return false }
-        let times = shown(tip)
-        guard times.count < Self.most, times.allSatisfy({ now.timeIntervalSince($0) >= Self.apart }) else { return false }
+        let times = shown(tip), apart = inMuchTrouble ? Self.apartInMuchTrouble : Self.apart
+        guard times.count < (inMuchTrouble ? Self.mostInMuchTrouble : Self.most), times.allSatisfy({ now.timeIntervalSince($0) >= apart }) else { return false }
         return Tip.allCases.flatMap(shown).allSatisfy { now.timeIntervalSince($0) >= Self.day }
     }
 

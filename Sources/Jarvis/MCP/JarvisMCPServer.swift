@@ -741,9 +741,9 @@ public enum JarvisMCPServer {
         )
     }
 
-    /// What a plain "OK" would agree to. There is no card here and nobody to ask, so the gate turns it down.
+    /// What a plain "OK" would agree to, or "Leave" lose. There is no card here and nobody to ask, so the gate turns it down.
     private static func dialogContext(at point: CGPoint, titles: [String?], prefs: MCPPreferences) -> SafetyOutboundContext {
-        guard titles.contains(where: { DialogConsequencePolicy.isBareAssent($0 ?? "") }) else { return SafetyOutboundContext() }
+        guard titles.contains(where: { DialogConsequencePolicy.isUnclear($0 ?? "") }) else { return SafetyOutboundContext() }
         return SafetyOutboundContext(dialog: AccessibilityEngine.shared.dialog(
             at: point, privacyShieldEnabled: prefs.enabled, excludedAppNames: prefs.excludedApps
         ) ?? BrowserPageAgent.shared.dialog(at: point))

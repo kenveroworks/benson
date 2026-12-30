@@ -62,14 +62,17 @@ struct ErrandEdge: OptionSet, Hashable {
     let rawValue: Int
     static let left = ErrandEdge(rawValue: 1), right = ErrandEdge(rawValue: 2), top = ErrandEdge(rawValue: 4), bottom = ErrandEdge(rawValue: 8)
 
-    /// How far a side and a corner reach into the card.
-    static let thickness: CGFloat = 6, corner: CGFloat = 16
+    /// How far a side and a corner reach into the card. The buttons on it begin further in.
+    static let thickness: CGFloat = 10, corner: CGFloat = 16
+    /// So far along a side it is still the corner.
+    static let reach: CGFloat = 32
 
     /// What the mouse takes hold of at `point`, or nothing. `size`: the card's. A corner reaches further in than a side,
     /// because the card is round there.
     static func at(_ point: CGPoint, of size: CGSize) -> ErrandEdge {
         let left = point.x, right = size.width - point.x, bottom = point.y, top = size.height - point.y
-        let x = min(left, right), y = min(bottom, top), isCorner = x < corner && y < corner
+        let x = min(left, right), y = min(bottom, top)
+        let isCorner = x < corner && y < corner || min(x, y) < thickness && max(x, y) < reach
         var out: ErrandEdge = []
         if isCorner || x < thickness { out.insert(left < right ? .left : .right) }
         if isCorner || y < thickness { out.insert(bottom < top ? .bottom : .top) }

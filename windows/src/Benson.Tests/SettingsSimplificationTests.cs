@@ -106,6 +106,47 @@ public sealed class SettingsSimplificationTests
         Assert.That(low!.Level!.Value.Folded(), Is.EqualTo(ReasoningEffortLevel.Lowest));
     }
 
+    [TestCase("Lower your efforts.", -1)]
+    [TestCase("can you turn your effort down a bit, please?", -1)]
+    [TestCase("Turn down reasoning level", -1)]
+    [TestCase("drop your effort by one level for this task, thanks", -1)]
+    [TestCase("raise your reasoning", 1)]
+    [TestCase("I'd like you to use more effort from now on", 1)]
+    public void MoreOrLessEffortIsOneLevel(string said, int delta) =>
+        Assert.That(VoiceCommandParsers.ParseEffortVoiceCommand(said), Is.EqualTo(new EffortVoiceCommand(EffortCommandKind.Relative, Delta: delta)));
+
+    [TestCase("change your effort from fast to balanced", ReasoningEffortLevel.Medium)]
+    [TestCase("switch your effort from balanced to fast", ReasoningEffortLevel.Lowest)]
+    [TestCase("change your reasoning level to extra high", ReasoningEffortLevel.High)]
+    public void TheLevelNamedLastIsMeant(string said, ReasoningEffortLevel level) =>
+        Assert.That(VoiceCommandParsers.ParseEffortVoiceCommand(said)?.Level, Is.EqualTo(level));
+
+    /// <summary>The words have to be about the effort and nothing else.</summary>
+    [TestCase("put more effort into the second paragraph")]
+    [TestCase("write more about the brain")]
+    [TestCase("is your effort low?")]
+    [TestCase("is your effort lowered?")]
+    [TestCase("what is the maximum size of a brain")]
+    [TestCase("open the high effort folder")]
+    [TestCase("lower the volume")]
+    [TestCase("effort")]
+    public void OtherWordsWithEffortInThemChangeNothing(string said) => Assert.That(VoiceCommandParsers.ParseEffortVoiceCommand(said), Is.Null);
+
+    /// <summary>It said that it has no effort setting.</summary>
+    [Test]
+    public void TheModelKnowsItsEffort()
+    {
+        Assert.That(VoiceCommandParsers.EffortNote("Is your effort lowered?", ReasoningEffortLevel.Lowest), Does.Contain("it is on Fast now"));
+        Assert.That(VoiceCommandParsers.EffortNote("how does the brain work", ReasoningEffortLevel.Lowest), Is.Null);
+    }
+
+    [TestCase(JarvisPhase.Acting, "Effort: Fast", "Effort: Fast")]
+    [TestCase(JarvisPhase.Thinking, "Effort: Thorough", "Effort: Thorough")]
+    [TestCase(JarvisPhase.Acting, "Effort: my secret", "Working")]
+    [TestCase(JarvisPhase.Listening, "Effort: Fast", "Listening")]
+    public void TheBarShowsTheNewEffortWhileBensonWorks(JarvisPhase phase, string text, string shown) =>
+        Assert.That(StatusPillPolicy.ResolvedStatusTitle(phase, text, false, null, false, null), Is.EqualTo(shown));
+
     /// <summary>A settings.json an older version wrote with every removed or automatic setting turned the other way.</summary>
     private const string OldSettingsJson = """
         {

@@ -15,7 +15,9 @@ public enum DialogAct
     Pay = 8,
     Restart = 16,
     /// <summary>"This can't be undone", without saying what.</summary>
-    Irreversible = 32
+    Irreversible = 32,
+    /// <summary>What was typed or changed and is not saved.</summary>
+    Lose = 64
 }
 
 /// <param name="Sentence">The sentences that say it, for the card.</param>
@@ -28,6 +30,7 @@ public sealed record DialogAnnouncement(DialogAct Acts, string Sentence)
         : Acts.HasFlag(DialogAct.Replace) ? "replaces something"
         : Acts.HasFlag(DialogAct.Send) ? "sends or shares something"
         : Acts.HasFlag(DialogAct.Restart) ? "restarts, shuts down or signs out"
+        : Acts.HasFlag(DialogAct.Lose) ? "loses what was not saved"
         : "cannot be undone";
 }
 
@@ -69,6 +72,49 @@ public static class DialogConsequencePolicy
         return ws.Count is > 0 and <= 6 && ws.Any(WaysOut.Contains);
     }
 
+    private static readonly HashSet<string> Leaving = Set("leave", "reload", "refresh", "close", "quit", "exit");
+
+    /// <summary>"Leave", "Reload", "Close anyway". Only the dialog says whether something is lost with it.</summary>
+    public static bool Leaves(string? label)
+    {
+        var ws = Words(label);
+        return ws.Count <= 6 && ws.Any(Leaving.Contains) && !ws.Any(Negations.Contains) && !ws.Contains("save");
+    }
+
+    /// <summary>What it does, only the dialog says.</summary>
+    public static bool IsUnclear(string? label) => IsBareAssent(label) || Leaves(label);
+
+    // ---------------- buttons that lose something ----------------
+
+    /// <summary>"Don't save", "Close without saving", "Discard changes", "Terminate": there is no getting back what was not saved or ran.</summary>
+    public static bool LosesWork(string? label)
+    {
+        var ws = Words(label);
+        return ws.Count <= 6 && (ws.Contains("discard") || ws.Contains("terminate") || DropsChanges(ws));
+    }
+
+    private static bool DropsChanges(List<string> ws) => Enumerable.Range(0, ws.Count)
+        .Any(i => ws[i] is "save" or "saving" or "saved" && ws.Take(i).TakeLast(3).Any(IsNo));
+
+    private static bool IsNo(string word) => word is "dont" or "not" or "without" or "never";
+
+    /// <summary>
+    /// The user said so themselves: "close it and don't save", "throw the draft away", "press Terminate". To close something
+    /// is not to lose it, and to delete something in it is not either. Getting this wrong only means Benson asks.
+    /// </summary>
+    public static bool CommandLosesWork(string? command, string? button)
+    {
+        List<string> ws = Words(command), pressed = Words(button);
+        if (CommandIsOnlyThisPress(ws, pressed)) return true;
+        bool Says(params string[] verbs) => Enumerable.Range(0, ws.Count).Any(i => verbs.Contains(ws[i]) && !SubmitPolicy.IsHeldBack(ws, i));
+        if (pressed.Contains("terminate")) return Says("terminate", "kill");
+        if (Says("discard", "scrap")) return true;
+        int thrown = ws.IndexOf("throw");
+        if (thrown >= 0 && !SubmitPolicy.IsHeldBack(ws, thrown) && ws.Skip(thrown).Take(6).Any(static w => w is "away" or "out")) return true;
+        // "Don't close it without saving" and "don't forget to save" ask for the opposite.
+        return DropsChanges(ws) && ws.Count(IsNo) == 1 && !ws.Contains("forget");
+    }
+
     // ---------------- buttons nobody has looked at yet ----------------
 
     private static readonly HashSet<string> CommittingVerbs = Set(
@@ -101,7 +147,7 @@ public static class DialogConsequencePolicy
         (DialogAct.Remove, "clear", "clearing", "cleared", "clears", ""),
         (DialogAct.Remove, "reset", "resetting", "reset", "resets", ""),
         (DialogAct.Remove, "empty", "emptying", "emptied", "empties", ""),
-        (DialogAct.Remove, "lose", "losing", "lost", "loses", ""),
+        (DialogAct.Lose, "lose", "losing", "lost", "loses", ""),
         (DialogAct.Remove, "deactivate", "deactivating", "deactivated", "deactivates", "deactivation"),
         (DialogAct.Remove, "terminate", "terminating", "terminated", "terminates", "termination"),
         (DialogAct.Remove, "revoke", "revoking", "revoked", "revokes", ""),
@@ -197,6 +243,7 @@ public static class DialogConsequencePolicy
         {
             var ws = Words(clause);
             if (SaysItCannotBeUndone(ws)) found |= DialogAct.Irreversible;
+            if (SaysItIsNotSaved(ws)) found |= DialogAct.Lose;
             for (int i = 0; i < ws.Count; i++)
             {
                 if (hasPrice && PricedVerbs.Contains(ws[i]) && Governs(ws, i, clause)) found |= DialogAct.Pay;
@@ -295,12 +342,23 @@ public static class DialogConsequencePolicy
                && !ws.Take(i).Any(w => w is "could" or "couldnt" or "was" or "were");
     }
 
+    /// <summary>"You have unsaved changes", "Changes you made may not be saved". "The file could not be saved" tells what has happened.</summary>
+    private static bool SaysItIsNotSaved(List<string> ws) => ws.Contains("unsaved") || Enumerable.Range(0, ws.Count).Any(i =>
+        ws[i] == "saved" && ws.Take(i).TakeLast(4).Any(Negations.Contains) &&
+        ws.Take(i).TakeLast(4).Any(static w => w is "may" or "might" or "will" or "would" or "wont" or "wouldnt"));
+
     // ---------------- what the user asked for ----------------
+
+    private static readonly string[] Removals =
+    [
+        "delete", "deleting", "remove", "removing", "erase", "erasing", "discard", "uninstall", "wipe", "clear", "empty", "trash", "bin",
+        "reset", "cancel", "close", "deactivate", "revoke", "scrap", "get rid of", "throw away", "throw out"
+    ];
 
     private static readonly (DialogAct Act, string[] Phrases)[] AskedVerbs =
     [
-        (DialogAct.Remove, ["delete", "deleting", "remove", "removing", "erase", "erasing", "discard", "uninstall", "wipe", "clear", "empty", "trash", "bin",
-            "reset", "cancel", "close", "deactivate", "revoke", "scrap", "get rid of", "throw away", "throw out"]),
+        (DialogAct.Remove, Removals),
+        (DialogAct.Lose, [.. Removals, "lose"]),
         (DialogAct.Replace, ["replace", "replacing", "overwrite", "overwriting", "save over", "write over"]),
         (DialogAct.Send, ["send", "sending", "submit", "submitting", "post", "posting", "publish", "publishing", "share", "sharing", "upload", "forward",
             "email", "tweet", "reply"]),
@@ -325,19 +383,31 @@ public static class DialogConsequencePolicy
     /// the same act on the same thing. Deleting one thing is not asking to delete everything. Getting this wrong only
     /// means Benson asks.
     /// </summary>
-    public static bool CommandAsksFor(DialogAnnouncement announced, string button, string? command)
+    /// <param name="answering">What Benson has just asked the user, when the command is the answer to it.</param>
+    /// <param name="wasThere">The dialog was in sight when they said it.</param>
+    public static bool CommandAsksFor(DialogAnnouncement announced, string button, string? command, string answering = "", bool wasThere = false)
     {
         var ws = Words(command);
         if (ws.Count == 0) return false;
         if (CommandIsOnlyThisPress(ws, Words(button))) return true;
+        const DialogAct losses = DialogAct.Lose | DialogAct.Remove;
+        bool loses = announced.Acts.HasFlag(DialogAct.Lose);
+        // "Leave", with "Leave site? Changes you made may not be saved." in front of them.
+        if (wasThere && loses && (announced.Acts & ~losses) == DialogAct.None && IsName(ws, Words(button))) return true;
+        // "The page says that your changes may not be saved. Leave anyway?" "Yes." "Leave it."
+        if (loses && (announced.Acts & ~losses) == DialogAct.None && AnnouncementIn(answering) is { } told && (told.Acts & losses) != DialogAct.None &&
+            (IsBareAssent(command) || Leaves(command))) return true;
 
         bool onlyIrreversible = announced.Acts == DialogAct.Irreversible;
+        var wanted = loses ? announced.Acts & ~DialogAct.Remove : announced.Acts;
+        // To close something is not to lose what is in it. "Close my account" asks for what goes with that.
+        bool onlyCloses = loses && !ws.Any(EndedThings.Contains);
         var asked = DialogAct.None;
         var ends = new List<int>();
         foreach (var (act, phrases) in AskedVerbs)
         {
-            if (!onlyIrreversible && !announced.Acts.HasFlag(act)) continue;
-            foreach (var phrase in phrases.Select(p => p.Split(' ')))
+            if (!onlyIrreversible && !wanted.HasFlag(act)) continue;
+            foreach (var phrase in phrases.Where(p => !(onlyCloses && p == "close")).Select(p => p.Split(' ')))
             {
                 for (int i = 0; i + phrase.Length <= ws.Count; i++)
                 {
@@ -348,16 +418,22 @@ public static class DialogConsequencePolicy
                 }
             }
         }
-        if (onlyIrreversible ? asked == DialogAct.None : asked != announced.Acts) return false;
+        // "Close it without saving", "throw the draft away".
+        if (loses && CommandLosesWork(command, button))
+        {
+            asked |= DialogAct.Lose;
+            if (ws.IndexOf("throw") is >= 0 and var thrown) ends.Add(thrown + 1);
+        }
+        if (onlyIrreversible ? asked == DialogAct.None : asked != wanted) return false;
 
         var said = ws.ToHashSet(StringComparer.Ordinal);
         var target = ends.SelectMany(end => ws.Skip(end).Take(12)).ToList();
-        var told = Words(announced.Sentence);
+        var says = Words(announced.Sentence);
         // More than was asked for: everything, an account, or several where the user spoke of one.
-        bool toldOfAll = told.Where((w, i) => Everything.Contains(w) && !(w == "all" && i + 1 < told.Count && told[i + 1] is "its" or "their" or "of")).Any();
+        bool toldOfAll = says.Where((w, i) => Everything.Contains(w) && !(w == "all" && i + 1 < says.Count && says[i + 1] is "its" or "their" or "of")).Any();
         bool saidAll = said.Overlaps(Everything) || said.Overlaps(WholeVerbs);
         if (toldOfAll && !saidAll) return false;
-        if (told.Find(Accounts.Contains) is { } account && !said.Contains(account)) return false;
+        if (says.Find(Accounts.Contains) is { } account && !said.Contains(account)) return false;
         var price = Amounts(announced.Sentence);
         var named = Numbers(command ?? string.Empty);
         double many = Numbers(announced.Sentence).Find(n => n >= 2 && Math.Round(n) == n);
@@ -380,7 +456,7 @@ public static class DialogConsequencePolicy
     /// </summary>
     internal static bool Repeats(string choice, string button, string dialogText)
     {
-        const DialogAct mayRepeat = DialogAct.Remove | DialogAct.Replace | DialogAct.Restart | DialogAct.Irreversible;
+        const DialogAct mayRepeat = DialogAct.Remove | DialogAct.Lose | DialogAct.Replace | DialogAct.Restart | DialogAct.Irreversible;
         var chosen = Words(choice);
         return chosen.Count > 0 && (chosen.SequenceEqual(Words(button)) || IsBareAssent(button)) && Amounts(dialogText).Count == 0 &&
                AnnouncementIn(dialogText) is { } announced && (announced.Acts & ~mayRepeat) == DialogAct.None &&
@@ -390,7 +466,32 @@ public static class DialogConsequencePolicy
     /// <summary>The dialog speaks of removing something and of nothing else: no name, no number, no price.</summary>
     internal static bool OnlyRemoves(string dialogText) =>
         QuotedNames(dialogText).Count == 0 && !dialogText.Any(char.IsNumber) &&
-        (AnnouncementIn(dialogText) is not { } announced || (announced.Acts & ~(DialogAct.Remove | DialogAct.Irreversible)) == DialogAct.None);
+        (AnnouncementIn(dialogText) is not { } announced || (announced.Acts & ~(DialogAct.Remove | DialogAct.Lose | DialogAct.Irreversible)) == DialogAct.None);
+
+    private static readonly HashSet<string> AroundName = Set("yes", "yeah", "yep", "ok", "okay", "please", "now", "just", "anyway", "hey");
+
+    /// <summary>
+    /// Only the name of the button, for "Leave": "leave", "yes, leave it", "leave the page". "Leave it" alone can mean the
+    /// opposite, and "leave site" may be the computer reading the dialog out.
+    /// </summary>
+    internal static bool IsName(IReadOnlyList<string> said, IReadOnlyList<string> button, IReadOnlyList<string>? wakeWord = null)
+    {
+        List<string> Core(IEnumerable<string> ws) => [.. ws.Where(w => !AroundName.Contains(w) && !(wakeWord ?? ["benson"]).Contains(w))];
+        List<string> name = Core(button), shortName = WithoutPage(name), words = Core(said);
+        if (words.Count > shortName.Count && words.Count > 0 && words[^1] is "it" or "that" or "this" && said.Any(static w => w is "yes" or "yeah" or "yep")) words.RemoveAt(words.Count - 1);
+        // "Leave the page" is "leave", and "leave page" is only the name of a button that says so.
+        var rest = WithoutPage(words);
+        return name.Count > 0 && (words.SequenceEqual(name) || (shortName.Count > 0 && (rest.Count < words.Count - 1 ? rest : words).SequenceEqual(shortName)));
+    }
+
+    /// <summary>"Leave the page" and "stay on page" without the page.</summary>
+    internal static List<string> WithoutPage(List<string> ws)
+    {
+        if (ws.Count == 0 || ws[^1] is not ("page" or "site" or "website")) return ws;
+        int end = ws.Count - 1;
+        while (end > 0 && ws[end - 1] is "the" or "this" or "that" or "on") end--;
+        return ws[..end];
+    }
 
     /// <summary>"Click OK", "press continue please", "hit enter", "yes".</summary>
     private static bool CommandIsOnlyThisPress(List<string> command, List<string> button)

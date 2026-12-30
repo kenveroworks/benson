@@ -36,6 +36,23 @@ public enum ProviderCachePolicy {
     /// only the header so the body stays byte-identical across turns).
     public static let sessionHeaderName = "x-session-id"
 
+    /// Header OpenCode reads for the same purpose. OpenCode Go turns down every chat request without it, and asks each
+    /// app for a User-Agent of its own (opencode.ai/docs/console/go, checked December 2026).
+    static let openCodeSessionHeaderName = "x-opencode-session"
+
+    static func isOpenCode(_ url: URL?) -> Bool {
+        guard let host = url?.host?.lowercased() else { return false }
+        return host == "opencode.ai" || host.hasSuffix(".opencode.ai")
+    }
+
+    /// Says to OpenCode which app this is and which requests belong together. Every other service gets nothing new.
+    static func introduce(_ request: inout URLRequest) {
+        guard isOpenCode(request.url) else { return }
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
+        request.setValue("Benson/\(version)", forHTTPHeaderField: "User-Agent")
+        request.setValue(openRouterSessionID, forHTTPHeaderField: openCodeSessionHeaderName)
+    }
+
     /// Breakpoints for an OpenAI-compatible Chat Completions request.
     public static func chatBreakpoints(endpointURL: URL?, modelID: String) -> ChatBreakpoints {
         guard isOpenRouter(endpointURL) else { return .none }

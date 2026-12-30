@@ -9,7 +9,8 @@ public enum NameFit: Int, Comparable, Sendable {
     case inside
     /// It begins with the words asked for and goes on ("Save as…" for "Save").
     case longer
-    /// One whole part of a name that an app has put together says just that ("Dates: Choose dates" for "Choose dates").
+    /// One whole part of a name that an app has put together says just that ("Dates: Choose dates" for "Choose dates"), or its
+    /// first few parts do ("Oslo - Maps - 512 MB" for "Oslo - Maps").
     case part
     case same
 
@@ -27,7 +28,10 @@ public enum NameMatching {
         if let name, case let bare = withoutKeys(name), bare.count < name.count, isSame(want, Array(plain(bare))) { return .part }
         let parts = parts(of: Array(name ?? ""))
         if parts.count > 1, parts.contains(where: { isSame(want, $0) }) { return .part }
-        if have.starts(with: want), isWordEdge(have, want.count) { return .longer }
+        if have.starts(with: want), isWordEdge(have, want.count) {
+            let name = Array(name ?? "")
+            return ends(in: name).contains { Array(plain(String(name[..<$0]))) == want } ? .part : .longer
+        }
         if holds(want, in: have) { return .inside }
         return holds(have, in: want) ? .partOfAsked : .none
     }
@@ -52,6 +56,71 @@ public enum NameMatching {
         return end.hasSuffix("\u{2026}") || end.hasSuffix("...")
     }
 
+    // MARK: Names that change by themselves
+
+    /// The same letters and digits, only the signs are others. Some programs turn a small sign in front of a name while they
+    /// work: "* Fix the menu" is "· Fix the menu" a moment later. Only for a name that nothing fits as it stands, because
+    /// "Save!" is another control than "Save" where both are there. Short names stay out of it: "1" is not the "1)" of a list.
+    static func differsOnlyInSigns(_ asked: String?, _ name: String?) -> Bool {
+        let want = withoutSigns(asked)
+        return saysEnough(want) && want == withoutSigns(name)
+    }
+
+    /// The name that was asked for was cut off at its end, also in the middle of a word, and this is how the whole one goes on:
+    /// "Fix the men…" for "Fix the menu". A single word with dots behind it is a command: "Delete…" is not the beginning of
+    /// "Deleted items". And a number is not the beginning of a longer one.
+    static func isCutOff(_ asked: String?, from name: String?) -> Bool {
+        guard asksForMore(asked), plain(asked).split(whereSeparator: { !isOfWord($0) }).count > 1 else { return false }
+        let want = withoutSigns(asked), have = withoutSigns(name)
+        guard saysEnough(want), have.count > want.count, have.starts(with: want) else { return false }
+        return !want[want.count - 1].isNumber || have[want.count].isLetter
+    }
+
+    /// The model is told only the beginning of a long name (`NamesOnly.short`), so that is how it asks for it, with the dots at
+    /// its end or without them.
+    static func isAsTold(_ asked: String?, _ name: String?) -> Bool {
+        guard let name, name.count > NamesOnly.maxNameLength, case let want = plain(asked), !want.isEmpty else { return false }
+        return [name, oneSpaced(name)].contains { $0.count > NamesOnly.maxNameLength && want == plain(NamesOnly.short($0)) }
+    }
+
+    /// Like `fit`, for looking a control up by its name: one that was cut off stands for the whole.
+    static func fits(_ asked: String, _ name: String, _ wanted: NameFit) -> Bool {
+        fit(asked, name) == wanted || wanted == .same && isAsTold(asked, name) || wanted == .longer && isCutOff(asked, from: name)
+    }
+
+    private static func saysEnough(_ letters: [Character]) -> Bool { letters.contains(where: \.isLetter) && letters.count(where: isOfWord) >= 3 }
+
+    private static func isOfWord(_ c: Character) -> Bool { c.isLetter || c.isNumber }
+
+    /// The letters and digits of a name, and the few signs without which it would say something else.
+    private static func withoutSigns(_ name: String?) -> [Character] {
+        let text = plain(name).map { "\u{2013}\u{2014}\u{2212}".contains($0) ? "-" : $0 }
+        var kept: [Character] = [], left: [Character] = []
+        for i in text.indices {
+            guard isOfWord(text[i]) || saysSomething(text, at: i) else { left.append(text[i]); continue }
+            // "1.5" is not "15", and nor is "1 - 5".
+            if text[i].isNumber, kept.last?.isNumber == true { kept += left }
+            kept.append(text[i])
+            left = []
+        }
+        return kept
+    }
+
+    /// "5 €", "50 %", "Volume +", "C++", "Volume -", "Level -1", "> 5 km" and "C#".
+    private static func saysSomething(_ text: [Character], at i: Int) -> Bool {
+        let before = i > 0 ? text[i - 1] : " ", rest = text[(i + 1)...]
+        return switch text[i] {
+        case "+": rest.isEmpty || isOfWord(before) || rest.first { $0 != " " }?.isNumber == true
+        case "-": rest.isEmpty || !isOfWord(before) && rest.first?.isNumber == true
+        case "<", ">", "\u{2264}", "\u{2265}": rest.first { $0 != " " }?.isNumber == true
+        case "#": before.isLetter
+        case "%", "\u{2030}": true
+        default: text[i].isCurrencySymbol
+        }
+    }
+
+    // MARK: Parts of a comparison
+
     nonisolated(unsafe) private static let keysBehind = #/(.*?\S)\s+[\[(]?(?:(?:\p{L}{2,}\+)+|[⌃⌥⇧⌘]+)\S{1,12}(?:\s(?:(?:\p{L}{2,}\+)*|[⌃⌥⇧⌘]*)\S{1,12})?/#
 
     private static func isSame(_ want: [Character], _ have: [Character]) -> Bool { want == have || joined(want) == joined(have) }
@@ -59,10 +128,19 @@ public enum NameMatching {
     /// Apps read a label, a value and a state out as one name. What stands between them is a colon, a comma, a bar, a
     /// bracket or a dash with room around it, the same in every language.
     private static func parts(of name: [Character]) -> [[Character]] {
-        var parts: [[Character]] = [], from = 0
-        for i in 0...name.count {
+        var from = 0
+        return ends(in: name).compactMap { end in
+            defer { from = end + 1 }
+            let part = Array(plain(String(name[from..<end])))
+            return part.isEmpty ? nil : part
+        }
+    }
+
+    /// Where each of its parts ends.
+    private static func ends(in name: [Character]) -> [Int] {
+        (0...name.count).filter { i in
             let before = i == 0 || name[i - 1].isWhitespace, after = i + 1 >= name.count || name[i + 1].isWhitespace
-            let splits: Bool = if i == name.count { true } else {
+            return if i == name.count { true } else {
                 switch name[i] {
                 case ";", "|", "\u{2022}", "\u{00B7}", "(", ")", "[", "]", "\n", "\r\n", "\u{FF1A}", "\u{3001}", "\u{FF0C}": true
                 case ":", ",": after
@@ -70,12 +148,7 @@ public enum NameMatching {
                 default: false
                 }
             }
-            guard splits else { continue }
-            let part = Array(plain(String(name[from..<i])))
-            if !part.isEmpty { parts.append(part) }
-            from = i + 1
         }
-        return parts
     }
 
     /// A name without what belongs to its drawing: capitals, icons, quotation marks, the sign in front of a channel or a

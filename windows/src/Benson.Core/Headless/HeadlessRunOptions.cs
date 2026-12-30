@@ -23,7 +23,7 @@ public static class HeadlessRunArgs
         "Usage: Benson --run \"<instruction>\" [--max-turns N] [--json] [--timeout SECONDS] [--trace]\n" +
         "  Runs one instruction with the normal agent loop on the current desktop, then exits.\n" +
         "  Environment: BENSON_API_KEY (required except for a local custom endpoint),\n" +
-        "               BENSON_PROVIDER (anthropic, openai, openrouter or custom; default anthropic),\n" +
+        "               BENSON_PROVIDER (anthropic, openai, openrouter, deepseek or custom; default anthropic),\n" +
         "               BENSON_MODEL (optional model ID), BENSON_BASE_URL (custom endpoint URL),\n" +
         "               BENSON_EFFORT (fast, balanced or thorough; default balanced),\n" +
         "               BENSON_STRONGER_MODEL (takes long and stubborn requests, whatever the effort is).\n" +
@@ -156,6 +156,7 @@ public sealed record HeadlessProviderConfig(LLMProviderChoice Provider, string A
     {
         LLMProviderChoice.OpenAI => SecretAccount.OpenAI,
         LLMProviderChoice.OpenRouter => SecretAccount.OpenRouter,
+        LLMProviderChoice.DeepSeek => SecretAccount.DeepSeek,
         LLMProviderChoice.Custom => SecretAccount.Custom,
         _ => SecretAccount.Anthropic
     };
@@ -190,9 +191,10 @@ public static class HeadlessEnvironment
         if (providerText.Length > 0)
         {
             var parsed = CoreEnumExtensions.FromWireValue(providerText);
-            if (parsed is null or LLMProviderChoice.Auto)
+            // A ChatGPT plan is signed in to with a browser and has no key.
+            if (parsed is null or LLMProviderChoice.Auto or LLMProviderChoice.ChatGPT)
             {
-                error = $"{ProviderVar} must be anthropic, openai, openrouter or custom.";
+                error = $"{ProviderVar} must be anthropic, openai, openrouter, deepseek or custom.";
                 return false;
             }
             provider = parsed.Value;

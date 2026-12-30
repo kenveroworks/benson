@@ -224,7 +224,7 @@ public final class InputInjector: @unchecked Sendable {
     }
     /// Private magic tag stamped on Jarvis's own synthetic CGEvents so our CGEventTap
     /// NEVER lets Jarvis trigger its own Option+Space Notch Bar or Esc kill-switch.
-    private static let syntheticEventTag: Int64 = 0x4A52_5653_0001
+    static let syntheticEventTag: Int64 = 0x4A52_5653_0001
     private static let modifierTokenSet: Set<String> = [
         "cmd", "command", "meta", "super", "⌘",
         "shift", "⇧",
@@ -768,6 +768,12 @@ public final class InputInjector: @unchecked Sendable {
         return isHeld
     }
 
+    /// A click that the user made on a drawing goes on to the app below. It was counted as theirs already.
+    func passOn(_ event: CGEvent?) {
+        event?.setIntegerValueField(.eventSourceUserData, value: Self.syntheticEventTag)
+        event?.post(tap: .cghidEventTap)
+    }
+
     private func tagAndPost(_ event: CGEvent?) {
         guard let event else { return }
         if event.type == .keyDown, isHeldBack(event) { return }
@@ -1247,7 +1253,7 @@ public final class InputInjector: @unchecked Sendable {
         guard !text.isEmpty else { return }
 
         // Fast pasteboard-preserving Cmd+V path for long or several lines of safe text when Secure Input is inactive
-        if Self.isPasted(text, into: NSWorkspace.shared.frontmostApplication?.localizedName ?? ""),
+        if !keyByKey, Self.isPasted(text, into: NSWorkspace.shared.frontmostApplication?.localizedName ?? ""),
            !isSecureInputActive(),
            !text.contains("\0"),
            !PrivacyRedactor.containsSecret(text),
@@ -1407,8 +1413,9 @@ public final class InputInjector: @unchecked Sendable {
         let holdUs: useconds_t = 12_000
         if let down = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: true),
            let up = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: false) {
-            down.flags = flags
-            up.flags = flags
+            let sent = flags.union(Self.keyboardFlags(for: code))
+            down.flags = sent
+            up.flags = sent
             tagAndPost(down)
             usleep(holdUs)
             tagAndPost(up)
@@ -1428,8 +1435,61 @@ public final class InputInjector: @unchecked Sendable {
         return true
     }
 
+    /// What a keyboard sends along with these keys by itself. macOS compares it when it looks for one of its own shortcuts:
+    /// without it Control-Up opens no Mission Control and Control-Right changes no desktop.
+    static func keyboardFlags(for code: CGKeyCode) -> CGEventFlags {
+        switch Int(code) {
+        case kVK_UpArrow, kVK_DownArrow, kVK_LeftArrow, kVK_RightArrow: [.maskSecondaryFn, .maskNumericPad]
+        case kVK_Home, kVK_End, kVK_PageUp, kVK_PageDown, kVK_ForwardDelete, kVK_F1, kVK_F2, kVK_F3, kVK_F4, kVK_F5, kVK_F6,
+             kVK_F7, kVK_F8, kVK_F9, kVK_F10, kVK_F11, kVK_F12: .maskSecondaryFn
+        default: []
+        }
+    }
+
+    /// The shortcuts in `keys`, one after the other: "ctrl+x ctrl+s" is two. A modifier behind a finished shortcut begins the
+    /// next one, and so does anything behind a shortcut that was written in one piece, as in ["cmd+k", "s"].
+    static func shortcuts(in keys: [String]) -> [[String]] {
+        func isModifier(_ token: String) -> Bool { modifierTokenSet.contains(token.lowercased()) }
+        func isFinished(_ tokens: [String]) -> Bool { tokens.contains(where: isModifier) && !tokens.allSatisfy(isModifier) }
+        var all: [[String]] = [], now: [String] = [], isWhole = false
+        for piece in keys.flatMap(shortcutPieces) {
+            let tokens = parseChordTokens([piece])
+            if isFinished(now), isWhole || tokens.contains(where: isModifier) {
+                all.append(now)
+                now = []
+            }
+            now += tokens
+            isWhole = isFinished(tokens)
+        }
+        // A modifier on its own at the end belongs to what stands before it: ["cmd", "a", "shift"].
+        if let last = all.indices.last, now.allSatisfy(isModifier) { all[last] += now } else if !now.isEmpty { all.append(now) }
+        return all
+    }
+
+    /// "ctrl+x, ctrl+s" in two. "cmd+page down" and "cmd+," stay whole.
+    private static func shortcutPieces(of text: String) -> [String] {
+        text.split(whereSeparator: \.isWhitespace).reduce(into: []) { pieces, word in
+            let begins = word.dropFirst().firstIndex(of: "+").map { modifierTokenSet.contains(word[..<$0].lowercased()) } ?? false
+            guard let last = pieces.last else { return pieces.append(String(word)) }
+            guard begins else { return pieces[pieces.count - 1] += " " + word }
+            if last.hasSuffix(","), !last.hasSuffix("+,") { pieces[pieces.count - 1].removeLast() }
+            pieces.append(String(word))
+        }
+    }
+
+    /// Several shortcuts are pressed one after the other, as "Cmd-K Cmd-S" is by hand.
     @discardableResult
     public func pressHotkey(_ keys: [String]) -> Bool {
+        let shortcuts = Self.shortcuts(in: keys)
+        guard shortcuts.count > 1 else { return pressShortcut(shortcuts.first ?? []) }
+        for (index, shortcut) in shortcuts.enumerated() {
+            if index > 0 { usleep(60_000) }
+            guard pressShortcut(shortcut) else { return false }
+        }
+        return true
+    }
+
+    private func pressShortcut(_ keys: [String]) -> Bool {
         let flatKeys = Self.parseChordTokens(keys)
         guard !flatKeys.isEmpty else { return false }
         let mods = flatKeys.filter { Self.modifierTokenSet.contains($0.lowercased()) }

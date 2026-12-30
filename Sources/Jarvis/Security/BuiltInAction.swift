@@ -1,7 +1,7 @@
 import Foundation
 
 /// A script or a terminal command that only does what one of Benson's own actions does: listing the open tabs, opening
-/// a web page, closing one tab, an app or its front window. It becomes that action, so nothing the model wrote runs as a script, and the step is
+/// a web page, opening an app, closing one tab, an app or its front window. It becomes that action, so nothing the model wrote runs as a script, and the step is
 /// judged by what it does. A question about "a script" would tell the user nothing.
 ///
 /// The whole script has to fit. Anything else in it (a click, another app, a file, page JavaScript) leaves it a script,
@@ -32,10 +32,12 @@ public enum BuiltInAction {
 
     // MARK: - Terminal commands
 
-    /// `open "https://..."`, with or without `-a "Browser"`.
+    /// `open "https://..."`, with or without `-a "Browser"`, or `open -a "App"` and nothing else.
     public static func ofCommand(_ raw: String) -> Match? {
         guard var words = shellWords(raw), words.first == "open" || words.first == "/usr/bin/open" else { return nil }
         words.removeFirst()
+        if words.count == 2, words[0] == "-a", let app = appName(words[1]) { return Match(op: "open_app", target: app) }
+        if words.count == 1, words[0].hasPrefix("/"), let app = appName(words[0]) { return Match(op: "open_app", target: app) }
         var browser: String?
         if words.first == "-a" {
             guard words.count > 1, let named = browserName(words[1]) else { return nil }
@@ -90,6 +92,7 @@ public enum BuiltInAction {
     public static func ofScript(_ raw: String) -> Match? {
         guard raw.count <= 4_000, var lines = statements(raw), !lines.isEmpty else { return nil }
         if let closed = closedApp(lines) { return closed }
+        if let opened = openedApp(lines) { return opened }
         var browser: String?
         if let named = tellTarget(lines[0]) {
             guard let known = browserName(named) else { return nil }
@@ -141,6 +144,31 @@ public enum BuiltInAction {
             return Match(op: "close_app", target: name, kind: "window")
         }
         return nil
+    }
+
+    /// `tell application "Mission Control" to launch`, or `activate`: opening an app and nothing else.
+    private static func openedApp(_ lines: [[Token]]) -> Match? {
+        guard let name = tellTarget(lines[0]).flatMap(appName) else { return nil }
+        let said: [[Token]]
+        if lines[0].count > 3 {
+            guard lines.count == 1, lines[0][3] == .word("to") else { return nil }
+            said = [Array(lines[0].dropFirst(4))]
+        } else {
+            guard lines.count >= 3, isEndOfTell(lines[lines.count - 1]) else { return nil }
+            said = Array(lines[1..<(lines.count - 1)])
+        }
+        let opens: [[Token]] = [[.word("activate")], [.word("launch")], [.word("reopen")]]
+        return said.allSatisfy(opens.contains) ? Match(op: "open_app", target: name) : nil
+    }
+
+    /// The name `open_app` takes: a plain name, or an app in the Applications folders. Anywhere else a program may lie
+    /// that nobody has installed, and that stays a question.
+    private static func appName(_ raw: String) -> String? {
+        let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, !name.hasPrefix("-"), !name.hasPrefix("com."), !name.contains(".."), !name.contains("\\") else { return nil }
+        guard name.contains("/") else { return name }
+        guard name.hasSuffix(".app"), name.hasPrefix("/Applications/") || name.hasPrefix("/System/Applications/") else { return nil }
+        return name
     }
 
     private static func tellTarget(_ line: [Token]) -> String? {

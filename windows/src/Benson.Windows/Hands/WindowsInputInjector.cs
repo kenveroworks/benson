@@ -386,8 +386,10 @@ public sealed class WindowsInputInjector : IInputInjector
         // It stays there, for what only shows under it. The next click takes it home.
         _borrowed.Take();
         await GlideMouseInternalAsync(point, maxDurationMs: 38, ct).ConfigureAwait(false);
-        _borrowed.Leave(point);
+        _borrowed.Leave(point, stays: true);
     }
+
+    public void ScreenIsAtRest(bool broughtMore = false) => _borrowed.ScreenIsAtRest(broughtMore);
 
     public async Task DragAsync(PointD start, PointD end, bool preserveCursor = false, CancellationToken ct = default)
     {
@@ -667,8 +669,16 @@ public sealed class WindowsInputInjector : IInputInjector
     public void PressHotkey(IReadOnlyList<string> keys)
     {
         if (keys is null || keys.Count == 0) return;
-        var tokens = InputChordParser.ParseChordTokens(keys);
-        if (tokens.Count == 0) return;
+        var shortcuts = InputChordParser.Shortcuts(keys);
+        for (int i = 0; i < shortcuts.Count; i++)
+        {
+            if (i > 0) Thread.Sleep(60);
+            PressShortcut(shortcuts[i]);
+        }
+    }
+
+    private void PressShortcut(List<string> tokens)
+    {
 
         var mods = new List<(ushort Vk, bool Extended)>(4);
         var regulars = new List<(ushort Vk, bool Extended)>(2);
@@ -1230,9 +1240,15 @@ public sealed class WindowsInputInjector : IInputInjector
         _ = Win32.SendInput((uint)inputs.Length, inputs, InputSize);
     }
 
+    /// <summary>
+    /// The old console window hands Ctrl+V to a program that reads the keys itself, such as an AI in a terminal, and pastes nothing.
+    /// Typed keys arrive in every program there. Windows Terminal pastes by itself.
+    /// </summary>
+    private static bool IsConsoleInFront() => Win32.ReadWindowClassName(Win32.GetForegroundWindow()) == "ConsoleWindowClass";
+
     private async Task<bool> PastePreservingClipboardAsync(string text, CancellationToken ct)
     {
-        if (IsSecureInputActive()) return false;
+        if (IsSecureInputActive() || IsConsoleInFront()) return false;
 
         var prep = Win32.RunOnSta<(bool Ok, List<(string Format, object Data)> Saved, uint Seq)>(() =>
         {

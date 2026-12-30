@@ -160,6 +160,13 @@ public enum PressTargetPolicy {
         listedControl ? seen : (thereThen ?? seen)
     }
 
+    /// Whether a listed control is what showed at a place. Another window can cover it, and with the Desktop shown nothing
+    /// covers it and it still is not there: its window is pushed aside, and macOS goes on naming the old place for it.
+    static func showedListedApp(seen: pid_t, thereThen: pid_t?, isSystemPanel: (pid_t) -> Bool, isOnDesktop: () -> Bool) -> Bool {
+        guard let thereThen else { return !isOnDesktop() }
+        return thereThen == seen || isSystemPanel(thereThen)
+    }
+
     /// Finder's Desktop is a scroll area with a group in it, both as large as the screen. What lies on it is in that group.
     static func isDesktopItem(role: String?) -> Bool {
         guard let role, !role.isEmpty else { return false }
@@ -194,15 +201,15 @@ public enum PressTargetPolicy {
         return bare.contains(where: \.isLetter) && bare == SkillTargetFinder.withoutCounts(y)
     }
 
-    /// The one control in a fresh list that `seen` can be: same kind and name, and the same row when the list says it.
-    /// nil when there is none, or when several could be meant.
+    /// The one control in a fresh list that `seen` can be: same kind and name, and the same row when the list says it. The
+    /// signs in its name may have changed. nil when there is none, or when several could be meant.
     /// `isAnother`: it was listed beside `seen` under the same name. While a panel is drawn anew, the only "Close" left is
     /// that of the window.
     public static func refind(_ seen: AXNodeSnapshot, in fresh: [AXNodeSnapshot], isAnother: (AXNodeSnapshot) -> Bool = { _ in false }) -> AXNodeSnapshot? {
         guard seen.title != "(unlabeled)", !seen.title.isEmpty else { return nil }
         let role = TargetResolver.normalizedRole(seen.role)
         let named = fresh.filter { TargetResolver.normalizedRole($0.role) == role && !isAnother($0) }
-        for same in [{ NameMatching.fit($0, seen.title) == .same }, { sameName($0, seen.title) }] as [(String) -> Bool] {
+        for same in [{ NameMatching.fit($0, seen.title) == .same }, { sameName($0, seen.title) }, { NameMatching.differsOnlyInSigns($0, seen.title) }] as [(String) -> Bool] {
             var hits = named.filter { same($0.title) }
             if hits.count > 1, let context = seen.context, !context.isEmpty { hits = hits.filter { $0.context == context } }
             if hits.count == 1 { return hits[0] }
@@ -211,9 +218,12 @@ public enum PressTargetPolicy {
         return nil
     }
 
-    /// The controls that were listed beside `seen` under its name.
+    /// The controls that were listed beside `seen` under its name, or under one that differs from it in signs alone.
     static func namesakes(of seen: AXNodeSnapshot, in listed: some Sequence<AXNodeSnapshot>) -> [AXNodeSnapshot] {
-        listed.filter { $0.id != seen.id && TargetResolver.normalizedRole($0.role) == TargetResolver.normalizedRole(seen.role) && sameName($0.title, seen.title) }
+        listed.filter { node in
+            node.id != seen.id && TargetResolver.normalizedRole(node.role) == TargetResolver.normalizedRole(seen.role)
+                && (sameName(node.title, seen.title) || NameMatching.differsOnlyInSigns(node.title, seen.title))
+        }
     }
 
     /// A click aimed at a control that moved goes along with it, at the same place inside it.
@@ -365,7 +375,7 @@ extension AXNodeSnapshot {
             w: new.map { Int($0.width) } ?? w, h: new.map { Int($0.height) } ?? h,
             isFocused: isFocused, isEnabled: isEnabled, isSelected: isSelected, isExpanded: isExpanded, context: context
         )
-        node.isOutOfView = isOutOfView
+        (node.isOutOfView, node.hint) = (isOutOfView, hint)
         return node
     }
 }

@@ -94,7 +94,7 @@ public static class SheetText
         if (selected.Length > 0) text.Append(CultureInfo.InvariantCulture, $", {selected} selected");
         if (lines.Count == 0) text.Append(", all empty");
         // Else the model writes the address into some box of the app, and what comes after goes to the wrong place.
-        text.Append(". `press` or `ax_set_value` a cell by its address (`target`: \"").Append(new CellAddress(rows[0], columns[0])).Append("\"). `press` \"").Append(new CellRange(new(rows[0], columns[0]), new(rows[0] + 1, columns[0] + 1))).Append("\" marks several, \"").Append(new CellRange(new(rows[0] + 1, 0), new(rows[0] + 1, 0)) { Whole = CellLines.Rows }).Append("\" a whole row, \"").Append(new CellRange(new(0, columns[0] + 1), new(0, columns[0] + 1)) { Whole = CellLines.Columns }).Append("\" a whole column");
+        text.Append(". `press`, `ax_set_value` or `draw` at a cell by its address (`target`: \"").Append(new CellAddress(rows[0], columns[0])).Append("\"). `press` \"").Append(new CellRange(new(rows[0], columns[0]), new(rows[0] + 1, columns[0] + 1))).Append("\" marks several, \"").Append(new CellRange(new(rows[0] + 1, 0), new(rows[0] + 1, 0)) { Whole = CellLines.Rows }).Append("\" a whole row, \"").Append(new CellRange(new(0, columns[0] + 1), new(0, columns[0] + 1)) { Whole = CellLines.Columns }).Append("\" a whole column");
         foreach (var (row, cells) in lines)
         {
             text.Append(CultureInfo.InvariantCulture, $"\n{row + 1}: ").AppendJoin(" | ", cells.Select(c => $"{CellAddress.ColumnName(c.Column)}={(c.Text.Length > 60 ? c.Text[..60] + "..." : c.Text).ReplaceLineEndings(" ")}"));

@@ -199,9 +199,10 @@ public static class IgnorePolicy
         string? command,
         string wakeWord,
         bool engagedRecently,
-        bool actionsAlreadyRan = false)
+        bool actionsAlreadyRan = false,
+        bool answersBenson = false)
     {
-        if (!fromOpenSession || turn != 1 || untrustedOrigin || actionsAlreadyRan)
+        if (!fromOpenSession || turn != 1 || untrustedOrigin || actionsAlreadyRan || answersBenson)
             return false;
         if (engagedRecently)
             return false;
@@ -216,7 +217,8 @@ public static class IgnorePolicy
         string? command,
         string wakeWord,
         bool engagedRecently,
-        bool actionsAlreadyRan = false) =>
+        bool actionsAlreadyRan = false,
+        bool answersBenson = false) =>
         planIgnore && IgnoreCouldBeHonored(
             fromOpenSession,
             turn,
@@ -224,7 +226,15 @@ public static class IgnorePolicy
             command,
             wakeWord,
             engagedRecently,
-            actionsAlreadyRan);
+            actionsAlreadyRan,
+            answersBenson);
+
+    /// <summary>
+    /// The answer does nothing and only says something. Where it was not clear whether Benson was spoken to at all, that means
+    /// it was not.
+    /// </summary>
+    public static bool HasNothingToDo(ModelPlanResponse plan) =>
+        plan.Actions.TrueForAll(static a => a.Op == "say") && plan.Annotate is not { Count: > 0 } && !plan.NeedScreenshot && !plan.SleepListening;
 }
 
 public enum IdleTurnVerdict

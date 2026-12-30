@@ -74,6 +74,24 @@ final class TipsTests: XCTestCase {
         XCTAssertEqual(slow.tip(after: trouble(), at: later(minutes: 12)), .balanced)
     }
 
+    func testWhoeverGetsNowhereIsToldSoonerAgain() {
+        let tips = Tips(memory: memory)
+        /// What comes after each of five tasks that go wrong.
+        func five(day: Double, apart: Double = 12) -> [Tip?] {
+            (0..<5).map { tips.tip(after: trouble(), at: later(days: day, minutes: Double($0) * apart)) }
+        }
+        tips.wasShown(.balanced, at: start)
+        XCTAssertEqual(five(day: 1.5), [nil, nil, nil, nil, nil], "two days apart even then")
+        XCTAssertEqual(five(day: 3), [nil, nil, nil, nil, .balanced])
+        tips.wasShown(.balanced, at: later(days: 3))
+        XCTAssertEqual(five(day: 6, apart: 20), [nil, nil, nil, nil, nil], "not that many within an hour")
+        for day in [7.0, 10] {
+            XCTAssertEqual(five(day: day).last, .balanced)
+            tips.wasShown(.balanced, at: later(days: day))
+        }
+        XCTAssertEqual(five(day: 20), [nil, nil, nil, nil, nil], "four times is enough for anybody")
+    }
+
     func testItSaysNothingToThoseWhoAreNotOnFast() {
         let tips = Tips(memory: memory)
         for minute in 0..<4 { XCTAssertNil(tips.tip(after: trouble(onFast: false), at: later(minutes: Double(minute)))) }

@@ -26,6 +26,21 @@ public class ControlListTests
     [TestCase(10, null, Description = "a page to write on")]
     public void AFieldWithoutANameIsCalledByTheWordsNextToIt(int field, string? name) => Assert.That(LabelBeside.Of(Settings[field], Settings), Is.EqualTo(name));
 
+    [TestCase(100, 204, 80, 16, true, Description = "in front of it")]
+    [TestCase(300, 180, 80, 16, true, Description = "above it")]
+    [TestCase(300, 130, 80, 16, true, Description = "above it, with a hint in between")]
+    [TestCase(290, 170, 200, 80, true, Description = "around it")]
+    [TestCase(300, 90, 80, 16, false, Description = "too far above it")]
+    [TestCase(300, 230, 80, 16, false, Description = "below it")]
+    [TestCase(100, 180, 80, 16, false, Description = "above it, in another column")]
+    [TestCase(470, 204, 80, 16, false, Description = "behind it")]
+    public void WordsBelongToTheFieldTheyStandAt(int x, int y, int w, int h, bool isIts) =>
+        Assert.That(LabelBeside.Belong(At("Text", "Width", x, y, w, h), At("Edit", "Width in centimetres", 300, 200, 150, 24)), Is.EqualTo(isIts));
+
+    [Test]
+    public void ABoxToTickHasItsWordsBehindIt() =>
+        Assert.That(LabelBeside.Belong(At("Text", "Width", 330, 204, 80), At("CheckBox", "Width as in the picture", 300, 204, 20)), Is.True);
+
     private static string Fit(string all, int most) =>
         string.Join(" ", ControlList.Fit(all.Split(' '), most, c => (c.StartsWith('e') ? "Edit" : c.StartsWith('c') ? "ComboBox" : "Button", !c.EndsWith('-'), c.StartsWith('m'))));
 

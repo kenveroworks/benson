@@ -212,7 +212,7 @@ public static class VoiceCommandParsers
         "minimize window", "hide app", "hide window", "tile left", "tile right", "snap left", "snap right", "maximize window",
         "pause video", "resume video", "play video", "pause music", "resume music", "next track", "previous track",
         "skip forward", "rewind", "skip back", "go back 10 seconds", "skip 10 seconds",
-        "full screen", "fullscreen", "go full screen", "exit full screen", "captions on", "captions off", "toggle captions",
+        "full screen", "fullscreen", "go full screen", "make it full screen", "enter full screen", "exit full screen", "leave full screen", "captions on", "captions off", "toggle captions",
         "scroll down", "scroll up", "page down", "page up", "volume up", "volume down", "mute", "mute audio", "unmute", "unmute audio",
         "brightness up", "brightness down", "toggle dark mode", "dark mode on", "dark mode off", "light mode", "take a screenshot",
         "voice off", "voice on", "voice system", "voice pico", "voice nano", "voice clear",
@@ -287,6 +287,29 @@ public static class VoiceCommandParsers
     private static readonly HashSet<string> EffortTopicCues = new(StringComparer.Ordinal)
     {
         "reasoning", "effort", "thinking", "intelligence", "brain"
+    };
+
+    /// <summary>Effort has three levels (Fast, Balanced, Thorough); the highest and lowest words land on the ends.</summary>
+    private static readonly Dictionary<string, ReasoningEffortLevel> EffortLevels = new(StringComparer.Ordinal)
+    {
+        ["xhigh"] = ReasoningEffortLevel.High, ["max"] = ReasoningEffortLevel.High, ["maximum"] = ReasoningEffortLevel.High,
+        ["highest"] = ReasoningEffortLevel.High, ["ultra"] = ReasoningEffortLevel.High, ["thorough"] = ReasoningEffortLevel.High, ["high"] = ReasoningEffortLevel.High,
+        ["medium"] = ReasoningEffortLevel.Medium, ["normal"] = ReasoningEffortLevel.Medium, ["balanced"] = ReasoningEffortLevel.Medium, ["mid"] = ReasoningEffortLevel.Medium,
+        ["lowest"] = ReasoningEffortLevel.Lowest, ["minimum"] = ReasoningEffortLevel.Lowest, ["min"] = ReasoningEffortLevel.Lowest, ["none"] = ReasoningEffortLevel.Lowest,
+        ["off"] = ReasoningEffortLevel.Lowest, ["fastest"] = ReasoningEffortLevel.Lowest, ["fast"] = ReasoningEffortLevel.Lowest, ["low"] = ReasoningEffortLevel.Lowest
+    };
+
+    private static readonly Dictionary<string, int> EffortDirections = new(StringComparer.Ordinal)
+    {
+        ["increase"] = 1, ["higher"] = 1, ["more"] = 1, ["up"] = 1, ["bump"] = 1, ["boost"] = 1, ["raise"] = 1,
+        ["decrease"] = -1, ["lower"] = -1, ["less"] = -1, ["down"] = -1, ["reduce"] = -1, ["drop"] = -1
+    };
+
+    private static readonly HashSet<string> EffortFillers = new(StringComparer.Ordinal)
+    {
+        "a", "again", "an", "and", "as", "back", "bit", "by", "can", "change", "could", "d", "extra", "for", "from", "go", "hey", "i", "in", "it", "just", "level", "levels",
+        "like", "little", "lot", "make", "me", "mode", "much", "my", "notch", "now", "of", "ok", "okay", "on", "one", "please", "possible", "put", "set", "setting", "settings",
+        "some", "step", "switch", "task", "tasks", "thank", "thanks", "the", "then", "this", "to", "turn", "use", "very", "want", "with", "would", "x", "you", "your", "yourself"
     };
 
     private static readonly HashSet<string> SeekFillerWords = new(StringComparer.Ordinal)
@@ -407,52 +430,33 @@ public static class VoiceCommandParsers
         return null;
     }
 
+    /// <summary>A change of the effort, when the whole sentence is about that.</summary>
     public static EffortVoiceCommand? ParseEffortVoiceCommand(string raw)
     {
-        var low = (raw ?? string.Empty).Trim().ToLowerInvariant();
-        if (low.Length == 0) return null;
-        var words = SplitLettersToSet(low);
-        if (!words.Overlaps(EffortTopicCues)) return null;
-        if (low.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length > 12) return null;
-
-        // Effort has three levels (Fast, Balanced, Thorough); the highest and lowest words land on the ends.
-        if (low.Contains("extra high", StringComparison.Ordinal) || low.Contains("x high", StringComparison.Ordinal) ||
-            words.Contains("xhigh") || words.Contains("max") || words.Contains("maximum") ||
-            words.Contains("highest") || words.Contains("ultra") || words.Contains("thorough"))
-        {
-            return new EffortVoiceCommand(EffortCommandKind.Absolute, ReasoningEffortLevel.High);
-        }
-        if (words.Contains("lowest") || words.Contains("minimum") || words.Contains("min") ||
-            words.Contains("none") || words.Contains("off") || words.Contains("fastest") || words.Contains("fast"))
-        {
-            return new EffortVoiceCommand(EffortCommandKind.Absolute, ReasoningEffortLevel.Lowest);
-        }
-        if (words.Contains("medium") || words.Contains("normal") || words.Contains("balanced") || words.Contains("mid"))
-        {
-            return new EffortVoiceCommand(EffortCommandKind.Absolute, ReasoningEffortLevel.Medium);
-        }
-        if (words.Contains("high"))
-        {
-            return new EffortVoiceCommand(EffortCommandKind.Absolute, ReasoningEffortLevel.High);
-        }
-        if (words.Contains("low"))
-        {
-            return new EffortVoiceCommand(EffortCommandKind.Absolute, ReasoningEffortLevel.Lowest);
-        }
-
-        if (words.Contains("increase") || words.Contains("higher") || words.Contains("more") ||
-            words.Contains("up") || words.Contains("bump") || words.Contains("boost"))
-        {
-            return new EffortVoiceCommand(EffortCommandKind.Relative, Delta: 1);
-        }
-        if (words.Contains("decrease") || words.Contains("lower") || words.Contains("less") ||
-            words.Contains("down") || words.Contains("reduce"))
-        {
-            return new EffortVoiceCommand(EffortCommandKind.Relative, Delta: -1);
-        }
-
-        return null;
+        var words = LetterWords((raw ?? string.Empty).ToLowerInvariant());
+        // Every word belongs to it. "Put more effort into the second paragraph" is about the paragraph, and "is your effort
+        // low?" is a question.
+        if (words.Count > 12 || !words.Exists(IsEffortTopic) ||
+            !words.TrueForAll(static w => IsEffortTopic(w) || EffortLevels.ContainsKey(w) || EffortDirections.ContainsKey(w) || EffortFillers.Contains(w))) return null;
+        // "From fast to balanced": the last one is meant.
+        if (words.FindLast(EffortLevels.ContainsKey) is { } level) return new EffortVoiceCommand(EffortCommandKind.Absolute, EffortLevels[level]);
+        return words.FindLast(EffortDirections.ContainsKey) is { } direction ? new EffortVoiceCommand(EffortCommandKind.Relative, Delta: EffortDirections[direction]) : null;
     }
+
+    private static bool IsEffortTopic(string word) => EffortTopicCues.Contains(word) || (word.EndsWith('s') && EffortTopicCues.Contains(word[..^1]));
+
+    /// <summary>
+    /// For the model when "effort" was said and it was no order that Benson carries out by itself. Without it, it said that it
+    /// has no such setting.
+    /// </summary>
+    internal static string? EffortNote(string words, ReasoningEffortLevel level) =>
+        !LetterWords(words.ToLowerInvariant()).Exists(static w => w is "effort" or "efforts" or "reasoning") ? null
+            : $"If this is about your own effort: it is on {level.DisplayName()} now. There are Fast, Balanced and Thorough. " +
+              "You can't change it yourself; the user does, by saying for example \"balanced effort\", or in your settings.";
+
+    /// <summary>The words of a sentence, in their order, without signs and numbers.</summary>
+    private static List<string> LetterWords(string lower) =>
+        [.. string.Concat(lower.Select(static c => char.IsLetter(c) ? c : ' ')).Split(' ', StringSplitOptions.RemoveEmptyEntries)];
 
     public static int? ParseYouTubeSeekDigit(string raw)
     {
@@ -1563,20 +1567,5 @@ public static class VoiceCommandParsers
         }
 
         return !LooksLikeMultiStepGoal(trimmed) || ShouldSkipCloudRefine(trimmed);
-    }
-
-    private static HashSet<string> SplitLettersToSet(string lower)
-    {
-        var set = new HashSet<string>(StringComparer.Ordinal);
-        int i = 0;
-        while (i < lower.Length)
-        {
-            while (i < lower.Length && !char.IsLetter(lower[i])) i++;
-            if (i >= lower.Length) break;
-            int start = i;
-            while (i < lower.Length && char.IsLetter(lower[i])) i++;
-            set.Add(lower.Substring(start, i - start));
-        }
-        return set;
     }
 }

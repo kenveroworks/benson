@@ -20,6 +20,8 @@ public enum DialogConsequencePolicy {
     /// What a dialog can announce that is hard or impossible to take back.
     public enum Act: String, CaseIterable, Sendable {
         case remove, replace, send, pay, restart
+        /// What was typed or changed and is not saved.
+        case lose
         /// "This can't be undone", without saying what.
         case irreversible
     }
@@ -33,7 +35,7 @@ public enum DialogConsequencePolicy {
         public var consequence: String {
             for (act, text) in [
                 (Act.pay, "costs money"), (.remove, "deletes or removes something"), (.replace, "replaces something"), (.send, "sends or shares something"),
-                (.restart, "restarts, shuts down or signs out")
+                (.restart, "restarts, shuts down or signs out"), (.lose, "loses what was not saved")
             ] where acts.contains(act) { return text }
             return "cannot be undone"
         }
@@ -65,6 +67,17 @@ public enum DialogConsequencePolicy {
         let ws = words(label)
         return !ws.isEmpty && ws.count <= 6 && ws.contains(where: waysOut.contains)
     }
+
+    private static let leaving: Set<String> = ["leave", "reload", "refresh", "close", "quit", "exit"]
+
+    /// "Leave", "Reload", "Close Anyway". Only the dialog says whether something is lost with it.
+    public static func leaves(_ label: String) -> Bool {
+        let ws = words(label)
+        return ws.count <= 6 && ws.contains(where: leaving.contains) && !ws.contains(where: negations.contains) && !ws.contains("save")
+    }
+
+    /// What it does, only the dialog says.
+    public static func isUnclear(_ label: String) -> Bool { isBareAssent(label) || leaves(label) }
 
     // MARK: - Buttons that lose something
 
@@ -125,7 +138,7 @@ public enum DialogConsequencePolicy {
         Verb(act: .remove, base: "clear", gerund: "clearing", participle: "cleared", present: "clears"),
         Verb(act: .remove, base: "reset", gerund: "resetting", participle: "reset", present: "resets"),
         Verb(act: .remove, base: "empty", gerund: "emptying", participle: "emptied", present: "empties"),
-        Verb(act: .remove, base: "lose", gerund: "losing", participle: "lost", present: "loses"),
+        Verb(act: .lose, base: "lose", gerund: "losing", participle: "lost", present: "loses"),
         Verb(act: .remove, base: "deactivate", gerund: "deactivating", participle: "deactivated", present: "deactivates", noun: "deactivation"),
         Verb(act: .remove, base: "terminate", gerund: "terminating", participle: "terminated", present: "terminates", noun: "termination"),
         Verb(act: .remove, base: "revoke", gerund: "revoking", participle: "revoked", present: "revokes"),
@@ -209,6 +222,7 @@ public enum DialogConsequencePolicy {
         for clause in clauses(quotedNames(in: sentence).reduce(sentence) { $0.replacingOccurrences(of: $1, with: "x") }) {
             let ws = words(clause)
             if saysItCannotBeUndone(ws) { found.insert(.irreversible) }
+            if saysItIsNotSaved(ws) { found.insert(.lose) }
             for i in ws.indices {
                 if hasPrice, pricedVerbs.contains(ws[i]), governs(ws, at: i, clause: clause) { found.insert(.pay) }
                 if ["cancel", "close"].contains(ws[i]), ws[(i + 1)...].prefix(5).contains(where: endedThings.contains), governs(ws, at: i, clause: clause) {
@@ -307,11 +321,23 @@ public enum DialogConsequencePolicy {
             && !ws[..<i].contains { ["could", "couldnt", "was", "were"].contains($0) }
     }
 
+    /// "You have unsaved changes", "Changes you made may not be saved". "The file could not be saved" tells what has happened.
+    private static func saysItIsNotSaved(_ ws: [String]) -> Bool {
+        ws.contains("unsaved") || ws.indices.contains { i in
+            let before = ws[max(0, i - 4)..<i]
+            return ws[i] == "saved" && before.contains(where: negations.contains) && before.contains { ["may", "might", "will", "would", "wont", "wouldnt"].contains($0) }
+        }
+    }
+
     // MARK: - What the user asked for
 
+    private static let removals: [[String]] = [
+        ["delete"], ["deleting"], ["remove"], ["removing"], ["erase"], ["erasing"], ["discard"], ["uninstall"], ["wipe"], ["clear"], ["empty"], ["trash"], ["bin"],
+        ["reset"], ["cancel"], ["close"], ["deactivate"], ["revoke"], ["scrap"], ["get", "rid", "of"], ["throw", "away"], ["throw", "out"],
+    ]
     private static let askedVerbs: [Act: [[String]]] = [
-        .remove: [["delete"], ["deleting"], ["remove"], ["removing"], ["erase"], ["erasing"], ["discard"], ["uninstall"], ["wipe"], ["clear"], ["empty"], ["trash"], ["bin"],
-                  ["reset"], ["cancel"], ["close"], ["deactivate"], ["revoke"], ["scrap"], ["get", "rid", "of"], ["throw", "away"], ["throw", "out"]],
+        .remove: removals,
+        .lose: removals + [["lose"]],
         .replace: [["replace"], ["replacing"], ["overwrite"], ["overwriting"], ["save", "over"], ["write", "over"]],
         .send: [["send"], ["sending"], ["submit"], ["submitting"], ["post"], ["posting"], ["publish"], ["publishing"], ["share"], ["sharing"], ["upload"], ["forward"],
                 ["email"], ["tweet"], ["reply"]],
@@ -333,22 +359,36 @@ public enum DialogConsequencePolicy {
     /// True when the user's own words asked for exactly what this dialog announces: they named the button to press, or
     /// the same act on the same thing. Deleting one thing is not asking to delete everything. Getting this wrong only
     /// means Benson asks.
-    public static func commandAsksFor(_ announced: Announcement, button: String, command: String) -> Bool {
+    /// - Parameter question: What Benson has just asked the user, when the command is the answer to it.
+    /// - Parameter wasThere: The dialog was in sight when they said it.
+    public static func commandAsksFor(_ announced: Announcement, button: String, command: String, answering question: String = "", wasThere: Bool = false) -> Bool {
         let ws = words(command)
         guard !ws.isEmpty else { return false }
         if commandIsOnlyThisPress(ws, button: words(button)) { return true }
+        let losses: Set<Act> = [.lose, .remove], loses = announced.acts.contains(.lose)
+        // "Leave", with "Leave site? Changes you made may not be saved." in front of them.
+        if wasThere, loses, announced.acts.isSubset(of: losses), isName(ws, of: words(button)) { return true }
+        // "The page says that your changes may not be saved. Leave anyway?" "Yes." "Leave it."
+        if loses, announced.acts.isSubset(of: losses), announcement(in: question)?.acts.isDisjoint(with: losses) == false, isBareAssent(command) || leaves(command) { return true }
 
         var ends: [Int] = []
-        let wanted = announced.acts == [.irreversible] ? Set(askedVerbs.keys) : announced.acts
+        let wanted = announced.acts == [.irreversible] ? Set(askedVerbs.keys) : loses ? announced.acts.subtracting([.remove]) : announced.acts
+        // To close something is not to lose what is in it. "Close my account" asks for what goes with that.
+        let onlyCloses = loses && !ws.contains(where: endedThings.contains)
         var asked: Set<Act> = []
         for act in wanted {
-            for phrase in askedVerbs[act] ?? [] {
+            for phrase in askedVerbs[act] ?? [] where !(onlyCloses && phrase == ["close"]) {
                 for i in ws.indices where i + phrase.count <= ws.count && Array(ws[i..<(i + phrase.count)]) == phrase {
                     if OutboundSendPolicy.isHeldBack(ws, at: i) { return false }
                     asked.insert(act)
                     ends.append(i + phrase.count)
                 }
             }
+        }
+        // "Close it without saving", "throw the draft away".
+        if loses, commandLosesWork(command, button: button) {
+            asked.insert(.lose)
+            if let i = ws.firstIndex(of: "throw") { ends.append(i + 1) }
         }
         guard announced.acts == [.irreversible] ? !asked.isEmpty : asked == wanted else { return false }
 
@@ -380,7 +420,7 @@ public enum DialogConsequencePolicy {
     static func repeats(_ choice: String, button: String, dialogText: String) -> Bool {
         guard !words(choice).isEmpty, words(choice) == words(button) || isBareAssent(button), amounts(in: dialogText).isEmpty,
               let announced = announcement(in: dialogText),
-              announced.acts.isSubset(of: [.remove, .replace, .restart, .irreversible]),
+              announced.acts.isSubset(of: [.remove, .lose, .replace, .restart, .irreversible]),
               quotedNames(in: announced.sentence).isEmpty else { return false }
         return commandAsksFor(announced, button: button, command: choice)
     }
@@ -388,7 +428,26 @@ public enum DialogConsequencePolicy {
     /// The dialog speaks of removing something and of nothing else: no name, no number, no price.
     static func onlyRemoves(_ dialogText: String) -> Bool {
         guard let announced = announcement(in: dialogText) else { return quotedNames(in: dialogText).isEmpty && !dialogText.contains(where: \.isNumber) }
-        return announced.acts.isSubset(of: [.remove, .irreversible]) && quotedNames(in: dialogText).isEmpty && !dialogText.contains(where: \.isNumber)
+        return announced.acts.isSubset(of: [.remove, .lose, .irreversible]) && quotedNames(in: dialogText).isEmpty && !dialogText.contains(where: \.isNumber)
+    }
+
+    /// Only the name of the button, for "Leave": "leave", "yes, leave it", "leave the page". "Leave it" alone can mean the opposite,
+    /// and "leave site" may be the Mac reading the dialog out.
+    static func isName(_ said: [String], of button: [String], wakeWord: [String] = ["benson"]) -> Bool {
+        let yes = ["yes", "yeah", "yep"], around = Set(yes + ["ok", "okay", "please", "now", "just", "anyway", "hey"] + wakeWord)
+        func core(_ ws: [String]) -> [String] { ws.filter { !around.contains($0) } }
+        let name = core(button), short = withoutPage(name)
+        var words = core(said)
+        if words.count > short.count, let last = words.last, ["it", "that", "this"].contains(last), said.contains(where: yes.contains) { words.removeLast() }
+        // "Leave the page" is "leave", and "leave page" is only the name of a button that says so.
+        let rest = withoutPage(words)
+        return !name.isEmpty && (words == name || (!short.isEmpty && (rest.count < words.count - 1 ? rest : words) == short))
+    }
+
+    /// "Leave the page" and "stay on page" without the page.
+    static func withoutPage(_ ws: [String]) -> [String] {
+        guard let last = ws.last, ["page", "site", "website"].contains(last) else { return ws }
+        return Array(ws.dropLast().reversed().drop { ["the", "this", "that", "on"].contains($0) }.reversed())
     }
 
     /// "Click OK", "press continue please", "hit enter", "yes".

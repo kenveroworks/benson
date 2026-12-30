@@ -18,7 +18,7 @@ final class ScriptedApp: ScreenSource {
     private var later: [(at: Int, change: @MainActor () -> Void)] = []
     private var started = 0
     private var pictureMoves: [Int] = []
-    private var stepAt = Int.max, wasMoving = false
+    private var stepAt = Int.max, wasMoving = false, earlier = (at: Int.max, wasMoving: false)
 
     var nodes: [Node] = []
     var popups: [OpenPopup] = []
@@ -161,9 +161,11 @@ final class ScriptedApp: ScreenSource {
     // MARK: The picture
 
     func stepBegins(at point: CGPoint?) {
+        earlier = (stepAt, wasMoving)
         stepAt = nowMs
         wasMoving = pictureMoves.filter { $0 > nowMs - 1_000 }.count >= 4
     }
+    func stepWasNone() { (stepAt, wasMoving) = earlier }
     func stepActed() {}
     func movedAt(awayFrom quiet: [CGRect]) -> Int? {
         guard !wasMoving, !quiet.contains(where: { $0.contains(Self.pictureFrame) || $0.intersection(Self.pictureFrame).width > 60 }) else { return nil }

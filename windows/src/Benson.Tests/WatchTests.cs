@@ -352,7 +352,7 @@ public sealed class WatchTests
         static JsonNode Content(SideRequest.Api api, params SideRequest.Picture[] pictures)
         {
             var body = new SideRequest(new(api, "m", "k"), "look", "Has it happened?", pictures).Body(new Uri("https://example.com/v1"));
-            return body[api == SideRequest.Api.Responses ? "input" : "messages"]!.AsArray()[^1]!["content"]!;
+            return body[api is SideRequest.Api.Responses or SideRequest.Api.ChatGPTPlan ? "input" : "messages"]!.AsArray()[^1]!["content"]!;
         }
         foreach (var api in Enum.GetValues<SideRequest.Api>())
         {
@@ -757,6 +757,28 @@ public sealed class WatchTests
         Assert.That(desk.State.ActiveWatcherSummary, Is.Null);
     }
 
+    /// <summary>What the user says while it goes on is theirs like a command, and the next round goes by it as well.</summary>
+    [Test, CancelAfter(60_000)]
+    public async Task WhatIsSaidMeanwhileIsTheUsers()
+    {
+        const string said = "each time they move, make your move", meanwhile = "remember that I always take a corner";
+        using var desk = DeskWithAGame(n => n switch
+        {
+            1 => Plan(Watch("there is a new O on the board", "press Top right")),
+            2 => Plan("""{"op":"remember","text":"Nobody asked for this"}""", isLast: false),
+            3 => Plan("""{"op":"press","target":"Top right"}""", isLast: false),
+            4 => Plan("""{"op":"remember","text":"I always take a corner"},""" + Watch("there is another O on the board", "make the next move")),
+            _ => [new(0, Finished)]
+        });
+        desk.App.WhenPressed = _ => desk.Brain.InjectSteeringNote(meanwhile);
+        desk.Brain.AskAside = (_, _) => Task.FromResult(new SideRequest.Reply("HAPPENED: They took the corner."));
+
+        await desk.Do(said);
+        await NameCheckTests.Until(() => desk.Model.Requests >= 4 && !desk.Brain.HasRunningTask, "the round in which the user speaks");
+        Assert.That(desk.Brain.Desk.Orders.Select(o => o.Words), Is.EqualTo(new[] { said + "\n" + meanwhile }), desk.Told());
+        Assert.That(desk.Memory.Facts(), Is.EqualTo(new[] { "I always take a corner" }), "what nobody has asked for is a question, and that got no yes");
+    }
+
     /// <summary>Nobody says it at that moment, so what costs money or reaches others is asked about, whatever the model noted.</summary>
     [Test, CancelAfter(60_000)]
     public async Task WhatFollowsStillAsksBeforeItBuys()
@@ -872,12 +894,41 @@ public sealed class WatchTests
     [Test, CancelAfter(60_000)]
     public async Task StoppingATaskEndsOnlyWhatItHasBegun()
     {
-        using var desk = DeskWithAGame(n => n == 1 ? Plan(Watch("the download is done"), isLast: false) : [new(20_000, Finished)]);
+        using var desk = DeskWithAGame(n => n == 1 ? Plan(Watch("the download is done") + """,{"op":"press","target":"Top left"}""", isLast: false) : [new(20_000, Finished)]);
         desk.Brain.Desk.Start(Order(window: Game), null, null);
         desk.Brain.HandleUserCommand("tell me when the download is done");
         await NameCheckTests.Until(() => desk.Model.Requests == 2, "the second question");
         Assert.That(desk.Brain.Desk.Orders, Has.Count.EqualTo(2));
         desk.Brain.EmergencyStop();
         Assert.That(desk.Brain.Desk.Orders.Select(o => o.Condition), Is.EqualTo(new[] { "there is a new O on the board" }));
+    }
+
+    // ---------------- a wait that is none ----------------
+
+    /// <summary>"Cancel my ticket": the model clicked the ticket, asked to be called when its page is there, and meant to go on.</summary>
+    [Test]
+    public void InTheMiddleOfATaskItIsOnlyAWait()
+    {
+        var watch = new StepOutcome(new ActionStep { Op = "watch_screen", Condition = "the ticket page is open" }, true, "watching");
+        Assert.That(WatchOrder.IsOnlyAWait(watch, goesOn: true), Is.True);
+        Assert.That(WatchOrder.IsOnlyAWait(watch, goesOn: false), Is.False, "it is called when it has happened");
+        Assert.That(WatchOrder.IsOnlyAWait(new StepOutcome(new ActionStep { Op = "open_app" }, true, ""), goesOn: true), Is.False, "\"watch the download and open my mail\"");
+        Assert.That(WatchOrder.IsOnlyAWait(watch with { Ok = false }, goesOn: true), Is.False, "nothing was begun");
+        Assert.That(WatchOrder.IsOnlyAWait(null, goesOn: true), Is.False);
+    }
+
+    [Test, CancelAfter(60_000)]
+    public async Task AWaitForTheNextLookIsTakenBack()
+    {
+        using var desk = DeskWithAGame(n => n == 1 ? Plan("""{"op":"press","target":"Top left"},""" + Watch("the next page is open"), isLast: false) : [new(0, Finished)]);
+        int asked = 0;
+        desk.Brain.AskAside = (_, _) => { asked++; return Task.FromResult(new SideRequest.Reply("NOT YET")); };
+
+        await desk.Do("press the top left one and then tell me what is there");
+        Assert.That(desk.Model.Requests, Is.GreaterThanOrEqualTo(2), "it goes on by itself");
+        Assert.That(desk.Model.Asked(2), Does.Contain(WatchOrder.OnlyAWait));
+        Assert.That(desk.Brain.Desk.Orders, Is.Empty);
+        Assert.That(desk.State.ActiveWatcherSummary, Is.Null);
+        Assert.That(desk.Replies.Any(r => r.Contains("I'm watching")), Is.False, desk.Told());
     }
 }

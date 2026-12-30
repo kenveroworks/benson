@@ -42,6 +42,41 @@ final class StepExpectationTests: XCTestCase {
         XCTAssertNil(TargetResolver.numberField(for: type("3"), pressed: nil, in: seen))
     }
 
+    /// Whatever the text is, it is for that field and never for the one with the keyboard. The field tells what it made of it.
+    func testANumberFieldThatIsNamedGetsAnyText() {
+        let columns = node(1, "Columns", "Incrementor"), rows = node(2, "Rows", "Incrementor"), seen = [columns, rows, node(3, "Name", "TextField")]
+        func field(_ text: String, _ target: String? = nil, id: Int? = nil, in seen: [AXNodeSnapshot]) -> Int? {
+            TargetResolver.numberField(for: ActionStep(op: "type_text", id: id, text: text, target: target), pressed: nil, in: seen)?.id
+        }
+        for text in ["three", "3 pt", "3\n", "3\t4"] {
+            XCTAssertEqual(field(text, "Rows", in: seen), 2, text)
+            XCTAssertEqual(field(text, id: 1, in: seen), 1, text)
+        }
+        XCTAssertNil(field("three", id: 3, in: seen))
+        XCTAssertNil(field("\tthree", id: 1, in: seen), "it is for the next field")
+        XCTAssertNil(field("three", "Row", in: seen), "only by its whole name")
+        XCTAssertNil(field("three", "Rows", in: seen + [node(4, "Rows", "TextField")]), "the arrows beside a text field")
+        XCTAssertNil(field("three", "Rows", in: seen + [node(5, "Rows", "Incrementor")]))
+    }
+
+    func testWhatGoesToTheNextField() {
+        for step in [key("tab"), key("Right"), key("arrow_right"), ActionStep(op: "hotkey", keys: ["tab"])] { XCTAssertTrue(StepExpectation.goesToTheNextField(step), "\(step)") }
+        for step in [key("shift", "tab"), key("shift+tab"), key("cmd", "right"), key("left"), key("enter"), ActionStep(op: "type_text", text: "tab"), ActionStep(op: "key")] {
+            XCTAssertFalse(StepExpectation.goesToTheNextField(step), "\(step)")
+        }
+    }
+
+    func testWhatTheStepBeforeDidWhereTheNumberGoes() {
+        func before(_ step: ActionStep, ok: Bool = true, _ detail: String = "") -> NumberTyping.Before { NumberTyping.Before(StepOutcome(step: step, ok: ok, detail: detail)) }
+        XCTAssertEqual(NumberTyping.Before(nil), .nothing)
+        XCTAssertEqual(before(ActionStep(op: "type_text", text: "27")), .typed)
+        XCTAssertEqual(before(ActionStep(op: "ax_set_value", text: "27")), .typed)
+        XCTAssertEqual(before(ActionStep(op: "type_text", text: "27"), ok: false), .nothing)
+        for step in [key("end"), key("right"), key("cmd", "right")] { XCTAssertEqual(before(step), .wentToWriteOn, "\(step)") }
+        for step in [key("tab"), key("shift", "tab"), key("return"), press("Rows")] { XCTAssertEqual(before(step), .nothing, "\(step)") }
+        XCTAssertEqual(before(key("right"), StepExpectation.wentOnDetail), .nothing, "that key was not pressed")
+    }
+
     func testWhatSaves() {
         for step in [key("cmd", "s"), key("command+S"), press("Save"), ActionStep(op: "ax_menu", label: "File > Save…")] { XCTAssertTrue(StepExpectation.saves(step, command: "Save"), "\(step)") }
         for step in [key("s"), key("cmd", "shift", "s"), press("Save as"), ActionStep(op: "type_text", text: "Save")] { XCTAssertFalse(StepExpectation.saves(step, command: "Save"), "\(step)") }

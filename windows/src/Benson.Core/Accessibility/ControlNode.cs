@@ -84,6 +84,9 @@ public sealed class ControlNode
     /// <summary>A web page. Browsers give its address as the value of the document.</summary>
     public bool IsPage => Type == UiaType.Document && Value is { Length: > 0 } address && (address.IndexOf("://", StringComparison.Ordinal) is > 0 and < 40 || address.StartsWith("about:", StringComparison.OrdinalIgnoreCase));
 
+    /// <summary>A page of a website. Firefox shows its own dialogs as pages too.</summary>
+    public bool IsWebPage => IsPage && !(Value!.StartsWith("chrome://", StringComparison.OrdinalIgnoreCase) && Value.Contains(".xhtml", StringComparison.OrdinalIgnoreCase));
+
     /// <summary>A page's dialog is only a group that is marked as one, and older apps give it just the name of its type.</summary>
     public bool SaysDialog => IsDialog || TypeWord.Contains("dialog", StringComparison.OrdinalIgnoreCase) || (Type == UiaType.Window && (IsModal || ClassName is "#32770" or "ContentDialog"));
 }

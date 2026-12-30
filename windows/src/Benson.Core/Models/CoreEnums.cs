@@ -10,7 +10,11 @@ public enum LLMProviderChoice
     Anthropic,
     OpenAI,
     Custom,
-    OpenRouter
+    OpenRouter,
+    /// <summary>OpenAI on the user's ChatGPT plan, signed in to instead of paid for by key (<see cref="Networking.ChatGPTPlanClient"/>).</summary>
+    ChatGPT,
+    /// <summary>DeepSeek itself, with the user's own key there (<see cref="Networking.DeepSeekCatalog"/>).</summary>
+    DeepSeek
 }
 
 /// <summary>The small model that answers quick yes-or-no questions next to the main one.</summary>
@@ -43,7 +47,9 @@ public enum HUDDrawingKind
     Highlight,
     Label,
     Ripple,
-    Underline
+    Underline,
+    /// <summary>A small moving picture (<see cref="HUDDrawing.Motion"/>), with X, Y in its middle.</summary>
+    Animation
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter))]
@@ -147,7 +153,9 @@ public enum WindowTileLayout
     TopRight,
     BottomLeft,
     BottomRight,
-    Maximize
+    Maximize,
+    /// <summary>Without its title bar and over the taskbar. <see cref="Maximize"/> keeps both.</summary>
+    FullScreen
 }
 
 public enum SoundCue
@@ -167,7 +175,12 @@ public enum SecretAccount
     Custom,
     Jev,
     GeminiDecision,
-    OpenRouter
+    OpenRouter,
+    DeepSeek,
+    /// <summary>The tokens of "Continue with ChatGPT".</summary>
+    ChatGPT,
+    /// <summary>Benson's registration with the user's ChatGPT account.</summary>
+    ChatGPTRegistration
 }
 
 public enum ScrollDirection
@@ -194,9 +207,14 @@ public static class CoreEnumExtensions
         LLMProviderChoice.Anthropic => "Anthropic",
         LLMProviderChoice.OpenAI => "OpenAI",
         LLMProviderChoice.OpenRouter => "OpenRouter",
+        LLMProviderChoice.ChatGPT => "ChatGPT",
+        LLMProviderChoice.DeepSeek => "DeepSeek",
         LLMProviderChoice.Custom => "Custom",
         _ => choice.ToString()
     };
+
+    /// <summary>Where it stands in a list of providers: OpenAI is there once, and its API key or the ChatGPT plan is chosen inside.</summary>
+    public static LLMProviderChoice Listed(this LLMProviderChoice choice) => choice == LLMProviderChoice.ChatGPT ? LLMProviderChoice.OpenAI : choice;
 
     public static string ToWireValue(this LLMProviderChoice choice) => choice switch
     {
@@ -204,6 +222,8 @@ public static class CoreEnumExtensions
         LLMProviderChoice.Anthropic => "anthropic",
         LLMProviderChoice.OpenAI => "openai",
         LLMProviderChoice.OpenRouter => "openrouter",
+        LLMProviderChoice.ChatGPT => "chatgpt",
+        LLMProviderChoice.DeepSeek => "deepseek",
         LLMProviderChoice.Custom => "custom",
         _ => choice.ToString().ToLowerInvariant()
     };
@@ -215,6 +235,8 @@ public static class CoreEnumExtensions
             "anthropic" => LLMProviderChoice.Anthropic,
             "openai" => LLMProviderChoice.OpenAI,
             "openrouter" => LLMProviderChoice.OpenRouter,
+            "chatgpt" => LLMProviderChoice.ChatGPT,
+            "deepseek" => LLMProviderChoice.DeepSeek,
             "custom" => LLMProviderChoice.Custom,
             _ => null
         };
@@ -312,6 +334,19 @@ public static class CoreEnumExtensions
     /// <summary>What Settings offer, in order.</summary>
     public static readonly DarianVoiceChoice[] OfferedVoices =
         [DarianVoiceChoice.Off, DarianVoiceChoice.Pico, DarianVoiceChoice.Heart, DarianVoiceChoice.Fable];
+
+    /// <summary>"Fable" of "Fable (British)".</summary>
+    public static string ShortName(this DarianVoiceChoice voice) => voice.DisplayName().Split(' ')[0];
+
+    /// <summary>The voice that was asked for: <c>off</c>, <c>on</c> (the one used last) or one by its name.</summary>
+    public static DarianVoiceChoice? AskedVoice(string? text, DarianVoiceChoice usedLast, IReadOnlyList<DarianVoiceChoice> offered)
+    {
+        var words = string.Concat((text ?? "").Select(c => char.IsLetter(c) ? char.ToLowerInvariant(c) : ' ')).Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (words is ["on"]) return usedLast;
+        foreach (var voice in offered)
+            if (words.Contains(voice.ShortName().ToLowerInvariant())) return voice;
+        return null;
+    }
 
     public static string? HelperBinaryName(this DarianVoiceChoice voice) => voice switch
     {
@@ -458,8 +493,11 @@ public static class CoreEnumExtensions
         SecretAccount.Anthropic => "anthropic_api_key",
         SecretAccount.Custom => "custom_api_key",
         SecretAccount.OpenRouter => "openrouter_api_key",
+        SecretAccount.DeepSeek => "deepseek_api_key",
         SecretAccount.Jev => "jev_api_key",
         SecretAccount.GeminiDecision => "gemini_decision_api_key",
+        SecretAccount.ChatGPT => "chatgpt_credential",
+        SecretAccount.ChatGPTRegistration => "chatgpt_registration",
         _ => account.ToString().ToLowerInvariant()
     };
 }

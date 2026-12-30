@@ -638,6 +638,10 @@ public enum LlmErrorKind
     Permission,
     ModelNotFound,
     NoMatchingProvider,
+    /// <summary>The three ways the ChatGPT plan says no (<see cref="ChatGPTPlanException"/>).</summary>
+    SignInNeeded,
+    PlanLimit,
+    PlanNotAllowed,
     RateLimited,
     Overloaded,
     ServerError,
@@ -716,6 +720,16 @@ public static class LlmErrorClassifier
 
     public static LlmErrorKind KindOf(Exception error)
     {
+        if (error is ChatGPTPlanException plan)
+        {
+            return plan.Problem switch
+            {
+                ChatGPTPlanProblem.SignInNeeded => LlmErrorKind.SignInNeeded,
+                ChatGPTPlanProblem.LimitReached => LlmErrorKind.PlanLimit,
+                _ => LlmErrorKind.PlanNotAllowed
+            };
+        }
+
         if (error is LLMClientException llm)
         {
             switch (llm.Kind)
@@ -865,6 +879,25 @@ public static class LlmErrorClassifier
 
             case LlmErrorKind.NoMatchingProvider:
                 return new LlmErrorPresentation(kind, routing.NoMatchingProviderMessage, "Open Settings", LlmErrorAction.OpenSettings);
+
+            case LlmErrorKind.SignInNeeded:
+                return new LlmErrorPresentation(
+                    kind,
+                    "Benson is no longer signed in to ChatGPT. Sign in again in Settings.",
+                    "Sign In",
+                    LlmErrorAction.OpenSettings);
+
+            case LlmErrorKind.PlanLimit:
+                return new LlmErrorPresentation(
+                    kind,
+                    "You reached a ChatGPT usage limit: your plan's, or the one you set for Benson. See which in your ChatGPT settings.");
+
+            case LlmErrorKind.PlanNotAllowed:
+                return new LlmErrorPresentation(
+                    kind,
+                    "This ChatGPT account does not let Benson use its plan. It needs ChatGPT Plus or Pro, and a workspace may turn it off. Pick another provider in Settings.",
+                    "Open Settings",
+                    LlmErrorAction.OpenSettings);
 
             case LlmErrorKind.RateLimited:
                 return new LlmErrorPresentation(
@@ -1051,7 +1084,8 @@ public sealed record LlmFallbackTarget(
             HoldsHowTo: payload.HoldsHowTo,
             MoreRoom: payload.MoreRoom,
             ActsAtOnce: payload.ActsAtOnce,
-            SwitchedOff: payload.SwitchedOff);
+            SwitchedOff: payload.SwitchedOff,
+            OnAskedAgain: payload.OnAskedAgain);
     }
 }
 

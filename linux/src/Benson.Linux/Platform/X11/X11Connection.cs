@@ -77,6 +77,15 @@ internal sealed unsafe class X11Connection : IDisposable
         }
     }
 
+    /// <summary>GTK puts an error handler in when it starts, which ends the process. The one from before goes back in its place.</summary>
+    public static void KeepErrorHandler(Action start)
+    {
+        EnsureThreadsAndErrorHandler();
+        IntPtr before = Xlib.XSetErrorHandler(s_handler);
+        try { start(); }
+        finally { Xlib.XSetErrorHandlerPtr(before); }
+    }
+
     private static int OnXError(IntPtr display, ref Xlib.XErrorEvent error)
     {
         s_lastErrorCode = error.error_code;

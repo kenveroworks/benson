@@ -1,3 +1,4 @@
+using Benson.Core.Brain;
 using Benson.Core.Models;
 using Benson.Core.Networking;
 using NUnit.Framework;
@@ -64,6 +65,56 @@ public sealed class ToolCallRepairTests
         foreach (char c in raw) scanner.Feed(c.ToString(), streamed.Add);
         Assert.That(streamed.Select(s => s.Op), Is.EqualTo(new[] { "click", "scroll", "type_text" }));
         Assert.That(JarvisPrompts.ParsePlanJson(raw).Actions, Is.EqualTo(streamed));
+    }
+
+    // ---------------- shapes among the steps ----------------
+
+    /// <summary>The same examples as in `LatencyAndToolCallTests.swift`.</summary>
+    [Test]
+    public void ShapesAmongTheStepsAreOneDrawing()
+    {
+        const string mixed = """{"actions":[{"op":"draw","kind":"box","x":10,"y":20,"width":30,"height":40,"text":"Cat"},{"op":"press","target":"OK"},{"op":"annotate","x":5,"y":6,"ax_id":3}],"annotate":[{"kind":"label","x":1,"y":2,"label":"Title"}],"done":true}""";
+        var one = JarvisPrompts.ParsePlanJson(mixed);
+        Assert.That(one.Actions.Select(s => s.Op), Is.EqualTo(new[] { "press" }));
+        Assert.That(one.Annotate, Is.EqualTo(new PlanAnnotation[]
+        {
+            new("box", 10, 20, Width: 30, Height: 40, Label: "Cat"), new("circle", 5, 6, AxId: 3), new("label", 1, 2, Label: "Title")
+        }));
+        var streamed = new List<ActionStep>();
+        new StreamingActionScanner().Feed(mixed, streamed.Add);
+        Assert.That(streamed.Select(s => s.Op), Is.EqualTo(new[] { "press" }), "the stream counts the steps like the finished plan");
+
+        var again = JarvisPrompts.ParsePlanJson("""{"actions":[{"op":"annotate","kind":"box","x":1,"y":1},{"op":"clear_drawings"},{"op":"annotate","kind":"arrow","x":2,"y":2}],"done":true}""");
+        Assert.That(again.Actions.Select(s => s.Op), Is.EqualTo(new[] { "clear_drawings" }));
+        Assert.That(again.Annotate!.Select(a => a.Kind), Is.EqualTo(new[] { "arrow" }), "what is cleared away again is not drawn first");
+        var clearedLast = JarvisPrompts.ParsePlanJson("""{"actions":[{"op":"annotate","kind":"box","x":1,"y":1},{"op":"clear_drawings"}],"done":true}""");
+        Assert.That(clearedLast.Annotate!.Select(a => a.Kind), Is.EqualTo(new[] { "box" }), "nobody draws only to clear it: the old ones were meant");
+
+        var nowhere = JarvisPrompts.ParsePlanJson("""{"actions":[{"op":"draw","kind":"box","label":"Cat"}],"done":true}""");
+        Assert.That(nowhere.Actions.Select(s => s.Op), Is.EqualTo(new[] { "draw" }), "without a place it stays a step, and the model hears of it");
+        Assert.That(nowhere.Annotate, Is.Null);
+        Assert.That(JarvisPrompts.ParsePlanJson("""{"actions":[{"op":"press","target":"OK"}],"done":true}""").Annotate, Is.Null);
+    }
+
+    /// <summary>What it is about is place enough, and the color has a name of its own.</summary>
+    [Test]
+    public void AShapeThatNamesItsTargetIsADrawing()
+    {
+        const string plan = """{"actions":[{"op":"draw","kind":"point","id":7,"label":"Here","asked_color":"red"},{"op":"draw","kind":"box","target":"Total","persist":true},{"op":"press","id":3},{"op":"clear_drawings","kind":"circle","x":1,"y":2}],"done":true}""";
+        var meant = JarvisPrompts.ParsePlanJson(plan);
+        Assert.That(meant.Actions.Select(s => s.Op), Is.EqualTo(new[] { "press", "clear_drawings" }));
+        Assert.That(meant.Annotate, Is.EqualTo(new PlanAnnotation[] { new("point", Label: "Here", Color: "red", AxId: 7), new("box", Persist: true, TargetText: "Total") }));
+        var streamed = new List<ActionStep>();
+        new StreamingActionScanner().Feed(plan, streamed.Add);
+        Assert.That(streamed.Select(s => s.Op), Is.EqualTo(new[] { "press", "clear_drawings" }), "the stream counts the steps like the finished plan");
+    }
+
+    [Test]
+    public void TheLogNamesStepsAndNotWhatTheyWrote()
+    {
+        ActionStep[] steps = [new() { Op = "press" }, new() { Op = "type_text", Text = "a secret" }, new() { Op = "type_text", Text = "another" }, new() { Op = "press" }];
+        Assert.That(StepStory.Names(steps), Is.EqualTo("press, type_text x2, press"));
+        Assert.That(StepStory.Names([]), Is.Empty);
     }
 
     // ---------------- keys in another field ----------------

@@ -75,7 +75,8 @@ function notes(version) {
   const systems = ['mac', 'windows', 'linux'];
   for (const system of systems) {
     const lines = file[system];
-    if (!Array.isArray(lines) || lines.length < 1 || lines.length > 4 || !lines.every(isLine)) wrong.push(`${system} needs one to four lines of at most 120 letters`);
+    const own = Array.isArray(lines) && lines.at(-1) === 'And more' ? lines.slice(0, -1) : lines;
+    if (!Array.isArray(own) || own.length < 1 || own.length > 7 || !own.every(isLine)) wrong.push(`${system} needs one to seven lines of at most 120 letters, and may end with "And more"`);
   }
   if (file.important && !isLine(file.important)) wrong.push('the reason has more than 120 letters');
   if (wrong.length) {

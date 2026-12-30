@@ -73,6 +73,15 @@ internal sealed class X11Desktop : IDisposable
         return window;
     }
 
+    /// <summary>The top window of an app that it opened for another one, as it does with a dialog. Zero when there is none.</summary>
+    public nuint DialogOf(int pid)
+    {
+        var stack = StackingOrder();
+        for (int i = stack.Count - 1; i >= 0; i--)
+            if (_conn.GetWindowCardinal(stack[i], "WM_TRANSIENT_FOR", Xlib.XA_WINDOW) is not (null or 0) && WindowPid(stack[i]) == pid && IsViewable(stack[i])) return stack[i];
+        return 0;
+    }
+
     /// <summary>Visible windows from top to bottom, optionally filtered.</summary>
     public List<X11WindowInfo> VisibleWindowsTopDown(Func<X11WindowInfo, bool>? filter = null)
     {
@@ -237,9 +246,9 @@ internal sealed class X11Desktop : IDisposable
     public bool IsFullScreen(nuint window) =>
         _conn.GetWindowArrayProperty(window, "_NET_WM_STATE", Xlib.XA_ATOM).Contains(_conn.Atom("_NET_WM_STATE_FULLSCREEN"));
 
-    public void LeaveFullScreen(nuint window)
+    public void SetFullScreen(nuint window, bool isFullScreen)
     {
-        if (window != 0) _conn.SendClientMessage(window, "_NET_WM_STATE", 0, (nint)_conn.Atom("_NET_WM_STATE_FULLSCREEN"), 0, 2);
+        if (window != 0) _conn.SendClientMessage(window, "_NET_WM_STATE", isFullScreen ? 1 : 0, (nint)_conn.Atom("_NET_WM_STATE_FULLSCREEN"), 0, 2);
     }
 
     /// <summary>Moves and resizes a window, so that what the user sees of it, title bar and all, fills <paramref name="frame"/>.</summary>

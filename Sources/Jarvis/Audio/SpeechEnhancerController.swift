@@ -213,6 +213,22 @@ public final class SpeechEnhancerController {
         updateTap()
     }
 
+    /// macOS may not start a microphone for an app that listens to what the Mac plays. So that has ended before one is opened,
+    /// and `microphoneHasOpened` begins it again. Waits for macOS: not for the main thread.
+    nonisolated func stopTapForMicrophone() {
+        let loopback = loopback, isOff = DispatchSemaphore(value: 0)
+        tapQueue.async {
+            loopback.stop()
+            isOff.signal()
+        }
+        _ = isOff.wait(timeout: .now() + 2)
+    }
+
+    func microphoneHasOpened() {
+        isTapOn = false
+        microphone(isOn: true)
+    }
+
     /// Listening to what the Mac plays costs about a tenth of a core and keeps the Mac from sleeping. So it is on only while
     /// there can be an echo: with the microphone on, and speakers rather than headphones.
     private func updateTap() {

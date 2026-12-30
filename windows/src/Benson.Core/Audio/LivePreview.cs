@@ -54,6 +54,12 @@ public sealed class LivePreviewText
     private IReadOnlyList<RecognizedWord> _previous = [];
     private int _confirmed;
 
+    /// <summary>
+    /// All words heard so far that Benson may act on while the user is still talking, and not only what fits in the bar. This
+    /// voice pack does not say how sure it is of a word, so a word counts once two passes agree on it.
+    /// </summary>
+    public string Said => string.Join(' ', _settled.Concat(_previous.Take(_confirmed).Select(w => w.Text)));
+
     private static string Key(string word) => string.Concat(word.Where(char.IsLetterOrDigit)).ToLowerInvariant();
 
     /// <summary>Adds one pass over the window: its words, with times from the window's start, and the window's length.</summary>

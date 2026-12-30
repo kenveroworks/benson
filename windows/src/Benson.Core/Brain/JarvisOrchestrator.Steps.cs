@@ -89,6 +89,8 @@ public sealed partial class JarvisOrchestrator
         public bool WantsSomethingElse { get; set; }
         /// <summary>What the user said no to. The step is left out, with the ones behind it.</summary>
         public SafetyRisk? SaidNoTo { get; set; }
+        /// <summary>Why a step of a saved skill is never allowed. The skill stops there, and says so itself.</summary>
+        public string? BlockedFor { get; set; }
         /// <summary>A message that was typed went out.</summary>
         public bool SentMessage { get; set; }
 
@@ -133,6 +135,12 @@ public sealed partial class JarvisOrchestrator
         public Func<ActionStep, CancellationToken, Task<ActionStep?>>? NextOther { get; set; }
         /// <summary>A press that was left out because its goal was there already, in words for the model.</summary>
         public string? LeftOut { get; set; }
+
+        /// <summary>
+        /// The window in front came by a name that fits others as well. The model has to see which one it is, or a message could
+        /// go to the wrong chat.
+        /// </summary>
+        public bool IsWindowUnclear { get; private set; }
 
         /// <summary>The last step stopped at a control that had not come. It may still come while the model is asked.</summary>
         public bool MayGoOn { get; private set; }
@@ -187,6 +195,7 @@ public sealed partial class JarvisOrchestrator
             IsUnfinished = res.IsUnfinished;
             Tell(step, res.Ok, res.Output);
             if (OrchestratorHelpers.InfoGatheringOps.Contains(step.Op)) RanInfo = true;
+            if (GoesToAWindow(step.Op)) IsWindowUnclear = res.IsUnclear;
             if (TouchesScreen(step.Op))
             {
                 IsInCells = res.IsInCells || (IsInCells && StaysInCells(step));
@@ -282,11 +291,22 @@ public sealed partial class JarvisOrchestrator
     }
 
     /// <summary>
-    /// Another window or tab is in front since the step that closed one. A question of the thing itself ("Save the draft?")
-    /// comes in the same window.
+    /// Another window or tab is in front since the step that closed one or went to that other one. What is on it was there
+    /// before. A question of the thing itself ("Save the draft?") comes in the same window.
     /// </summary>
     internal static bool ShowsWhatWasBehind(ActionStep? after, AccessibilitySnapshot seen, AccessibilitySnapshot now) =>
-        after is not null && Closes(after) && (seen.Pid != now.Pid || seen.WindowTitle != now.WindowTitle);
+        after is not null && (Closes(after) || GoesToAnother(after, seen)) && (seen.Pid != now.Pid || seen.WindowTitle != now.WindowTitle);
+
+    /// <summary>Says itself which window or page it is about, whatever is in front.</summary>
+    private static bool GoesToAWindow(string op) => op is "focus_window" or "switch_tab" or "open_app" or "open_url";
+
+    private const string UnclearWindowResult =
+        "not done yet: the name of that window fits others as well, so look which one is in front. If it is the right one, go on. Else bring the right one forward by its whole title, and ask the user when nothing tells which one they mean";
+
+    /// <summary>Goes to a tab or a window that is open already.</summary>
+    private static bool GoesToAnother(ActionStep step, AccessibilitySnapshot seen) =>
+        step.Op is "focus_window" or "switch_tab" ||
+        PressesSomething(step.Op) && NameOf(step) is { Length: > 0 } name && seen.Nodes.Any(n => n.Role == "TabItem" && NameMatching.Fit(name, n.Title) == NameFit.Same);
 
     private static bool IsCopy(ActionStep step) =>
         SafetyGate.KeyTokens(step) is { Count: 2 } keys && keys[0] is "ctrl" or "control" or "cmd" or "command" && keys[1] == "c";
@@ -457,8 +477,8 @@ public sealed partial class JarvisOrchestrator
         var watch = run.Watch;
         step = run.InThisPicture(ByNameWhenOutOfSight(run, step));
         _state.Phase = JarvisPhase.Acting;
-        _state.LiveStatusText = OrchestratorHelpers.NarratingStatusLabel(step);
-        if (Types(step.Op) && _ax.IsSecureInputEnabled()) return run.Fail(step, "Blocked: password field focused.");
+        ShowStepStatus(step);
+        if (Types(step.Op) && _ax.IsSecureInputEnabled()) return run.Fail(step, PasswordFieldResult);
 
         long start = Environment.TickCount64;
         if (await GoalOfRepeatAsync(run, step, ct).ConfigureAwait(false) is { } goal)
@@ -475,6 +495,7 @@ public sealed partial class JarvisOrchestrator
             run.Took(step, new SingleExecResult(true, told));
             return StepEnd.Next;
         }
+        if (run.IsWindowUnclear && TouchesScreen(step.Op) && !GoesToAWindow(step.Op)) return run.Fail(step, UnclearWindowResult);
         // Only when nothing behind it needs that window in front: words that are typed next would go into another one.
         if (WentFirst(run, step) is { } wentFirst && (await wentFirst.Result.ConfigureAwait(false)).Worked &&
             (run.NextOther is not { } nextOther || await nextOther(step, ct).ConfigureAwait(false) is not { } behindIt || !NeedsTheScreen(behindIt)))
@@ -501,6 +522,19 @@ public sealed partial class JarvisOrchestrator
             return StepEnd.Next;
         }
         run.Entered = false;
+        // The boxes of a date or a code pass the keyboard on when they are full. What is typed without a name goes to the next
+        // one then, and a key that goes on would skip it.
+        if (step.Op == "type_text" && GoesToTheCursor(step) && await watch.GoOnAsync(step.Text, ct).ConfigureAwait(false) is { } isFilled)
+        {
+            Trace?.Invoke("step", $"{StepStory.InWords(step)} -> NOT DONE: {isFilled}");
+            return run.Fail(step, isFilled);
+        }
+        if (GoesToTheNextField(step) && await watch.WentOnAsync(ct).ConfigureAwait(false))
+        {
+            Trace?.Invoke("step", $"{StepStory.InWords(step)} -> left out: the keyboard had gone on");
+            run.Took(step, new SingleExecResult(true, WentOnDetail));
+            return StepEnd.Next;
+        }
         string? hidden = WorksUnseen(step.Op);
         if (IsEnter(step)) await watch.EnterCountsAsync(ct).ConfigureAwait(false);
         bool touches = TouchesScreen(step.Op);
@@ -508,6 +542,12 @@ public sealed partial class JarvisOrchestrator
         long ready = Environment.TickCount64;
         var target = await FindTargetAsync(run, step, ct).ConfigureAwait(false);
         long found = Environment.TickCount64;
+        if (RepeatsSkillStep(run, step, target) is { } again)
+        {
+            Trace?.Invoke("step", $"{StepStory.InWords(step)} -> left out: the skill did it");
+            run.Took(step, new SingleExecResult(true, again));
+            return StepEnd.Next;
+        }
 
         Verdict verdict;
         string? agreed = null;
@@ -522,15 +562,18 @@ public sealed partial class JarvisOrchestrator
             }
             try { verdict = await JudgeAsync(run, step, target).ConfigureAwait(false); }
             catch (InvalidOperationException ex) { return EndTask(run, step, ex.Message); }
-            if (hidden is not null && run.Tracker.SwitchedOff.Contains(hidden) && verdict.Risk is not { HardBlocked: true })
+            // A skill that somebody saved does what it says or stops.
+            bool isSaved = SkillIsRunning;
+            if (!isSaved && hidden is not null && run.Tracker.SwitchedOff.Contains(hidden) && verdict.Risk is not { HardBlocked: true })
                 return Refuse(run, step, $"not done: {hidden} are switched off for the rest of this task. {OtherWay}");
             if (verdict.Risk is not { HardBlocked: true } && (CannotWait(step) ?? DirectStepFirst.CannotRun(step, _state.AllowShellCommands, _state.EnableBrowserCdp)) is { } never)
                 return Refuse(run, step, never);
             if (verdict.Risk is not { } risk) break;
             if (!risk.HardBlocked && (!SafetyGate.ShouldAsk(risk, _state.RequireVoiceConfirmation) || SafetyGate.RiskKey(risk) == agreed)) break;
-            // The address was never opened, and the model can give a better one.
-            if (UnsafeUrlRecoveryPolicy.IsSchemeOnlyBlock(risk, step.Op)) return Refuse(run, step, UnsafeUrlRecoveryPolicy.CorrectiveNote);
-            if (!risk.HardBlocked && DirectStepFirst.Refusal(step, run.Tracker.TurnedScriptDown) is { } first)
+            // Nothing was done, and the model can say it better.
+            if (StepMistake.Note(risk, step.Op) is { } note) return Refuse(run, step, note);
+            // What a saved skill runs was chosen by the user, and has no model behind it that could say it better.
+            if (!risk.HardBlocked && (!isSaved || step.Op == "applescript") && DirectStepFirst.Refusal(step, run.Tracker.TurnedScriptDown) is { } first)
             {
                 run.Tracker.TurnedScriptDown = true;
                 return Refuse(run, step, first);
@@ -538,6 +581,11 @@ public sealed partial class JarvisOrchestrator
             if (!mayAsk) return StepEnd.Ask;
             // Never done either, but nothing about the task is unsafe: the wrong app was in front.
             if (risk.IsOwnWindow) return Refuse(run, step, SafetyGate.OwnWindowDetail);
+            if (risk.HardBlocked && isSaved)
+            {
+                run.BlockedFor = risk.Reason;
+                return Refuse(run, step, $"HARD-BLOCKED {risk.Reason}");
+            }
             // The way through the app itself is still open, and there the user sees what is done. Whoever tries once more to
             // get at something that is never allowed does not get another chance.
             if (risk.HardBlocked && hidden is not null && run.Tracker.SwitchedOff.Add(hidden))
@@ -569,7 +617,8 @@ public sealed partial class JarvisOrchestrator
             Trace?.Invoke("step", $"{StepStory.InWords(step)} -> NOT DONE: {elsewhere}");
             return run.Fail(step, elsewhere);
         }
-        if (target.Control is { } box && PressesSomething(step.Op) && !watch.MayPressSwitch(box))
+        // A skill knows itself which way each switch goes.
+        if (!SkillIsRunning && target.Control is { } box && PressesSomething(step.Op) && !watch.MayPressSwitch(box))
         {
             run.Took(step, new SingleExecResult(true, $"'{ScreenReceipt.NameFor(box)}' was already changed in this reply, so it was not pressed again"));
             return StepEnd.Next;
@@ -588,6 +637,8 @@ public sealed partial class JarvisOrchestrator
             if (!Types(step.Op)) run.BeforePress = PressesSomething(step.Op) ? _ax.GetFrontmostApp() : null;
         }
         long judged = Environment.TickCount64;
+        int? leavesIn = AppQuestion.MayFollow(step, target.Control?.Title) ? (run.BeforePress ?? _ax.GetFrontmostApp()).Pid : null;
+        var noted = NoteBeforeStep(run, target, verdict.OnTop);
         var typedBefore = run.Typed;
         var field = Types(step.Op) ? target.Control ?? watch.KeyboardField() : step.Op == "ax_set_value" ? target.Control : null;
         var written = field is { H: <= TargetResolver.OneLineHeight } && TargetResolver.IsTextField(field.Role) && HomeFolder.WrittenOut(step.Text, run.Command) is { } path ? step with { Text = path } : step;
@@ -606,8 +657,9 @@ public sealed partial class JarvisOrchestrator
             {
                 bool byPress = PressesSomething(step.Op);
                 var entered = byPress && res.Ok && target.Control is { } pressed && TargetResolver.IsTextField(pressed.Role) ? pressed : null;
-                // Going back into the field does not mean that it has given its text away.
-                if (typedBefore is { } text && (byPress || IsEnter(step))) run.Handed = (text.Field, text.Text, byPress);
+                // Going back into the field does not mean that it has given its text away. A number field keeps its number, as a
+                // quantity does after "Add".
+                if (typedBefore is { } text && (byPress || IsEnter(step))) run.Handed = TargetResolver.IsNumberField(text.Field.Role) ? null : (text.Field, text.Text, byPress);
                 else if (entered is null) run.Handed = null;
                 run.Typed = null;
                 watch.KeyboardWentTo(entered);
@@ -615,6 +667,9 @@ public sealed partial class JarvisOrchestrator
         }
         Trace?.Invoke("step", $"{StepStory.InWords(step)} -> {(res.Ok ? "OK" : "FAILED")}: {res.Output} (last step's effect {ready - start} ms, {watch.Answered}; found in {found - ready}, judged in {judged - found}, done in {Environment.TickCount64 - judged})");
         run.Took(step, res);
+        // It closed or left something, perhaps as its last step.
+        LookForQuestion(res.ClosedIn ?? (res.Ok ? leavesIn : null));
+        if (res.Ok && noted is not null) NoteSkillStep(step, res, noted);
         lock (_lock)
         {
             _taskExecutedAnyAction = true;
@@ -780,6 +835,7 @@ public sealed partial class JarvisOrchestrator
         }
     }
 
+    private const string PasswordFieldResult = "Blocked: password field focused.";
     private const string NoFocusResult = "no text field has the focus, so nothing was typed. Press the field first. In an app without one, press its buttons.";
 
     /// <summary>Benson's pointer sets off as soon as it is known where to, while the rest is still being checked.</summary>
@@ -937,7 +993,7 @@ public sealed partial class JarvisOrchestrator
         {
             var found = await watch.FindAsync(name, "field", step.Near, orLonger: true, ScreenWatch.NameMs, null, ct).ConfigureAwait(false);
             if (found.Node is { } cell && TargetResolver.NormalizedRole(cell.Role) == "cell") return StepTarget.Of(found);
-            field = found.Node is { } node && (TargetResolver.IsTextField(node.Role) || TargetResolver.NormalizedRole(node.Role) is "combobox" or "spinner" or "datetimearea") ? node : null;
+            field = found.Node is { } node && (TargetResolver.TakesTyping(node.Role) || TargetResolver.NormalizedRole(node.Role) is "combobox" or "datetimearea") ? node : null;
             if (field is null && current is not null) return StepTarget.Of(found with { Node = null, Problem = found.Problem ?? $"'{name}' is not a text field" });
         }
 
@@ -952,7 +1008,10 @@ public sealed partial class JarvisOrchestrator
         if (!isElsewhere)
         {
             if (await watch.KeyboardReadyAsync(ct, ScreenWatch.KeyboardMs, orElsewhere: false).ConfigureAwait(false)) return StepTarget.None;
-            field ??= step.Op == "type_text" ? current ?? opened : null;
+            // What is typed after a press on a number field is for that one, and not for the one that has kept the keyboard. A
+            // word can only be for the field in a page: one that an app has takes the keyboard itself.
+            var pressed = run.EndedWithPress && TargetResolver.IsNumberField(run.Last?.Role) && (watch.Now.PageFrame is not null || NumberText.IsPlain(step.Text)) ? run.Last : null;
+            field ??= step.Op == "type_text" ? pressed ?? current ?? opened : null;
         }
         if (field is not null) return StepTarget.Of(await watch.FollowAsync(field, ct).ConfigureAwait(false));
         return await watch.KeyboardReadyAsync(ct).ConfigureAwait(false) ? StepTarget.None : StepTarget.Missing(NoFocusResult);
@@ -963,10 +1022,13 @@ public sealed partial class JarvisOrchestrator
     {
         AXNodeSnapshot? In(AccessibilitySnapshot list, bool withIds)
         {
-            var fields = list.Nodes.Where(n => TargetResolver.IsTextField(n.Role) || TargetResolver.NormalizedRole(n.Role) == "spinner").ToList();
+            var fields = list.Nodes.Where(n => TargetResolver.TakesTyping(n.Role)).ToList();
             if (withIds && step.Id is { } id && fields.FirstOrDefault(n => n.Number == id) is { } numbered) return numbered;
             if (NameOf(step) is not { Length: > 0 } name) return null;
-            if (TargetResolver.BestMatch(name, fields, null, step.Near, orLonger: true) is { } match) return match.Ties == 0 ? match.Node : null;
+            // With a list called "Country" there, "Country code" is not it.
+            bool isAnother = list.Nodes.Any(n => n is { W: > 0, H: > 0 } && !fields.Contains(n) && TargetResolver.HoldsAChoice(n) && NameMatching.Fit(name, n.Title) == NameFit.Same);
+            if (TargetResolver.BestMatch(name, fields, null, step.Near, orLonger: !isAnother) is { } match) return match.Ties == 0 ? match.Node : null;
+            if (isAnother) return null;
             // Writing in a field does nothing by itself, so "Album name" may be the one that is called "New album name".
             return fields.Where(n => NameMatching.Fit(name, n.Title) is NameFit.Inside or NameFit.PartOfAsked).Take(2).ToList() is [var one] ? one : null;
         }
@@ -1009,18 +1071,22 @@ public sealed partial class JarvisOrchestrator
         }
 
         // A yes to a text for a terminal covers the Enter that sends it, and ends with any other step.
-        bool isEnter = step.Op is "key" or "hotkey" && string.Join('+', SafetyGate.KeyTokens(step)) is "return" or "enter";
-        if (!isEnter && step.Op is not ("type_text" or "wait_ms" or "pause" or "wait_for")) lock (_lock) _allowedTerminalText = null;
+        if (!IsPlainEnter(step) && step.Op is not ("type_text" or "wait_ms" or "pause" or "wait_for")) lock (_lock) _allowedTerminalText = null;
+        TakeBackWhatStillStands(step, front);
         var outbound = SnapshotOutboundContext(front, TitleOf(run, front), run.BrowserUrl);
         outbound = WithDialog(outbound, step, target.At, names);
         bool startsLine = SafetyGate.MayStartThere(step, front.AppName, front.ProcessName, names);
-        outbound = WithMessage(outbound, step, starts: tainted && startsLine, names);
+        outbound = WithMessage(outbound, step, front, starts: tainted && startsLine, names);
         if (startsLine || hit is not null && SafetyGate.MayStartThere(step, hit.AppName, hit.ProcessName, names)) outbound = outbound with { Clicked = WhatIsClicked(target, hit) };
         if (step.Op == "clipboard_get") outbound = WithClipboard(outbound);
-        if (step.Op == "close_app" || SafetyGate.QuitsApp(step)) outbound = WithWhatWasJustSaid(outbound);
+        // "What is phone tracking?", and then "look for it in my files".
+        if (step.Op is "close_app" or "shell" || SafetyGate.QuitsApp(step)) outbound = WithWhatWasJustSaid(outbound);
         if (step.Op == "schedule" && WhatTheySaid().Length > 0) outbound = outbound with { IsAskedForLater = Scheduler.IsAskedFor(SaidLately(), step) };
         if (step.Op == "watch_screen") outbound = outbound with { LaterRunsOwnWords = true };
+        if (step.Op == "mini_app") outbound = WithMiniAppsToDelete(outbound, step);
+        outbound = WithForgetting(outbound, step, tainted);
         outbound = await WithJudgedAssistantAsync(outbound, step, front).ConfigureAwait(false);
+        outbound = WithSkillLine(outbound, step, front);
 
         SafetyRisk? worst = null;
         void Weigh(ActionStep judged, string elementTitle)
@@ -1089,6 +1155,7 @@ public sealed partial class JarvisOrchestrator
                 return run.Fail(step, OtherAppInFrontResult);
             }
             NoteAllowedTerminalText(step);
+            NoteAllowedSkillLine(step);
             _state.Phase = JarvisPhase.Acting;
             _overlay.SyncStatusPillNow();
             return StepEnd.Next;
@@ -1117,7 +1184,7 @@ public sealed partial class JarvisOrchestrator
     /// <summary>What the user said for the running task. Empty when somebody else wrote it.</summary>
     private string WhatTheySaid()
     {
-        lock (_lock) return string.Join('\n', _saidThisTask);
+        lock (_lock) return IsDoingSkillSteps ? string.Empty : string.Join('\n', _saidThisTask);
     }
 
     /// <summary>
@@ -1383,8 +1450,7 @@ public sealed partial class JarvisOrchestrator
     /// was not a mouse that pressed it, and "3" would become "23".
     /// </summary>
     private static AXNodeSnapshot? NumberFieldFor(StepRun run, ActionStep step, AXNodeSnapshot? target) =>
-        (target ?? (run.EndedWithPress ? run.Last : null)) is { } field && TargetResolver.NormalizedRole(field.Role) == "spinner" &&
-        double.TryParse(step.Text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out _) ? field : null;
+        (target ?? (run.EndedWithPress ? run.Last : null)) is { } field && TargetResolver.IsNumberField(field.Role) && NumberText.IsPlain(step.Text) ? field : null;
 
     /// <summary>
     /// Why text for whatever has the keyboard must not be typed now: that is in another app than the one it is for. Null when
@@ -1427,6 +1493,10 @@ public sealed partial class JarvisOrchestrator
         // A dialog for saving marks the name without its ending, so "plan.pdf" would become "plan.pdf.pdf".
         bool isAll = replaceAll || (IsFileName(text) && (field ?? watch.KeyboardField()) is { } named && IsFileName(watch.ReadValue(named) ?? named.Value));
         if (isAll) _input.PressHotkey(["ctrl", "a"]);
+        if (!isInCell && field is null && await DateTyper.MeantByAsync(_ax, watch.Clock, watch.Now.Nodes, text, ct).ConfigureAwait(false) is { } meant)
+            return await WriteDateAsync(run, meant.Field, text, ct, isTyped: true, isAtCursor: true).ConfigureAwait(false);
+        if (!isInCell && NumberText.Split(text) is var (inside, behind) && NumberFieldAt(watch, field, inside) is { } into && (field is not null || _ax.IsCellChosen() != true))
+            return await TypeNumberAsync(run, into, inside, behind, isNamed: field is not null, ct).ConfigureAwait(false);
         watch.BeforeTyping();
         var front = _ax.GetFrontmostApp();
         bool? isCell = isInCell ? true : field is null ? _ax.IsCellChosen() : false;
@@ -1440,15 +1510,18 @@ public sealed partial class JarvisOrchestrator
             await watch.OpensForWritingAsync(box, ct).ConfigureAwait(false);
             rest = text[first.Length..];
         }
-        if (isCell == false) await TypeWithoutSendingAsync(rest, front, TitleOf(run, front), run.BrowserUrl, ct).ConfigureAwait(false);
-        else await TypeIntoCellsAsync(text, isCertain: isCell == true, ct).ConfigureAwait(false);
+        bool? isInTerminal = null;
+        if (isCell != false) await TypeIntoCellsAsync(text, isCertain: isCell == true, ct).ConfigureAwait(false);
+        else if ((isInTerminal = await TypeInTerminalAsync(run, front, rest, ct).ConfigureAwait(false)) is null)
+            await TypeWithoutSendingAsync(rest, front, TitleOf(run, front), run.BrowserUrl, ct).ConfigureAwait(false);
         NoteTypedText(text);
         _journal.Record(ReversibleEntry.TypedText(text.Length, front.ProcessName, front.AppName, front.MainWindowHandle));
         // The keys and the next press go to the app by different ways, so the press could overtake them.
         if (isOpening) watch.EnsureFresh(0);
         field ??= watch.KeyboardField();
         if (field is not null) watch.WasUsed(field);
-        bool isShown = field is not null && await watch.ShowsTypedAsync(field, text, ct).ConfigureAwait(false);
+        // A terminal shows all that was ever typed in it, so the text as a whole says nothing about this one.
+        bool isShown = isInTerminal is null && field is not null && await watch.ShowsTypedAsync(field, text, ct).ConfigureAwait(false);
         // Some apps mark the text that a field opens with and some do not, and "Robin Vale" becomes "Robin ValeR. Vale" then.
         // The model did not know of the old text, so it cannot have meant to add to it.
         bool isMixed = isShown && isCell == false && old is not null && watch.IsMixedWith(old, text, field!);
@@ -1460,10 +1533,15 @@ public sealed partial class JarvisOrchestrator
         }
         if (isShown && isCell == false && (isAll || isMixed || watch.WasEmpty(field!))) _ax.KeepOnlyTyped(field!, text);
         run.Typed = isShown && StaysInField(text) ? (field!, text) : null;
-        if (!isShown && !string.IsNullOrWhiteSpace(text) && !await watch.TookTextAsync(ct).ConfigureAwait(false))
-            return new(false, $"typed {text.Length} chars, but nothing on screen changed, so no field took them. Click into the right place first");
-        return new(true, TargetResolver.TypedDetail(text.Length, front.AppName) + (isMixed ? $", in place of '{old}', which was in the field" : string.Empty), IsInCells: isCell == true);
+        // What is typed next is for the field that the Tab went to.
+        if (isCell == false && text.Contains('\t')) watch.KeyboardLeft();
+        if (!isShown && isInTerminal != true && !string.IsNullOrWhiteSpace(text) && !await watch.TookTextAsync(ct).ConfigureAwait(false)) return new(false, NobodyTook(text));
+        return new(true, TargetResolver.TypedDetail(text.Length, front.AppName) + (isMixed ? InPlaceOf(old!) : string.Empty), IsInCells: isCell == true);
     }
+
+    private static string NobodyTook(string text) => $"typed {text.Length} chars, but nothing on screen changed, so no field took them. Click into the right place first";
+
+    private static string InPlaceOf(string old) => $", in place of '{old}', which was in the field";
 
     /// <summary>
     /// Each line goes into the next cell down and each tab one cell to the right, the way a person fills a sheet. Some apps
@@ -1517,7 +1595,11 @@ public sealed partial class JarvisOrchestrator
             var clicked = await ClickAsync(run, new StepTarget { Control = field, At = field.Center, ByName = true }, false, false, bg, ct).ConfigureAwait(false);
             if (!clicked.Ok) return clicked;
         }
-        return await watch.KeyboardReadyAsync(ct).ConfigureAwait(false) ? null : new(false, NoFocusResult);
+        // A search box can open another field that takes over. A number field of a page does not: one that a page has made of a
+        // text and two buttons takes no keys, and the number would go into whatever has the keyboard.
+        bool orElsewhere = watch.Now.PageFrame is null || !TargetResolver.IsNumberField(field.Role);
+        return await watch.KeyboardReadyAsync(ct, orElsewhere: orElsewhere).ConfigureAwait(false) ? null
+            : new(false, orElsewhere ? NoFocusResult : $"'{ScreenReceipt.NameFor(field)}' did not get the keyboard, so nothing was typed");
     }
 
     /// <summary>
@@ -1556,6 +1638,7 @@ public sealed partial class JarvisOrchestrator
         // A cell of a sheet: gone to, written and left with Enter, the way a person does it.
         if (IsSheetCell(control))
         {
+            if (value.Length == 0) return await EmptyCellAsync(run, control, bg, ct).ConfigureAwait(false);
             var written = await TypeAsync(run, control, value, replaceAll: false, bg, ct).ConfigureAwait(false);
             if (!written.Ok) return written;
             _input.PressKey("enter");
@@ -1577,14 +1660,19 @@ public sealed partial class JarvisOrchestrator
         }
 
         // As if it were typed: an Enter or Tab after this belongs to the field. A background task leaves the keyboard alone.
-        bool isField = TargetResolver.IsTextField(control.Role) || TargetResolver.NormalizedRole(control.Role) == "spinner";
+        bool isField = TargetResolver.TakesTyping(control.Role);
+        if (isField) control = run.Watch.WithValue(control);
+        // The next step may count on the keyboard going on by itself, and that only comes with typing.
+        bool passesOn = isField && !bg && value.Length > 0 && run.Watch.MayPassOn(control);
         // Writing the same text again would only lose what is marked in it.
-        if (isField && !control.NeedsEnter && control.IsFocused && value.Length > 0 && value == control.Value) return new(true, $"{name} already reads '{value}'");
+        if (isField && !passesOn && !control.NeedsEnter && control.IsFocused && value.Length > 0 && value == control.Value) return new(true, $"{name} already reads '{value}'");
         bool isInIt = isField && !bg && await GoIntoAsync(run, control, bg, ct).ConfigureAwait(false) is null;
-        var set = _ax.SetValue(control, value, bg);
+        var set = passesOn ? new(false, $"{name} has to be typed into") : _ax.SetValue(control, value, bg);
         // Some apps say yes and leave everything as it was.
-        if (set.Ok && (value == control.Value || run.Watch.ReadValue(control) is not { } now || now != control.Value) && (!control.NeedsEnter || isInIt))
+        if (set.Ok && (!control.NeedsEnter || isInIt) &&
+            (isField ? await run.Watch.TookValueAsync(control, value, ct).ConfigureAwait(false) : value == control.Value || run.Watch.ReadValue(control) is not { } now || now != control.Value))
         {
+            if (isField && value.Length == 0) return await SaysWhatIsLeftAsync(run, control, ct).ConfigureAwait(false);
             NoteTypedText(value);
             return control.NeedsEnter ? await EnterValueAsync(run, control, value, ct).ConfigureAwait(false) : new(true, set.Output);
         }
@@ -1595,11 +1683,52 @@ public sealed partial class JarvisOrchestrator
             return chosen;
         }
         if (!isField) return new(false, set.Ok ? $"{name} did not take the value" : set.Output);
+        if (value.Length == 0) return await EmptyAsync(run, control, bg, isInIt, ct).ConfigureAwait(false);
         // Then the way a person does it: click into the field, mark everything, type.
         var typed = await TypeAsync(run, control, value, replaceAll: true, bg, ct, isInIt).ConfigureAwait(false);
         if (typed.Ok && control.NeedsEnter) return await EnterValueAsync(run, control, value, ct).ConfigureAwait(false);
         // Meant for the size of a text box, "60" can end up as its text. Said plainly, the model sees that and takes it back.
         return typed.Ok ? typed with { Output = $"{typed.Output}, which is now the whole text of {name}" } : typed;
+    }
+
+    /// <summary>Marks everything in a field and deletes it.</summary>
+    /// <param name="isInIt">A step or the app has brought the keyboard there already.</param>
+    private async Task<SingleExecResult> EmptyAsync(StepRun run, AXNodeSnapshot field, bool bg, bool isInIt, CancellationToken ct)
+    {
+        if (!isInIt && await GoIntoAsync(run, field, bg, ct).ConfigureAwait(false) is { } problem) return problem;
+        if (_ax.IsSecureInputEnabled()) return new(false, "Blocked: password field focused.");
+        if (!await run.Watch.HasKeyboardAsync(field, ct).ConfigureAwait(false)) return new(false, NothingDeleted(field));
+        run.Watch.BeforeTyping();
+        _input.PressHotkey(["ctrl", "a"]);
+        _input.PressKey("delete");
+        run.Watch.WasUsed(field);
+        return await SaysWhatIsLeftAsync(run, field, ct).ConfigureAwait(false);
+    }
+
+    private async Task<SingleExecResult> EmptyCellAsync(StepRun run, AXNodeSnapshot cell, bool bg, CancellationToken ct)
+    {
+        var there = await PressControlAsync(run, cell, bg, ct).ConfigureAwait(false);
+        if (!there.Ok) return there;
+        run.Watch.KeyboardWentTo(null);
+        if (_ax.IsSecureInputEnabled()) return new(false, "Blocked: password field focused.");
+        long start = Environment.TickCount64;
+        while (_ax.IsCellChosen() == false)
+        {
+            if (IsInterrupted || Environment.TickCount64 - start >= ScreenWatch.KeyboardMs) return new(false, NothingDeleted(cell));
+            await Task.Delay(20, ct).ConfigureAwait(false);
+        }
+        _input.PressKey("delete");
+        _input.PressKey("enter");
+        return new(true, $"emptied '{ScreenReceipt.NameFor(cell)}'", LastClickLogical: cell.Center, IsInCells: true);
+    }
+
+    private static string NothingDeleted(AXNodeSnapshot at) => $"'{ScreenReceipt.NameFor(at)}' did not get the keyboard, so nothing was deleted";
+
+    private static async Task<SingleExecResult> SaysWhatIsLeftAsync(StepRun run, AXNodeSnapshot field, CancellationToken ct)
+    {
+        string? left = await run.Watch.LeftInAsync(field, ct).ConfigureAwait(false);
+        var (ok, detail) = EmptiedField.Told($"'{ScreenReceipt.NameFor(field)}'", field.Value, left, TargetResolver.IsNumberField(field.Role));
+        return new(ok, detail);
     }
 
     /// <summary>Makes the app take what was just written into a field, and tells what the field says then.</summary>

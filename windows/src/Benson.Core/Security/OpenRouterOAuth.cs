@@ -65,7 +65,7 @@ public static class OpenRouterOAuth
     /// <summary>S256: base64url without padding of the SHA-256 of the verifier.</summary>
     public static string CodeChallenge(string verifier) => Base64Url(SHA256.HashData(Encoding.UTF8.GetBytes(verifier)));
 
-    private static string RandomText(int bytes) => Base64Url(RandomNumberGenerator.GetBytes(bytes));
+    internal static string RandomText(int bytes) => Base64Url(RandomNumberGenerator.GetBytes(bytes));
 
     private static string Base64Url(byte[] data) => Convert.ToBase64String(data).Replace('+', '-').Replace('/', '_').TrimEnd('=');
 
@@ -171,7 +171,7 @@ public static class OpenRouterOAuth
     public static async Task<string> SignInAsync(HttpClient http, Func<Uri, Task<bool>> openUrl, TimeSpan? timeout = null, CancellationToken ct = default)
     {
         var pkce = MakePkce();
-        using var callback = new OAuthCallback(pkce.State);
+        using var callback = new OAuthCallback<string>(target => ReadCallback(target, pkce.State));
         if (!await openUrl(AuthorizationUrl(callback.Port, pkce)).ConfigureAwait(false)) throw new SignInException(SignInProblem.BrowserUnavailable);
         string code = await callback.WaitForCodeAsync(timeout ?? LongestWait, ct).ConfigureAwait(false);
         return await ExchangeAsync(code, pkce.Verifier, http, ct).ConfigureAwait(false);
@@ -179,21 +179,23 @@ public static class OpenRouterOAuth
 }
 
 /// <summary>
-/// Answers OpenRouter's redirect on a port that only this computer can reach. It takes the first callback with the right
-/// state, ignores everything else (a page that guessed the port), and stops when the sign-in ends.
+/// Answers the browser that comes back from OpenRouter or ChatGPT, on a port that only this computer can reach. It takes the
+/// first callback with the right state, ignores everything else (a page that guessed the port), and stops when the sign-in ends.
 /// </summary>
-internal sealed class OAuthCallback : IDisposable
+internal sealed class OAuthCallback<TGrant> : IDisposable
 {
     private const int LongestHead = 16 * 1024;
-    private readonly string _state;
+    private readonly Func<string, (OpenRouterOAuth.CallbackKind Kind, TGrant? Grant)> _read;
     private readonly List<TcpListener> _listeners;
-    private readonly TaskCompletionSource<string> _code = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource<TGrant> _code = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly CancellationTokenSource _stop = new();
 
-    public OAuthCallback(string expectedState)
+    /// <param name="read">What a request target is, and the code in it.</param>
+    /// <param name="isLocalhost">The page comes back to "localhost". Otherwise to 127.0.0.1, and nothing else can be sent the code.</param>
+    public OAuthCallback(Func<string, (OpenRouterOAuth.CallbackKind Kind, TGrant? Grant)> read, bool isLocalhost = true)
     {
-        _state = expectedState;
-        try { _listeners = Listen(); }
+        _read = read;
+        try { _listeners = isLocalhost ? Listen() : [Start(IPAddress.Loopback, 0)]; }
         catch (SocketException) { throw new SignInException(SignInProblem.ListenerFailed); }
         foreach (var listener in _listeners) _ = AcceptAsync(listener, _stop.Token);
     }
@@ -256,7 +258,7 @@ internal sealed class OAuthCallback : IDisposable
                 length += read;
             }
             if (OpenRouterOAuth.RequestTarget(head.AsSpan(0, length)) is not { } target) return;
-            var (kind, code) = OpenRouterOAuth.ReadCallback(target, _state);
+            var (kind, grant) = _read(target);
             try
             {
                 // First the page: the sign-in ends this listener.
@@ -265,14 +267,14 @@ internal sealed class OAuthCallback : IDisposable
             }
             finally
             {
-                if (kind == OpenRouterOAuth.CallbackKind.Code) _code.TrySetResult(code);
+                if (kind == OpenRouterOAuth.CallbackKind.Code && grant is not null) _code.TrySetResult(grant);
                 else if (kind == OpenRouterOAuth.CallbackKind.Denied) _code.TrySetException(new SignInException(SignInProblem.Denied));
             }
         }
         catch (Exception ex) when (ex is IOException or SocketException or OperationCanceledException or ObjectDisposedException) { }
     }
 
-    public async Task<string> WaitForCodeAsync(TimeSpan timeout, CancellationToken ct)
+    public async Task<TGrant> WaitForCodeAsync(TimeSpan timeout, CancellationToken ct)
     {
         try { return await _code.Task.WaitAsync(timeout, ct).ConfigureAwait(false); }
         catch (TimeoutException) { throw new SignInException(SignInProblem.TimedOut); }

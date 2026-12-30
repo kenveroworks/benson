@@ -6,7 +6,7 @@ struct SkillsSettingsPage: View {
 
     var body: some View {
         SettingsForm(page: .skills) {
-            SkillsSettingsView(isOn: $appState.usesSkills)
+            SkillsSettingsView(isOn: $appState.usesSkills, suggests: $appState.suggestsSkills)
         }
     }
 }
@@ -14,6 +14,7 @@ struct SkillsSettingsPage: View {
 /// Every saved skill with its steps in plain words, and a way to make, change and delete them, or let one start by itself.
 struct SkillsSettingsView: View {
     @Binding private var isOn: Bool
+    @Binding private var suggests: Bool
     private let store: SkillStore
     @State private var skills: [BensonSkill]
     @State private var open: Set<UUID>
@@ -24,8 +25,9 @@ struct SkillsSettingsView: View {
         let draft: SkillDraft
     }
 
-    init(isOn: Binding<Bool> = .constant(true), store: SkillStore = .shared, open: Set<UUID> = []) {
+    init(isOn: Binding<Bool> = .constant(true), suggests: Binding<Bool> = .constant(false), store: SkillStore = .shared, open: Set<UUID> = []) {
         _isOn = isOn
+        _suggests = suggests
         self.store = store
         _skills = State(initialValue: store.allSkills())
         _open = State(initialValue: open)
@@ -42,6 +44,13 @@ struct SkillsSettingsView: View {
                         reload()
                     }
                 }
+            SettingsToggle(
+                title: "Suggest skills",
+                detail: "Once you\u{2019}ve done the same thing three times, \(AssistantName.current) asks if it should be a skill.",
+                isOn: $suggests,
+                entry: SettingsIndex.suggestsSkills
+            )
+            .disabled(!isOn)
         }
         if isOn {
             Section {

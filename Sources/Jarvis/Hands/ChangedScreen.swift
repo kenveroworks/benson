@@ -33,14 +33,20 @@ struct ChangedScreen {
         seen?.items.contains { $0.role == node.role && NameMatching.fit($0.title, node.title) == .same } == true || seen?.otherNames.contains("\(node.role)\u{1F}\(node.title)") == true
     }
 
+    /// The model had it in front of it under a name with other signs: a program that works turns the small one in front of it.
+    private func wasSeenWithOtherSigns(_ node: AXNodeSnapshot) -> Bool {
+        seen?.items.contains { $0.role == node.role && NameMatching.differsOnlyInSigns($0.title, node.title) } == true
+    }
+
     /// The model saw it in this very place.
     func stoodThere(_ node: AXNodeSnapshot) -> Bool { seen?.items.contains { Self.isSame(node, $0) } ?? false }
 
-    /// Beyond doubt what the name means, so it is pressed as soon as it stands still. With a longer name it is only when the
-    /// model had it in front of it, because the very name may still come. Plain text is never beyond doubt, and nor is the
-    /// card that it stands on: "Priya" on a card is not the "Priya" of the list that is just opening.
+    /// Beyond doubt what the name means, so it is pressed as soon as it stands still. With a longer name, or for a tab with a
+    /// whole part of its name, it is only when the model had it in front of it, because the very name may still come. Plain
+    /// text is never beyond doubt, and nor is the card that it stands on: "Priya" on a card is not the "Priya" of the list that
+    /// is just opening.
     func isFirm(_ match: TargetResolver.Match, orLonger: Bool) -> Bool {
-        !match.onlyHoldsIt && TargetResolver.isInteractive(role: match.node.role) && (match.fit == .same || isInPopup(match.node) || orLonger && wasSeen(match.node))
+        !match.onlyHoldsIt && TargetResolver.isInteractive(role: match.node.role) && (match.fit == .same || isInPopup(match.node) || (orLonger || match.fit == .part && TargetResolver.isTab(role: match.node.role)) && (wasSeen(match.node) || wasSeenWithOtherSigns(match.node)))
     }
 
     /// On a page any words can be there to be pressed. In an app's own window, words that have just come mostly belong to a
@@ -96,9 +102,22 @@ struct ChangedScreen {
             if !openedList, texts.count == 1, let around = TargetResolver.controlAround(texts[0], in: visible) {
                 return around.isEnabled == false ? .greyedOut(around) : .one(.init(node: around, onlyHoldsIt: true), needsScroll: false)
             }
-            return pick
+            return pickByLetters(label, role: role, near: near)
         default: return pick
         }
+    }
+
+    /// Nothing is called so, so the signs in the name are left out of it. Where the model saw this one beside the one it asks
+    /// for, the other one is meant, and that has gone: "Save!" is not "Save".
+    private func pickByLetters(_ label: String, role: String?, near: String?) -> TargetResolver.Pick {
+        let wasThere = wasShown(label, pictureTexts: [])
+        for (list, needsScroll) in [(visible, false), (now.further, true)] {
+            guard let match = TargetResolver.differingInSigns(label: label, role: role, near: near, in: list, anchors: now.staticAnchors),
+                  !(wasThere && match.rivals.contains(where: wasSeen)) else { continue }
+            if match.ties > 0 { return .several(match.rivals) }
+            return match.node.isEnabled == false ? .greyedOut(match.node) : .one(match, needsScroll: needsScroll)
+        }
+        return .none
     }
 
     /// The words `label` outside of the field that holds the same: what an app suggests under a field is often no control.

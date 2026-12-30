@@ -73,10 +73,10 @@ public sealed class HeadlessRunTests
         Assert.That(TurnBudgetPolicy.InitialLimit(null), Is.EqualTo(TurnBudgetPolicy.BaseTurns));
         Assert.That(TurnBudgetPolicy.AllowsAdaptiveExtension(null), Is.True);
 
-        Assert.That(TurnBudgetPolicy.InitialLimit(150), Is.EqualTo(150));
-        Assert.That(TurnBudgetPolicy.InitialLimit(150), Is.GreaterThan(TurnBudgetPolicy.HardCapTurns));
+        Assert.That(TurnBudgetPolicy.InitialLimit(250), Is.EqualTo(250));
+        Assert.That(TurnBudgetPolicy.InitialLimit(250), Is.GreaterThan(TurnBudgetPolicy.HardCapTurns));
         Assert.That(TurnBudgetPolicy.InitialLimit(5), Is.EqualTo(5));
-        Assert.That(TurnBudgetPolicy.AllowsAdaptiveExtension(150), Is.False);
+        Assert.That(TurnBudgetPolicy.AllowsAdaptiveExtension(250), Is.False);
 
         Assert.That(TurnBudgetPolicy.InitialLimit(0), Is.EqualTo(1));
         Assert.That(TurnBudgetPolicy.InitialLimit(100_000), Is.EqualTo(TurnBudgetPolicy.MaxOverrideTurns));
@@ -449,7 +449,7 @@ public sealed class HeadlessRunTests
         Assert.That(report.DeclinedConfirmations, presses == 0 ? Is.GreaterThanOrEqualTo(1) : Is.Zero, report.ToJson());
     }
 
-    private sealed class PressingAx(string label, ToolExecResult answer) : StubAx
+    internal sealed class PressingAx(string label, ToolExecResult answer) : StubAx
     {
         public DialogFacts? Dialog { get; init; }
         public override DialogFacts? DialogAt(PointD globalPoint) => Dialog;
@@ -475,6 +475,7 @@ public sealed class HeadlessRunTests
         public virtual RunningAppInfo GetFrontmostApp() => new(4242, "Text Editor", "gnome-text-editor");
         public virtual string FocusedWindowHint(int pid) => "Untitled";
         public virtual FocusedField? ReadFocusedField() => null;
+        public virtual string? SendButtonBesideField(string text, bool isEnterAlone) => null;
         public virtual AccessibilitySnapshot CaptureFrontmostSnapshot(int maxElements = 90, int maxDepth = 9, IReadOnlySet<string>? excludedAppNames = null) =>
             new(4242, "Text Editor", "gnome-text-editor", "Untitled", new RectD(0, 0, 1280, 720), [], []);
         public virtual AXNodeSnapshot? CachedNode(int id) => null;
@@ -505,6 +506,9 @@ public sealed class HeadlessRunTests
         public event Action<PointD>? UserClickObserved;
 #pragma warning restore CS0067
         public List<string> Typed { get; } = [];
+        /// <summary>Each time the screen came to rest after steps, and whether they had brought up something like a menu.</summary>
+        public System.Collections.Concurrent.ConcurrentQueue<bool> Rests { get; } = new();
+        public void ScreenIsAtRest(bool broughtMore = false) => Rests.Enqueue(broughtMore);
         public int Clicks { get; private set; }
         public int Keys { get; private set; }
         public bool IsCurrentlyActing => false;

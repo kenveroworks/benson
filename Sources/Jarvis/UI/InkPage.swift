@@ -18,7 +18,12 @@ struct InkColor: Equatable, Sendable {
         return out
     }
 
-    static func main(onDark: Bool) -> InkColor { InkColor(onDark ? 0xFFFFFF : 0x1E2430) }
+    /// White or black, whichever shows up there. This is what Benson draws with unless a color was asked for.
+    static func main(onDark: Bool) -> InkColor { InkColor(onDark ? 0xFFFFFF : 0x111111) }
+
+    /// What an animation lies on, so that it can be followed over any page: a sheet as dark or as light as the page.
+    static func paper(onDark: Bool) -> InkColor { InkColor(onDark ? 0x1C1D21 : 0xFCFBF8) }
+    static let paperStrength = 0.93
 
     /// The color of a highlighter, which has to shine through.
     static func highlighter(_ name: String?) -> InkColor {
@@ -66,15 +71,51 @@ struct InkPart: Identifiable, Equatable {
         /// `tilt` in radians.
         case words(String, center: CGPoint, size: CGFloat, tilt: Double)
         case wash(CGRect)
+        /// It moves, on paper of its own.
+        case motion(InkMotion, CGRect)
     }
 
     let id: String
+    /// The drawing it belongs to.
+    let item: UUID
     let ink: Ink
     let color: InkColor
     let onDark: Bool
+    /// It is about something on the screen, not part of a picture of its own.
+    var isMark = false
     /// Seconds after the drawing appears.
     var start: Double = 0
     var duration: Double = 0
+
+    /// Where the ink is. What runs across the screen is taken in pieces, so that the empty corners beside it stay free.
+    func areas(textSize: (String, CGFloat) -> CGSize) -> [CGRect] {
+        switch ink {
+        case .wash(let r), .motion(_, let r): return [r]
+        case .words(let text, let c, let size, _):
+            let z = textSize(text, size)
+            return [CGRect(x: c.x - z.width / 2, y: c.y - z.height / 2, width: z.width, height: z.height)]
+        case .stroke(let line):
+            // A shape that comes back to where it began takes all the room inside it.
+            guard let a = line.points.first, let b = line.points.last, InkPen.distance(a, b) > 60 else { return [line.bounds.insetBy(dx: 6, dy: 6)] }
+            let step = max(1, (line.points.count + 3) / 4)
+            return stride(from: 0, to: line.points.count, by: step).map { from in
+                line.points[from...min(line.points.count - 1, from + step)].reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }.insetBy(dx: -3, dy: -3)
+            }
+        }
+    }
+}
+
+extension InkPart {
+    func moved(by d: CGVector) -> InkPart {
+        let to: Ink
+        switch ink {
+        case .stroke(let line): to = .stroke(line.moved(by: d))
+        case .words(let text, let c, let size, let tilt): to = .words(text, center: CGPoint(x: c.x + d.dx, y: c.y + d.dy), size: size, tilt: tilt)
+        case .wash(let r): to = .wash(r.offsetBy(dx: d.dx, dy: d.dy))
+        case .motion(let motion, let r): to = .motion(motion, r.offsetBy(dx: d.dx, dy: d.dy))
+        }
+        return InkPart(id: id, item: item, ink: to, color: color, onDark: onDark, isMark: isMark, start: start, duration: duration)
+    }
 }
 
 /// Turns the shapes the model asked for into a drawing: boxes fit the words in them and stand in line, arrows go from
@@ -85,6 +126,12 @@ struct InkPage {
     var seconds: Double = 0
     /// Goes up when what was drawn is moved.
     var moves = 0
+    /// The room that the ink takes.
+    var areas: [CGRect] = []
+    /// How far down it went to be clear of the bar.
+    private(set) var aside: CGFloat = 0
+    /// Whether a diagram stands as it was asked for (true) or was put in line (false). Nil without a diagram.
+    private(set) var isAsAsked: Bool?
 
     static let wordSize: CGFloat = 22
     static let titleSize: CGFloat = 31
@@ -103,6 +150,12 @@ struct InkPage {
         let box = (text as NSString).boundingRect(
             with: CGSize(width: size * 13, height: 400), options: [.usesLineFragmentOrigin], attributes: [.font: font])
         return CGSize(width: ceil(box.width), height: ceil(box.height))
+    }
+
+    /// The room that words in one line take.
+    @MainActor static func lineSize(_ text: String, _ size: CGFloat) -> CGSize {
+        let z = (text as NSString).size(withAttributes: [.font: NSFont(name: InkPen.handwriting, size: size) ?? .systemFont(ofSize: size, weight: .medium)])
+        return CGSize(width: ceil(z.width), height: ceil(z.height))
     }
 
     /// The label with the size its words take when they fill `room`.
@@ -155,30 +208,36 @@ struct InkPage {
     /// Whether these are a diagram: boxes with words of their own, not marks on what is on the screen.
     static func isDiagram(_ items: [HUDDrawing]) -> Bool { !diagram(items, at: .zero).boxes.isEmpty }
 
-    /// `items` in global coordinates, in the order they were asked for. `drawn` are already on the page.
+    /// `items` in global coordinates, in the order they were asked for. `drawn` are already on the page. `bar`: Benson's bar
+    /// lies over the ink, so a picture stands clear of it. `asAsked`: how the diagram stood before a part of it was added or
+    /// taken away, so that the rest stays there.
     static func compose(
-        _ items: [HUDDrawing], in screen: CGRect, notchHeight: CGFloat, drawn: Set<UUID> = [],
-        textSize: (String, CGFloat) -> CGSize, luminance: (CGRect) -> Double?
+        _ items: [HUDDrawing], in screen: CGRect, notchHeight: CGFloat, bar: CGRect? = nil, drawn: Set<UUID> = [],
+        aside: CGFloat? = nil, asAsked: Bool? = nil, textSize: (String, CGFloat) -> CGSize, luminance: (CGRect) -> Double?
     ) -> InkPage {
         let rects = items.map { HUDCanvasView.drawingRectLocal(for: $0, in: screen, withName: false) }
         func local(_ x: Double, _ y: Double) -> CGPoint { CGPoint(x: x - screen.minX, y: y - screen.minY) }
 
         var (diagram, inBox) = diagram(items, at: screen.origin)
-        arrange(&diagram, screen: screen.size, notchHeight: notchHeight, textSize: textSize)
+        let isAsAsked = asAsked ?? hasLooseEnds(items, boxes: diagram, inBox: inBox, at: screen.origin)
+        if isAsAsked { keepPlaces(&diagram, screen: screen.size, textSize: textSize) } else { arrange(&diagram, screen: screen.size, notchHeight: notchHeight, textSize: textSize) }
         let isDiagram = !diagram.isEmpty
         let placed = Dictionary(uniqueKeysWithValues: diagram.map { ($0.index, $0) })
         let all = diagram.reduce(CGRect.null) { $0.union($1.rect) }
 
-        // One ink for a diagram, so that it looks like one drawing; a mark on something takes the ink that shows up there.
-        let pageDark = (isDiagram ? luminance(all.insetBy(dx: -40, dy: -40).offsetBy(dx: screen.minX, dy: screen.minY)) : nil).map { $0 < 0.6 }
+        // One ink for a diagram, so that it looks like one drawing; a mark on something takes the ink that shows up there. When
+        // nobody knows what is there it is black: that still shows on a dark page by its bright edge, while white is easy to miss
+        // on a light page full of words.
+        let pageDark = (diagram.first.flatMap { luminance(all.insetBy(dx: -40, dy: -40).offsetBy(dx: screen.minX + items[$0.index].dragged.dx, dy: screen.minY + items[$0.index].dragged.dy)) }).map { $0 < 0.6 }
         func onDark(_ i: Int) -> Bool {
             if isDiagram, let pageDark { return pageDark }
-            return (luminance(rects[i].offsetBy(dx: screen.minX, dy: screen.minY)) ?? 0) < 0.6
+            return (luminance(rects[i].offsetBy(dx: screen.minX + items[i].dragged.dx, dy: screen.minY + items[i].dragged.dy)) ?? 1) < 0.6
         }
 
+        let isPicture = DrawingsOnScreen.isPicture(items)
         var page = InkPage(), below = all.isNull ? 0 : all.maxY
         func add(_ i: Int, _ name: String, _ ink: InkPart.Ink, _ color: InkColor, _ dark: Bool, _ seconds: Double) {
-            page.parts.append(InkPart(id: "\(items[i].id)-\(name)", ink: ink, color: color, onDark: dark, duration: drawn.contains(items[i].id) ? 0 : seconds))
+            page.parts.append(InkPart(id: "\(items[i].id)-\(name)", item: items[i].id, ink: ink, color: color, onDark: dark, isMark: items[i].isOnTarget || !isPicture, duration: drawn.contains(items[i].id) || items[i].isDrawn ? 0 : seconds))
         }
         func write(_ i: Int, _ text: String, _ center: CGPoint, _ size: CGFloat, _ color: InkColor, _ dark: Bool) {
             var pen = InkPen(id: items[i].id, salt: 3)
@@ -192,16 +251,12 @@ struct InkPage {
         let loose = isDiagram ? items.indices.filter { items[$0].kind == .label && !inBox.contains($0) && !(items[$0].label ?? "").isEmpty } : []
         let title = loose.filter { local(items[$0].x, items[$0].y).y < all.minY }.min { items[$0].y < items[$1].y }
         let named = HUDCanvasView.resolvedCalloutChipLayouts(
-            for: items.indices.filter { !inBox.contains($0) && !items[$0].fillsItsSize && !loose.contains($0) && items[$0].kind != .arrow && placed[$0]?.words != items[$0].label }.map { items[$0] }, in: screen, notchHeight: notchHeight, size: { textSize($0, wordSize - 2) })
+            for: items.indices.filter { !inBox.contains($0) && !items[$0].fillsItsSize && !loose.contains($0) && ![.arrow, .animation].contains(items[$0].kind) && placed[$0]?.words != items[$0].label }.map { items[$0] }, in: screen, notchHeight: notchHeight,
+            marks: Dictionary(uniqueKeysWithValues: items.indices.filter { ![.label, .arrow, .line].contains(items[$0].kind) }.map { (items[$0].id, placed[$0]?.rect ?? rects[$0]) }),
+            size: { textSize($0, wordSize - 2) })
 
-        // Words next to an arrow of a diagram ("yes", "every day") belong to it and move along with it.
-        var namesArrow: [Int: Int] = [:]
-        for i in loose where i != title {
-            let p = local(items[i].x, items[i].y)
-            func away(_ k: Int) -> CGFloat { distance(p, toLineFrom: local(items[k].x, items[k].y), to: local(items[k].endX ?? items[k].x + 70, items[k].endY ?? items[k].y + 45)) }
-            let near = items.indices.filter { items[$0].kind == .arrow && namesArrow[$0] == nil && (items[$0].label ?? "").isEmpty && away($0) < 72 }
-            if let arrow = near.min(by: { away($0) < away($1) }) { namesArrow[arrow] = i }
-        }
+        // Arrows that stay where they were asked for need no words moved along with them.
+        let namesArrow = isAsAsked ? [:] : wordsOfArrows(items, words: loose.filter { $0 != title }, at: screen.origin)
 
         func onScreen(_ p: CGPoint, _ z: CGSize) -> CGPoint {
             CGPoint(x: min(max(p.x, z.width / 2 + 16), max(z.width / 2 + 16, screen.width - z.width / 2 - 16)),
@@ -211,7 +266,7 @@ struct InkPage {
         var looseWords: [Int] = []
         for i in items.indices {
             let item = items[i], dark = onDark(i), ink = InkColor.named(item.colorHex, onDark: dark), r = rects[i]
-            let main = InkColor.main(onDark: dark), accent = ink ?? InkColor.named("blue", onDark: dark) ?? main
+            let main = InkColor.main(onDark: dark), accent = ink ?? main
             var pen = InkPen(id: item.id)
             switch item.kind {
             case .box:
@@ -232,7 +287,8 @@ struct InkPage {
             case .arrow, .line:
                 let isArrow = item.kind == .arrow
                 let a = local(item.x, item.y), b = local(item.endX ?? item.x + (isArrow ? 70 : 90), item.endY ?? item.y + (isArrow ? 45 : 0))
-                let route = route(from: a, to: b, among: diagram)
+                let asked = shortened(from: a, to: b, among: diagram)
+                let route = isAsAsked && !diagram.contains { crosses($0.rect, asked[0], asked[1]) } ? asked : route(from: a, to: b, among: diagram)
                 below = max(below, route.map(\.y).max() ?? 0)
                 let color = ink ?? main
                 if isArrow {
@@ -250,6 +306,11 @@ struct InkPage {
                 } else {
                     draw(i, pen.line(route[0], route[route.count - 1]), "line", color, dark)
                 }
+            case .animation:
+                guard let motion = item.motion else { continue }
+                let paper = motion.paper, k = min(r.width / paper.width, r.height / paper.height)
+                add(i, "motion", .motion(motion, r.insetBy(dx: (r.width - paper.width * k) / 2, dy: (r.height - paper.height * k) / 2)), InkColor.paper(onDark: dark), dark, 0.25)
+                continue
             case .label:
                 if !loose.contains(i), let size = letters(filling: item, textSize: textSize), let text = item.label {
                     write(i, text, onScreen(local(item.x, item.y), textSize(text, size)), size, ink ?? main, dark)
@@ -265,6 +326,7 @@ struct InkPage {
         }
 
         // The title stands over the drawing with a line under it; other words keep their side of it, clear of every box.
+        let stacked = isAsAsked ? stacked(looseWords.filter { $0 != title }, items, boxes: diagram, screen: screen, textSize: textSize) : [:]
         for i in looseWords {
             let text = items[i].label ?? "", dark = onDark(i), main = InkColor.main(onDark: dark), ink = InkColor.named(items[i].colorHex, onDark: dark)
             let size = letters(filling: items[i], textSize: textSize) ?? (i == title ? titleSize : wordSize - 2), z = textSize(text, size)
@@ -272,6 +334,8 @@ struct InkPage {
             if abs(p.x - all.midX) < screen.width * (i == title ? 0.16 : 0.05) { p.x = all.midX }
             if i == title {
                 p.y = min(p.y, all.minY - 40 - z.height / 2)
+            } else if let clear = stacked[i] {
+                p.y = clear
             } else if p.y > all.midY, p.x + z.width / 2 > all.minX, p.x - z.width / 2 < all.maxX {
                 p.y = max(p.y, below + 16 + z.height / 2)
                 below = p.y + z.height / 2
@@ -281,8 +345,7 @@ struct InkPage {
             if i == title {
                 var pen = InkPen(id: items[i].id, salt: 5)
                 let y = p.y + z.height * 0.5 + 1
-                draw(i, pen.underline(CGPoint(x: p.x - z.width * 0.43, y: y), CGPoint(x: p.x + z.width * 0.45, y: y)), "title line",
-                     ink ?? InkColor.named("blue", onDark: dark) ?? main, dark)
+                draw(i, pen.underline(CGPoint(x: p.x - z.width * 0.43, y: y), CGPoint(x: p.x + z.width * 0.45, y: y)), "title line", ink ?? main, dark)
             }
         }
         // A person writes the title first.
@@ -290,8 +353,39 @@ struct InkPage {
             let id = "\(items[title].id)-"
             page.parts = page.parts.filter { $0.id.hasPrefix(id) } + page.parts.filter { !$0.id.hasPrefix(id) }
         }
+        page.areas = page.parts.flatMap { $0.areas(textSize: textSize) }
+        if let aside {
+            page.goAside(aside)
+        } else if let bar, DrawingsOnScreen.isPicture(items), !items.contains(where: \.isOnTarget) {
+            page.stepAside(for: bar, in: screen.size)
+        }
+        // The user's hand comes last: what was dragged keeps its look, and lies where it was put.
+        let dragged = Dictionary(items.filter { $0.dragged != .zero }.map { ($0.id, $0.dragged) }) { first, _ in first }
+        if !dragged.isEmpty {
+            page.parts = page.parts.map { part in dragged[part.item].map(part.moved) ?? part }
+            page.areas = page.parts.flatMap { $0.areas(textSize: textSize) }
+        }
+        if isDiagram { page.isAsAsked = isAsAsked }
         page.schedule()
         return page
+    }
+
+    /// Moves everything up or down, as far as it takes to have no ink under `bar`, if there is room for that.
+    private mutating func stepAside(for bar: CGRect, in screen: CGSize) {
+        let bar = bar.insetBy(dx: -10, dy: -10), under = areas.filter { $0.intersects(bar) }, all = areas.reduce(CGRect.null) { $0.union($1) }
+        guard let top = under.map(\.minY).min(), let bottom = under.map(\.maxY).max() else { return }
+        let down = bar.maxY - top + 1, up = bar.minY - bottom - 1
+        let ways = [down, up].filter { all.minY + $0 >= 30 && all.maxY + $0 <= screen.height - 14 }
+        // Once it has moved, other ink must not be there instead.
+        guard let dy = ways.filter({ d in !areas.contains { $0.offsetBy(dx: 0, dy: d).intersects(bar) } }).min(by: { abs($0) < abs($1) }) else { return }
+        goAside(dy)
+    }
+
+    private mutating func goAside(_ dy: CGFloat) {
+        aside = dy
+        guard dy != 0 else { return }
+        parts = parts.map { $0.moved(by: CGVector(dx: 0, dy: dy)) }
+        areas = areas.map { $0.offsetBy(dx: 0, dy: dy) }
     }
 
     /// Boxes get the size of their words. In a row or a column they get the same height and equal gaps, around the
@@ -334,10 +428,98 @@ struct InkPage {
             var y = min(max((first.midY + last.midY) / 2 - total / 2, top), max(top, screen.height - 24 - total))
             for k in column { boxes[k].rect.origin.y = y; y += boxes[k].rect.height + gap }
         }
-        for i in boxes.indices {
-            boxes[i].rect.origin.x = min(max(boxes[i].rect.minX, 14), max(14, screen.width - 14 - boxes[i].rect.width))
-            boxes[i].rect.origin.y = min(max(boxes[i].rect.minY, 30), max(30, screen.height - 14 - boxes[i].rect.height))
+        for i in boxes.indices { boxes[i].rect = inside(boxes[i].rect, screen) }
+    }
+
+    /// Where an arrow ends, from the origin of the screen.
+    private static func ends(_ arrow: HUDDrawing, at origin: CGPoint) -> (from: CGPoint, to: CGPoint) {
+        (CGPoint(x: arrow.x - origin.x, y: arrow.y - origin.y), CGPoint(x: (arrow.endX ?? arrow.x + 70) - origin.x, y: (arrow.endY ?? arrow.y + 45) - origin.y))
+    }
+
+    /// Words next to an arrow of a diagram ("yes", "every day") belong to it and move along with it. By the arrow.
+    private static func wordsOfArrows(_ items: [HUDDrawing], words: [Int], at origin: CGPoint) -> [Int: Int] {
+        var names: [Int: Int] = [:]
+        for i in words {
+            let p = CGPoint(x: items[i].x - origin.x, y: items[i].y - origin.y)
+            var nearest: (arrow: Int, away: CGFloat)?
+            for k in items.indices where items[k].kind == .arrow && names[k] == nil && (items[k].label ?? "").isEmpty {
+                let line = ends(items[k], at: origin), (away, along) = distance(p, toLineFrom: line.from, to: line.to)
+                // At an end stands what it leads to.
+                if away < nearest?.away ?? 72, along > 0.1, along < 0.9 { nearest = (k, away) }
+            }
+            if let nearest { names[nearest.arrow] = i }
         }
+        return names
+    }
+
+    /// Whether something in a diagram stands by itself: words that are no title and belong to no box or arrow, or an arrow
+    /// that begins or ends beside the boxes. When only the boxes moved it would be left behind, so then nothing moves.
+    private static func hasLooseEnds(_ items: [HUDDrawing], boxes: [Box], inBox: Set<Int>, at origin: CGPoint) -> Bool {
+        guard let top = boxes.map(\.asked.minY).min() else { return false }
+        var words = items.indices.filter { items[$0].kind == .label && !(items[$0].label ?? "").isEmpty && !items[$0].isOnTarget && !inBox.contains($0) }
+        let title = words.filter { items[$0].y - origin.y < top }.min { items[$0].y < items[$1].y }
+        words.removeAll { $0 == title }
+        return words.count > wordsOfArrows(items, words: words, at: origin).count
+            || items.contains { $0.kind == .arrow && !$0.isOnTarget && isOnItsOwnWay($0, items, boxes: boxes, at: origin) }
+    }
+
+    /// An arrow that does not lead from box to box, or is not the only one between the two.
+    private static func isOnItsOwnWay(_ arrow: HUDDrawing, _ items: [HUDDrawing], boxes: [Box], at origin: CGPoint) -> Bool {
+        func joined(_ item: HUDDrawing) -> Set<Int>? {
+            let line = ends(item, at: origin)
+            guard let from = box(near: line.from, among: boxes), let to = box(near: line.to, among: boxes), from.index != to.index else { return nil }
+            return [from.index, to.index]
+        }
+        guard let both = joined(arrow) else { return true }
+        return items.contains { $0.kind == .arrow && $0.id != arrow.id && joined($0) == both }
+    }
+
+    /// Boxes as big as they were asked for, or as big as their words need.
+    private static func keepPlaces(_ boxes: inout [Box], screen: CGSize, textSize: (String, CGFloat) -> CGSize) {
+        for i in boxes.indices {
+            let z = textSize(boxes[i].words, wordSize), a = boxes[i].asked, w = max(a.width, z.width + 32), h = max(a.height, z.height + 22)
+            boxes[i].rect = inside(CGRect(x: a.midX - w / 2, y: a.midY - h / 2, width: w, height: h), screen)
+        }
+    }
+
+    private static func inside(_ r: CGRect, _ screen: CGSize) -> CGRect {
+        CGRect(x: min(max(r.minX, 14), max(14, screen.width - 14 - r.width)), y: min(max(r.minY, 30), max(30, screen.height - 14 - r.height)), width: r.width, height: r.height)
+    }
+
+    /// How high words stand that were put under each other: as asked for, and further apart where they would lie on each
+    /// other. They grow downwards, or upwards when a box is in the way.
+    private static func stacked(_ words: [Int], _ items: [HUDDrawing], boxes: [Box], screen: CGRect, textSize: (String, CGFloat) -> CGSize) -> [Int: CGFloat] {
+        var high: [Int: CGFloat] = [:], left = words.sorted { items[$0].y < items[$1].y }
+        func place(_ i: Int) -> CGPoint { CGPoint(x: items[i].x - screen.minX, y: items[i].y - screen.minY) }
+        while let first = left.first {
+            var stack = [first]
+            for i in left.dropFirst() where abs(items[i].x - items[first].x) < 60 && items[i].y - items[stack[stack.count - 1]].y < 110 { stack.append(i) }
+            left.removeAll(where: stack.contains)
+            let sizes = stack.map { textSize(items[$0].label ?? "", letters(filling: items[$0], textSize: textSize) ?? wordSize - 2) }
+            var down = stack.map { place($0).y }, up = down
+            for k in stack.indices.dropFirst() { down[k] = max(down[k], down[k - 1] + (sizes[k - 1].height + sizes[k].height) / 2 + 3) }
+            for k in stack.indices.dropLast().reversed() { up[k] = min(up[k], up[k + 1] - (sizes[k + 1].height + sizes[k].height) / 2 - 3) }
+            func hits(_ at: [CGFloat]) -> Int {
+                stack.indices.filter { k in
+                    let r = CGRect(x: place(stack[k]).x - sizes[k].width / 2, y: at[k] - sizes[k].height / 2, width: sizes[k].width, height: sizes[k].height)
+                    return boxes.contains { $0.rect.intersects(r) }
+                }.count
+            }
+            let best = hits(up) < hits(down) ? up : down
+            let tooLow = max(0, best[best.count - 1] + sizes[sizes.count - 1].height / 2 - (screen.height - 20))
+            for k in stack.indices { high[stack[k]] = best[k] - tooLow }
+        }
+        return high
+    }
+
+    /// An arrow as it was asked for, without what lies in the boxes at its ends.
+    private static func shortened(from a: CGPoint, to b: CGPoint, among boxes: [Box]) -> [CGPoint] {
+        func out(_ from: CGPoint, _ to: CGPoint, _ gap: CGFloat) -> CGPoint {
+            guard let box = box(near: from, among: boxes) else { return from }
+            let r = box.rect.insetBy(dx: -gap, dy: -gap)
+            return (0..<40).lazy.map { InkPen.between(from, to, CGFloat($0) / 40) }.first { !r.contains($0) } ?? from
+        }
+        return [out(a, b, 9), out(b, a, 11)]
     }
 
     private static func box(near p: CGPoint, among boxes: [Box]) -> Box? {
@@ -345,10 +527,11 @@ struct InkPage {
         return boxes.filter { away($0.asked) < 34 }.min { away($0.asked) < away($1.asked) }
     }
 
-    private static func distance(_ p: CGPoint, toLineFrom a: CGPoint, to b: CGPoint) -> CGFloat {
+    /// How far it is, and where along the line that is, from 0 to 1.
+    private static func distance(_ p: CGPoint, toLineFrom a: CGPoint, to b: CGPoint) -> (away: CGFloat, along: CGFloat) {
         let l = max(0.001, (b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y))
         let t = min(1, max(0, ((p.x - a.x) * (b.x - a.x) + (p.y - a.y) * (b.y - a.y)) / l))
-        return InkPen.distance(p, InkPen.between(a, b, t))
+        return (InkPen.distance(p, InkPen.between(a, b, t)), t)
     }
 
     /// Where words of size `z` stand beside the middle of an arrow, on the outside of its curve.
@@ -421,13 +604,21 @@ struct InkPage {
 
 /// Keeps the page between redraws: the screen behind is looked at once, when something new is drawn.
 @MainActor final class InkPageStore {
-    private var items: [HUDDrawing] = [], screen = CGRect.null, page = InkPage()
+    private var items: [HUDDrawing] = [], screen = CGRect.null
+    private(set) var page = InkPage()
+    let drag = InkDrag()
+    /// Where Benson's bar is on this screen.
+    var bar: @MainActor () -> CGRect? = { nil }
 
     func page(for items: [HUDDrawing], in screen: CGRect, notchHeight: CGFloat) -> InkPage {
         guard items != self.items || screen != self.screen else { return page }
         let drawn = screen == self.screen ? Set(self.items.map(\.id)) : []
-        let moves = page.moves + (items.map(\.id) == self.items.map(\.id) ? 1 : 0)
-        page = InkPage.compose(items, in: screen, notchHeight: notchHeight, drawn: drawn, textSize: InkPage.textSize,
+        // What the user drags is there already and does not slide.
+        let isSame = screen == self.screen && items.map(\.id) == self.items.map(\.id)
+        let isMoved = isSame && zip(items, self.items).contains { ($0.x, $0.y) != ($1.x, $1.y) }
+        let moves = page.moves + (isMoved ? 1 : 0)
+        page = InkPage.compose(items, in: screen, notchHeight: notchHeight, bar: bar(), drawn: drawn, aside: isSame && !isMoved ? page.aside : nil,
+                               asAsked: items.contains { drawn.contains($0.id) } ? page.isAsAsked : nil, textSize: InkPage.textSize,
                                luminance: { ScreenVisionEngine.shared.regionLuminance(in: $0) })
         page.moves = moves
         (self.items, self.screen) = (items, screen)
@@ -437,12 +628,13 @@ struct InkPage {
 
 struct InkPageView: View {
     let page: InkPage
+    var drag = InkDrag()
 
     var body: some View {
         ZStack(alignment: .topLeading) {
             // Every soft edge lies under all of the ink, so that no line fades where it meets another.
-            ForEach(page.parts) { InkPartView(part: $0, isEdge: true).transition(.opacity) }
-            ForEach(page.parts) { InkPartView(part: $0, isEdge: false).transition(.opacity) }
+            ForEach(page.parts) { InkPartView(part: $0, isEdge: true).modifier(InkDragged(drag: drag, item: $0.item)).transition(.opacity) }
+            ForEach(page.parts) { InkPartView(part: $0, isEdge: false).modifier(InkDragged(drag: drag, item: $0.item)).transition(.opacity) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         // A drawing that is moved slides there.
@@ -461,6 +653,36 @@ struct InkWords: View {
             .multilineTextAlignment(.center)
             .frame(width: InkPage.textSize(text, size).width + 6)
             .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// A small animation on its paper. It starts again and again until the drawing goes.
+private struct InkMotionView: View {
+    let motion: InkMotion, id: UUID, onDark: Bool
+    @State private var began = Date()
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30)) { now in
+            let heading = motion.heading(id: id, onDark: onDark, lineSize: InkPage.lineSize)
+            let marks = motion.marks(at: max(0, now.date.timeIntervalSince(began)), id: id, onDark: onDark, lineSize: InkPage.lineSize)
+            let paper = motion.paper, origin = motion.origin
+            Canvas { context, size in
+                context.clip(to: Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: 16, style: .continuous))
+                context.scaleBy(x: size.width / paper.width, y: size.height / paper.height)
+                for mark in heading { Self.draw(mark, in: context) }
+                context.translateBy(x: origin.x, y: origin.y)
+                for mark in marks { Self.draw(mark, in: context) }
+            }
+        }
+    }
+
+    nonisolated private static func draw(_ mark: InkMotion.Mark, in context: GraphicsContext) {
+        switch mark.shape {
+        case .stroke(let line): context.fill(line.outline(), with: .color(mark.color.color))
+        case .area(let points): context.fill(Path { $0.addLines(points); $0.closeSubpath() }, with: .color(mark.color.color))
+        case .words(let text, let center, let size):
+            context.draw(Text(text).font(.custom(InkPen.handwriting, fixedSize: size)).foregroundColor(mark.color.color), at: center)
+        }
     }
 }
 
@@ -492,6 +714,19 @@ private struct InkPartView: View {
                 }
                 .frame(width: line.bounds.width, height: line.bounds.height)
                 .position(x: line.bounds.midX, y: line.bounds.midY)
+            case .motion(let motion, let r) where !isEdge:
+                InkMotionView(motion: motion, id: part.item, onDark: part.onDark)
+                    .frame(width: r.width, height: r.height)
+                    .opacity(progress)
+                    .position(x: r.midX, y: r.midY)
+            case .motion(_, let r):
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(part.color.color.opacity(InkColor.paperStrength))
+                    .strokeBorder(edge.opacity(0.25), lineWidth: 1)
+                    .shadow(color: .black.opacity(0.22), radius: 14, y: 5)
+                    .frame(width: r.width, height: r.height)
+                    .opacity(progress)
+                    .position(x: r.midX, y: r.midY)
             case .words where isEdge, .wash where isEdge:
                 EmptyView()
             case .words(let text, let center, let size, let tilt):

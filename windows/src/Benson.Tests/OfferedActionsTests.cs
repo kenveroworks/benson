@@ -57,6 +57,17 @@ public sealed class OfferedActionsTests
     }
 
     [Test]
+    public void WithoutSkillsNothingIsSaidAboutSavingOne()
+    {
+        var off = OfferedActions.SwitchedOff(commandsAreOn: true, browserScriptsAreOn: true, skillsAreOn: false);
+        Assert.That(off, Is.EquivalentTo(new[] { "save_skill" }));
+        string text = JarvisPrompts.GetExecuteBatchSchemaNode(off).ToJsonString(LlmNetworking.JsonOptions);
+        Assert.That(text, Does.Not.Contain("save_skill").And.Not.Contain("arguments_json"));
+        Assert.That(Ops(null), Does.Contain("save_skill"));
+        Assert.That(Fields(null)["arguments_json"], Is.Not.Null);
+    }
+
+    [Test]
     public void EveryProviderIsToldTheSame()
     {
         var payload = new LLMRequestPayload("SYS", [new(ConversationRole.User, "hi")], "claude-haiku-5-5", "sk-ant-test", ModelTier.Fast, ReasoningEffortLevel.Lowest,

@@ -11,16 +11,18 @@ internal sealed class ScheduleCard : WpfControls.StackPanel
 {
     private readonly LocalScheduler _scheduler;
     private readonly Action<ScheduledItem> _runNow;
+    private readonly SkillStore? _skills;
     private readonly WpfControls.StackPanel _list = new();
     private readonly WpfControls.StackPanel _editor = new() { Margin = new Wpf.Thickness(0, 8, 0, 0) };
     private readonly WpfControls.TextBlock _problem = Small(string.Empty, WpfHelpers.AccentAmberBrush);
     private readonly WpfControls.Button _new;
     private ScheduleDraft? _draft;
 
-    public ScheduleCard(LocalScheduler scheduler, Action<ScheduledItem> runNow)
+    public ScheduleCard(LocalScheduler scheduler, Action<ScheduledItem> runNow, SkillStore? skills = null)
     {
         _scheduler = scheduler;
         _runNow = runNow;
+        _skills = skills;
         _new = Button("New\u2026", () => Edit(new ScheduleDraft()));
         _new.HorizontalAlignment = Wpf.HorizontalAlignment.Right;
         Children.Add(_list);
@@ -38,16 +40,16 @@ internal sealed class ScheduleCard : WpfControls.StackPanel
         IsVisibleChanged += (_, _) => { if (IsVisible) ShowList(); };
     }
 
-    private static WpfControls.TextBlock Small(string text, System.Windows.Media.Brush? color = null) => new()
+    internal static WpfControls.TextBlock Small(string text, System.Windows.Media.Brush? color = null) => new()
     {
         Text = text, FontSize = 10, Foreground = color ?? WpfHelpers.TextMutedBrush, TextWrapping = Wpf.TextWrapping.Wrap
     };
 
-    private static WpfControls.Button Button(string label, Action onClick, bool isDestructive = false) =>
+    internal static WpfControls.Button Button(string label, Action onClick, bool isDestructive = false) =>
         WpfHelpers.MakeModernButton(label, onClick, cornerRadius: 6, padding: new Wpf.Thickness(8, 3, 8, 3), fontSize: 11, isDestructive: isDestructive);
 
     /// <summary>Words on the left, and what goes with them on the right.</summary>
-    private static WpfControls.Grid Pair(Wpf.UIElement left, Wpf.UIElement right, bool isLabel = false)
+    internal static WpfControls.Grid Pair(Wpf.UIElement left, Wpf.UIElement right, bool isLabel = false)
     {
         var grid = new WpfControls.Grid { Margin = new Wpf.Thickness(0, 0, 0, 6) };
         grid.ColumnDefinitions.Add(new() { Width = isLabel ? new Wpf.GridLength(88) : new Wpf.GridLength(1, Wpf.GridUnitType.Star) });
@@ -61,7 +63,7 @@ internal sealed class ScheduleCard : WpfControls.StackPanel
     private static WpfControls.Grid Labelled(string label, Wpf.UIElement control) =>
         Pair(new WpfControls.TextBlock { Text = label, FontSize = 11.5, VerticalAlignment = Wpf.VerticalAlignment.Center }, control, isLabel: true);
 
-    private static WpfControls.StackPanel Lines(string title, string detail) => new()
+    internal static WpfControls.StackPanel Lines(string title, string detail) => new()
     {
         Margin = new Wpf.Thickness(0, 0, 10, 0),
         VerticalAlignment = Wpf.VerticalAlignment.Center,
@@ -155,7 +157,7 @@ internal sealed class ScheduleCard : WpfControls.StackPanel
         });
     }
 
-    private static WpfControls.ComboBox Choice<T>(IReadOnlyList<(T Value, string Label)> choices, T selected, Action<T> onChange) where T : notnull
+    internal static WpfControls.ComboBox Choice<T>(IReadOnlyList<(T Value, string Label)> choices, T selected, Action<T> onChange) where T : notnull
     {
         var combo = WpfHelpers.MakeDarkComboBox();
         foreach (var (value, label) in choices)
@@ -168,7 +170,7 @@ internal sealed class ScheduleCard : WpfControls.StackPanel
         return combo;
     }
 
-    private static WpfControls.Grid Field(string text, string hint, string name, Action<string> onChange)
+    internal static WpfControls.Grid Field(string text, string hint, string name, Action<string> onChange)
     {
         var (container, box, _) = WpfHelpers.MakeDarkTextBox(hint, text, fontSize: 11.5);
         WpfAutomation.AutomationProperties.SetName(box, name);
@@ -205,7 +207,7 @@ internal sealed class ScheduleCard : WpfControls.StackPanel
 
     private void Save()
     {
-        if (_draft?.SaveTo(_scheduler) is { } problem)
+        if (_draft?.SaveTo(_scheduler, skills: _skills) is { } problem)
         {
             _problem.Text = ScheduleText.Of(problem);
             _problem.Visibility = Wpf.Visibility.Visible;

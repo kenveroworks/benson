@@ -71,6 +71,79 @@ final class DialogConsentTests: XCTestCase {
         for button in ["Save", "Cancel", "Save Changes", "Close", "Keep Editing"] { XCTAssertNil(press(button, in: nil, command: "close this", app: "TextEdit"), button) }
     }
 
+    /// "Leave" and "Close" say nothing about what goes with them. The dialog does.
+    func testLeavingWhatIsNotSavedIsAskedAbout() throws {
+        let page = "Leave site?\nChanges you made may not be saved."
+        for (button, dialog) in [
+            ("Leave", page), ("Leave Page", "Are you sure you want to leave this page?\nInformation you’ve entered may not be saved."), ("Reload", "Reload site?\nChanges you made may not be saved."),
+            ("Close", "Are you sure you want to close this tab?\nYou have entered text on “Contact”. If you close the tab, your changes will be lost."),
+            ("Leave", "You have unsaved changes."), ("OK", "You have unsaved changes. Do you want to leave this page?"), ("Yes", "The draft won’t be saved. Go back?"),
+            ("Quit Anyway", "You will lose what you wrote."),
+        ] {
+            for command in ["", "close this tab", "leave this page and open the news", "go back", "close it but don’t lose my text"] {
+                XCTAssertNotNil(press(button, in: dialog, command: command, app: "Safari"), "\(button) | \(command) | \(dialog)")
+            }
+            for command in ["close it without saving", "leave and discard the changes", "press \(button)", "throw the draft away and close the tab"] {
+                XCTAssertNil(press(button, in: dialog, command: command, app: "Safari"), "\(button) | \(command) | \(dialog)")
+            }
+        }
+        XCTAssertNotNil(press("Quit", in: "You will lose your work in 2 windows.", command: "close it without saving", app: "Safari"), "they spoke of one")
+        XCTAssertNil(press("Stop", in: "The progress of the upload will be lost.", command: "cancel the upload", app: "Safari"))
+        XCTAssertNil(press("OK", in: "The progress of the upload will be lost.", command: "cancel the upload", app: "Safari"))
+        for button in ["Cancel", "Stay on Page", "Don’t Leave", "Save", "Save and Close", "Keep Editing"] { XCTAssertNil(press(button, in: page, command: "close this tab", app: "Safari"), button) }
+        XCTAssertNil(press("Leave", in: page, command: "close this tab", title: "Cancel", app: "Safari"), "it lands on Cancel")
+        XCTAssertNotNil(key("return", defaultButton: "Leave", in: page, command: "close this tab"))
+        let asked = try XCTUnwrap(press("Leave", in: page, command: "close this tab", app: "Safari"))
+        XCTAssertFalse(asked.canAlwaysAllow || asked.hardBlocked)
+        XCTAssertEqual(asked.reason, "Agrees to a dialog that loses what was not saved")
+        XCTAssertEqual(asked.preview, "Changes you made may not be saved.")
+    }
+
+    func testLeavingAnythingElseIsNoQuestion() {
+        for (button, dialog) in [
+            ("Close", "Your trial ends in 5 days.\nYour card will be charged $9.99."), ("Close", "The backup is complete."), ("Close", "Deleted photos will be removed in 30 days."),
+            ("Leave", "Leave the meeting?"), ("OK", "The file could not be saved."), ("Close", "Your changes were not saved."), ("Close", "All changes are saved."), ("Reload", "The connection was lost."),
+            ("Quit", "Do you want to quit?"),
+        ] {
+            XCTAssertNil(press(button, in: dialog, command: "tidy this up", app: "Safari"), "\(button) | \(dialog)")
+        }
+        XCTAssertNil(press("Leave", in: nil, command: "tidy this up", app: "Safari"))
+    }
+
+    /// Benson has asked in words, so it doesn't ask once more on a card.
+    func testTheAnswerToBensonsOwnQuestionCounts() {
+        func leave(_ said: String, after question: String, dialog: String = "Leave site?\nChanges you made may not be saved.") -> SafetyRisk? {
+            var outbound = SafetyOutboundContext(dialog: DialogFacts(text: dialog), userCommand: said)
+            outbound.answeredQuestion = question
+            return SafetyGate.evaluateRisk(for: ActionStep(op: "press", label: "Leave"), frontmostApp: "Safari", targetElementTitle: "Leave", outbound: outbound)
+        }
+        for question in ["The page says that your changes may not be saved. Leave anyway?", "You would lose the text you typed there. Close it?", "There are unsaved changes. Should I leave?"] {
+            for said in ["yes", "Yes please.", "leave it", "yeah, close it", "leave anyway", "go ahead"] { XCTAssertNil(leave(said, after: question), "\(said) | \(question)") }
+            for said in ["no", "no, stay there", "don’t close it", "what does it say?", ""] { XCTAssertNotNil(leave(said, after: question), "\(said) | \(question)") }
+        }
+        XCTAssertNotNil(leave("yes", after: "Do you want me to close the tab?"), "nothing was said about losing anything")
+        XCTAssertNotNil(leave("yes", after: ""))
+        XCTAssertNotNil(leave("yes", after: "Your changes may not be saved. Leave?", dialog: "Your changes will be lost and you will be charged $5."), "the dialog says more")
+    }
+
+    /// "Leave", said with the dialog in front of them, is the answer to it.
+    func testTheNameOfTheButtonIsAnAnswerToADialogInSight() {
+        func press(_ button: String, _ said: String, in dialog: String = "Leave site?\nChanges you made may not be saved.", wasThere: Bool = true) -> SafetyRisk? {
+            var outbound = SafetyOutboundContext(dialog: DialogFacts(text: dialog), userCommand: said)
+            outbound.dialogWasThere = wasThere
+            return SafetyGate.evaluateRisk(for: ActionStep(op: "press", label: button), frontmostApp: "Safari", targetElementTitle: button, outbound: outbound)
+        }
+        for said in ["Leave", "leave.", "Yes, leave.", "leave the page", "yes, leave it", "leave anyway"] {
+            XCTAssertNil(press("Leave", said), said)
+            XCTAssertNil(press("Leave Page", said), said)
+            XCTAssertNotNil(press("Leave", said, wasThere: false), "\(said): the page asks only since then")
+        }
+        for said in ["leave it", "close this tab", "don't leave", "leave it open", "go back", "leave and open the news", ""] { XCTAssertNotNil(press("Leave", said), said) }
+        XCTAssertNil(press("Reload", "reload", in: "Reload site?\nChanges you made may not be saved."))
+        XCTAssertNotNil(press("Leave", "leave", in: "Leave site?\nYour changes will be lost and you will be charged $5."), "the dialog says more")
+        XCTAssertNotNil(press("Delete", "leave", in: "Delete the page?\nThis cannot be undone."))
+    }
+
     func testWithoutTheDialogNothingAsked() {
         // What the gate knew before: only the name of the button.
         XCTAssertNil(press("OK", in: nil))
@@ -276,6 +349,26 @@ final class DialogReaderTests: XCTestCase {
         sheet.defaultButton = ok
         XCTAssertEqual(reader.read(sheet, focused: cancel).defaultButton, "OK")
         XCTAssertEqual(reader.read(sheet, focused: cancel, pressesFocused: true).defaultButton, "Cancel")
+    }
+
+    /// A browser asks in a window of its own, other apps on a sheet.
+    func testWhatAnAppAsksAndItsButtons() throws {
+        let leave = Node("AXButton", title: "Leave"), cancel = Node("AXButton", title: "Cancel")
+        let popup = Node("AXWindow", subrole: "AXDialog", modal: true, [
+            Node("AXButton", subrole: "AXCloseButton"), Node("AXGroup", [text("Leave site?"), Node("AXGroup", [text("Changes you made may not be saved.")])]), Node("AXGroup", [cancel, leave])
+        ])
+        let asked = try XCTUnwrap(reader.question(on: popup))
+        XCTAssertTrue(asked === popup)
+        XCTAssertEqual(reader.read(asked).text, "Leave site?\nChanges you made may not be saved.")
+        XCTAssertEqual(reader.buttons(in: asked).map(\.name), ["Cancel", "Leave"])
+        XCTAssertTrue(reader.buttons(in: asked).last?.node === leave)
+
+        let sheet = Node("AXSheet", [text("Terminate the running processes?"), Node("AXButton", title: "Cancel"), Node("AXButton", title: "Terminate")])
+        let window = Node("AXWindow", subrole: "AXStandardWindow", title: "Shell", [Node("AXButton", title: "New Tab"), sheet])
+        XCTAssertTrue(reader.question(on: window) === sheet)
+        XCTAssertEqual(reader.buttons(in: sheet).map(\.name), ["Cancel", "Terminate"])
+        XCTAssertEqual(reader.buttons(in: window).map(\.name), ["New Tab"], "those of the sheet are its own")
+        XCTAssertNil(reader.question(on: Node("AXWindow", subrole: "AXStandardWindow", [text("Leave site?"), Node("AXButton", title: "Leave")])))
     }
 
     func testABrokenTreeEnds() {

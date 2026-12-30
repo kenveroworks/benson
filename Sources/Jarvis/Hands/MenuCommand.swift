@@ -114,9 +114,43 @@ public struct MenuCommand: Sendable, Equatable {
 
     private static let arrows = ">\u{2192}\u{25B8}\u{203A}"
 
+    /// A menu and what is in it: "File > Print".
+    static func isWay(_ text: String) -> Bool {
+        text.split(whereSeparator: arrows.contains).filter { $0.contains { !$0.isWhitespace } }.count > 1
+    }
+
     /// The command called `asked`: its name, or its menu and name ("File > Export > PDF"). Only that very name (rule 2.5):
     /// the safety check has judged the name that was asked for.
-    static func find(_ asked: String, in commands: [MenuCommand]) -> Found {
+    /// - Parameter app: The app that the commands are from. The model gives its name now and then in place of a command.
+    static func find(_ asked: String, in commands: [MenuCommand], app: String = "") -> Found {
+        let (want, all) = called(asked, in: commands)
+        guard !want.isEmpty else { return .refused("Empty menu target") }
+        let name = want[want.count - 1]
+        let usable = all.filter { commands[$0].isEnabled }, found = usable.isEmpty ? all : usable
+        // The same name in the same menu, such as "Save As…" with one more key held: no answer could tell them apart.
+        if let first = found.first, found.allSatisfy({ commands[$0].path == commands[first].path }) {
+            return usable.isEmpty ? .refused(greyedOutDetail(commands[first])) : .one(first)
+        }
+        func list(_ some: [Int]) -> String {
+            var told: Set<String> = []
+            return some.map { "\"\(commands[$0].fullPath)\"" }.filter { told.insert($0).inserted }.prefix(6).joined(separator: ", ")
+        }
+        if found.count > 1 {
+            return .refused("\(found.count) menu items are called \"\(name.prefix(60))\": \(list(found)). So \(PressTargetPolicy.refusedMark). Give the menu too.")
+        }
+        if want.count == 1, !app.isEmpty, NameMatching.fit(name, app) == .same {
+            let example = commands.first { $0.isEnabled && $0.path.count > 1 && NameMatching.fit(app, $0.path[0]) != .same }
+            return .refused("\"\(app.prefix(60))\" is the app and no menu command, so \(PressTargetPolicy.refusedMark). Put the command in `target`, with its menu"
+                + (example.map { ", as in \"\($0.fullPath)\"." } ?? "."))
+        }
+        // A submenu, or a name that shares its words.
+        let below = commands.indices.filter { commands[$0].path.dropLast().contains { NameMatching.fit(name, $0) == .same } }
+        let similar = below.isEmpty ? commands.indices.filter { NameMatching.fit(name, commands[$0].path.last) != .none } : below
+        return .refused("no menu item is called \"\(asked.prefix(60))\", so \(PressTargetPolicy.refusedMark)." + (similar.isEmpty ? "" : " There is: \(list(similar))."))
+    }
+
+    /// The commands that are called `asked`, and that name taken apart: the menus and what is in them.
+    private static func called(_ asked: String, in commands: [MenuCommand]) -> (way: [String], all: [Int]) {
         func parts(_ separators: String) -> [String] {
             asked.split(whereSeparator: separators.contains).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         }
@@ -134,7 +168,7 @@ public struct MenuCommand: Sendable, Equatable {
             }
         }
         var want = parts(arrows)
-        guard !want.isEmpty else { return .refused("Empty menu target") }
+        guard !want.isEmpty else { return ([], []) }
         var all = called(want)
         // "File/Save As". Not tried first, because names have it as well: "Show/Hide".
         if all.isEmpty, case let finer = parts(arrows + "/"), finer.count > want.count {
@@ -143,23 +177,41 @@ public struct MenuCommand: Sendable, Equatable {
         }
         // The right item under the wrong menu ("File > Empty Trash" is under Finder), when only one has that name.
         if all.isEmpty, want.count > 1, case let same = called([want[want.count - 1]]), Set(same.map { commands[$0].path }).count == 1 { all = same }
-        let name = want[want.count - 1]
-        let usable = all.filter { commands[$0].isEnabled }, found = usable.isEmpty ? all : usable
-        // The same name in the same menu, such as "Save As…" with one more key held: no answer could tell them apart.
-        if let first = found.first, found.allSatisfy({ commands[$0].path == commands[first].path }) {
-            return usable.isEmpty ? .refused(greyedOutDetail(commands[first])) : .one(first)
+        return (want, all)
+    }
+
+    /// The way to the command that a step means when nothing is called like its `target`. Either that only names the app or a
+    /// menu and the command stands in another field, or the app goes by another name there: "Quit Brave Browser" is "Quit
+    /// Brave" in the menu "Brave". The safety check gets the way, so it judges what is really chosen. nil when the step has to
+    /// stay as it is.
+    static func way(meantBy step: ActionStep, in commands: [MenuCommand], app: String) -> String? {
+        guard let asked = step.target ?? step.label, case let (want, found) = called(asked, in: commands), found.isEmpty, let name = want.last else { return nil }
+        func only(_ some: [Int]) -> String? { Set(some.map { commands[$0].path }).count == 1 ? commands[some[0]].fullPath : nil }
+        if let own = only(inOwnMenu(want, of: commands, app: app)) { return own }
+        let namesTheApp = [.same, .longer, .inside].contains(NameMatching.fit(name, app))
+        guard namesTheApp || commands.contains(where: { $0.path.dropLast().contains { NameMatching.fit(name, $0) == .same } }) else { return nil }
+        return [step.label, step.query, step.command, step.path, step.text].lazy.compactMap { $0 }.compactMap { other -> String? in
+            let there = called("\(asked) > \(other)", in: commands)
+            return there.way.count > want.count ? only(there.all) ?? only(inOwnMenu(there.way, of: commands, app: app)) : nil
+        }.first
+    }
+
+    /// The commands in the app's own menu, the first one on a Mac, whose names differ from the one in `way` only in what the
+    /// app is called.
+    private static func inOwnMenu(_ way: [String], of commands: [MenuCommand], app: String) -> [Int] {
+        guard let menu = commands.first?.path.first, NameMatching.fit(menu, app) != .none, way.count < 3 else { return [] }
+        func words(_ text: String?) -> [Substring] { NameMatching.plain(text).split(separator: " ") }
+        let names = [app, menu].map(words).sorted { $0.count > $1.count }
+        func bare(_ text: String?) -> [Substring] {
+            names.reduce(words(text)) { left, name in
+                guard !name.isEmpty, left.count >= name.count,
+                      let at = (0...(left.count - name.count)).first(where: { left[$0..<($0 + name.count)].elementsEqual(name) }) else { return left }
+                return Array(left[..<at] + left[(at + name.count)...])
+            }
         }
-        func list(_ some: [Int]) -> String {
-            var told: Set<String> = []
-            return some.map { "\"\(commands[$0].fullPath)\"" }.filter { told.insert($0).inserted }.prefix(6).joined(separator: ", ")
-        }
-        if found.count > 1 {
-            return .refused("\(found.count) menu items are called \"\(name.prefix(60))\": \(list(found)). So \(PressTargetPolicy.refusedMark). Give the menu too.")
-        }
-        // A submenu, or a name that shares its words.
-        let below = commands.indices.filter { commands[$0].path.dropLast().contains { NameMatching.fit(name, $0) == .same } }
-        let similar = below.isEmpty ? commands.indices.filter { NameMatching.fit(name, commands[$0].path.last) != .none } : below
-        return .refused("no menu item is called \"\(asked.prefix(60))\", so \(PressTargetPolicy.refusedMark)." + (similar.isEmpty ? "" : " There is: \(list(similar))."))
+        let want = bare(way.last)
+        guard !want.isEmpty, way.count == 1 || bare(way[0]).isEmpty else { return [] }
+        return commands.indices.filter { commands[$0].path.count == 2 && commands[$0].path[0] == menu && bare(commands[$0].path[1]) == want }
     }
 
     /// The command as it was read before. Whether it can be chosen changes with what is selected, so that has to be asked

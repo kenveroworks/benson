@@ -111,12 +111,38 @@ public sealed class OrchestratorAndParsersTests
     {
         var now = new DateTimeOffset(2026, 12, 17, 12, 0, 0, TimeSpan.Zero);
         var old = new DailyUsageBucket("2026-10-01", new TokenUsageStats(100, 0, 50, 1.0));
-        var updated = RollingUsageLedger.Record([old], 500, 500, 200, 0.25, now);
-        Assert.That(updated.Count, Is.EqualTo(1));
+        var updated = RollingUsageLedger.Record([old, new("2026-07-01", new TokenUsageStats(100, 0, 50, 3.0))], 500, 500, 200, 0.25, "OpenRouter", now);
+        Assert.That(updated.Count, Is.EqualTo(2), "90 days are kept");
         var agg = RollingUsageLedger.Aggregate(updated, now);
         Assert.That(agg.TotalEstimatedUsd, Is.EqualTo(0.25).Within(0.0001));
         Assert.That(agg.CacheHitPercent, Is.EqualTo(50));
+        Assert.That(RollingUsageLedger.Aggregate(updated, now, RollingUsageLedger.DaysKept).TotalEstimatedUsd, Is.EqualTo(1.25).Within(0.0001));
     }
+
+    /// <summary>What an earlier version counted without a name stays in the sum, and what costs nothing is no line.</summary>
+    [Test]
+    public void WhatEachProviderCost()
+    {
+        var now = new DateTimeOffset(2026, 12, 17, 12, 0, 0, TimeSpan.Zero);
+        List<DailyUsageBucket> buckets = [new("2026-12-10", new TokenUsageStats(100, 0, 50, 0.40))];
+        Assert.That(RollingUsageLedger.ByProvider(buckets, now), Is.Empty);
+        foreach (var (name, usd, day) in new[] { ("Anthropic", 0.10, -1), ("OpenRouter", 0.20, -1), ("OpenRouter", 0.05, 0), ("ChatGPT", 0.0, 0), ("Anthropic", 5.0, -40) })
+            buckets = RollingUsageLedger.Record(buckets, 10, 0, 1, usd, name, now.AddDays(day));
+
+        // As the settings file keeps it, and as an older one has it.
+        buckets = System.Text.Json.JsonSerializer.Deserialize<List<DailyUsageBucket>>(System.Text.Json.JsonSerializer.Serialize(buckets))!;
+        Assert.That(System.Text.Json.JsonSerializer.Deserialize<DailyUsageBucket>("{\"DayKey\":\"2026-12-10\",\"Stats\":{}}")!.UsdByProvider, Is.Null);
+        var list = RollingUsageLedger.ByProvider(buckets, now);
+        Assert.That(list.Select(p => p.Name), Is.EqualTo(new[] { "OpenRouter", "Anthropic", RollingUsageLedger.NotSplit }));
+        Assert.That(list.Select(p => Math.Round(p.Usd, 6)), Is.EqualTo(new[] { 0.25, 0.10, 0.40 }));
+        Assert.That(list.Sum(p => p.Usd), Is.EqualTo(RollingUsageLedger.Aggregate(buckets, now).TotalEstimatedUsd).Within(1e-9));
+    }
+
+    [TestCase("OpenRouter", "anthropic/claude-haiku-5-5", "OpenRouter")]
+    [TestCase("Anthropic", "claude-haiku-5-5", "Anthropic")]
+    [TestCase("Anthropic", "gpt-6-luna", "OpenAI")]
+    [TestCase("OpenAI", "claude-haiku-5-5", "Anthropic")]
+    public void WhoAnsweredIsPaid(string asked, string model, string paid) => Assert.That(RollingUsageLedger.Paid(asked, model), Is.EqualTo(paid));
 
     [Test]
     public void DarianTextSanitizer_And_PcmRingBuffer()

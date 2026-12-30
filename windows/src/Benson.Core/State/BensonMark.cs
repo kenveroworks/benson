@@ -3,8 +3,9 @@ using Benson.Core.Models;
 namespace Benson.Core.State;
 
 /// <summary>
-/// Benson's mark: flat rings spreading from the tip of a white pointer, cut to a circle. The same drawing as the
-/// app icon and the Mac bar. The shape, the colors and the movement live here, so Windows and Linux only draw them.
+/// Benson's mark: flat rings, cut to a circle, and on them the mascot (<see cref="BensonFace"/>) or a white pointer, whichever
+/// the user likes. The same drawing as in the Mac bar. The shape, the colors and the movement live here, so Windows and
+/// Linux only draw them.
 /// </summary>
 public static class BensonMark
 {
@@ -30,8 +31,13 @@ public static class BensonMark
         /// <summary>The pointer makes a small tap.</summary>
         Tapping,
         /// <summary>The rings fade in and out gently.</summary>
-        Pulsing
+        Pulsing,
+        /// <summary>Something went well: the mascot smiles. The rings move as in <see cref="Breathing"/>.</summary>
+        Happy
     }
+
+    /// <summary>What lies on the rings.</summary>
+    public enum Figure { Mascot, Pointer, None }
 
     public readonly record struct Ring(double Radius, double Opacity);
 
@@ -75,6 +81,13 @@ public static class BensonMark
         };
     }
 
+    /// <summary>What the bar shows while no task runs. Muted, the mascot sleeps.</summary>
+    public static (Palette Palette, Motion Motion) RestingLook(bool isOpenMic, bool isListening, bool isMuted, bool isSmiling)
+    {
+        if (isMuted || !isListening && !isOpenMic) return (Palette.SoftBlue, Motion.Still);
+        return (Palette.Blue, isSmiling ? Motion.Happy : isOpenMic ? Motion.Voice : Motion.Still);
+    }
+
     /// <param name="seconds">Time since the movement started.</param>
     /// <param name="level">The voice level from 0 to 1. Only <see cref="Motion.Voice"/> uses it.</param>
     public static Frame At(Motion motion, double seconds, double level = 0)
@@ -84,7 +97,7 @@ public static class BensonMark
         {
             case Motion.Voice:
                 return Rings(0.88 + v * 0.22, 0.78 + v * 0.42, 0.65 + v * 0.75);
-            case Motion.Breathing:
+            case Motion.Breathing or Motion.Happy:
                 double Size(double ahead) => 0.76 + 0.40 * BackAndForth(seconds + ahead, 1.5);
                 return Rings(Size(0.8), Size(0.4), Size(0));
             case Motion.Pulsing:

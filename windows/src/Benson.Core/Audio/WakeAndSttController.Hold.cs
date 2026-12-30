@@ -35,6 +35,12 @@ public sealed partial class WakeAndSttController
         return IsStillHearingWords();
     }
 
+    /// <summary>A command is being made out or handed over. A question that came up now would throw it away.</summary>
+    private bool IsTakingWords()
+    {
+        lock (_stateLock) return _isCommittingCommand || _commandsBeingTaken > 0;
+    }
+
     /// <summary>
     /// Speech began. By itself it holds nothing: noise, a cough and the end of the command's own last word open the voice
     /// detector too, so the first word that is written down decides.

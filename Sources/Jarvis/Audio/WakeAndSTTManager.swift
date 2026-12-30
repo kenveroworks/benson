@@ -184,13 +184,11 @@ private final class AudioRequestBox: @unchecked Sendable {
     private let talkOver = TalkOverMonitor.shared
     private let talkOverInput = SixteenKilohertz()
 
-    func configureInputFormat(_ nativeFormat: AVAudioFormat) {
-        let conv = AVAudioConverter(from: nativeFormat, to: pcm16Format)
-        let scratchCap: AVAudioFrameCount = max(4096, AVAudioFrameCount(ceil(4096.0 * (16_000.0 / max(1.0, nativeFormat.sampleRate)))) + 64)
-        let scratch = AVAudioPCMBuffer(pcmFormat: pcm16Format, frameCapacity: scratchCap)
+    /// The microphone is opened, or changed: nothing from before counts as part of what is said now. The converter follows
+    /// the format of the first sound.
+    func beginRecording() {
         lock.withLock {
-            pcm16Converter = conv
-            pcm16Scratch = scratch
+            pcm16Converter = nil
             hpPrevIn = 0
             hpPrevOut = 0
             lastEmittedMeterLevel = 0
@@ -384,6 +382,9 @@ private final class AudioRequestBox: @unchecked Sendable {
         lock.withLock { readRingSliceLocked(from: part.lowerBound, to: min(part.upperBound, pcmRing.totalWritten)) }
     }
 
+    /// These stretches, one right behind the other.
+    func snapshotAudio(within parts: [Range<Int64>]) -> [Int16] { parts.flatMap { snapshotAudio(within: $0) } }
+
     /// Unprocessed audio from `startCursor` to now.
     func snapshotRecognitionAudio(from startCursor: Int64) -> [Int16] {
         lock.withLock {
@@ -392,11 +393,11 @@ private final class AudioRequestBox: @unchecked Sendable {
     }
 
     /// Unprocessed audio since the question, at most the last `maxSeconds`.
-    func snapshotAnswerAudio(maxSeconds: Double) -> [Int16] {
+    func snapshotAnswerAudio(maxSeconds: Double) -> (start: Int64, samples: [Int16]) {
         lock.withLock {
             let end = recognitionRing.totalWritten
             let start = max(muteEndCursor, lastCommittedCursor, confirmationStartCursor, end - Int64(maxSeconds * 16_000), 0)
-            return recognitionRing.read(from: start, to: end, earliestBound: muteEndCursor)
+            return (start, recognitionRing.read(from: start, to: end, earliestBound: muteEndCursor))
         }
     }
 
@@ -531,19 +532,20 @@ private final class AudioRequestBox: @unchecked Sendable {
         }
     }
 
-    func markConfirmationStart() {
+    /// `cursor`: where the answer that was just judged ended. What was said while it was being judged is part of the next one.
+    func markConfirmationStart(at cursor: Int64? = nil) {
         lock.withLock {
-            confirmationStartCursor = max(muteEndCursor, max(lastCommittedCursor, pcmRing.totalWritten))
+            confirmationStartCursor = max(muteEndCursor, max(lastCommittedCursor, cursor ?? pcmRing.totalWritten))
         }
     }
 
-    func snapshotConfirmationAudio(maxSeconds: Double = 4.0) -> [Int16] {
+    func snapshotConfirmationAudio(maxSeconds: Double) -> (start: Int64, samples: [Int16]) {
         lock.withLock {
             let total = pcmRing.totalWritten
             let floorCursor = max(muteEndCursor, max(lastCommittedCursor, confirmationStartCursor))
             let maxSamples = Int64(max(0.0, maxSeconds) * 16_000.0)
             let start = max(floorCursor, max(0, total - maxSamples))
-            return readRingSliceLocked(from: start, to: total)
+            return (start, readRingSliceLocked(from: start, to: total))
         }
     }
 
@@ -1111,18 +1113,6 @@ private enum AudioCallbackBridge {
         }
     }
 
-    static func installTap(
-        on inputNode: AVAudioInputNode,
-        format: AVAudioFormat,
-        box: AudioRequestBox,
-        callbacks: AudioTapCallbacks
-    ) {
-        inputNode.removeTap(onBus: 0)
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, time in
-            box.append(buffer, at: SixteenKilohertz.seconds(time), callbacks: callbacks)
-        }
-    }
-
     static func startRecognitionTask(
         recognizer: SFSpeechRecognizer,
         request: SFSpeechAudioBufferRecognitionRequest,
@@ -1591,12 +1581,16 @@ public final class WakeAndSTTManager {
         }
     }
 
-    /// Canonical 24 kHz mono Float32 format for the shared AEC-referenced TTS playback node.
-    public nonisolated static let ttsPlaybackFormat = AVAudioFormat(standardFormatWithSampleRate: 24_000, channels: 1)!
-
-    private let audioEngine = AVAudioEngine()
-    private let ttsPlayerNode = AVAudioPlayerNode()
-    private var ttsGraphConnected = false
+    /// Tests put one in its place that macOS knows nothing of.
+    var microphone = Microphone()
+    /// For tests of the microphone alone.
+    var understandsSpeech = true
+    /// What is said now is heard.
+    private(set) var isMicrophoneOpen = false
+    private var lastMicrophone: AudioObjectID?
+    private var openingTask: Task<Void, Never>?
+    private var openings = 0
+    private var earlybirdStart: Task<Bool, Never>?
     private let requestBox = AudioRequestBox()
     private var stateCancellables: Set<AnyCancellable> = []
     private var recognizer: SFSpeechRecognizer?
@@ -1607,22 +1601,16 @@ public final class WakeAndSTTManager {
     private var usingModernAnalyzer: Bool = false
     private var usingEarlybird: Bool = false
     private var latestEarlybirdUpdate: EarlybirdUpdate?
-    private var activeInputFormat: AVAudioFormat?
-    private var configObserver: NSObjectProtocol?
     private var watchesForMicrophone = false
-    /// The engine's input has been used. Asked for while no microphone is connected, it stays deaf to one that is
-    /// connected later, so nothing touches it before.
-    private var hasOpenedMicrophone = false
     private var routeChangeTask: Task<Void, Never>?
-    /// When the microphone was last set up again after a change, until the next change.
+    /// When the microphone was last opened again after a change.
     private var lastRebuildAt: CFAbsoluteTime?
     /// How often in a row that did not last.
     private var shortLives = 0
     private var longWaitUntil: CFAbsoluteTime = 0
 
-    public private(set) var isRunning = false {
-        didSet { if isRunning != oldValue { SpeechEnhancerController.shared.microphone(isOn: isRunning) } }
-    }
+    /// Listening, or about to: the microphone opens in the background.
+    public private(set) var isRunning = false
     private var preferOnDevice = true
     private var onDeviceCooldownUntil: Date = .distantPast
     private var consecutiveOnDeviceErrors = 0
@@ -1634,14 +1622,13 @@ public final class WakeAndSTTManager {
             EarlybirdLocalSTT.shared.setCommandActive(isCommandActive)
             syncEarlybirdGuessGate()
             syncDormantWakeBias()
-            if voiceProcessingEnabled {
-                updateVoiceProcessingDucking(active: isCommandActive || isTTSBargeInActive)
-            }
         }
     }
     private var isCommittingCommand = false {
         didSet { syncDormantWakeBias() }
     }
+    /// Words that may be for Benson are coming in, or are being made out. A question that came up now would throw them away.
+    var isHearingWords: Bool { (isCommandActive && !isCaptureHeldForMedia) || isCommittingCommand || steeringRefineTask != nil }
     /// What was said while the last command was still being transcribed. It is looked at as soon as that is done.
     private var saidMeanwhile: LateWords?
     private var activeCloudRefineID: UUID = UUID()
@@ -1657,11 +1644,6 @@ public final class WakeAndSTTManager {
     private var capturedViaManualTrigger = false
     private var capturedViaPushToTalk = false
     private var pttModeAtCapture: PushToTalkMode = .command
-    private var isTTSBargeInActive = false
-    private var voiceProcessingEnabled = false
-    private var pendingDisableVoiceProcessing = false
-    private var deferNextBargeInReset = false
-    private var isReconfiguringForAEC = false
     private var lastEmergencyStopAt: CFAbsoluteTime = 0
     private var hasFiredSpeculativeTarget = false {
         didSet {
@@ -1731,6 +1713,9 @@ public final class WakeAndSTTManager {
     private var messageAnswerTask: Task<Void, Never>?
     private var messageAnswer = ""
     private var spokenAnswerTask: Task<Void, Never>?
+    /// The last times the user said yes to this question and Voice ID could not tell that it was them. One short word says
+    /// little about a voice, two or three together say more.
+    private var unsureYeses: [[Int16]] = []
     private var recycleTimer: Task<Void, Never>?
     private var restartTimer: Task<Void, Never>?
     private var openMicTimer: Task<Void, Never>?
@@ -2030,14 +2015,14 @@ public final class WakeAndSTTManager {
     /// Runs while Benson waits to see whether a microphone turns up.
     private var microphoneSearch: Task<Void, Never>?
     /// Whether this Mac has a microphone at all. Tests replace it.
-    var hasMicrophone: () -> Bool = { AudioInputDevices.defaultInputDeviceID() != nil }
+    var hasMicrophone: () -> Bool = { AudioInputDevices.isThereOne }
     private static var noMicrophoneNote: String {
         "No microphone is connected. You can still type to \(AssistantName.current), and it starts listening when you connect one."
     }
-    /// When Benson itself last rebuilt the audio graph (voice processing on or off).
-    private var lastSelfReconfigureAt: CFAbsoluteTime = 0
-    /// True once the capture engine has been pinned to a non-default input device.
-    private var hasPinnedInputDevice = false
+    private static let couldNotStartNote = "The microphone could not start. Another app may be holding it."
+    private static var noAnswerNote: String {
+        "macOS does not answer when \(AssistantName.current) asks for the microphone. Opening \(AssistantName.current) again usually helps."
+    }
 
     // Control words (stop, confirm, deny, sleep, filler) and the wake and endpoint
     // constants live in `Resources/Shared/voice-lexicon.json`, loaded through `VoiceLexicon.active`
@@ -2163,113 +2148,67 @@ public final class WakeAndSTTManager {
         return clampedCurrent
     }
 
-    /// Pins the capture engine to the microphone chosen in Settings, or, with the input on automatic,
-    /// to the built-in mic while the macOS default input is a Bluetooth headset (so AirPods keep their
-    /// full-quality audio). Otherwise the engine follows the macOS default input.
-    private func applyPreferredInputDevice() {
-        let state = AppState.shared
-        let resolution = AudioInputDevices.resolveLive(preferredUID: state.preferredInputDeviceUID)
-        let targetID: AudioDeviceID
-        let targetUID: String?
-        let targetName: String
-        switch resolution {
-        case .followSystemDefault:
-            guard hasPinnedInputDevice, let defaultID = AudioInputDevices.defaultInputDeviceID() else {
-                AudioInputDevices.activeOverrideUID = nil
-                return
-            }
-            // Previously pinned: hand the engine back to the system default.
-            targetID = defaultID
-            targetUID = nil
-            targetName = "system default"
-        case .use(let device):
-            targetID = device.deviceID
-            targetUID = device.uid
-            targetName = device.name
+    /// A voice, and how loud it is, are known by how they sound at one microphone.
+    private func listens(on device: MicrophoneDevice) {
+        clearMicFailure()
+        isMicrophoneOpen = true
+        AudioInputDevices.activeOverrideUID = device.pinned?.uid
+        if let lastMicrophone, lastMicrophone != device.id {
+            recentLevels = []
+            forgetCaller()
         }
-        guard let unit = audioEngine.inputNode.audioUnit else { return }
-        var deviceID = targetID
-        let status = AudioUnitSetProperty(
-            unit,
-            kAudioOutputUnitProperty_CurrentDevice,
-            kAudioUnitScope_Global,
-            0,
-            &deviceID,
-            UInt32(MemoryLayout<AudioDeviceID>.size)
-        )
-        if status == noErr {
-            let changed = AudioInputDevices.activeOverrideUID != targetUID
-            hasPinnedInputDevice = (targetUID != nil)
-            AudioInputDevices.activeOverrideUID = targetUID
-            if changed {
-                recentLevels = []
-                forgetCaller()
-                AppState.shared.appendLog("Microphone: \(targetName)")
-            }
-        } else {
-            if !voiceProcessingEnabled {
-                AudioInputDevices.activeOverrideUID = nil
-            }
-            AppState.shared.appendLog("Could not switch microphone to \(targetName) (error \(status)); \(voiceProcessingEnabled ? "keeping current input while echo cancellation is active" : "using the system default")")
-        }
+        lastMicrophone = device.id
     }
 
-    /// Restarts capture so a changed microphone preference takes effect.
+    /// Another microphone was chosen in Settings. What is being said goes on.
     public func applyInputDevicePreferenceChange() {
         guard isRunning else { return }
-        stopListening()
-        if AppState.shared.isWakeListeningEnabled {
-            startListening()
-        }
+        handleAudioConfigurationChange(isChosen: true)
     }
 
-    /// Tells the user once per episode that the microphone could not start, instead of only logging it.
-    private func reportMicFailure(_ detail: String) {
+    /// Tells the user once per episode that the microphone could not start, instead of only logging it. `reopens`: only
+    /// opening Benson again helps.
+    private func reportMicFailure(_ detail: String, reopens: Bool = false) {
         AppState.shared.micFailureNote = detail
         guard !hasReportedMicFailure else { return }
         hasReportedMicFailure = true
-        AppState.shared.recordError("\(AssistantName.current) can't hear you. \(detail)")
-        SoundCuePlayer.shared.play(.error)
+        AppState.shared.recordError(Self.cannotHear(detail))
+        // Playing a sound could wait for macOS just the same.
+        if !reopens { SoundCuePlayer.shared.play(.error) }
         AppState.shared.showReply(
-            "\(AssistantName.current) can't hear you. \(detail)",
-            autoHideAfter: 10.0,
+            Self.cannotHear(detail),
+            autoHideAfter: reopens ? 60 : 10,
             speak: false,
-            actionLabel: "Retry"
+            actionLabel: reopens ? "Reopen" : "Retry"
         ) {
-            WakeAndSTTManager.shared.retryMicrophone()
+            if reopens { AppUpdater.shared.reopen() } else { WakeAndSTTManager.shared.retryMicrophone() }
         }
     }
+
+    private static func cannotHear(_ why: String) -> String { "\(AssistantName.current) can't hear you. \(why)" }
 
     private func clearMicFailure() {
         hasReportedMicFailure = false
-        if AppState.shared.micFailureNote != nil {
-            AppState.shared.micFailureNote = nil
-        }
+        let state = AppState.shared
+        guard let note = state.micFailureNote else { return }
+        state.micFailureNote = nil
+        // The card that said so is no longer true.
+        if state.replyText == Self.cannotHear(note) { state.dismissReply() }
     }
 
-    /// Tears the capture graph down and starts it again (the "Retry" action after a mic failure).
+    /// If it does not work again, that is worth saying again.
+    private func startListeningByHand() {
+        clearMicFailure()
+        startListening()
+    }
+
+    /// The "Retry" button after a failure, and what a newly connected microphone does.
     public func retryMicrophone() {
-        hasReportedMicFailure = false
+        clearMicFailure()
         stopListening()
         if AppState.shared.isWakeListeningEnabled {
             startListening()
         }
-    }
-
-    /// A configuration-change notification that arrives just after Benson's own voice-processing
-    /// toggle is the echo of that toggle, not a real route change. The engine has already been
-    /// rebuilt and restarted by then, so rebuilding it again would cut the spoken reply mid-sentence.
-    nonisolated static let selfReconfigureDebounceSeconds: Double = 1.5
-
-    nonisolated static func shouldIgnoreConfigurationChange(
-        now: CFAbsoluteTime,
-        lastSelfReconfigureAt: CFAbsoluteTime,
-        engineRunning: Bool,
-        isReconfiguring: Bool
-    ) -> Bool {
-        if isReconfiguring { return true }
-        guard engineRunning, lastSelfReconfigureAt > 0 else { return false }
-        return (now - lastSelfReconfigureAt) < selfReconfigureDebounceSeconds
     }
 
     /// How long to wait before the microphone is set up again. Setting it up can itself bring the next change, and then the
@@ -2315,18 +2254,20 @@ public final class WakeAndSTTManager {
 
     // MARK: - Speech from files (tests)
 
-    /// Starts the voice loop with no microphone and no audio engine: tests feed it recorded audio through
-    /// `makeFileAudioSink`, at the pace of the clock, through the same path as the microphone tap.
-    func startWithoutMicrophone(format: AVAudioFormat) async -> Bool {
+    /// Starts the voice loop with no microphone: tests feed it recorded audio through `makeFileAudioSink`, at the pace of the
+    /// clock, through the same path as the microphone's sound.
+    func startWithoutMicrophone() async -> Bool {
         guard !isRunning else { return false }
         isRunning = true
-        requestBox.configureInputFormat(format)
+        SpeechEnhancerController.shared.microphone(isOn: true)
+        requestBox.beginRecording()
         let ok = await EarlybirdLocalSTT.shared.startStreaming { [weak self] update in
             guard let self, self.isRunning, self.usingEarlybird else { return }
             self.handleEarlybirdUpdate(update)
         }
         guard ok else {
             isRunning = false
+            SpeechEnhancerController.shared.microphone(isOn: false)
             return false
         }
         usingEarlybird = true
@@ -2336,7 +2277,7 @@ public final class WakeAndSTTManager {
         return true
     }
 
-    /// Takes file audio one microphone buffer at a time, off the main actor, as the tap does.
+    /// Takes file audio one piece at a time, off the main actor, as the microphone's sound comes.
     func makeFileAudioSink() -> @Sendable (AVAudioPCMBuffer) -> Void {
         let box = requestBox
         let callbacks = Self.makeTapCallbacks()
@@ -2361,19 +2302,18 @@ public final class WakeAndSTTManager {
         beginRecognitionSession()
     }
 
-    private func removeMicrophoneTap() {
-        guard hasOpenedMicrophone else { return }
-        audioEngine.inputNode.removeTap(onBus: 0)
-    }
-
-    /// A Mac mini, Mac Studio or Mac Pro has no microphone of its own. The engine reports nothing before it has run
-    /// once, so Core Audio says when one is connected.
+    /// Headphones, a microphone that is connected or unplugged, a Mac that woke up: is it still the right microphone, and does
+    /// it hear? A Mac mini, Mac Studio or Mac Pro has none of its own, so this is also how Benson learns of the first one.
     private func watchForMicrophone() {
         guard !watchesForMicrophone else { return }
         watchesForMicrophone = true
-        AudioInputDevices.onDefaultInputChange {
-            Task { @MainActor in WakeAndSTTManager.shared.microphoneMayHaveBeenConnected() }
-        }
+        let look: @Sendable () -> Void = { Task { @MainActor in WakeAndSTTManager.shared.microphonesChanged() } }
+        AudioInputDevices.onChange(look)
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: nil) { _ in look() }
+    }
+
+    private func microphonesChanged() {
+        if isRunning { handleAudioConfigurationChange() } else { microphoneMayHaveBeenConnected() }
     }
 
     private func microphoneMayHaveBeenConnected() {
@@ -2402,188 +2342,128 @@ public final class WakeAndSTTManager {
         }
     }
 
-    /// The format to listen in, or nil when there is nothing to listen with. The node names a plausible format even
-    /// without a microphone (2 channels at 44.1 kHz), and macOS ends the app when that is used: only the device's own
-    /// format says whether there is one.
-    nonisolated static func listeningFormat(
-        node: (sampleRate: Double, channels: UInt32),
-        device: (sampleRate: Double, channels: UInt32)
-    ) -> ListeningFormat? {
-        guard device.sampleRate > 0, device.channels > 0 else { return nil }
-        return node.sampleRate > 0 && node.channels > 0 ? .node : .device
-    }
-
-    enum ListeningFormat: Equatable, Sendable {
-        case node, device
-    }
-
-    /// The only place that opens the microphone, so nothing gets around mute.
-    private func installAudioEngineTapAndStart() -> AVAudioFormat? {
-        guard !AppState.shared.isMuted, hasMicrophone() else { return nil }
-        hasOpenedMicrophone = true
-        if !audioEngine.isRunning {
-            audioEngine.reset()
+    /// The only place that opens the microphone, so nothing gets around mute. macOS does it in the background: nothing waits
+    /// for it but what follows here. `again`: Benson listened already, and what was said until now is over.
+    private func openMicrophoneNow(again: Bool) async -> Microphone.Answer {
+        // Turned off again before it came to this.
+        guard !Task.isCancelled, !AppState.shared.isMuted else { return .notWanted }
+        guard hasMicrophone() else { return .failed("there is none") }
+        let box = requestBox, callbacks = Self.makeTapCallbacks(), enhancer = SpeechEnhancerController.shared
+        box.setSpeechEnhancer(enhancer)
+        microphone.onLateOpening = { [weak self] in self?.microphoneOpenedLate() }
+        openings += 1
+        let number = openings
+        // Usually it takes a moment that nobody notices.
+        let notice = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(400))
+            if !Task.isCancelled, self?.openings == number { AppState.shared.isMicrophoneStarting = true }
         }
-        applyPreferredInputDevice()
-        if voiceProcessingEnabled {
-            updateVoiceProcessingDucking(active: isCommandActive || isTTSBargeInActive)
-        }
-        let inputNode = audioEngine.inputNode
-        let nodeFormat = inputNode.outputFormat(forBus: 0)
-        let deviceFormat = inputNode.inputFormat(forBus: 0)
-        guard let choice = Self.listeningFormat(
-            node: (nodeFormat.sampleRate, nodeFormat.channelCount),
-            device: (deviceFormat.sampleRate, deviceFormat.channelCount)
-        ) else {
-            return nil
-        }
-        let format = choice == .node ? nodeFormat : deviceFormat
-
-        activeInputFormat = format
-        requestBox.configureInputFormat(format)
-        requestBox.setSpeechEnhancer(SpeechEnhancerController.shared)
-
-        AudioCallbackBridge.installTap(
-            on: inputNode,
-            format: format,
-            box: requestBox,
-            callbacks: Self.makeTapCallbacks()
+        let answer = await microphone.open(
+            preferring: AppState.shared.preferredInputDeviceUID,
+            before: {
+                enhancer.stopTapForMicrophone()
+                if again { box.beginRecording() }
+            },
+            hear: { sound, seconds in box.append(sound, at: seconds, callbacks: callbacks) },
+            changed: { Task { @MainActor in WakeAndSTTManager.shared.microphonesChanged() } }
         )
-
-        do {
-            audioEngine.prepare()
-            try audioEngine.start()
-            clearMicFailure()
-            return format
-        } catch {
-            inputNode.removeTap(onBus: 0)
-            AppState.shared.appendLog("AudioEngine start error: \(error.localizedDescription)")
-            return nil
+        notice.cancel()
+        if number == openings { AppState.shared.isMicrophoneStarting = answer.isWorthAnotherTry }
+        switch answer {
+        case .opened(let device):
+            AppState.shared.appendLog("Microphone on (\(device.kind), \(Int(device.rate)) Hz)")
+            listens(on: device)
+            enhancer.microphoneHasOpened()
+        case .asBefore(let device):
+            listens(on: device)
+            enhancer.microphone(isOn: true)
+        case .failed, .silent:
+            isMicrophoneOpen = false
+        case .notWanted:
+            break
         }
+        return answer
     }
 
-    /// Cleanly rebuilds the CoreAudio tap + AVAudioConverter on route / format changes (e.g. AirPods joining a
-    /// FaceTime/Zoom/Discord call and switching 48 kHz A2DP -> 8 kHz / 16 kHz HFP) with debounced retries so
-    /// Jarvis NEVER goes permanently deaf mid-call!
+    /// Looks whether the microphone is still the right one and hears, and opens it again if not: AirPods that join a call
+    /// change how they send sound. Tries for a while, so that Benson never stays deaf.
     /// Muted, or with the screen locked, the microphone stays closed: headphones that connect do not open it again.
-    func handleAudioConfigurationChange() {
+    func handleAudioConfigurationChange(isChosen: Bool = false) {
         guard AppState.shared.hearsAnswers, isRunning || hasMicrophone() else { return }
-        // The notification is delivered asynchronously, after the voice-processing toggle that
-        // caused it has finished, so a boolean "reconfiguring" flag is already false by then.
-        // A timestamp recognises it as our own echo.
-        if Self.shouldIgnoreConfigurationChange(
-            now: CFAbsoluteTimeGetCurrent(),
-            lastSelfReconfigureAt: lastSelfReconfigureAt,
-            engineRunning: audioEngine.isRunning,
-            isReconfiguring: isReconfiguringForAEC
-        ) {
-            return
-        }
-        SpeechEnhancerController.shared.resetDelayAndState()
+        let now = CFAbsoluteTimeGetCurrent()
         // Already waiting longer: further changes do not push that back.
-        guard CFAbsoluteTimeGetCurrent() >= longWaitUntil else { return }
-        if let rebuilt = lastRebuildAt {
-            shortLives = CFAbsoluteTimeGetCurrent() - rebuilt < Self.shortLifeSeconds ? shortLives + 1 : 0
-            lastRebuildAt = nil
-            if shortLives == 3 { AppState.shared.appendLog("The microphone keeps changing by itself; waiting longer between tries") }
-        }
-        let retryDelaysMs = Self.rebuildDelaysMs(shortLives: shortLives)
-        if shortLives > 1 { longWaitUntil = CFAbsoluteTimeGetCurrent() + Double(retryDelaysMs[0]) / 1_000 }
-        routeChangeTask?.cancel()
+        guard isChosen || now >= longWaitUntil else { return }
+        let wasShort = lastRebuildAt.map { now - $0 < Self.shortLifeSeconds } ?? false
+        let lives = wasShort && !isChosen ? shortLives + 1 : 0
+        var retryDelaysMs = Self.rebuildDelaysMs(shortLives: lives)
+        if isChosen { retryDelaysMs[0] = 0 }
+        longWaitUntil = lives > 1 ? now + Double(retryDelaysMs[0]) / 1_000 : 0
+        let earlier = routeChangeTask, first = openingTask
+        earlier?.cancel()
         routeChangeTask = Task { @MainActor [weak self] in
-            var deferredForReply = false
+            // A headset tells of changes while its microphone opens. That goes on to its end, and then this looks.
+            await earlier?.value
+            await first?.value
             for (attempt, delayMs) in retryDelaysMs.enumerated() {
                 try? await Task.sleep(nanoseconds: delayMs * 1_000_000)
                 guard !Task.isCancelled, let self, AppState.shared.hearsAnswers else { return }
-
-                // Never reset the engine while the shared playback node is mid-reply and capture is
-                // still healthy: that would stop the reply and rebuild the mic tap as the user answers.
-                if self.audioEngine.isRunning,
-                   self.ttsPlayerNode.engine === self.audioEngine,
-                   self.ttsPlayerNode.isPlaying {
-                    deferredForReply = true
-                    continue
-                }
-                // Nothing actually changed: the engine is running on the same input format.
-                if self.audioEngine.isRunning, let active = self.activeInputFormat {
-                    let current = self.audioEngine.inputNode.outputFormat(forBus: 0)
-                    if current.sampleRate == active.sampleRate && current.channelCount == active.channelCount {
-                        return
-                    }
-                }
-                deferredForReply = false
-
-                // Rebuild audio graph & converter cleanly without unloading Earlybird weights from RAM
-                self.removeMicrophoneTap()
-                self.audioEngine.stop()
-                self.audioEngine.reset()
-                if self.voiceProcessingEnabled {
-                    if Self.isOutputHeadphonesOrBluetooth() || (!self.isTTSBargeInActive && !self.isCommandActive) {
-                        self.detachSharedTTSPlayerIfNeeded()
-                        if self.audioEngine.inputNode.isVoiceProcessingEnabled {
-                            try? self.audioEngine.inputNode.setVoiceProcessingEnabled(false)
-                        }
-                        if self.audioEngine.outputNode.isVoiceProcessingEnabled {
-                            try? self.audioEngine.outputNode.setVoiceProcessingEnabled(false)
-                        }
-                        self.voiceProcessingEnabled = false
-                        self.pendingDisableVoiceProcessing = false
-                    } else if self.ttsGraphConnected {
-                        self.attachSharedTTSPlayerIfNeeded()
-                        self.updateVoiceProcessingDucking(active: self.isCommandActive || self.isTTSBargeInActive)
-                    }
-                }
-
-                if let newFormat = self.installAudioEngineTapAndStart() {
+                switch await self.openMicrophoneNow(again: true) {
+                case .opened(let device):
                     self.isRunning = true
-                    self.lastRebuildAt = CFAbsoluteTimeGetCurrent()
+                    (self.lastRebuildAt, self.shortLives) = (CFAbsoluteTimeGetCurrent(), lives)
+                    if lives == 3 { AppState.shared.appendLog("The microphone keeps changing by itself; waiting longer between tries") }
                     SpeechEnhancerController.shared.resetDelayAndState()
-                    AppState.shared.appendLog("Audio route rebuilt (\(Int(newFormat.sampleRate))Hz, \(newFormat.channelCount)ch)")
-                    self.rewireActiveSpeechBackend(for: newFormat)
+                    self.rewireActiveSpeechBackend(for: device)
                     return
-                }
-                if attempt == 0 {
-                    AppState.shared.appendLog("Audio route settling; retrying mic tap...")
+                case .asBefore, .notWanted:
+                    return
+                case .silent:
+                    return self.microphoneDoesNotAnswer()
+                case .failed(let why):
+                    if attempt == 0 { AppState.shared.appendLog("The microphone did not open again (\(why)); trying on") }
                 }
             }
-            guard let self else { return }
-            if deferredForReply {
-                // The reply was still playing through every attempt: look again once it has had time to end.
-                self.routeChangeTask = Task { @MainActor [weak self] in
-                    try? await Task.sleep(nanoseconds: 1_500_000_000)
-                    guard !Task.isCancelled, let self else { return }
-                    self.routeChangeTask = nil
-                    self.handleAudioConfigurationChange()
-                }
-                return
-            }
-            self.isRunning = false
-            AppState.shared.appendLog("Audio route change recovery failed; waiting for next audio change")
-            self.reportMicFailure(self.hasMicrophone()
-                ? "The microphone could not start. Another app may be holding it."
-                : Self.noMicrophoneNote)
+            guard !Task.isCancelled else { return }
+            self?.microphoneDidNotOpen()
         }
+    }
+
+    private func microphoneDidNotOpen() {
+        AppState.shared.appendLog("The microphone did not open; waiting for the next change")
+        endListening()
+        reportMicFailure(hasMicrophone() ? Self.couldNotStartNote : Self.noMicrophoneNote)
+    }
+
+    /// macOS keeps the microphone waiting. The rest of Benson goes on, and should it still open, Benson listens again.
+    private func microphoneDoesNotAnswer() {
+        AppState.shared.appendLog("macOS has not opened the microphone for \(Microphone.patience.components.seconds) s, and does not say why")
+        endListening(stillWaiting: true)
+        reportMicFailure(Self.noAnswerNote, reopens: true)
+    }
+
+    private func microphoneOpenedLate() {
+        guard AppState.shared.hearsAnswers else { return microphone.close() }
+        AppState.shared.appendLog("macOS has opened the microphone after all")
+        startListening()
+    }
+
+    /// Nothing is heard from now on. macOS turns it off in the background. `stillWaiting`: it has not opened it yet, and
+    /// should it still do so, that is wanted.
+    private func closeMicrophone(stillWaiting: Bool = false) {
+        if !stillWaiting { microphone.close() }
+        isMicrophoneOpen = false
+        SpeechEnhancerController.shared.microphone(isOn: false)
     }
 
     public func startListening() {
         guard !isRunning, !AppState.shared.isMuted else { return }
+        // Setup asks again and again. macOS still owes an answer, and that was said.
+        guard !hasReportedMicFailure || !microphone.isUnanswered else { return }
         isRunning = true
 
         observeSession()
         MediaPlaybackMonitor.shared.setActive(AppState.shared.isSessionAwake)
         syncDormantWakeBias()
-
-        if configObserver == nil {
-            configObserver = NotificationCenter.default.addObserver(
-                forName: .AVAudioEngineConfigurationChange,
-                object: audioEngine,
-                queue: .main
-            ) { [weak self] _ in
-                Task { @MainActor in
-                    self?.handleAudioConfigurationChange()
-                }
-            }
-        }
 
         watchForMicrophone()
         guard hasMicrophone() else {
@@ -2592,66 +2472,93 @@ public final class WakeAndSTTManager {
             searchForMicrophone()
             return
         }
-        guard let format = installAudioEngineTapAndStart() else {
-            isRunning = false
-            LiveCaptionState.shared.clear()
-            AppState.shared.appendLog("No valid microphone input format — retrying on audio route settle")
-            handleAudioConfigurationChange()
-            return
-        }
-
-        if AppState.shared.sttMode.usesEarlybirdTriggerWhenAvailable && EarlybirdLocalSTT.isAvailableOnDisk() {
-            startEarlybirdBackend(fallbackFormat: format)
-        } else {
-            startAppleSpeechBackend(format: format)
+        // Now, not once it is open: what starts right after this counts from here.
+        requestBox.beginRecording()
+        // It loads while the microphone opens.
+        if usesEarlybird, understandsSpeech { startEarlybird() }
+        openingTask = Task { @MainActor [weak self] in
+            guard let answer = await self?.openMicrophoneNow(again: false), let self else { return }
+            switch answer {
+            case .opened(let device), .asBefore(let device):
+                self.startSpeechBackend(for: device)
+            case .failed(let why):
+                AppState.shared.appendLog("The microphone did not open (\(why)); trying again")
+                // Held open by a key, with listening off, there is no time for more.
+                if AppState.shared.hearsAnswers { self.handleAudioConfigurationChange() } else { self.microphoneDidNotOpen() }
+            case .silent:
+                self.microphoneDoesNotAnswer()
+            case .notWanted:
+                break
+            }
         }
     }
 
-    private func startEarlybirdBackend(fallbackFormat: AVAudioFormat) {
+    private var usesEarlybird: Bool {
+        AppState.shared.sttMode.usesEarlybirdTriggerWhenAvailable && EarlybirdLocalSTT.isAvailableOnDisk()
+    }
+
+    private func startSpeechBackend(for device: MicrophoneDevice) {
+        guard understandsSpeech else { return }
+        guard usesEarlybird else { return startAppleSpeechBackend(for: device) }
+        guard !usingEarlybird else { return }
+        let earlybird = startEarlybird()
         Task { @MainActor [weak self] in
-            guard let self, self.isRunning, AppState.shared.sttMode.usesEarlybirdTriggerWhenAvailable else { return }
-            let ok = await EarlybirdLocalSTT.shared.startStreaming { [weak self] update in
-                guard let self, self.isRunning, self.usingEarlybird else { return }
-                self.handleEarlybirdUpdate(update)
-            }
-            guard self.isRunning, AppState.shared.sttMode.usesEarlybirdTriggerWhenAvailable else {
-                if ok { EarlybirdLocalSTT.shared.unloadFromMemory() }
-                return
-            }
-            if ok {
-                self.usingEarlybird = true
-                self.latestEarlybirdUpdate = nil
-                self.requestBox.setEarlybirdFeed(EarlybirdLocalSTT.shared.makeAudioFeedHandler())
-                self.syncDormantWakeBias()
-                let packNote = ParakeetLocalSTT.isModelDownloaded()
-                    ? "; \(ParakeetLocalSTT.activeChoice.shortName) hears every command and writes the live words"
-                    : ""
-                AppState.shared.appendLog("Speech engine: Earlybird-29M for the wake word\(packNote)")
-            } else {
-                self.usingEarlybird = false
-                self.requestBox.setEarlybirdFeed(nil)
-                AppState.shared.appendLog("Earlybird unavailable — falling back to Apple Speech")
-                self.startAppleSpeechBackend(format: fallbackFormat)
-            }
+            if await !earlybird.value { self?.startAppleSpeechBackend(for: device) }
         }
     }
 
-    private func rewireActiveSpeechBackend(for format: AVAudioFormat) {
+    /// Its value is false when it cannot run, and Apple's speech recognition has to do instead.
+    @discardableResult
+    private func startEarlybird() -> Task<Bool, Never> {
+        if let earlybirdStart { return earlybirdStart }
+        let start = Task { @MainActor [weak self] in
+            defer { self?.earlybirdStart = nil }
+            return await self?.loadEarlybird() ?? true
+        }
+        earlybirdStart = start
+        return start
+    }
+
+    private func loadEarlybird() async -> Bool {
+        let ok = await EarlybirdLocalSTT.shared.startStreaming { [weak self] update in
+            guard let self, self.isRunning, self.usingEarlybird else { return }
+            self.handleEarlybirdUpdate(update)
+        }
+        guard isRunning, AppState.shared.sttMode.usesEarlybirdTriggerWhenAvailable else {
+            if ok { EarlybirdLocalSTT.shared.unloadFromMemory() }
+            return true
+        }
+        usingEarlybird = ok
+        guard ok else {
+            requestBox.setEarlybirdFeed(nil)
+            AppState.shared.appendLog("Earlybird unavailable — falling back to Apple Speech")
+            return false
+        }
+        latestEarlybirdUpdate = nil
+        requestBox.setEarlybirdFeed(EarlybirdLocalSTT.shared.makeAudioFeedHandler())
+        syncDormantWakeBias()
+        let packNote = ParakeetLocalSTT.isModelDownloaded()
+            ? "; \(ParakeetLocalSTT.activeChoice.shortName) hears every command and writes the live words"
+            : ""
+        AppState.shared.appendLog("Speech engine: Earlybird-29M for the wake word\(packNote)")
+        return true
+    }
+
+    private func rewireActiveSpeechBackend(for device: MicrophoneDevice) {
         if usingEarlybird {
             requestBox.setEarlybirdFeed(EarlybirdLocalSTT.shared.makeAudioFeedHandler())
         } else if usingModernAnalyzer {
             stopAppleSpeechBackend()
-            startAppleSpeechBackend(format: format)
+            startAppleSpeechBackend(for: device)
         } else if recognizer != nil {
             beginRecognitionSession()
-        } else if AppState.shared.sttMode.usesEarlybirdTriggerWhenAvailable && EarlybirdLocalSTT.isAvailableOnDisk() {
-            startEarlybirdBackend(fallbackFormat: format)
         } else {
-            startAppleSpeechBackend(format: format)
+            startSpeechBackend(for: device)
         }
     }
 
-    private func startAppleSpeechBackend(format: AVAudioFormat) {
+    private func startAppleSpeechBackend(for device: MicrophoneDevice) {
+        guard let format = SoundPieces.format(rate: device.rate) else { return }
         if #available(macOS 26.0, *) {
             Task { @MainActor [weak self] in
                 guard let self, self.isRunning, !self.usingEarlybird else { return }
@@ -2726,6 +2633,15 @@ public final class WakeAndSTTManager {
     }
 
     public func stopListening() {
+        stopListening(stillWaiting: false)
+    }
+
+    private func stopListening(stillWaiting: Bool) {
+        closeMicrophone(stillWaiting: stillWaiting)
+        openingTask?.cancel()
+        openingTask = nil
+        openings += 1
+        AppState.shared.isMicrophoneStarting = false
         routeChangeTask?.cancel()
         routeChangeTask = nil
         (lastRebuildAt, shortLives, longWaitUntil) = (nil, 0, 0)
@@ -2739,7 +2655,6 @@ public final class WakeAndSTTManager {
         usingModernAnalyzer = false
         usingEarlybird = false
         latestEarlybirdUpdate = nil
-        activeInputFormat = nil
         sessionGeneration += 1
         silenceTimer?.cancel()
         silenceTimer = nil
@@ -2762,9 +2677,6 @@ public final class WakeAndSTTManager {
         capturedViaWakeWord = false
         capturedViaManualTrigger = false
         capturedViaPushToTalk = false
-        isTTSBargeInActive = false
-        pendingDisableVoiceProcessing = false
-        deferNextBargeInReset = false
         syncDormantWakeBias()
         hasFiredSpeculativeTarget = false
         hasFiredSpeculativeDraft = false
@@ -2803,22 +2715,6 @@ public final class WakeAndSTTManager {
         requestBox.set(nil)
         recognitionRequest?.endAudio()
         recognitionRequest = nil
-        removeMicrophoneTap()
-        audioEngine.stop()
-        if voiceProcessingEnabled || ttsGraphConnected {
-            isReconfiguringForAEC = true
-            lastSelfReconfigureAt = CFAbsoluteTimeGetCurrent()
-            detachSharedTTSPlayerIfNeeded()
-            if audioEngine.inputNode.isVoiceProcessingEnabled {
-                try? audioEngine.inputNode.setVoiceProcessingEnabled(false)
-            }
-            if audioEngine.outputNode.isVoiceProcessingEnabled {
-                try? audioEngine.outputNode.setVoiceProcessingEnabled(false)
-            }
-            voiceProcessingEnabled = false
-            isReconfiguringForAEC = false
-        }
-        audioEngine.reset()
         AppState.shared.micLevel = 0
         if Self.isListeningMeterActiveForAudioTap {
             onListeningVoiceLevel?(0)
@@ -2901,6 +2797,7 @@ public final class WakeAndSTTManager {
             needsWakeWord: !state.isSessionAwake || isSpeechHeldForMedia(),
             isConfirming: state.phase == .confirming,
             question: question.map { "\($0.summary)\n\($0.commandPreview)" } ?? "",
+            card: question,
             reply: saying,
             usualLevel: usualLevel
         )
@@ -2963,19 +2860,8 @@ public final class WakeAndSTTManager {
         TalkOverMonitor.shared.giveFloor { samples in box.takeFloor(samples, callbacks: callbacks) }
     }
 
-    /// Shared `AVAudioPlayerNode` routed through `audioEngine -> mainMixerNode -> outputNode` while
-    /// VoiceProcessingIO AEC is active, so `AUVoiceIO` receives the exact far-end TTS reference signal.
-    /// Returns `nil` when AEC isn't active (e.g. headphones/Bluetooth or engine stopped).
-    public var sharedTTSPlayerNode: AVAudioPlayerNode? {
-        guard isRunning, voiceProcessingEnabled, ttsGraphConnected,
-              ttsPlayerNode.engine === audioEngine, audioEngine.isRunning else {
-            return nil
-        }
-        return ttsPlayerNode
-    }
-
     /// Returns `true` when the active macOS default output device is Bluetooth (e.g. AirPods/headset)
-    /// or headphones, where acoustic echo is absent and enabling `AUVoiceIO` would degrade audio quality.
+    /// or headphones, where there is no echo.
     public nonisolated static func isOutputHeadphonesOrBluetooth() -> Bool {
         var deviceID = AudioDeviceID(kAudioObjectUnknown)
         var size = UInt32(MemoryLayout<AudioDeviceID>.size)
@@ -3049,61 +2935,6 @@ public final class WakeAndSTTManager {
         return false
     }
 
-    private func attachSharedTTSPlayerIfNeeded() {
-        if ttsPlayerNode.engine == nil {
-            audioEngine.attach(ttsPlayerNode)
-        }
-        audioEngine.connect(ttsPlayerNode, to: audioEngine.mainMixerNode, format: Self.ttsPlaybackFormat)
-        audioEngine.connect(audioEngine.mainMixerNode, to: audioEngine.outputNode, format: nil)
-        ttsGraphConnected = true
-    }
-
-    private func detachSharedTTSPlayerIfNeeded() {
-        if ttsPlayerNode.engine === audioEngine {
-            ttsPlayerNode.stop()
-            audioEngine.detach(ttsPlayerNode)
-        }
-        if ttsGraphConnected {
-            audioEngine.disconnectNodeOutput(audioEngine.mainMixerNode)
-            ttsGraphConnected = false
-        }
-    }
-
-    private func updateVoiceProcessingDucking(active: Bool) {
-        guard voiceProcessingEnabled else { return }
-        audioEngine.inputNode.voiceProcessingOtherAudioDuckingConfiguration =
-            AVAudioVoiceProcessingOtherAudioDuckingConfiguration(
-                enableAdvancedDucking: false,
-                duckingLevel: active ? .mid : .min
-            )
-    }
-
-    private func disableVoiceProcessingNow() {
-        guard voiceProcessingEnabled else { return }
-        pendingDisableVoiceProcessing = false
-        isReconfiguringForAEC = true
-        lastSelfReconfigureAt = CFAbsoluteTimeGetCurrent()
-        defer {
-            isReconfiguringForAEC = false
-            lastSelfReconfigureAt = CFAbsoluteTimeGetCurrent()
-        }
-        updateVoiceProcessingDucking(active: false)
-        removeMicrophoneTap()
-        audioEngine.stop()
-        detachSharedTTSPlayerIfNeeded()
-        if audioEngine.inputNode.isVoiceProcessingEnabled {
-            try? audioEngine.inputNode.setVoiceProcessingEnabled(false)
-        }
-        if audioEngine.outputNode.isVoiceProcessingEnabled {
-            try? audioEngine.outputNode.setVoiceProcessingEnabled(false)
-        }
-        voiceProcessingEnabled = false
-        if isRunning, let fmt = installAudioEngineTapAndStart() {
-            activeInputFormat = fmt
-            rewireActiveSpeechBackend(for: fmt)
-        }
-    }
-
     /// C8: Hold-to-Talk Push-to-Talk key-down — starts capturing immediately with zero wake word and holds open until key-up.
     public func beginPushToTalkCapture() {
         // Muted is muted: holding a key by accident does not open the microphone.
@@ -3117,7 +2948,7 @@ public final class WakeAndSTTManager {
         AppState.shared.isSessionAwake = true
         openMicUsed()
         if !isRunning {
-            startListening()
+            startListeningByHand()
         } else {
             beginRecognitionSession()
         }
@@ -3239,9 +3070,6 @@ public final class WakeAndSTTManager {
     public func resetTranscriptBufferForIdle() {
         clearWordsOfFinishedCommand()
         if !isCommandActive {
-            if pendingDisableVoiceProcessing {
-                disableVoiceProcessingNow()
-            }
             SileroVADController.shared.resetStreamState()
             resetSmartTurnPauseState(clearAudio: true)
             if usingEarlybird {
@@ -3266,7 +3094,7 @@ public final class WakeAndSTTManager {
         AppState.shared.isSessionAwake = true
         openMicUsed()
         if !isRunning {
-            startListening()
+            startListeningByHand()
         } else {
             beginRecognitionSession()
         }
@@ -3313,7 +3141,7 @@ public final class WakeAndSTTManager {
     func stopListeningAfterCommand() {
         closingTask?.cancel()
         closingTask = nil
-        guard isRunning, isCommandActive || isCommittingCommand || steeringRefineTask != nil else { return closeForMute() }
+        guard isRunning, isCommandActive || isCommittingCommand || steeringRefineTask != nil else { return endListening() }
         requestBox.setClosed(true)
         closingTask = Task { @MainActor [weak self] in
             if self?.isCommandActive == true {
@@ -3326,13 +3154,14 @@ public final class WakeAndSTTManager {
             await self?.steeringRefineTask?.value
             guard !Task.isCancelled, let self else { return }
             self.closingTask = nil
-            self.closeForMute()
+            self.endListening()
         }
     }
 
-    private func closeForMute() {
+    /// The microphone goes off, and the rest of Benson goes on.
+    private func endListening(stillWaiting: Bool = false) {
         let state = AppState.shared, wasListening = state.phase == .listening
-        stopListening()
+        stopListening(stillWaiting: stillWaiting)
         LiveCaptionState.shared.clear()
         if wasListening, JarvisOrchestrator.shared.hasRunningTask { state.phase = .thinking }
         // A task that waited for these words goes on.
@@ -3360,6 +3189,7 @@ public final class WakeAndSTTManager {
         cancelConfirmationTasks()
         confirmationArmedAt = Date().addingTimeInterval(0.35)
         requestBox.markConfirmationStart()
+        unsureYeses = []
         if isRunning {
             beginRecognitionSession()
             hearSpokenAnswer()
@@ -3372,7 +3202,7 @@ public final class WakeAndSTTManager {
     /// Until `endVoiceIDRecording`, nothing said is a command: the sentences to read sound like commands. False when
     /// the microphone is off.
     func beginVoiceIDRecording() -> Bool {
-        guard SpeakerVerifierController.isSupportedOnThisOS, isRunning, audioEngine.isRunning, !isEnrollingSpeaker else {
+        guard SpeakerVerifierController.isSupportedOnThisOS, isRunning, isMicrophoneOpen, !isEnrollingSpeaker else {
             return false
         }
         isEnrollingSpeaker = true
@@ -3535,9 +3365,6 @@ public final class WakeAndSTTManager {
             self.latestCommandText = ""
             self.lastNormalizedCommand = ""
             self.lastCommandChangedAt = 0
-            if self.pendingDisableVoiceProcessing && !self.isTTSBargeInActive {
-                self.disableVoiceProcessingNow()
-            }
             return
         }
 
@@ -3574,9 +3401,6 @@ public final class WakeAndSTTManager {
             self.latestCommandText = ""
             self.lastNormalizedCommand = ""
             self.lastCommandChangedAt = 0
-            if self.pendingDisableVoiceProcessing && !self.isTTSBargeInActive {
-                self.disableVoiceProcessingNow()
-            }
             return
         }
 
@@ -3593,13 +3417,6 @@ public final class WakeAndSTTManager {
         requestBox.set(nil)
         recognitionRequest?.endAudio()
         recognitionRequest = nil
-
-        if self.pendingDisableVoiceProcessing && !self.isTTSBargeInActive {
-            self.disableVoiceProcessingNow()
-            if self.recognitionTask != nil {
-                return
-            }
-        }
 
         // Periodically retry on-device recognition after temporary cooldown instead of disabling forever
         if !preferOnDevice && Date() >= onDeviceCooldownUntil {
@@ -4113,6 +3930,9 @@ public final class WakeAndSTTManager {
             )
         )
 
+        // "Next" in a guide is a whole command, though it is one word.
+        if GuideModeController.shared.isActive, GuideOrder(words, wakeWord: AppState.shared.wakeWord) != nil { targetSilenceMs = min(targetSilenceMs, engineCfg.instantCommandMs) }
+
         // Optional CoreML Smart Turn v3.2 prosodic end-of-turn detector (runs at most once per pause, and
         // only on utterances long enough for it to judge; see `SmartTurnController.targetSilenceMs`).
         if SmartTurnController.shared.isReadyForInference,
@@ -4484,7 +4304,7 @@ public final class WakeAndSTTManager {
             pcm16k: requestBox.snapshotAudio(within: start..<end), deviceID: SpeakerVerifierController.currentDefaultInputDeviceUID()
         )
         guard let check, let score = check.score, (check.speechSeconds ?? 1) >= RoomVoices.leastSpeech else { return }
-        roomVoices.add(.init(start: start, end: end, score: score))
+        roomVoices.add(.init(start: start, end: end, score: score, speech: check.speechSeconds ?? 1))
         switch roomVoices.talking(at: end) {
         case .someoneElse:
             // "Wait" from across the room is not for Benson.
@@ -4810,7 +4630,8 @@ public final class WakeAndSTTManager {
             defer { if self.activeCloudRefineID == refineID { self.cloudRefineTask = nil } }
             guard !Task.isCancelled, self.activeCloudRefineID == refineID else { return }
             let heard = local.status == .unavailable ? liveText : local.text
-            guard let command = OpenMicMediaPolicy.localCommand(in: heard),
+            let isForGuide = GuideModeController.shared.isActive && GuideOrder(heard, wakeWord: wakeWord) != nil
+            guard let command = isForGuide ? heard : OpenMicMediaPolicy.localCommand(in: heard),
                   !JarvisOrchestrator.shared.hasRunningTask, !(self.isCommandActive && self.isCaptureAddressed) else {
                 self.logHeldSpeech()
                 // "Benson, ..." that Earlybird missed: the watch finds it, and hears the rest of the sentence out.
@@ -4990,7 +4811,8 @@ public final class WakeAndSTTManager {
 
     /// Allows what the card asks. With Voice ID enrolled, a spoken approval is only accepted from the enrolled voice,
     /// however short it is. A clip too short to verify must be repeated or clicked.
-    private func acceptSpokenApproval() {
+    /// `said`: where the words of the yes are. `voice`: what Voice ID makes of them, where it has looked already.
+    private func acceptSpokenApproval(said: [Range<Int64>] = [], voice: SpeakerVerifierController.ApprovalCheck? = nil) {
         cancelConfirmationTasks()
         lastProcessedTranscriptLength = lastTranscriptLength
         guard SpeakerVerifierController.shared.isReadyForVerification else {
@@ -4998,40 +4820,59 @@ public final class WakeAndSTTManager {
             beginRecognitionSession()
             return
         }
-        let recentPCM = requestBox.snapshotConfirmationAudio(maxSeconds: 4.0)
-        let deviceUID = SpeakerVerifierController.currentDefaultInputDeviceUID()
-        let expectedConfirmation = AppState.shared.pendingConfirmation
+        let question = AppState.shared.pendingConfirmation
         confirmationVerifyTask = Task { @MainActor [weak self] in
-            let check = await SpeakerVerifierController.shared.verifyForApproval(
-                pcm16k: recentPCM, deviceID: deviceUID, isMinor: expectedConfirmation?.isMinor == true,
-                others: { [weak self] seconds in
-                    guard let self else { return true }
-                    return self.roomVoices.heardSomeoneElse(since: self.requestBox.currentWriteCursor() - Int64(seconds * 16_000))
-                }
-            )
-            guard !Task.isCancelled,
-                  let self,
-                  AppState.shared.phase == .confirming,
-                  AppState.shared.pendingConfirmation == expectedConfirmation else {
+            if said.isEmpty { await self?.waitForEndOfWord() }
+            // People say "allow" again at once when nothing happens. That one is heard from its beginning, not from where the
+            // check is over.
+            guard let self, !Task.isCancelled else { return }
+            let judgedUpTo = self.requestBox.currentWriteCursor(), loudAt = self.requestBox.lastLoudAt()
+            var said = said
+            if said.isEmpty {
+                // The live words come without their times.
+                let clip = self.requestBox.snapshotAnswerAudio(maxSeconds: 4)
+                said = await self.words(in: clip)?.lastYes { Self.isYes($0, to: question) } ?? []
+                if said.isEmpty { said = [clip.start..<clip.start + Int64(clip.samples.count)] }
+            }
+            let sound = self.requestBox.snapshotAudio(within: said), check: SpeakerVerifierController.ApprovalCheck
+            if let voice { check = voice } else { check = await self.whoseYes(sound, to: question) }
+            guard !Task.isCancelled, AppState.shared.phase == .confirming, AppState.shared.pendingConfirmation == question else { return }
+            self.confirmationVerifyTask = nil
+            guard !check.isYes else {
+                self.onConfirmationDecision?(true)
                 return
             }
-            self.confirmationVerifyTask = nil
-            switch check {
-            case .accepted, .unavailable:
-                self.onConfirmationDecision?(true)
-            case .rejected:
-                AppState.shared.soundsLikeYes(false)
-                self.requestBox.markConfirmationStart()
-                self.hearSpokenAnswer()
-            case .tooShort:
-                AppState.shared.appendLog("Voice ID could not verify that approval: too short")
-                AppState.shared.soundsLikeYes(false)
-                AppState.shared.cardTalk.note = CardTalk.tooShortForVoiceID
-                self.requestBox.markConfirmationStart()
-                self.hearSpokenAnswer()
-            }
+            if check == .tooShort { AppState.shared.appendLog("Voice ID could not verify that approval: too short") }
+            if check.mayHaveBeenTheUser, let yes = VoiceIDRecording.voice(in: sound) { self.unsureYeses = (self.unsureYeses + [yes.samples]).suffix(2) }
+            AppState.shared.soundsLikeYes(false)
+            AppState.shared.cardTalk.note = check == .tooShort ? CardTalk.tooShortForVoiceID : CardTalk.notKnownByVoiceID
+            self.requestBox.markConfirmationStart(at: judgedUpTo)
+            self.hearSpokenAnswer(after: loudAt)
         }
         beginRecognitionSession()
+    }
+
+    /// The live words can be there before the last of them is over, and half a word says little about a voice.
+    private func waitForEndOfWord() async {
+        for _ in 0..<25 where !Task.isCancelled && CFAbsoluteTimeGetCurrent() - requestBox.lastLoudAt() < Double(AnswerPause.hearMs) / 1_000 {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
+    /// Whose voice a yes is in, going also by the ones before it that nobody could be told from.
+    private func whoseYes(_ sound: [Int16], to question: PendingConfirmation?) async -> SpeakerVerifierController.ApprovalCheck {
+        await SpeakerVerifierController.shared.verifyForApproval(
+            pcm16k: sound, before: unsureYeses, deviceID: SpeakerVerifierController.currentDefaultInputDeviceUID(), isMinor: question?.isMinor == true,
+            others: { [weak self] seconds in
+                guard let self else { return true }
+                return self.roomVoices.heardSomeoneElseTalking(since: self.requestBox.currentWriteCursor() - Int64(seconds * 16_000))
+            }
+        )
+    }
+
+    /// What the voice pack hears in a piece of the kept sound, and where in it. Nil without the voice pack.
+    private func words(in clip: (start: Int64, samples: [Int16])) async -> HeardAnswer? {
+        await ParakeetLocalSTT.shared.transcribeDetailed(pcm16k: clip.samples).map { HeardAnswer($0, start: clip.start, count: clip.samples.count) }
     }
 
     /// What is said while a card waits shows on the card, word by word, as the words of a command do in the bar: otherwise
@@ -5083,15 +4924,19 @@ public final class WakeAndSTTManager {
 
     /// The live words come from a small, quick model that is late and often takes a lone "allow" for another word. So as soon
     /// as the voice pauses, all that was said since the question is heard again: by the voice pack, and at a card also as one
-    /// of the expected answers (`SpokenAnswer`). A clear yes turns the button green there and then, and counts once nothing
-    /// has followed it for a moment. An answer the live words already gave has closed the card by then. What else is said
-    /// about a message has its own way (`takeAnswerOnceSaid`).
-    private func hearSpokenAnswer() {
+    /// of the expected answers (`SpokenAnswer`). A clear yes turns the button green there and then, with Voice ID on as soon
+    /// as it knows the voice, and counts once nothing has followed it for a moment. An answer the live words already gave has
+    /// closed the card by then. What else is said about a message has its own way (`takeAnswerOnceSaid`).
+    /// `loudAt`: the last sound that is answered already.
+    private func hearSpokenAnswer(after loudAt: CFAbsoluteTime? = nil) {
         spokenAnswerTask?.cancel()
-        let before = requestBox.lastLoudAt()
+        let before = loudAt ?? requestBox.lastLoudAt()
         spokenAnswerTask = Task { @MainActor [weak self] in
             var pause = AnswerPause(after: before)
-            try? await Task.sleep(for: .milliseconds(350))
+            // Where the yes was said that may still be going on, and what Voice ID makes of it.
+            var said: [Range<Int64>] = [], voice: SpeakerVerifierController.ApprovalCheck?
+            // The end of what was said before the question is no answer to it.
+            if loudAt == nil { try? await Task.sleep(for: .milliseconds(350)) }
             guard !Task.isCancelled, let question = AppState.shared.pendingConfirmation else { return }
             @MainActor func isStillAsked() -> Bool {
                 !Task.isCancelled && AppState.shared.phase == .confirming && AppState.shared.pendingConfirmation == question
@@ -5106,18 +4951,19 @@ public final class WakeAndSTTManager {
                     AppState.shared.yesIsComing(false)
                     continue
                 }
-                let wordSeconds = now - (pause.began ?? now) + 0.6
+                let wordSeconds = now - (pause.began ?? now) + SpokenAnswer.leadSeconds
                 let step = pause.next(now: now, loudAt: loudAt, live: self.messageAnswer)
                 switch step {
                 case .wait: continue
                 case .wentOn: AppState.shared.yesIsComing(false)
-                case .countYes: return self.acceptSpokenApproval()
+                case .countYes: return self.acceptSpokenApproval(said: said, voice: voice)
                 case .hear, .count:
                     let isHeldForMedia = self.isSpeechHeldForMedia()
                     let heard = await self.answer(to: question, wordSeconds: wordSeconds, isHeldForMedia: isHeldForMedia, isStillAsked: isStillAsked)
                     guard isStillAsked() else { return }
-                    let isYes = Self.isClearYes(heard, to: question, isHeldForMedia: isHeldForMedia, wakeWord: AppState.shared.wakeWord)
+                    let isYes = Self.isClearYes(heard.text, to: question, isHeldForMedia: isHeldForMedia, wakeWord: AppState.shared.wakeWord)
                     if step == .hear {
+                        (said, voice) = (heard.said, nil)
                         guard isYes else {
                             AppState.shared.yesIsComing(false)
                             continue
@@ -5126,11 +4972,13 @@ public final class WakeAndSTTManager {
                         // With Voice ID on it is a yes only once the voice is known.
                         if SpeakerVerifierController.shared.isReadyForVerification {
                             AppState.shared.soundsLikeYes(true)
-                        } else if self.requestBox.lastLoudAt() <= loudAt {
-                            AppState.shared.yesIsComing(true)
+                            if !said.isEmpty { voice = await self.whoseYes(self.requestBox.snapshotAudio(within: said), to: question) }
+                            guard isStillAsked() else { return }
+                            guard voice?.isYes == true else { continue }
                         }
+                        if self.requestBox.lastLoudAt() <= loudAt { AppState.shared.yesIsComing(true) }
                     } else if question.isMessage {
-                        if isYes { return self.acceptSpokenApproval() }
+                        if isYes { return self.acceptSpokenApproval(said: heard.said) }
                     } else if self.takeSpokenAnswer(heard, isHeldForMedia: isHeldForMedia) {
                         return
                     }
@@ -5140,20 +4988,23 @@ public final class WakeAndSTTManager {
     }
 
     /// What was said since the question. `wordSeconds`: how far back the last thing said reaches.
-    private func answer(to question: PendingConfirmation, wordSeconds: Double, isHeldForMedia: Bool, isStillAsked: @MainActor () -> Bool) async -> String {
+    private func answer(to question: PendingConfirmation, wordSeconds: Double, isHeldForMedia: Bool, isStillAsked: @MainActor () -> Bool) async -> HeardAnswer {
         let lexicon = VoiceLexicon.active
         if question.isMessage {
             // Without the voice pack, the live words are all there is.
-            return await ParakeetLocalSTT.shared.transcribeDetailed(pcm16k: requestBox.snapshotConfirmationAudio(maxSeconds: 20))?.text ?? messageAnswer
+            return await words(in: requestBox.snapshotConfirmationAudio(maxSeconds: 20)) ?? HeardAnswer(text: messageAnswer)
         }
         // From the question on, so that "I would not" before "allow it" still counts.
         let all = requestBox.snapshotAnswerAudio(maxSeconds: 8), word = requestBox.snapshotAnswerAudio(maxSeconds: wordSeconds)
-        let heard = await ParakeetLocalSTT.shared.transcribeDetailed(pcm16k: all)?.text ?? ""
-        guard isStillAsked(), usingEarlybird, !isHeldForMedia, Double(word.count) / 16_000 <= SpokenAnswer.longestSeconds + 1,
-              Self.confirmationAnswer(in: heard, lexicon: lexicon) == nil,
-              !Self.isPlainYes(heard, wakeWord: AppState.shared.wakeWord, lexicon: lexicon),
-              let model = await EarlybirdLocalSTT.shared.sharedModel() else { return heard }
-        return await SpokenAnswer.hear(word, model: model, lexicon: lexicon) ?? heard
+        let heard = await words(in: all) ?? HeardAnswer()
+        guard isStillAsked(), usingEarlybird, !isHeldForMedia, Double(word.samples.count) / 16_000 <= SpokenAnswer.longestSeconds + 1,
+              question.button(namedIn: heard.text, wakeWord: AppState.shared.wakeWord) == nil,
+              Self.confirmationAnswer(in: heard.text, lexicon: lexicon) == nil,
+              !Self.isPlainYes(heard.text, wakeWord: AppState.shared.wakeWord, lexicon: lexicon),
+              let model = await EarlybirdLocalSTT.shared.sharedModel(),
+              let text = await SpokenAnswer.hear(word.samples, model: model, lexicon: lexicon) else { return heard }
+        let end = word.start + Int64(word.samples.count)
+        return HeardAnswer(text: text, said: [max(word.start, end - Int64((wordSeconds - SpokenAnswer.leadSeconds + SpokenAnswer.voiceLeadSeconds) * 16_000))..<end])
     }
 
     /// "Send it" at a message, "allow" or "go ahead" at a card: a yes that nobody starts another sentence with, as they do
@@ -5166,20 +5017,30 @@ public final class WakeAndSTTManager {
             && (!isHeldForMedia || approvesWhileMediaPlays(heard, wakeWord: wakeWord))
     }
 
+    /// Any words that say yes to it and nothing else.
+    private static func isYes(_ said: String, to question: PendingConfirmation?) -> Bool {
+        let wakeWord = AppState.shared.wakeWord, lexicon = VoiceLexicon.active
+        if question?.isMessage == true { return MessageAnswer(said, wakeWord: wakeWord, lexicon: lexicon) == .yes }
+        if let isNamed = question?.button(namedIn: said, wakeWord: wakeWord) { return isNamed }
+        return isClearGoAhead(said, wakeWord: wakeWord, lexicon: lexicon) || isPlainYes(said, wakeWord: wakeWord, lexicon: lexicon)
+    }
+
     /// A no leaves out the step that was asked about, and the task goes on. "Stop" ends the task.
     private func decline(_ heard: String) {
+        AppState.shared.appendLog("Heard \(Self.answerForLog(heard)) at the question: a no")
         if Self.isExplicitStopIntent(heard, wakeWord: AppState.shared.wakeWord) { onEmergencyStop?() }
         onConfirmationDecision?(false)
     }
 
     /// Settles the card with what was heard, by the same rules as the live words. True when that ended the question or
     /// began to check whose voice it was.
-    private func takeSpokenAnswer(_ heard: String, isHeldForMedia: Bool) -> Bool {
-        let wakeWord = AppState.shared.wakeWord, lexicon = VoiceLexicon.active
-        switch Self.confirmationAnswer(in: heard, lexicon: lexicon) {
+    private func takeSpokenAnswer(_ answer: HeardAnswer, isHeldForMedia: Bool) -> Bool {
+        let heard = answer.text, wakeWord = AppState.shared.wakeWord, lexicon = VoiceLexicon.active
+        let question = AppState.shared.pendingConfirmation, named = question?.button(namedIn: heard, wakeWord: wakeWord)
+        switch named ?? Self.confirmationAnswer(in: heard, lexicon: lexicon) {
         case false?:
             // "I don't know what that is" has a "not" in it too, and may be a question.
-            guard Self.isPlainNo(heard, wakeWord: wakeWord, lexicon: lexicon) else {
+            guard named == false || Self.isPlainNo(heard, wakeWord: wakeWord, lexicon: lexicon, at: question) else {
                 takeAnswerOnceSaid(heard)
                 return false
             }
@@ -5188,13 +5049,16 @@ public final class WakeAndSTTManager {
             decline(heard)
             beginRecognitionSession()
             return true
+        case true? where named == true:
+            acceptPlainYesOnceAlone()
+            return false
         case true?:
             guard !isHeldForMedia || Self.approvesWhileMediaPlays(heard, wakeWord: wakeWord) else { return false }
             guard Self.isClearGoAhead(heard, wakeWord: wakeWord, lexicon: lexicon) else {
                 takeAnswerOnceSaid(heard)
                 return false
             }
-            acceptSpokenApproval()
+            acceptSpokenApproval(said: answer.said)
             return true
         case nil:
             guard Self.isPlainYes(heard, wakeWord: wakeWord, lexicon: lexicon) else {
@@ -5249,7 +5113,7 @@ public final class WakeAndSTTManager {
             AppState.shared.phase == .confirming && AppState.shared.pendingConfirmation == expectedConfirmation
         }
         messageAnswerTask = Task { @MainActor [weak self] in
-            var lastChange = CFAbsoluteTimeGetCurrent(), seen = "", heard = "", pcm: [Int16] = []
+            var lastChange = CFAbsoluteTimeGetCurrent(), seen = "", last = HeardAnswer(), pcm: [Int16] = []
             let wakeWord = AppState.shared.wakeWord, lexicon = VoiceLexicon.active
             // "Yes" and then "but change the time": what is said while the voice pack listens again counts too.
             repeat {
@@ -5262,20 +5126,23 @@ public final class WakeAndSTTManager {
                     if quietMs >= Self.messageAnswerSilenceMs { break }
                 }
                 guard let self else { return }
-                pcm = self.requestBox.snapshotConfirmationAudio(maxSeconds: 20)
+                let clip = self.requestBox.snapshotConfirmationAudio(maxSeconds: 20)
+                pcm = clip.samples
                 // Without the voice pack, the live words are all there is.
-                heard = await ParakeetLocalSTT.shared.transcribeDetailed(pcm16k: pcm)?.text ?? seen
+                last = await self.words(in: clip) ?? HeardAnswer(text: seen)
                 guard !Task.isCancelled, isStillAsked() else { return }
             } while self?.messageAnswer != seen
             guard let self else { return }
-            let isHeldForMedia = self.isSpeechHeldForMedia()
+            let heard = last.text, isHeldForMedia = self.isSpeechHeldForMedia()
             self.messageAnswerTask = nil
             self.messageAnswer = ""
             self.lastProcessedTranscriptLength = self.lastTranscriptLength
             var answer = MessageAnswer(heard, wakeWord: wakeWord, lexicon: lexicon, isHeldForMedia: isHeldForMedia,
-                                       filterSideTalk: AppState.shared.useLocalAddresseeFilter, modelTellsSideTalk: !isMessage)
+                                       filterSideTalk: AppState.shared.useLocalAddresseeFilter, modelTellsSideTalk: !isMessage,
+                                       leaves: expectedConfirmation?.leaves)
             // "Send it" agrees to a message. A card takes only its own words for a yes (`takeSpokenAnswer`).
             if !isMessage, answer == .yes { answer = .words(heard) }
+            if answer != .notForBenson, let isNamed = expectedConfirmation?.button(namedIn: heard, wakeWord: wakeWord) { answer = isNamed ? .yes : .no }
             if !isMessage, CardTalk.isOwnVoice(heard, of: expectedConfirmation, answers: AppState.shared.cardTalk.exchanges.map(\.answer)) {
                 answer = .notForBenson
             }
@@ -5288,14 +5155,15 @@ public final class WakeAndSTTManager {
                 self.decline(heard)
                 self.beginRecognitionSession()
             case .yes:
-                self.acceptSpokenApproval()
+                self.acceptSpokenApproval(said: last.said)
             case .words(let said):
                 // Whoever else is talking changes no message and closes no card (`WhoseWords`). With Voice ID on, a yes needs
                 // more: a voice that is surely the user's.
                 var mayMeanYes = OutboundSendPolicy.mayMeanYes(said), byVoiceID: RoomVoices.Voice?
                 if SpeakerVerifierController.shared.isReadyForVerification {
+                    let sound = last.said.isEmpty ? pcm : self.requestBox.snapshotAudio(within: last.said)
                     let check = await SpeakerVerifierController.shared.verifyForApproval(
-                        pcm16k: pcm, deviceID: SpeakerVerifierController.currentDefaultInputDeviceUID())
+                        pcm16k: sound, deviceID: SpeakerVerifierController.currentDefaultInputDeviceUID())
                     byVoiceID = WhoseWords.voice(check)
                     if check == .tooShort { mayMeanYes = false }
                 }
@@ -5384,8 +5252,9 @@ public final class WakeAndSTTManager {
                 }
                 return
             }
-            let answer = Self.confirmationAnswer(in: tailText, lexicon: VoiceLexicon.active)
-            if answer == false, !Self.isPlainNo(tailText, wakeWord: appState.wakeWord, lexicon: VoiceLexicon.active) {
+            let named = appState.pendingConfirmation?.button(namedIn: tailText, wakeWord: appState.wakeWord)
+            let answer = named ?? Self.confirmationAnswer(in: tailText, lexicon: VoiceLexicon.active)
+            if answer == false, named == nil, !Self.isPlainNo(tailText, wakeWord: appState.wakeWord, lexicon: VoiceLexicon.active, at: appState.pendingConfirmation) {
                 appState.soundsLikeYes(false)
                 plainYesTask?.cancel()
                 plainYesTask = nil
@@ -5399,10 +5268,10 @@ public final class WakeAndSTTManager {
                 beginRecognitionSession()
                 return
             }
-            if answer == true, Self.isClearGoAhead(tailText, wakeWord: appState.wakeWord, lexicon: VoiceLexicon.active) {
+            if named == nil, answer == true, Self.isClearGoAhead(tailText, wakeWord: appState.wakeWord, lexicon: VoiceLexicon.active) {
                 guard !isHeldForMedia || Self.approvesWhileMediaPlays(splitAtUtterance(fullText).words, wakeWord: appState.wakeWord) else { return }
                 acceptSpokenApproval()
-            } else if Self.isPlainYes(tailText, wakeWord: appState.wakeWord, lexicon: VoiceLexicon.active) {
+            } else if named == true || Self.isPlainYes(tailText, wakeWord: appState.wakeWord, lexicon: VoiceLexicon.active) {
                 if !isHeldForMedia { appState.soundsLikeYes(true) }
                 acceptPlainYesOnceAlone()
             } else if tailText.contains(where: \.isLetter) {
@@ -5412,28 +5281,6 @@ public final class WakeAndSTTManager {
                 takeAnswerOnceSaid(tailText)
             }
             return
-        }
-
-        // 1.2 C17d: Natural TTS Barge-In — while Jarvis is speaking with AEC active, let the user
-        // cut Jarvis off mid-sentence ONLY with an explicit "stop" or wake word (never casual 3-word speaker echo!).
-        if isTTSBargeInActive && DarianTTSPlayer.shared.isSpeaking && !tailText.isEmpty {
-            let bargeStop = Self.isExplicitStopIntent(tailText, wakeWord: appState.wakeWord)
-            let bargeWake = Self.extractAfterWakeWord(in: fullText, wakeWord: appState.wakeWord, requireDirectAddress: true) != nil
-            if bargeStop || bargeWake {
-                // Defer AEC teardown and skip VAD/STT stream resets when interrupting TTS with a wake command
-                // (since step 4 hasn't flipped `isCommandActive = true` yet on this transcript tick).
-                let deferForWake = bargeWake && !bargeStop
-                if deferForWake {
-                    deferNextBargeInReset = true
-                }
-                DarianTTSPlayer.shared.stop(unmuteImmediately: true)
-                deferNextBargeInReset = false
-                if bargeStop {
-                    lastProcessedTranscriptLength = lower.count
-                    beginRecognitionSession()
-                    return
-                }
-            }
         }
 
         // 1.5 High priority: explicit multi-word sleep phrases ("stop listening", "go to sleep", "go dormant")
@@ -5661,9 +5508,6 @@ public final class WakeAndSTTManager {
             if Self.looksLikeThirdPersonOrHypothetical(fullText), !JarvisShortcutStore.isOrder(afterWake, wakeWord: appState.wakeWord) {
                 if !appState.isSessionAwake {
                     // Stay dormant — ignore third-person/hypothetical talk mentioning the wake word!
-                    if pendingDisableVoiceProcessing && !isCommandActive && !isTTSBargeInActive {
-                        disableVoiceProcessingNow()
-                    }
                     lastProcessedTranscriptLength = lower.count
                     return
                 }
@@ -6705,6 +6549,7 @@ public final class WakeAndSTTManager {
                     }
                     local = proven
                 }
+                local = await CommandTranscriber.onceMore(local, window: recognitionWindow, live: [shown, cmd], wakeWord: wakeWord, viaWakeWord: wasWakeCaptured)
                 let final = await CommandTranscriber.finalize(
                     local: local,
                     fallbackText: cmd,
@@ -6879,6 +6724,7 @@ public final class WakeAndSTTManager {
                     self.hasFiredPerceptionWarmup = true
                     self.onPerceptionWarmup?(resolvedCmd)
                 }
+                local = await CommandTranscriber.onceMore(local, window: recognitionWindow, live: [shown, resolvedCmd], wakeWord: wakeWord, viaWakeWord: wasWakeCaptured)
                 let final = await CommandTranscriber.finalize(
                     local: local,
                     fallbackText: resolvedCmd,
@@ -7879,8 +7725,9 @@ public final class WakeAndSTTManager {
             guard !looksLikeThirdPersonOrHypothetical(partialCommand), let open = OpenWindowsNow.shared.current() else { return nil }
             let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
             if let match = WindowSwitch.window(in: partialCommand, open: open, front: front, isOver: false) {
-                // It may be wanted later, which `getReadyEarly` asks about.
-                return match.next == .unclear ? nil : target(match)
+                // It may be wanted later, which `getReadyEarly` asks about. And a tab may be meant, which is shown at the end.
+                let isTab = WindowSwitch.tab(in: partialCommand, besides: match, tabs: OpenWindowsNow.shared.tabs, seen: PreviousApp.shared.seen) != nil
+                return match.next == .unclear || isTab ? nil : target(match)
             }
             // It may still be one: "Claude" of "Claude Code".
             if WindowSwitch.window(in: partialCommand, open: open, front: front, isOver: true) != nil { return nil }
@@ -8661,8 +8508,9 @@ public final class WakeAndSTTManager {
     }
 
     /// "No", "don't do that", "stop", with nothing else in it: it needs no thought.
-    nonisolated static func isPlainNo(_ text: String, wakeWord: String, lexicon: VoiceLexicon.Resolved) -> Bool {
-        isExplicitStopIntent(text, wakeWord: wakeWord) || MessageAnswer(text, wakeWord: wakeWord, lexicon: lexicon) == .no
+    nonisolated static func isPlainNo(_ text: String, wakeWord: String, lexicon: VoiceLexicon.Resolved, at card: PendingConfirmation? = nil) -> Bool {
+        if let isNamed = card?.button(namedIn: text, wakeWord: wakeWord) { return !isNamed }
+        return isExplicitStopIntent(text, wakeWord: wakeWord) || MessageAnswer(text, wakeWord: wakeWord, lexicon: lexicon, leaves: card?.leaves) == .no
     }
 
     /// "Yes" and nothing else, except "please" and Benson's name. "Okay" and "sure" are left out: people mutter them

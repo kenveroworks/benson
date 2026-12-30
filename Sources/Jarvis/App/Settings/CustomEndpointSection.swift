@@ -24,14 +24,7 @@ struct CustomEndpointSection: View {
     }
 
     private var customEndpointWarning: String? {
-        if isGeminiCustomEndpoint {
-            return "Experimental. Auto uses 0-1000 coordinates for Gemini. Recommended: OpenRouter with DeepSeek V4.1 Flash."
-        }
-        let lowModel = appState.customModelID.lowercased()
-        if !lowModel.contains("haiku-5-5") && !lowModel.contains("haiku-5.5") {
-            return "Experimental. Recommended: OpenRouter with DeepSeek V4.1 Flash."
-        }
-        return nil
+        isGeminiCustomEndpoint ? "Auto uses 0-1000 coordinates for Gemini." : nil
     }
 
     /// True when the Custom endpoint is plain HTTP on this Mac, the one case where a saved key is

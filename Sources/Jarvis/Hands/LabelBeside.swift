@@ -11,6 +11,8 @@ enum LabelBeside {
     private static let mostLeft = 220
     /// What is higher is a page to write on.
     private static let mostHeight = 60
+    /// Room for a line or two of hint between a field and the words above it.
+    private static let mostHint = 60
 
     /// Whether a control is one to name: it holds something, and its app says nothing about it.
     static func isNameless(_ node: AXNodeSnapshot) -> Bool {
@@ -30,5 +32,15 @@ enum LabelBeside {
         if let left { return left.isText ? left.node.title : nil }
         let above = nearest({ field.y - ($0.y + $0.h) }, within: mostAbove) { abs($0.x - field.x) <= sameEdge }
         return above.flatMap { $0.isText ? $0.node.title : nil }
+    }
+
+    /// Whether these words can belong to that field: they stand around it, in front of it in its row, or above it. What is
+    /// switched on or chosen can have them behind it.
+    static func belong(_ words: AXNodeSnapshot, to field: AXNodeSnapshot) -> Bool {
+        if words.frame.contains(field.center) { return true }
+        if words.center.y >= CGFloat(field.y - 4), words.center.y <= CGFloat(field.y + field.h + 4) {
+            return words.x < field.x || TargetResolver.isSwitch(field) || TargetResolver.normalizedRole(field.role) == "radiobutton"
+        }
+        return (-4...mostHint).contains(field.y - (words.y + words.h)) && words.x < field.x + field.w && words.x + words.w > field.x - sameEdge
     }
 }

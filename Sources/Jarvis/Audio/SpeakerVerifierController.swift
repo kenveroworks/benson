@@ -588,16 +588,27 @@ public final class SpeakerVerifierController {
     /// A spoken approval needs a clear yes. A word or two that could be anybody's have to be said again or clicked, unless
     /// the question is a small one (`VoiceCheck.allowsApproval`), and so has everything while voices cannot be checked.
     /// `others`: whether someone else was heard in the given seconds.
+    /// `before`: what was said at the same question and did not count. With it there is more to know the voice by, and it takes
+    /// the same likeness as anything of that length.
     func verifyForApproval(
-        pcm16k: [Int16], deviceID: String = "default", isMinor: Bool = false, others: (Double) -> Bool = { _ in true }
+        pcm16k: [Int16], before: [[Int16]] = [], deviceID: String = "default", isMinor: Bool = false, others: (Double) -> Bool = { _ in true }
     ) async -> ApprovalCheck {
         let known = secondsSinceKnown
         guard let check = await check(pcm16k: pcm16k, deviceID: deviceID) else { return .unavailable }
         let result = Self.approval(check, isMinor: isMinor, known: known, others: known.map(others) ?? true)
-        var isWavedThrough = false
-        if check.answer == .unsure, case .accepted = result { isWavedThrough = true }
-        AppState.shared.appendLog(check.summary + (isWavedThrough ? ", enough for a small question" : ""))
+        AppState.shared.appendLog(check.summary + (check.answer == .unsure && result.isYes ? ", enough for a small question" : ""))
+        guard !result.isYes, let score = check.score, score >= VoiceCheck.surelyNot else { return result }
+        for tries in Self.together(pcm16k, with: before) {
+            guard let check = await self.check(pcm16k: tries, deviceID: deviceID), check.answer == .yes else { continue }
+            AppState.shared.appendLog(check.summary + ", together with what was said before")
+            return .accepted(score: check.score ?? 0)
+        }
         return result
+    }
+
+    /// The newest answer with the one before it, then with the one before that as well.
+    nonisolated static func together(_ newest: [Int16], with before: [[Int16]]) -> [[Int16]] {
+        before.indices.reversed().map { before[$0...].flatMap { $0 } + newest }
     }
 
     nonisolated static func approval(_ check: VoiceCheck, isMinor: Bool = false, known: Double? = nil, others: Bool = true) -> ApprovalCheck {
@@ -741,6 +752,16 @@ public final class SpeakerVerifierController {
         case tooShort
         /// Voice ID is off.
         case unavailable
+
+        var isYes: Bool {
+            switch self {
+            case .accepted, .unavailable: true
+            case .rejected, .tooShort: false
+            }
+        }
+
+        /// False for a voice that is plainly another one.
+        var mayHaveBeenTheUser: Bool { if case .rejected(let score) = self { score >= VoiceCheck.surelyNot } else { true } }
     }
 
     /// Reads the CoreAudio default input device UID, falling back to `"default"`.

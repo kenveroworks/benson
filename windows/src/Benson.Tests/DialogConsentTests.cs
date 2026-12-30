@@ -1,3 +1,4 @@
+using Benson.Core.Accessibility;
 using Benson.Core.Models;
 using Benson.Core.Security;
 using NUnit.Framework;
@@ -49,6 +50,130 @@ public sealed class DialogConsentTests
     {
         Assert.That(Press("OK", dialog, "sort this out for me"), Is.Not.Null);
         Assert.That(Press("OK", dialog, app: "Firefox", tainted: true), Is.Not.Null);
+    }
+
+    /// <summary>Closing an app is no question. Throwing away what was not saved is one, unless the user said so.</summary>
+    [Test]
+    public void WhatWouldBeLostIsAskedAbout()
+    {
+        foreach (string button in new[] { "Don't Save", "Don\u2019t Save", "Close Without Saving", "Discard Changes", "Discard", "Terminate", "Terminate Processes" })
+            foreach (string op in new[] { "press", "click", "ax_press" })
+            {
+                Assert.That(Press(button, null, "close this and open the news", op: op, app: "Notepad"), Is.Not.Null, button);
+                Assert.That(Press(button, null, op: op, app: "Notepad", tainted: true)?.IgnoresGlobalToggle, Is.True, button);
+            }
+        var risk = Press("Don't Save", null, app: "Notepad")!;
+        var card = ConfirmCopy.For(new PendingConfirmation(risk.Summary, risk.Reason, risk.Preview));
+        Assert.That(card.Title, Is.EqualTo("Click \u201CDon't Save\u201D?"));
+        Assert.That(card.Message, Is.EqualTo("What was not saved, or is still running, would be lost."));
+    }
+
+    [TestCase("Don't Save", "close it and don't save")]
+    [TestCase("Don\u2019t Save", "close that without saving it")]
+    [TestCase("Discard Changes", "discard the changes")]
+    [TestCase("Terminate", "press Terminate")]
+    [TestCase("Don't Save", "throw the draft away")]
+    [TestCase("Terminate", "close the terminal and kill what runs in it")]
+    public void WhoeverSaidToLoseItIsNotAsked(string button, string said) => Assert.That(Press(button, null, said, app: "Notepad"), Is.Null);
+
+    [TestCase("Don't Save", "close this")]
+    [TestCase("Don't Save", "cancel that and close it")]
+    [TestCase("Don't Save", "delete the last line and close the document")]
+    [TestCase("Don't Save", "close it but don't forget to save")]
+    [TestCase("Don't Save", "don't close it without saving")]
+    [TestCase("Discard Changes", "don't discard anything, just close it")]
+    [TestCase("Terminate", "close the terminal without saving")]
+    public void ClosingIsNoWordForLosing(string button, string said) => Assert.That(Press(button, null, said, app: "Notepad"), Is.Not.Null);
+
+    [Test]
+    public void AButtonThatLosesNothingIsNoQuestion()
+    {
+        foreach (string button in new[] { "Save", "Cancel", "Save Changes", "Close", "Keep Editing" }) Assert.That(Press(button, null, "close this", app: "Notepad"), Is.Null, button);
+    }
+
+    private const string Page = "Leave site?\nChanges you made may not be saved.";
+
+    /// <summary>"Leave" and "Close" say nothing about what goes with them. The dialog does.</summary>
+    [TestCase("Leave", Page)]
+    [TestCase("Leave Page", "Are you sure you want to leave this page?\nInformation you\u2019ve entered may not be saved.")]
+    [TestCase("Reload", "Reload site?\nChanges you made may not be saved.")]
+    [TestCase("Close", "Are you sure you want to close this tab?\nYou have entered text on \u201CContact\u201D. If you close the tab, your changes will be lost.")]
+    [TestCase("Leave", "You have unsaved changes.")]
+    [TestCase("OK", "You have unsaved changes. Do you want to leave this page?")]
+    [TestCase("Yes", "The draft won\u2019t be saved. Go back?")]
+    [TestCase("Quit anyway", "You will lose what you wrote.")]
+    public void LeavingWhatIsNotSavedIsAskedAbout(string button, string dialog)
+    {
+        foreach (string command in new[] { "", "close this tab", "leave this page and open the news", "go back", "close it but don\u2019t lose my text" })
+            Assert.That(Press(button, dialog, command, app: "Firefox"), Is.Not.Null, command);
+        foreach (string command in new[] { "close it without saving", "leave and discard the changes", $"press {button}", "throw the draft away and close the tab" })
+            Assert.That(Press(button, dialog, command, app: "Firefox"), Is.Null, command);
+    }
+
+    [Test]
+    public void OnlyWhatIsLostCounts()
+    {
+        Assert.That(Press("Quit", "You will lose your work in 2 windows.", "close it without saving", app: "Firefox"), Is.Not.Null, "they spoke of one");
+        Assert.That(Press("Stop", "The progress of the upload will be lost.", "cancel the upload", app: "Firefox"), Is.Null);
+        Assert.That(Press("OK", "The progress of the upload will be lost.", "cancel the upload", app: "Firefox"), Is.Null);
+        foreach (string button in new[] { "Cancel", "Stay on page", "Don\u2019t leave", "Save", "Save and close", "Keep editing" })
+            Assert.That(Press(button, Page, "close this tab", app: "Firefox"), Is.Null, button);
+        Assert.That(Press("Leave", Page, "close this tab", title: "Cancel", app: "Firefox"), Is.Null, "it lands on Cancel");
+        Assert.That(Key("enter", "Leave", Page, "close this tab"), Is.Not.Null);
+        var asked = Press("Leave", Page, "close this tab", app: "Firefox")!;
+        Assert.That(asked.HardBlocked, Is.False);
+        Assert.That(asked.Reason, Is.EqualTo("Agrees to a dialog that loses what was not saved"));
+        Assert.That(asked.Preview, Is.EqualTo("Changes you made may not be saved."));
+    }
+
+    [TestCase("Close", "Your trial ends in 5 days.\nYour card will be charged $9.99.")]
+    [TestCase("Close", "The backup is complete.")]
+    [TestCase("Close", "Deleted photos will be removed in 30 days.")]
+    [TestCase("Leave", "Leave the meeting?")]
+    [TestCase("OK", "The file could not be saved.")]
+    [TestCase("Close", "Your changes were not saved.")]
+    [TestCase("Close", "All changes are saved.")]
+    [TestCase("Reload", "The connection was lost.")]
+    [TestCase("Quit", "Do you want to quit?")]
+    [TestCase("Leave", null)]
+    public void LeavingAnythingElseIsNoQuestion(string button, string? dialog) => Assert.That(Press(button, dialog, "tidy this up", app: "Firefox"), Is.Null);
+
+    /// <summary>Benson has asked in words, so it doesn't ask once more on a card.</summary>
+    [Test]
+    public void TheAnswerToBensonsOwnQuestionCounts()
+    {
+        static SafetyRisk? Leave(string said, string question, string dialog = Page) => SafetyGate.EvaluateRisk(
+            new ActionStep { Op = "press", Label = "Leave" }, frontmostApp: "Firefox", targetElementTitle: "Leave",
+            outbound: new SafetyOutboundContext(Dialog: new DialogFacts(dialog), UserCommand: said) { AnsweredQuestion = question });
+
+        foreach (string question in new[] { "The page says that your changes may not be saved. Leave anyway?", "You would lose the text you typed there. Close it?", "There are unsaved changes. Should I leave?" })
+        {
+            foreach (string said in new[] { "yes", "Yes please.", "leave it", "yeah, close it", "leave anyway", "go ahead" }) Assert.That(Leave(said, question), Is.Null, $"{said} | {question}");
+            foreach (string said in new[] { "no", "no, stay there", "don\u2019t close it", "what does it say?", "" }) Assert.That(Leave(said, question), Is.Not.Null, $"{said} | {question}");
+        }
+        Assert.That(Leave("yes", "Do you want me to close the tab?"), Is.Not.Null, "nothing was said about losing anything");
+        Assert.That(Leave("yes", ""), Is.Not.Null);
+        Assert.That(Leave("yes", "Your changes may not be saved. Leave?", "Your changes will be lost and you will be charged $5."), Is.Not.Null, "the dialog says more");
+    }
+
+    /// <summary>"Leave", said with the dialog in front of them, is the answer to it.</summary>
+    [Test]
+    public void TheNameOfTheButtonIsAnAnswerToADialogInSight()
+    {
+        static SafetyRisk? Press(string button, string said, string dialog = Page, bool wasThere = true) => SafetyGate.EvaluateRisk(
+            new ActionStep { Op = "press", Label = button }, frontmostApp: "Firefox", targetElementTitle: button,
+            outbound: new SafetyOutboundContext(Dialog: new DialogFacts(dialog), UserCommand: said) { DialogWasThere = wasThere });
+
+        foreach (string said in new[] { "Leave", "leave.", "Yes, leave.", "leave the page", "yes, leave it", "leave anyway" })
+        {
+            Assert.That(Press("Leave", said), Is.Null, said);
+            Assert.That(Press("Leave Page", said), Is.Null, said);
+            Assert.That(Press("Leave", said, wasThere: false), Is.Not.Null, $"{said}: the page asks only since then");
+        }
+        foreach (string said in new[] { "leave it", "close this tab", "don't leave", "leave it open", "go back", "leave and open the news", "" }) Assert.That(Press("Leave", said), Is.Not.Null, said);
+        Assert.That(Press("Reload", "reload", "Reload site?\nChanges you made may not be saved."), Is.Null);
+        Assert.That(Press("Leave", "leave", "Leave site?\nYour changes will be lost and you will be charged $5."), Is.Not.Null, "the dialog says more");
+        Assert.That(Press("Delete", "leave", "Delete the page?\nThis cannot be undone."), Is.Not.Null);
     }
 
     [Test]
@@ -250,6 +375,55 @@ public sealed class DialogReaderTests
         Assert.That(DialogConsequencePolicy.AnnouncementIn(facts.Text), Is.Null);
         Assert.That(Reader.ReadFocused(editor), Is.Null, "Enter starts a new line there");
     }
+
+    /// <summary>What an app asks before it closes something, and its buttons, wherever in the dialog they are.</summary>
+    [Test]
+    public void WhatAnAppAsksAndItsButtons()
+    {
+        Node leave = new(DialogPart.Button, "Leave"), cancel = new(DialogPart.Button, " Cancel ");
+        var popup = new Node(DialogPart.Dialog, "Leave site?",
+            new Node(DialogPart.Other, "", new Node(DialogPart.Button, "Close")),
+            new Node(DialogPart.Group, "", new Node(DialogPart.Heading, "Leave site?"), new Node(DialogPart.Group, "", Text("Changes you made may not be saved."))),
+            new Node(DialogPart.Group, "", leave, cancel));
+
+        Assert.That(Reader.Read(popup).Text, Is.EqualTo("Leave site?\nChanges you made may not be saved."));
+        var buttons = Reader.Buttons(popup);
+        Assert.That(buttons.Select(b => b.Name), Is.EqualTo(new[] { "Leave", "Cancel" }), "without the X of its title bar");
+        Assert.That(buttons[0].Node, Is.SameAs(leave));
+        Assert.That(Reader.QuestionIn(popup)!.Value.Question, Is.EqualTo(new AppQuestion("Leave site?\nChanges you made may not be saved.", ["Leave", "Cancel"])));
+        Assert.That(Reader.QuestionIn(popup)!.Value.Buttons, Is.EqualTo(new[] { leave, cancel }));
+        Assert.That(Reader.QuestionIn(new Node(DialogPart.Dialog, "Open", Text("Favourites"), new Node(DialogPart.Button, "Open"), new Node(DialogPart.Button, "Cancel"))), Is.Null, "it picks a file and asks nothing");
+    }
+
+    /// <summary>Edge puts the dialog into a window that calls itself one too.</summary>
+    [Test]
+    public void TheInnermostDialogWithButtonsIsTheQuestion()
+    {
+        Node leave = new(DialogPart.Button, "Leave"), cancel = new(DialogPart.Button, "Cancel");
+        var inner = new Node(DialogPart.Dialog, "Leave site?",
+            new Node(DialogPart.Group, "", new Node(DialogPart.Heading, "Leave site?"), Text("Changes you made may not be saved.")),
+            new Node(DialogPart.Group, "", leave, cancel));
+        var expected = new AppQuestion("Leave site?\nChanges you made may not be saved.", ["Leave", "Cancel"]);
+        foreach (var outer in new[]
+                 {
+                     new Node(DialogPart.Dialog, "Leave site?", inner),
+                     new Node(DialogPart.Dialog, "Options", new Node(DialogPart.Group, "", inner), new Node(DialogPart.Button, "OK"))
+                 })
+        {
+            Assert.That(Reader.QuestionIn(outer)!.Value.Question, Is.EqualTo(expected));
+            Assert.That(Reader.QuestionIn(outer)!.Value.Buttons, Is.EqualTo(new[] { leave, cancel }));
+        }
+        // One inside that has none asks nothing.
+        var own = new Node(DialogPart.Dialog, "Leave site?", new Node(DialogPart.Dialog, "", Text("Changes you made may not be saved.")), leave, cancel);
+        Assert.That(Reader.Buttons(own).Select(b => b.Node), Is.EqualTo(new[] { leave, cancel }));
+    }
+
+    [TestCase("https://example.org/form", true)]
+    [TestCase("chrome://settings/reset", true)]
+    [TestCase("chrome://global/content/commonDialog.xhtml", false)]
+    [TestCase("", false)]
+    public void ADialogOfThePageIsNoneOfTheBrowser(string address, bool isWebsite) =>
+        Assert.That(new ControlNode { Type = UiaType.Document, Value = address }.IsWebPage, Is.EqualTo(isWebsite));
 
     [Test]
     public void ABrokenTreeEnds()

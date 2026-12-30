@@ -557,6 +557,20 @@ final class JarvisTests: XCTestCase {
             .medium
         )
         XCTAssertEqual(JarvisOrchestrator.parseEffortVoiceCommand("increase reasoning", current: .high), .high, "stops at Thorough")
+        for said in ["Lower your efforts.", "can you turn your effort down a bit, please?", "Turn down reasoning level", "drop your effort by one level for this task, thanks"] {
+            XCTAssertEqual(JarvisOrchestrator.parseEffortVoiceCommand(said, current: .medium), .lowest, said)
+        }
+        XCTAssertEqual(JarvisOrchestrator.parseEffortVoiceCommand("I'd like you to use more effort from now on", current: .lowest), .medium)
+        XCTAssertEqual(JarvisOrchestrator.parseEffortVoiceCommand("change your effort from fast to balanced", current: .lowest), .medium, "the level named last")
+        XCTAssertEqual(JarvisOrchestrator.parseEffortVoiceCommand("switch your effort from balanced to fast", current: .medium), .lowest)
+        // The words have to be about the effort and nothing else.
+        for said in ["put more effort into the second paragraph", "write more about the brain", "is your effort low?", "is your effort lowered?",
+                     "what is the maximum size of a brain", "open the high effort folder", "lower the volume", "effort"] {
+            XCTAssertNil(JarvisOrchestrator.parseEffortVoiceCommand(said, current: .medium), said)
+        }
+        // It said that it has no effort setting.
+        XCTAssertEqual(JarvisOrchestrator.effortNote(for: "Is your effort lowered?", level: .lowest)?.contains("it is on Fast now"), true)
+        XCTAssertNil(JarvisOrchestrator.effortNote(for: "how does the brain work", level: .lowest))
 
         let oaJSON = """
         {
@@ -1327,7 +1341,7 @@ final class JarvisTests: XCTestCase {
     func testRolling30DayUsageLedgerPersistenceAndPruning() {
         let now = Date()
         let cal = Calendar.current
-        let oldDate = cal.date(byAdding: .day, value: -35, to: now)!
+        let oldDate = cal.date(byAdding: .day, value: -95, to: now)!
         let recentDate = cal.date(byAdding: .day, value: -5, to: now)!
 
         var buckets: [DailyUsageBucket] = [
@@ -1341,15 +1355,15 @@ final class JarvisTests: XCTestCase {
             )
         ]
 
-        // Recording today's usage prunes the 35-day-old bucket and sums recent + today cleanly
+        // Recording today's usage prunes the 95-day-old bucket and sums recent + today cleanly
         buckets = RollingUsageLedger.record(
             into: buckets,
             inputTokens: 500,
             cachedReadTokens: 4_500,
             outputTokens: 100,
             estimatedUSD: 0.008,
-            now: now,
-            maxDays: 30
+            provider: "OpenRouter",
+            now: now
         )
         XCTAssertEqual(buckets.count, 2)
         let agg = RollingUsageLedger.aggregate(buckets, now: now, maxDays: 30)
@@ -1358,6 +1372,34 @@ final class JarvisTests: XCTestCase {
         XCTAssertEqual(agg.totalOutputTokens, 300)
         XCTAssertEqual(agg.totalEstimatedUSD, 0.020, accuracy: 1e-6)
         XCTAssertEqual(agg.cacheHitPercent, 85)
+    }
+
+    /// What an earlier version counted without a name stays in the sum, and what costs nothing is no line.
+    func testWhatEachProviderCost() throws {
+        let now = Date(), cal = Calendar.current
+        func day(_ back: Int) -> Date { cal.date(byAdding: .day, value: -back, to: now)! }
+        var buckets = [DailyUsageBucket(dayKey: RollingUsageLedger.dayKey(for: day(7)), stats: TokenUsageStats(totalInputTokens: 100, totalEstimatedUSD: 0.40))]
+        XCTAssertTrue(RollingUsageLedger.byProvider(buckets, now: now).isEmpty)
+        for (name, usd, back) in [("Anthropic", 5.0, 40), ("Anthropic", 0.10, 1), ("OpenRouter", 0.20, 1), ("OpenRouter", 0.05, 0), ("ChatGPT", 0.0, 0)] {
+            buckets = RollingUsageLedger.record(into: buckets, inputTokens: 10, cachedReadTokens: 0, outputTokens: 1, estimatedUSD: usd, provider: name, now: day(back))
+        }
+        // As it is kept, and as an older version kept it.
+        buckets = try JSONDecoder().decode([DailyUsageBucket].self, from: JSONEncoder().encode(buckets))
+        struct Older: Codable { let dayKey: String, stats: TokenUsageStats }
+        let older = try JSONDecoder().decode(DailyUsageBucket.self, from: JSONEncoder().encode(Older(dayKey: "2026-12-10", stats: TokenUsageStats())))
+        XCTAssertNil(older.usdByProvider)
+        let list = RollingUsageLedger.byProvider(buckets, now: now)
+        XCTAssertEqual(list.map(\.name), ["OpenRouter", "Anthropic", RollingUsageLedger.notSplit])
+        for (one, usd) in zip(list, [0.25, 0.10, 0.40]) { XCTAssertEqual(one.usd, usd, accuracy: 1e-9) }
+        XCTAssertEqual(list.reduce(0) { $0 + $1.usd }, RollingUsageLedger.aggregate(buckets, now: now).totalEstimatedUSD, accuracy: 1e-9)
+        XCTAssertEqual(RollingUsageLedger.aggregate(buckets, now: now, maxDays: RollingUsageLedger.daysKept).totalEstimatedUSD, 5.75, accuracy: 1e-9)
+    }
+
+    func testWhoAnsweredIsPaid() {
+        XCTAssertEqual(RollingUsageLedger.paid("OpenRouter", model: "anthropic/claude-haiku-5-5"), "OpenRouter")
+        XCTAssertEqual(RollingUsageLedger.paid("Anthropic", model: "claude-haiku-5-5"), "Anthropic")
+        XCTAssertEqual(RollingUsageLedger.paid("Anthropic", model: "gpt-6-luna"), "OpenAI")
+        XCTAssertEqual(RollingUsageLedger.paid("OpenAI", model: "claude-haiku-5-5"), "Anthropic")
     }
 
     func testGroupAOrchestratorVisionAndCompactionFixes() throws {

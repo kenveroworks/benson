@@ -9,6 +9,7 @@ struct GeneralSettingsPage: View {
     let onRerunSetup: (() -> Void)?
 
     @AppStorage(RestingTypeBarSettings.defaultsKey) private var alwaysShowCommandBar: Bool = RestingTypeBarSettings.defaultValue
+    @AppStorage(MascotSettings.defaultsKey) private var showsMascot: Bool = MascotSettings.defaultValue
     @State private var launchAtLogin: Bool = (SMAppService.mainApp.status == .enabled)
     @State private var launchAtLoginNote: String = ""
     @State private var memoryClearedNote = false
@@ -43,10 +44,12 @@ struct GeneralSettingsPage: View {
 
                 SettingsToggle(
                     title: "Always show command bar",
-                    detail: "Keeps the compact type and voice bar at the top of the screen while \(AssistantName.current) is idle, not while it is off. Click it to type. Drag it to move it; right-click it to put it back.",
+                    detail: "Keeps the bar for typing and talking at the top of the screen while \(AssistantName.current) is idle, not while it is off. On a screen with a notch it waits inside it: point there to see it. Click it to type, drag it to move it, right-click it to put it back.",
                     isOn: $alwaysShowCommandBar,
                     entry: SettingsIndex.alwaysShowCommandBar
                 )
+
+                SettingsToggle(title: MascotSettings.title, detail: MascotSettings.detail, isOn: $showsMascot, entry: SettingsIndex.mascot)
 
                 Picker(selection: $appState.pushToTalkTrigger) {
                     ForEach(PushToTalkTrigger.allCases) { trigger in
@@ -164,6 +167,13 @@ struct GeneralSettingsPage: View {
                     }
                     .accessibilityLabel("Clear personal memory")
                 }
+                SettingsToggle(
+                    title: "Remember things by itself",
+                    detail: "Keeps lasting facts you mention, like where you work. Only from what you say, never from your screen.",
+                    isOn: $appState.learnsFacts,
+                    entry: SettingsIndex.learnsFacts
+                )
+                .disabled(!appState.usesMemory)
                 SettingsRow(
                     title: "Voice shortcuts",
                     detail: shortcutsClearedNote ? "Shortcuts cleared." : "Phrases in shortcuts.md. Say \u{201C}when I say <phrase>, <action>\u{201D} to add one.",

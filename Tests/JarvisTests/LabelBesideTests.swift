@@ -27,4 +27,19 @@ final class LabelBesideTests: XCTestCase {
         XCTAssertEqual(names[10], .some(nil), "a page to write on")
         XCTAssertEqual(controls.filter(LabelBeside.isNameless).map(\.id), [1, 3, 4, 6, 8, 10])
     }
+
+    /// The same places as in `ControlListTests.cs`.
+    func testWordsBelongToTheFieldTheyStandAt() {
+        let field = at(1, "TextField", "Width in centimetres", 300, 200, 150, 24)
+        func isIts(_ x: Int, _ y: Int, _ w: Int = 80, _ h: Int = 16, of control: AXNodeSnapshot? = nil) -> Bool { LabelBeside.belong(at(0, "StaticText", "Width", x, y, w, h), to: control ?? field) }
+        XCTAssertTrue(isIts(100, 204), "in front of it")
+        XCTAssertTrue(isIts(300, 180), "above it")
+        XCTAssertTrue(isIts(300, 130), "above it, with a hint in between")
+        XCTAssertTrue(isIts(290, 170, 200, 80), "around it")
+        XCTAssertFalse(isIts(300, 90), "too far above it")
+        XCTAssertFalse(isIts(300, 230), "below it")
+        XCTAssertFalse(isIts(100, 180), "above it, in another column")
+        XCTAssertFalse(isIts(470, 204), "behind it")
+        XCTAssertTrue(isIts(330, 204, of: at(2, "CheckBox", "Width as in the picture", 300, 204, 20)), "a box to tick has its words behind it")
+    }
 }

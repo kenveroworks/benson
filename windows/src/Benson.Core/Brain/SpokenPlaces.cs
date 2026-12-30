@@ -53,9 +53,9 @@ internal static partial class SpokenPlaces
         if (WindowSwitch.Rest(partialCommand) is { } rest)
         {
             if (now is null || WakeWordMatcher.LooksLikeThirdPersonOrHypothetical(partialCommand)) return null;
-            // It may be wanted later, which only the model can tell.
+            // It may be wanted later, which only the model can tell. And a tab may be meant, which is shown at the end.
             if (WindowSwitch.Window(partialCommand, now.Open, now.Front.Pid, isOver: false) is { } match)
-                return match.Next == AfterSwitch.Unclear ? null : match.Target;
+                return match.Next == AfterSwitch.Unclear || WindowSwitch.Tab(partialCommand, match, now.Tabs, now.Seen) is not null ? null : match.Target;
             // It may still be one: "Claude" of "Claude Code".
             return WindowSwitch.Window(partialCommand, now.Open, now.Front.Pid, isOver: true) is null ? VoiceCommandParsers.ExtractSpeculativeTarget("switch to " + rest) : null;
         }

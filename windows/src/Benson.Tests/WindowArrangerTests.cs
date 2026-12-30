@@ -112,6 +112,31 @@ public sealed class WindowArrangerTests
         Assert.That(outcome.Detail(layout, "Slack"), Does.Contain("940x868"));
     }
 
+    /// <summary>WhatsApp needs a bit more than half of a small screen. It goes to the edge once, and stays there.</summary>
+    [Test]
+    public async Task AWindowThatIsTooWideDoesNotJump()
+    {
+        var window = new FakeWindow(new(100, 100, 900, 700), Area) { Smallest = new(800, 560) };
+        Assert.That(await WindowArranger.RunAsync(WindowTileLayout.RightHalf, window), Is.EqualTo(new ArrangeOutcome(ArrangeResult.OwnSize, new(1512 - 800, 33, 800, 868))));
+        Assert.That(window.Log, Is.EqualTo(new[] { "place", "place" }));
+        Assert.That(window.WaitedMs, Is.LessThan(400));
+
+        // So little that it counts as half, and still nothing of it is beyond the screen.
+        window = new FakeWindow(new(100, 100, 900, 700), Area) { Smallest = new(770, 560) };
+        Assert.That(await WindowArranger.RunAsync(WindowTileLayout.RightHalf, window), Is.EqualTo(new ArrangeOutcome(ArrangeResult.Arranged)));
+        Assert.That(window.Frame.Right, Is.EqualTo(Area.Right));
+    }
+
+    /// <summary>One that takes its new size a moment later has no gap beside it in the end.</summary>
+    [TestCase(WindowTileLayout.RightHalf)]
+    [TestCase(WindowTileLayout.BottomRight)]
+    public async Task AWindowThatTakesItsSizeLateEndsWhereItBelongs(WindowTileLayout layout)
+    {
+        var window = new FakeWindow(new(100, 100, 1200, 700), Area) { TakesSizeAfter = 3 };
+        Assert.That(await WindowArranger.RunAsync(layout, window), Is.EqualTo(new ArrangeOutcome(ArrangeResult.Arranged)));
+        Assert.That(window.Frame, Is.EqualTo(WindowArranger.FrameIn(layout, Area)));
+    }
+
     /// <summary>Settings and calculators do not grow.</summary>
     [TestCase(WindowTileLayout.LeftHalf, 0)]
     [TestCase(WindowTileLayout.RightHalf, 756)]
@@ -222,7 +247,7 @@ public sealed class WindowArrangerTests
     [Test]
     public async Task AWindowGoesToAnyHalfOrCorner()
     {
-        foreach (var layout in Enum.GetValues<WindowTileLayout>())
+        foreach (var layout in Enum.GetValues<WindowTileLayout>().Where(static l => l != WindowTileLayout.FullScreen))
         {
             var window = new FakeWindow(new(200, 150, 900, 600), Area);
             Assert.That(await WindowArranger.RunAsync(layout, window), Is.EqualTo(new ArrangeOutcome(ArrangeResult.Arranged)), $"{layout}");
@@ -280,6 +305,24 @@ public sealed class WindowArrangerTests
         Assert.That(OpenWindows.Named("Tidy the garden house", terminal), Is.Null);
     }
 
+    /// <summary>A message that is typed after a switch must not go to the wrong chat.</summary>
+    [Test]
+    public void ANameThatFitsSeveralWindowsIsInDoubt()
+    {
+        OpenWindow browser = Window(1, "Firefox", "Weather in Oslo"), menu = Window(2, "Terminal", "atlas: Fix the menu"), map = Window(3, "Terminal", "atlas: Draw the map"), twin = Window(4, "Terminal", "atlas: Draw the map"),
+            sketch = Window(5, "Krita", "map of the atlas.kra");
+        static int[] Meant(string name, OpenWindow[] open, params OpenWindow[] minimized) =>
+            OpenWindows.Meant(name, open, open[0].App.MainWindowHandle, handle => minimized.Any(m => m.App.MainWindowHandle == handle)) is var (window, others) ? [window.App.Pid, .. others.Select(o => o.App.Pid)] : [];
+        Assert.That(Meant("atlas", [browser, menu, map, sketch], menu, map, sketch), Is.EqualTo(new[] { 2, 3 }), "neither shows, and both fit");
+        Assert.That(Meant("atlas: Draw the map", [browser, menu, map], menu, map), Is.EqualTo(new[] { 3 }), "the whole title");
+        Assert.That(Meant("atlas: Draw the map", [browser, menu, map, twin], menu, map, twin), Is.EqualTo(new[] { 3, 4 }), "two chats of one name");
+        Assert.That(Meant("atlas", [browser, map, menu], menu), Is.EqualTo(new[] { 3 }), "it shows behind the browser, so it was used last");
+        Assert.That(Meant("atlas", [map, browser, menu]), Is.EqualTo(new[] { 3, 2 }), "asked for while it is in front already: the other one may be meant");
+        Assert.That(Meant("Terminal", [map, browser, menu]), Is.EqualTo(new[] { 3 }), "the app itself");
+        Assert.That(Meant("fix the menu", [browser, map, menu], map, menu), Is.EqualTo(new[] { 2 }));
+        Assert.That(Meant("kitchen", [browser, map, menu]), Is.Empty);
+    }
+
     // ---------------- safety ----------------
 
     /// <summary>Naming an app opens it, so what cannot be opened cannot be arranged either.</summary>
@@ -293,6 +336,91 @@ public sealed class WindowArrangerTests
         foreach (string target in new[] { "1Password", "../../evil.app", "../../evil.exe", "-flag" }) Assert.That(Risk(target)?.HardBlocked, Is.True, target);
         Assert.That(Risk("1Password", web: true)?.HardBlocked, Is.True);
         Assert.That(Risk("Terminal", web: true), Is.Null);
+    }
+
+    // ---------------- full screen ----------------
+
+    [Test]
+    public async Task AWindowGoesIntoFullScreenAndStaysThere()
+    {
+        var window = new FakeWindow(new(200, 150, 900, 600), Area) { GoesFullAfter = 7 };
+        var outcome = await WindowArranger.RunAsync(WindowTileLayout.FullScreen, window);
+        Assert.That(outcome, Is.EqualTo(new ArrangeOutcome(ArrangeResult.Arranged)));
+        Assert.That(outcome.Detail(WindowTileLayout.FullScreen, "Photos"), Is.EqualTo("Photos is in full screen now (checked)"));
+        Assert.That(window.Log, Is.EqualTo(new[] { "enter" }));
+        // Asked for once more, it is not taken out of it.
+        Assert.That(await WindowArranger.RunAsync(WindowTileLayout.FullScreen, window), Is.EqualTo(new ArrangeOutcome(ArrangeResult.Arranged)));
+        Assert.That(window.Log, Is.EqualTo(new[] { "enter" }));
+    }
+
+    [Test]
+    public async Task ItAsksAgainWhenTheFirstRequestForFullScreenWasIgnored()
+    {
+        var window = new FakeWindow(new(200, 150, 900, 600), Area) { GoesFullAfter = 2, IgnoresEntering = 1 };
+        Assert.That(await WindowArranger.RunAsync(WindowTileLayout.FullScreen, window), Is.EqualTo(new ArrangeOutcome(ArrangeResult.Arranged)));
+        Assert.That(window.Log, Is.EqualTo(new[] { "enter", "enter" }));
+    }
+
+    /// <summary>The Calculator has no full screen.</summary>
+    [Test]
+    public async Task AWindowWithoutFullScreenFillsTheScreenAndSaysSo()
+    {
+        var window = new FakeWindow(new(200, 150, 900, 600), Area) { HasFullScreen = false };
+        var outcome = await WindowArranger.RunAsync(WindowTileLayout.FullScreen, window);
+        Assert.That(outcome.Result, Is.EqualTo(ArrangeResult.OnlyFills));
+        Assert.That(outcome.Worked, Is.True);
+        Assert.That(window.Frame, Is.EqualTo(Area));
+        Assert.That(outcome.Reply("Notes"), Is.EqualTo("Notes can't go full screen, so its window fills the screen."));
+        var stuck = new FakeWindow(new(200, 150, 900, 600), Area) { HasFullScreen = false, Obeys = false };
+        Assert.That((await WindowArranger.RunAsync(WindowTileLayout.FullScreen, stuck)).Worked, Is.False);
+    }
+
+    [Test]
+    public void OnlyTheWordsFullScreenMeanFullScreen()
+    {
+        foreach (string said in new[] { "full screen", "full_screen", "Full-Screen", "fullscreen", "make it full screen", "you didn't make it full screen" })
+            Assert.That(WindowArranger.IsFullScreen(said), Is.True, said);
+        foreach (string said in new[] { "fill the screen", "make it full", "maximize it", "not full screen, just maximize it", "the screen is full", "zoom it to full screen size" })
+            Assert.That(WindowArranger.IsFullScreen(said), Is.False, said);
+        foreach (var layout in Enum.GetValues<WindowTileLayout>()) Assert.That(WindowArranger.LayoutOf(WindowArranger.Key(layout)), Is.EqualTo(layout));
+        Assert.That(SkillText.Describe(new("arrange_window") { Layout = "full_screen" }), Is.EqualTo("Make the window full screen"));
+        Assert.That(SkillSettingsText.PlaceOf("full_screen"), Is.EqualTo(SkillPlace.FullScreen));
+    }
+
+    /// <summary>
+    /// F11 goes only to programs that go into full screen with it: Excel makes a chart of it. Linux has a way of its own for every window.
+    /// </summary>
+    [TestCase("Firefox", "firefox", "a page", "make it full screen", new[] { "f11" }, null)]
+    [TestCase("Firefox", "firefox", "Lo-fi mix - YouTube", "make it full screen", new[] { "f" }, null)]
+    [TestCase("Firefox", "firefox", "Lo-fi mix - YouTube", "leave full screen", new[] { "f" }, null)]
+    [TestCase("Firefox", "firefox", "a page", "leave full screen", new string[0], "Firefox isn't in full screen.")]
+    [TestCase("Excel", "EXCEL", "Budget", "full screen", new string[0], "Excel can't go full screen, so its window fills the screen.")]
+    [CancelAfter(30_000)]
+    public async Task FullScreenNeedsNoModel(string app, string process, string title, string said, string[] keys, string? reply)
+    {
+        using var desk = TwoApps();
+        desk.App.Open.Insert(0, new OpenWindow(title, new RunningAppInfo(12, app, process, 120)));
+        desk.App.Placed[120] = new WindowPlacement(new(200, 150, 900, 600), Area);
+        desk.App.ActivateWindow(120);
+        desk.App.Title = title;
+        desk.Input.WhenKey = _ => desk.App.Placed[120] = desk.App.Placed[120] with { IsFullScreen = true };
+        await desk.Do(said);
+        Assert.That(desk.Input.Keys, Is.EqualTo(keys), desk.Told());
+        Assert.That(desk.Model.Requests, Is.Zero);
+        Assert.That(desk.Replies, reply is null ? Is.Empty : Is.EqualTo(new[] { reply }));
+        if (reply?.Contains("fills", StringComparison.Ordinal) == true) Assert.That(desk.App.Placed[120].Frame, Is.EqualTo(Area));
+    }
+
+    /// <summary>It is across the screen already. Only a model that sees what is there takes it out.</summary>
+    [Test, CancelAfter(30_000)]
+    public async Task FillScreenLeavesAFullScreenWindowAlone()
+    {
+        using var desk = TwoApps();
+        desk.App.Placed[70] = new WindowPlacement(Screen, Area, IsFullScreen: true);
+        await desk.Do("maximize window");
+        Assert.That(desk.App.Placed[70].Frame, Is.EqualTo(Screen), desk.Told());
+        Assert.That(desk.Input.Hotkeys, Is.Empty);
+        Assert.That(desk.Replies, Is.Empty);
     }
 
     // ---------------- at work ----------------
@@ -399,6 +527,25 @@ public sealed class WindowArrangerTests
         Assert.That(desk.App.AppName, Is.EqualTo(inFront));
     }
 
+    /// <summary>Two chats of one name: the words wait until the model has seen which one came forward.</summary>
+    [TestCase("atlas", 2)]
+    [TestCase("atlas: Draw the map", 1)]
+    [CancelAfter(30_000)]
+    public async Task NothingIsTypedIntoAWindowWhoseNameFitsOthersAsWell(string target, int asks)
+    {
+        const string words = """{"op":"type_text","text":"are the tests done?"}""";
+        using var desk = new Desk(n => n > 2 ? Done : [new(0, $$"""{"say":"","actions":[{{(n == 1 ? $$"""{"op":"focus_window","target":"{{target}}"},""" : "")}}{{words}}],"more_steps":false}""")]);
+        desk.App.Set(Field("Chat", 100, 100) with { IsFocused = true });
+        desk.App.Open.AddRange([Window(7, "Slack"), Window(8, "Terminal", "atlas: Fix the menu"), Window(9, "Terminal", "atlas: Draw the map")]);
+        foreach (var window in desk.App.Open) desk.App.Placed[window.App.MainWindowHandle] = new WindowPlacement(new(200, 150, 900, 600), Area, IsMinimized: window.App.Pid != 7);
+        (desk.App.Pid, desk.App.AppName) = (7, "Slack");
+        await desk.Do("go to the atlas window and ask whether the tests are done");
+        Assert.That(desk.Input.Typed, Is.EqualTo(new[] { "are the tests done?" }), desk.Told());
+        Assert.That(desk.Model.Requests, Is.GreaterThanOrEqualTo(asks));
+        if (asks == 2) Assert.That(desk.Model.Asked(2), Does.Contain("The name fits these as well: \"atlas: Draw the map\"").And.Contain("so look which one is in front"));
+        else Assert.That(desk.Told(), Does.Not.Contain("fits these as well"));
+    }
+
     /// <summary>A title is no way round the question that opening the app asks.</summary>
     [Test, CancelAfter(30_000)]
     public async Task ATerminalByItsTitle_ComesForwardWithoutAQuestion()
@@ -456,6 +603,9 @@ internal sealed class FakeWindow(RectD frame, RectD area) : IArrangedWindow
     public int IgnoresLeaving { get; set; }
     public bool Obeys { get; init; } = true;
     public int PutsBack { get; set; }
+    /// <summary>How many looks it takes until the window has the size it was asked for. The place it takes at once.</summary>
+    public int TakesSizeAfter { get; init; }
+    private (SizeD Size, int Looks)? _comingSize;
     public SizeD Smallest { get; init; }
     public SizeD Largest { get; init; } = new(10_000, 10_000);
     public SizeD Step { get; init; } = new(1, 1);
@@ -463,23 +613,42 @@ internal sealed class FakeWindow(RectD frame, RectD area) : IArrangedWindow
     public int StopsAfterMs { get; init; } = int.MaxValue;
     public bool Minimized { get; set; }
     public int ComesBackAfter { get; set; }
+    public bool HasFullScreen { get; init; } = true;
+    /// <summary>How many looks it takes to go into full screen, and how many requests for it are lost.</summary>
+    public int GoesFullAfter { get; set; }
+    public int IgnoresEntering { get; set; }
     public List<string> Log { get; } = [];
     public int WaitedMs { get; private set; }
 
-    private bool _isLeaving, _isComingBack;
+    private bool _isLeaving, _isComingBack, _isEntering;
     private int _polls;
     private RectD? _before;
 
     public WindowPlacement? State()
     {
         if (!Exists) return null;
+        if (_comingSize is { } coming)
+        {
+            _comingSize = coming.Looks > 1 ? (coming.Size, coming.Looks - 1) : null;
+            if (_comingSize is null) Frame = Frame with { Width = coming.Size.Width, Height = coming.Size.Height };
+        }
         if (_isLeaving) _polls++;
         if (_isComingBack)
         {
             if (ComesBackAfter > 0) ComesBackAfter--;
             else Minimized = false;
         }
-        return new WindowPlacement(Frame, area, LeavesAfterPolls is { } polls && _polls <= polls, Minimized);
+        if (_isEntering) GoesFullAfter--;
+        return new WindowPlacement(Frame, area, LeavesAfterPolls is { } polls && _polls <= polls || _isEntering && GoesFullAfter < 0, Minimized);
+    }
+
+    public bool EnterFullScreen()
+    {
+        Log.Add("enter");
+        if (!HasFullScreen) return false;
+        if (IgnoresEntering > 0) IgnoresEntering--;
+        else _isEntering = true;
+        return true;
     }
 
     public void BringBack()
@@ -501,7 +670,13 @@ internal sealed class FakeWindow(RectD frame, RectD area) : IArrangedWindow
         if (!Obeys || Minimized) return;
         var was = Frame;
         double Sized(double size, double step, double least, double most) => Math.Min(most, Math.Max(least, Math.Floor(size / step) * step));
-        Frame = new(wanted.X, wanted.Y, Sized(wanted.Width, Step.Width, Smallest.Width, Largest.Width), Sized(wanted.Height, Step.Height, Smallest.Height, Largest.Height));
+        var size = new SizeD(Sized(wanted.Width, Step.Width, Smallest.Width, Largest.Width), Sized(wanted.Height, Step.Height, Smallest.Height, Largest.Height));
+        if (TakesSizeAfter > 0 && (Frame.Width, Frame.Height) != (size.Width, size.Height))
+        {
+            Frame = Frame with { X = wanted.X, Y = wanted.Y };
+            if (_comingSize?.Size != size) _comingSize = (size, TakesSizeAfter);
+        }
+        else Frame = new(wanted.X, wanted.Y, size.Width, size.Height);
         if (PutsBack <= 0) return;
         PutsBack--;
         _before = was;

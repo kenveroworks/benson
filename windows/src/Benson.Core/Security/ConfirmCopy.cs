@@ -26,6 +26,8 @@ public sealed record ConfirmCopy(string Title, string Message, string Detail, bo
     public bool IsMessage { get; private init; }
     /// <summary>An ordinary message: Benson just asks, in its own words, and there is no card with Allow and Deny.</summary>
     public bool IsLight { get; private init; }
+    /// <summary>An app's own question: the names of its buttons, as they are said.</summary>
+    private (string Goes, string Stays)? Said { get; init; }
     /// <summary>Nothing on the card is folded away: a command is there to see, or the card does not have it.</summary>
     public string? ShowDetail => null;
 
@@ -61,15 +63,22 @@ public sealed record ConfirmCopy(string Title, string Message, string Detail, bo
     /// </summary>
     public string SpokenAnswers(string? name = null) =>
         IsLight && string.IsNullOrWhiteSpace(name) ? string.Empty
+        : Said is { } said ? OrAsk($"Say \u201C{Called(name)}{said.Goes}\u201D or \u201C{said.Stays}\u201D")
         : !IsMessage ? "Say \u201Callow\u201D or \u201Cgo ahead\u201D, or ask me about it."
-        : string.IsNullOrWhiteSpace(name) ? "Say \u201Cyes\u201D, or tell me what to change."
-        : $"Say \u201C{CultureInfo.InvariantCulture.TextInfo.ToTitleCase(name.Trim())}, yes\u201D, or tell me what to change.";
+        : $"Say \u201C{Called(name)}yes\u201D, or tell me what to change.";
+
+    private static string Called(string? name) =>
+        string.IsNullOrWhiteSpace(name) ? string.Empty : $"{CultureInfo.InvariantCulture.TextInfo.ToTitleCase(name.Trim())}, ";
+
+    /// <summary>It has one line.</summary>
+    private static string OrAsk(string hint) => hint + (hint.Length <= 27 ? ", or ask me about it." : ".");
 
     public static ConfirmCopy For(PendingConfirmation pending)
     {
         string preview = (pending.CommandPreview ?? string.Empty).Trim();
         if (pending.IsMessage) return ForMessage((pending.Summary ?? string.Empty).Trim(), preview, pending);
         string summary = (pending.Summary ?? string.Empty).Trim();
+        if (pending is { Leaves: { } goes, Stays: { } stays }) return ForApp(summary, preview, goes, stays);
         var (title, isCode, names) = Question(summary, preview);
         string message = Explanation(pending.Reason ?? string.Empty);
         if (isCode)
@@ -102,11 +111,36 @@ public sealed record ConfirmCopy(string Title, string Message, string Detail, bo
         return new ConfirmCopy(title, message, names ? string.Empty : preview, DetailIsCode: false);
     }
 
+    /// <summary>
+    /// An app's own question, in its own words and with its own buttons. Out loud it is another one: the microphone may hear it,
+    /// and the name of a button is an answer.
+    /// </summary>
+    private static ConfirmCopy ForApp(string question, string more, string goes, string stays)
+    {
+        // Longer names have no room on the buttons.
+        bool fits = Math.Max(goes.Length, stays.Length) <= 17;
+        string[] lines = [Curly(more), fits ? string.Empty : $"\u201CAllow\u201D presses \u201C{goes}\u201D."];
+        var copy = new ConfirmCopy(question.Length == 0 ? "Go on?" : Curly(question), string.Join('\n', lines.Where(line => line.Length > 0)), string.Empty, DetailIsCode: false)
+        {
+            Spoken = DialogConsequencePolicy.AnnouncementIn($"{question}\n{more}") is { } told && told.Acts.HasFlag(DialogAct.Lose)
+                ? "Something there may get lost. What should I do?" : "An app is asking something. What should I do?"
+        };
+        return fits ? copy with { Allow = goes, Deny = stays, Said = (InSpeech(goes), InSpeech(stays)) } : copy;
+    }
+
+    /// <summary>"leave", for "Leave Page".</summary>
+    private static string InSpeech(string button)
+    {
+        string name = button.ToLowerInvariant();
+        var shortName = DialogConsequencePolicy.WithoutPage([.. name.Split(' ', StringSplitOptions.RemoveEmptyEntries)]);
+        return shortName.Count == 0 ? name : string.Join(' ', shortName);
+    }
+
     private static ConfirmCopy ForMessage(string summary, string text, PendingConfirmation pending)
     {
         bool isPost = summary.StartsWith("post", StringComparison.OrdinalIgnoreCase);
         // Where it goes. The usual reason says nothing the question does not.
-        int at = summary.IndexOf(" in ", StringComparison.Ordinal);
+        int at = new[] { " in ", " to " }.Select(word => summary.IndexOf(word, StringComparison.Ordinal)).Where(static i => i >= 0).DefaultIfEmpty(-1).Min();
         string place = at < 0 ? string.Empty : summary[(at + 4)..].Trim();
         if (pending.IsSensitive)
         {
@@ -146,6 +180,8 @@ public sealed record ConfirmCopy(string Title, string Message, string Detail, bo
         if (hasPreview && Rest("run in ") is { } sent && sent.Contains(':')) return ($"Run what {AssistantName.Current} types in {sent.Split(':')[0]}?", true, false);
         if (hasPreview && Rest("run ") is { } run && run.Contains(':'))
             return (low.StartsWith("run script:", StringComparison.Ordinal) ? "Run this script?" : "Run this command?", true, false);
+        if (hasPreview && Rest("open ") is { } opened && opened.IndexOf(" and run:", StringComparison.OrdinalIgnoreCase) is > 0 and var end)
+            return ($"Open {opened[..end]} and start something there?", true, false);
         if (hasPreview && Rest("schedule:") is not null) return ("Do this later, by itself?", false, false);
         if ((Rest("open url on ") ?? Rest("open local url ")) is { } host) return ($"Open {host}?", false, false);
         if (Rest("fetch ") is { } page) return ($"Read {page}?", false, false);

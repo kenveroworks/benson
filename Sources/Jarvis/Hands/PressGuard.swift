@@ -80,7 +80,7 @@ extension AccessibilityEngine {
             return answer == .cannotComplete
         }
         guard seen.title != "(unlabeled)", let name = nameNow(element, role: role) else { return true }
-        return PressTargetPolicy.sameName(name, seen.title)
+        return PressTargetPolicy.sameName(name, seen.title) || NameMatching.differsOnlyInSigns(name, seen.title)
     }
 
     /// The name the list would give an element now (see `captureFrontmostSnapshot`). nil when it says none.
@@ -264,7 +264,7 @@ extension AccessibilityEngine {
 
     /// Whether a file or folder on the Desktop is at `point`. The empty Desktop does not count: a click there can push every
     /// window aside.
-    private func isOnDesktop(_ point: CGPoint) -> Bool {
+    func isOnDesktop(_ point: CGPoint) -> Bool {
         guard let there = liveElement(at: point), let element = there.element,
               NSRunningApplication(processIdentifier: there.pid)?.bundleIdentifier == "com.apple.finder",
               PressTargetPolicy.topWindow(at: point, in: windowsOnScreen(), own: getpid(), displays: Self.displayFrames()) == nil else { return false }
@@ -278,8 +278,9 @@ extension AccessibilityEngine {
 
     /// Whether the listed app was what showed at `point` then. The Dock or another window can cover a listed control.
     private func showedListedApp(at point: CGPoint) -> Bool {
-        guard let then = windowThen(at: point) else { return true }
-        return then == lock.withLock({ seenScene.pid }) || isSystemPanel(then)
+        PressTargetPolicy.showedListedApp(
+            seen: lock.withLock { seenScene.pid }, thereThen: windowThen(at: point), isSystemPanel: isSystemPanel, isOnDesktop: { isOnDesktop(point) }
+        )
     }
 
     /// The check itself: the app at `point` has to be one of `apps`, or the window there still the same app's as when the

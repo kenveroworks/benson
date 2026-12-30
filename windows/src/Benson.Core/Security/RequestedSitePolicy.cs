@@ -50,6 +50,15 @@ public static class RequestedSitePolicy
 
     private const int LongestName = 4;
 
+    /// <summary>Whose address it is: "example.co.uk" for "accounts.example.co.uk".</summary>
+    internal static string SiteOf(string host)
+    {
+        string low = host.Trim().ToLowerInvariant().TrimEnd('.');
+        if (low.StartsWith("www.", StringComparison.Ordinal)) low = low[4..];
+        var labels = low.Split('.', StringSplitOptions.RemoveEmptyEntries);
+        return string.Join('.', labels.TakeLast(TwoPartEndings.Contains(string.Join('.', labels.TakeLast(2))) ? 3 : 2));
+    }
+
     /// <summary>The user's own words ask to open a site, without saying which: "go to the site they mention".</summary>
     public static bool AsksForASite(string? command)
     {
@@ -138,5 +147,6 @@ public static class RequestedSitePolicy
 
     private static bool IsPartOf(string host, string site) => host == site || host.EndsWith("." + site, StringComparison.Ordinal);
 
-    private static string Canonical(string host) => SafetyGate.CanonicalHost(host.Trim().TrimEnd('.'));
+    /// <summary>Without "www.", in small letters.</summary>
+    internal static string Canonical(string host) => SafetyGate.CanonicalHost(host.Trim().TrimEnd('.'));
 }

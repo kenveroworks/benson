@@ -374,6 +374,15 @@ internal static partial class Uia
     public static RectD? CursorOf(ControlNode n) =>
         Selection(n)?.GetBoundingRectangles() is [var left, var top, var width, var height, ..] && width > 0 && height > 0 ? new RectD(left, top, width, height) : null;
 
+    /// <summary>The text before the cursor. Null when text is selected, and when it does not say where its cursor is.</summary>
+    public static string? TextBeforeCursor(ControlNode n, int atMost)
+    {
+        const int start = 0, end = 1, character = 0, all = -1;
+        if (Selection(n) is not { } cursor || cursor.CompareEndpoints(start, cursor, end) != 0) return null;
+        // Line breaks come on top of the characters that were counted, and the last ones matter most.
+        return cursor.MoveEndpointByUnit(start, character, -atMost) < 0 ? cursor.GetText(all) : null;
+    }
+
     private static IUIAutomationTextRange? Selection(ControlNode n) =>
         Pattern<IUIAutomationTextPattern>(n, TextPattern)?.GetSelection() is { Length: > 0 } ranges ? ranges.GetElement(0) : null;
 

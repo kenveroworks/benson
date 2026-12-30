@@ -55,5 +55,5 @@ enum ScreenReceipt {
         names.prefix(limit).map { "'\(cut($0))'" }.joined(separator: ", ") + (names.count > limit ? " and \(names.count - limit) more" : "")
     }
 
-    private static func cut(_ text: String) -> String { String(text.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(60)) }
+    private static func cut(_ text: String) -> String { NamesOnly.short(text.split(whereSeparator: \.isWhitespace).joined(separator: " ")) }
 }

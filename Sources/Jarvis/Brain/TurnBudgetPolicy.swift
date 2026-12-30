@@ -1,11 +1,12 @@
 import Foundation
 
 /// How many turns a task may take. Thirty used to be a hard stop. Now the budget grows while the model's
-/// plan moves on, and at the limit the user is asked whether to keep going.
+/// plan moves on, and at the limit the user is asked whether to keep going. A long task asks before that, once it costs more
+/// than the user wants to spend on one (`SpendingGuard`).
 public enum TurnBudgetPolicy {
     public static let baseTurns = 30
     public static let extensionTurns = 10
-    public static let hardCapTurns = 60
+    public static let hardCapTurns = 200
     /// How many recent plans are looked at.
     public static let planWindow = 6
     /// Different plans needed among them to earn more turns.

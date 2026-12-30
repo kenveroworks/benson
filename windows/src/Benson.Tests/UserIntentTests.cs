@@ -77,14 +77,26 @@ public sealed class UserIntentTests
             Assert.That(CloseRisk(app, front, said, tainted), Is.Null);
     }
 
+    /// <summary>Nobody named these. Closing an app does no harm: it asks itself about what is not saved.</summary>
     [TestCase("Slack", "Firefox", "summarise this article")]
     [TestCase("Slack", "Firefox", "close that and open the news")]
-    [TestCase("Slack", "Slack", "don't close Slack, just read it")]
-    [TestCase("Firefox", "Firefox", "close that tab")]
-    [TestCase("Google Chrome", "Slack", "close chest dot com")]
     [TestCase("Slack", "Firefox", "close this tab and reply to Anna")]
     [TestCase("Slack", "Firefox", "leave a comment on this")]
     [TestCase("Slack", "Firefox", "")]
+    [TestCase("Notes", "Notes", "write that down for me")]
+    public void ClosingAnAppThatAsksItselfNeedsNoQuestion(string app, string front, string said) =>
+        Assert.That(CloseRisk(app, front, said, tainted: true), Is.Null);
+
+    /// <summary>A browser holds many pages, a terminal may be at work, and who says not to close something is believed.</summary>
+    [TestCase("Slack", "Slack", "don't close Slack, just read it")]
+    [TestCase("Firefox", "Firefox", "close that tab")]
+    [TestCase("Firefox", "Firefox", "close the other page")]
+    [TestCase("Firefox", "Firefox", "")]
+    [TestCase("Google Chrome", "Slack", "close chest dot com")]
+    [TestCase("Windows Terminal", "Firefox", "summarise this article")]
+    [TestCase("Konsole", "Notes", "")]
+    [TestCase("GNOME Console", "Notes", "")]
+    [TestCase("Xfce Terminal", "Notes", "")]
     public void ClosingAnythingElseAfterWebContentAsks(string app, string front, string said) =>
         Assert.That(CloseRisk(app, front, said, tainted: true), Is.Not.Null);
 
@@ -113,6 +125,7 @@ public sealed class UserIntentTests
             foreach (string front in new[] { "Firefox", app })
                 Assert.That(CloseRisk(app, front, said, tainted: true) is not null, Is.EqualTo(asks), $"{app}, {front} in front");
         Assert.That(CloseRisk("Mail", "Firefox", "I could close app store notes and calculator.", tainted: true), Is.Not.Null, "nobody named it");
+        Assert.That(CloseRisk("Firefox", "Notes", "summarise this article", tainted: false), Is.Not.Null);
     }
 
     /// <summary>A line for each time the user spoke. The newest words about closing decide.</summary>
@@ -121,8 +134,9 @@ public sealed class UserIntentTests
     [TestCase("Slack", "Firefox", "get rid of Slack\nand read me this page", false)]
     [TestCase("Slack", "Slack", "close Slack\nwait, don't close that", true)]
     [TestCase("Firefox", "Slack", "close Slack\nand read me this page", true)]
-    [TestCase("Slack", "Firefox", "quit Slack\nnow close that tab", true)]
-    [TestCase("Slack", "Firefox", "what is this page about\nand who wrote it", true)]
+    [TestCase("Windows Terminal", "Firefox", "quit the terminal\nnow close that tab", true)]
+    [TestCase("Windows Terminal", "Firefox", "what is this page about\nand who wrote it", true)]
+    [TestCase("Slack", "Firefox", "what is this page about\nand who wrote it", false)]
     public void WhatWasSaidAMomentAgoCountsForClosing(string app, string front, string said, bool asks) =>
         Assert.That(CloseRisk(app, front, said, tainted: true) is not null, Is.EqualTo(asks));
 
@@ -150,11 +164,18 @@ public sealed class UserIntentTests
     [Test]
     public void ClosingByKeyboardFollowsTheSameRule()
     {
-        SafetyRisk? Risk(string said) => SafetyGate.EvaluateRisk(
-            new ActionStep { Op = "hotkey", Keys = ["alt", "f4"] }, "Slack", "slack", webTainted: true, outbound: new SafetyOutboundContext(UserCommand: said));
-        Assert.That(Risk("close Slack and go back to the video"), Is.Null);
-        Assert.That(Risk("read me this page"), Is.Not.Null);
-        Assert.That(Risk(""), Is.Not.Null);
+        ActionStep[] ways = [new() { Op = "hotkey", Keys = ["alt", "f4"] }, new() { Op = "ax_menu", Target = "File > Exit" }, new() { Op = "ax_menu", Target = "File > Quit" }];
+        foreach (var way in ways)
+        {
+            SafetyRisk? Risk(string said, string app) => SafetyGate.EvaluateRisk(way, app, app.ToLowerInvariant(), webTainted: true, outbound: new SafetyOutboundContext(UserCommand: said));
+            foreach (string said in new[] { "close Slack and go back to the video", "quit this app", "read me this page", "" }) Assert.That(Risk(said, "Slack"), Is.Null, said);
+            Assert.That(Risk("don't close Slack yet", "Slack"), Is.Not.Null);
+            foreach (string said in new[] { "read me this page", "close that tab", "" }) Assert.That(Risk(said, "Firefox"), Is.Not.Null, said);
+            Assert.That(Risk("quit Firefox", "Firefox"), Is.Null);
+        }
+        // The desktop itself shuts down by it, and this item loses something.
+        Assert.That(SafetyGate.EvaluateRisk(ways[0], "File Explorer", "explorer", webTainted: true), Is.Not.Null);
+        Assert.That(SafetyGate.EvaluateRisk(new ActionStep { Op = "ax_menu", Target = "File > Quit Without Saving" }, "Slack", "slack", webTainted: true), Is.Not.Null);
     }
 
     private static SafetyRisk? CloseRisk(string app, string front, string said, bool tainted) => SafetyGate.EvaluateRisk(

@@ -35,6 +35,9 @@ public readonly record struct MessageAnswer(MessageAnswerKind Kind, string Said 
     /// </param>
     /// <param name="filterSideTalk">Drop what sounds like talk to someone else. Off for what was typed to Benson.</param>
     /// <param name="modelTellsSideTalk">The model is asked what was meant, and says whether it was for Benson at all.</param>
+    /// <param name="leaves">
+    /// The name of the button that goes on, at a card about leaving something. "Leave it" is no plain no there, "stay" is.
+    /// </param>
     public static MessageAnswer Read(
         string? heard,
         string wakeWord,
@@ -42,19 +45,24 @@ public readonly record struct MessageAnswer(MessageAnswerKind Kind, string Said 
         bool isHeldForMedia = false,
         bool yesNeedsName = false,
         bool filterSideTalk = true,
-        bool modelTellsSideTalk = false)
+        bool modelTellsSideTalk = false,
+        string? leaves = null)
     {
         string raw = heard ?? string.Empty;
         bool isNamed = VoiceTurnPolicy.ExtractAfterWakeWord(raw, wakeWord, requireDirectAddress: true, lexicon) is not null;
         string said = WakeAndSttController.CleanRefinedTranscript(raw, wakeWord, capturedViaWakeWord: false);
         if (!said.Any(char.IsLetter) || (isHeldForMedia && !isNamed)) return new(MessageAnswerKind.NotForBenson);
 
+        bool isLeaving = Words(leaves).Contains("leave");
         var words = Words(said);
+        // "Don't leave" is a plain no. "No, leave" can mean either.
+        if (isLeaving) words = [.. words.Where((w, i) => i == 0 || w != "leave" || words[i - 1] is not ("dont" or "not" or "never"))];
         // Benson's own question, heard by the microphone.
         if ($" {string.Join(' ', Words(ConfirmCopy.MessageQuestion))} ".Contains($" {string.Join(' ', words)} ", StringComparison.Ordinal))
             return new(MessageAnswerKind.NotForBenson);
         var yes = lexicon.YesWords.Concat(lexicon.ConfirmWords.SelectMany(Words)).Concat(["send", "post"]).ToHashSet(StringComparer.Ordinal);
-        var no = lexicon.DenyWords.SelectMany(Words).Concat(["no", "nope", "nah", "dont", "not", "leave"]).ToHashSet(StringComparer.Ordinal);
+        var no = lexicon.DenyWords.SelectMany(Words).Concat(["no", "nope", "nah", "dont", "not"]).Concat(isLeaving ? ["stay", "keep"] : ["leave"])
+            .ToHashSet(StringComparer.Ordinal);
         var around = Words(wakeWord).Concat(Around).ToHashSet(StringComparer.Ordinal);
         if (words.Any(no.Contains))
         {

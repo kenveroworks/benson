@@ -191,6 +191,13 @@
     return implicitRole(el);
   }
 
+  /** Older versions of WebKit, such as WebKitGTK 2.42, can't answer that themselves. There its own style decides. */
+  function canBeSeen(el) {
+    if (el.checkVisibility) return el.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+    const style = el.ownerDocument.defaultView.getComputedStyle(el);
+    return style.display !== 'none' && style.visibility === 'visible' && style.opacity !== '0';
+  }
+
   /** A checkbox or radio shown through its label while the input itself is hidden (a common pattern). */
   function labelledHiddenControl(el) {
     if (el.localName !== 'label') return null;
@@ -199,7 +206,7 @@
     const type = (control.type || '').toLowerCase();
     if (type !== 'checkbox' && type !== 'radio') return null;
     const r = control.getBoundingClientRect();
-    const hidden = r.width < 4 || r.height < 4 || !control.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+    const hidden = r.width < 4 || r.height < 4 || !canBeSeen(control);
     return hidden ? control : null;
   }
 
@@ -467,7 +474,7 @@
         secureRects.push(box.rect);
         return;
       }
-      if (el.checkVisibility && !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return;
+      if (!canBeSeen(el)) return;
       if (heuristic) {
         if (box.rect[2] * box.rect[3] > 0.4 * vw * vh) return;
         if (containsRealControl(el)) return;
@@ -682,7 +689,7 @@
       for (const dialog of dialogs) {
         if (elements.length >= cap) break;
         if (attr(dialog, 'aria-hidden') === 'true' || dialog.hasAttribute('inert')) continue;
-        if (dialog.checkVisibility && !dialog.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
+        if (!canBeSeen(dialog)) continue;
         consider(dialog, topFrame);
         walk(dialog, topFrame, 0);
       }
@@ -1218,8 +1225,7 @@
   const DIALOG_CONTROL = 'button, [role="button"], a[href], input, textarea, select, [role="textbox"], [role="combobox"]';
 
   function isShown(el) {
-    return attr(el, 'aria-hidden') !== 'true' && !el.hasAttribute('inert')
-      && !(el.checkVisibility && !el.checkVisibility({ opacityProperty: true, visibilityProperty: true }));
+    return attr(el, 'aria-hidden') !== 'true' && !el.hasAttribute('inert') && canBeSeen(el);
   }
 
   /** The dialog around `el`; for focus on nothing, the last one that is open. */
@@ -1374,6 +1380,7 @@
   globalThis.__bensonPageAgent = {
     listener,
     docId: DOC_ID,
+    resolve,
     snapshot,
     click,
     clickAndWatch,

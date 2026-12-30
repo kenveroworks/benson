@@ -104,15 +104,57 @@ final class PromptsToAnyAITests: XCTestCase {
         return risk(context, app: app, click: "Send")
     }
 
-    func testSendAfterReadingTheDraftIsTheYes() throws {
-        let draft = "Oh cool, when do your limits reset?"
-        XCTAssertNil(toAPerson(draft, saidSend: true))
-        XCTAssertNil(toAPerson(draft, app: "WhatsApp", title: "WhatsApp", host: "", saidSend: true))
-        // Without it the card shows the message itself, on any site.
-        let asked = try XCTUnwrap(toAPerson(draft, saidSend: false))
-        XCTAssertEqual(asked.message, draft)
-        // What holds a secret still has its card.
+    /// Every message to a person gets Allow and Deny, in any app and on any page, also after "send it".
+    func testEveryMessageToAPersonIsAskedAbout() throws {
+        let words = "ask him when his limits reset"
+        for (app, title, host) in [
+            ("\u{200E}WhatsApp", "\u{200E}WhatsApp", ""), ("Brave Browser", "(3) WhatsApp", ""), ("Brave Browser", "Anna", "web.whatsapp.com"),
+            ("Slack", "Slack", ""), ("Messages", "Anna", ""), ("Mail", "New Message", ""), ("Discord", "#general", ""),
+            ("Brave Browser", "Inbox - Gmail", "mail.google.com"), ("Brave Browser", "Anna", "app.slack.com"),
+        ] {
+            let asked = try XCTUnwrap(toAPerson("Oh cool, when do your limits reset?", app: app, title: title, host: host, saidSend: true), title)
+            XCTAssertTrue(asked.isSensitive)
+            XCTAssertEqual(asked.message, "Oh cool, when do your limits reset?")
+            XCTAssertEqual(asked.reason, "Every message needs your OK first.")
+            // Their own words, and the name of an assistant, change nothing.
+            var own = context(words, said: words, title: title, host: host)
+            (own.isAssistant, own.mayPassOn, own.askedToSend, own.destinationRequested) = (true, true, true, true)
+            XCTAssertEqual(risk(own, app: app, click: "Send")?.isSensitive, true)
+            let key = ActionStep(op: "key", key: "return")
+            XCTAssertEqual(SafetyGate.evaluateRisk(for: key, frontmostApp: app, outbound: own)?.isSensitive, true)
+            // Looking for a chat sends nothing.
+            own.field = .search
+            XCTAssertNil(SafetyGate.evaluateRisk(for: key, frontmostApp: app, outbound: own))
+        }
+        // Anywhere else a Send button is the same.
+        let asked = try XCTUnwrap(toAPerson("Oh cool, when do your limits reset?", saidSend: true))
+        XCTAssertEqual(asked.reason, "Every message needs your OK first.")
         XCTAssertNotNil(toAPerson("The code is 48291345", saidSend: true))
+    }
+
+    /// Mail sends with Cmd+Shift+D, and Return alone is a new line there.
+    func testTheShortcutThatSendsALetterIsAskedAbout() {
+        let send = ActionStep(op: "hotkey", keys: ["cmd", "shift", "d"])
+        let letter = context("Hello Anna, see you on Monday", said: "write to Anna that we meet on Monday", title: "New Message", host: "")
+        XCTAssertEqual(SafetyGate.evaluateRisk(for: send, frontmostApp: "Mail", outbound: letter)?.isSensitive, true)
+        XCTAssertTrue(SafetyGate.isSendKeyAction(send, in: "Mail"))
+        for app in ["Slack", "Brave Browser", "Notes", ""] {
+            XCTAssertFalse(SafetyGate.isSendKeyAction(send, in: app), app)
+            XCTAssertNil(SafetyGate.evaluateRisk(for: send, frontmostApp: app, outbound: letter), app)
+        }
+        XCTAssertTrue(SafetyGate.isMail(app: "Mail"))
+        XCTAssertTrue(SafetyGate.isMail(app: "Safari", pageHost: "mail.google.com"))
+        XCTAssertTrue(SafetyGate.isMail(app: "Safari", windowTitle: "Inbox (3) - Gmail"))
+        for (app, host) in [("Slack", ""), ("Messages", ""), ("Safari", "web.whatsapp.com"), ("Safari", "x.com"), ("Notes", "")] {
+            XCTAssertFalse(SafetyGate.isMail(app: app, windowTitle: "mail", pageHost: host), app)
+        }
+    }
+
+    func testAnAIStillGetsWhatTheUserSaidToSend() {
+        var draft = context("Oh cool, the invoice went out on Monday", said: "ask claude when the limits reset", title: "Claude", host: "claude.ai")
+        XCTAssertNotNil(risk(draft, click: "Send"), "words the user did not say")
+        draft.userSaidSend = true
+        XCTAssertNil(risk(draft, click: "Send"), "they read it and said to send it")
     }
 
     func testOnlyAClearSendCounts() {

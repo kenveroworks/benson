@@ -4,6 +4,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
 using Benson.Core.Models;
+using Benson.Core.State;
 using Benson.Linux.Platform.X11;
 
 namespace Benson.Linux.UI;
@@ -25,6 +26,8 @@ internal static class UiKit
     public static readonly IBrush ErrorBorder = Hex("#66FF5A5F");
     public static readonly IBrush AmberBorder = Hex("#66FFB340");
     public static readonly IBrush NotedBorder = Hex("#D94DDB8A");
+    public static readonly IBrush AskingFill = Hex(StatusPillPolicy.AskingFill);
+    public static readonly IBrush ErrorFill = Hex(StatusPillPolicy.ErrorFill);
     public static readonly IBrush PanelBg = Hex("#FF16171B");
     public static readonly IBrush CardBg = Hex("#FF1E2026");
     public static readonly IBrush FieldBg = Hex("#FF262931");
@@ -158,9 +161,26 @@ internal static unsafe class WindowHints
         }
     }
 
+    /// <summary>Whether a click on the window gives it the keyboard, or leaves that with the app that has it (WM_HINTS).</summary>
+    public static void TakeKeyboard(Window w, bool takes)
+    {
+        var c = Conn.Value;
+        nuint xid = Xid(w);
+        if (c is null || xid == 0) return;
+        lock (c.Sync)
+        {
+            nuint prop = c.Atom("WM_HINTS");
+            // Which fields count (only the first of them, "input"), and that one.
+            nint* hints = stackalloc nint[9] { 1, takes ? 1 : 0, 0, 0, 0, 0, 0, 0, 0 };
+            Xlib.XChangeProperty(c.Display, xid, prop, prop, 32, Xlib.PropModeReplace, (byte*)hints, 9);
+            Xlib.XFlush(c.Display);
+        }
+    }
+
     /// <summary>
-    /// Shows the window on every virtual desktop. The window manager forgets it each time the window is hidden, so it is
-    /// told each time the window opens, and once more when it is sure to have taken note of the window.
+    /// Shows the window on every virtual desktop, and above all others if it is meant to be there. The window manager
+    /// forgets both each time the window is hidden, so it is told each time the window opens, and once more when it is
+    /// sure to have taken note of the window.
     /// </summary>
     public static void KeepOnEveryDesktop(Window w)
     {
@@ -172,13 +192,27 @@ internal static unsafe class WindowHints
 
         void Tell()
         {
-            // 0xFFFFFFFF stands for all of them, 1 for "an ordinary app asks".
-            if (Conn.Value is { } c && Xid(w) is var xid and not 0) c.SendClientMessage(xid, "_NET_WM_DESKTOP", unchecked((nint)0xFFFFFFFF), 1);
+            if (Conn.Value is not { } c || Xid(w) is not (var xid and not 0)) return;
+            // 0xFFFFFFFF stands for all of them, the last 1 for "an ordinary app asks".
+            c.SendClientMessage(xid, "_NET_WM_DESKTOP", unchecked((nint)0xFFFFFFFF), 1);
+            if (w.Topmost) c.SendClientMessage(xid, "_NET_WM_STATE", 1, (nint)c.Atom("_NET_WM_STATE_ABOVE"), 0, 1);
         }
     }
 
     /// <summary>Lets every click pass through the window (an empty XShape input region), or restores normal input.</summary>
-    public static void SetClickThrough(Window w, bool clickThrough)
+    public static void SetClickThrough(Window w, bool clickThrough) =>
+        TakeClicks(w, clickThrough ? [] : [new Xlib.XRectangle { x = 0, y = 0, width = 32767, height = 32767 }]);
+
+    /// <summary>The window takes clicks in these parts of it only, in pixels.</summary>
+    public static void TakeClicks(Window w, IReadOnlyList<RectD> areas) => TakeClicks(w, [.. areas.Select(r => new Xlib.XRectangle
+    {
+        x = (short)Math.Clamp(r.X, -32000, 32000),
+        y = (short)Math.Clamp(r.Y, -32000, 32000),
+        width = (ushort)Math.Clamp(Math.Ceiling(r.Width), 1, 32000),
+        height = (ushort)Math.Clamp(Math.Ceiling(r.Height), 1, 32000)
+    })]);
+
+    private static void TakeClicks(Window w, Xlib.XRectangle[] areas)
     {
         var c = Conn.Value;
         nuint xid = Xid(w);
@@ -188,15 +222,8 @@ internal static unsafe class WindowHints
             lock (c.Sync)
             {
                 if (Xlib.XShapeQueryExtension(c.Display, out _, out _) == 0) return;
-                if (clickThrough)
-                {
-                    Xlib.XShapeCombineRectangles(c.Display, xid, Xlib.ShapeInput, 0, 0, null, 0, Xlib.ShapeSet, 0);
-                }
-                else
-                {
-                    var r = new Xlib.XRectangle { x = 0, y = 0, width = 32767, height = 32767 };
-                    Xlib.XShapeCombineRectangles(c.Display, xid, Xlib.ShapeInput, 0, 0, &r, 1, Xlib.ShapeSet, 0);
-                }
+                fixed (Xlib.XRectangle* first = areas)
+                    Xlib.XShapeCombineRectangles(c.Display, xid, Xlib.ShapeInput, 0, 0, first, areas.Length, Xlib.ShapeSet, 0);
                 Xlib.XFlush(c.Display);
             }
         }
@@ -206,10 +233,11 @@ internal static unsafe class WindowHints
     }
 
     /// <summary>Window opacity through the compositor (_NET_WM_WINDOW_OPACITY); 1 removes the property.</summary>
-    public static void SetOpacity(Window w, double opacity)
+    public static void SetOpacity(Window w, double opacity) => SetOpacity(Xid(w), opacity);
+
+    public static void SetOpacity(nuint xid, double opacity)
     {
         var c = Conn.Value;
-        nuint xid = Xid(w);
         if (c is null || xid == 0) return;
         lock (c.Sync)
         {
@@ -231,6 +259,14 @@ internal static unsafe class WindowHints
     public static bool HasCompositor()
     {
         return Conn.Value is { } c && c.HasCompositor();
+    }
+
+    /// <summary>Where a mouse button is held down right now, else null.</summary>
+    public static PointD? PressedAt()
+    {
+        const uint anyButton = 7 << 8;
+        try { return Conn.Value?.PointerPosition(out uint mask) is { } p && (mask & anyButton) != 0 ? p : null; }
+        catch { return null; }
     }
 
     /// <summary>Where the pointer is, in pixels. On Wayland only known while it is on one of Benson's windows.</summary>

@@ -40,6 +40,17 @@ final class StatusPillPolicyTests: XCTestCase {
         XCTAssertEqual(StatusPillController.sanitizedPillTarget(" poki.com "), "poki.com")
     }
 
+    /// The bar says so while the effort is higher than the user's setting, and only then.
+    func testTheBarSaysWhenBensonThinksHarder() {
+        XCTAssertEqual(title(.thinking, live: "Thinking"), "Thinking")
+        XCTAssertEqual(title(.thinking, live: StatusPillController.thinkingHarderLabel), "Thinking harder")
+        XCTAssertEqual(title(.acting, live: "Clicking"), "Clicking")
+        XCTAssertEqual(title(.listening, live: StatusPillController.thinkingHarderLabel), "Listening")
+        XCTAssertTrue(TurnReasoningPolicy.thinksHarderInTrouble(configured: .low))
+        XCTAssertFalse(TurnReasoningPolicy.thinksHarderInTrouble(configured: .medium))
+        XCTAssertFalse(TurnReasoningPolicy.thinksHarderInTrouble(configured: .max))
+    }
+
     func testKnownTargetComesFromTheFixedTable() {
         XCTAssertEqual(StatusPillController.knownTarget(inCommand: "open YouTube"), "YouTube")
         XCTAssertEqual(StatusPillController.knownTarget(inCommand: "Open youtube and find a lofi mix"), "YouTube")
@@ -62,6 +73,12 @@ final class StatusPillPolicyTests: XCTestCase {
         XCTAssertEqual(title(.listening, error: "Key rejected"), "Listening")
         XCTAssertEqual(title(.acting, live: "Typing", error: "Key rejected"), "Typing")
         XCTAssertLessThanOrEqual(title(.error, error: String(repeating: "long label ", count: 10)).count, 24)
+    }
+
+    func testTheWholeBarSaysThatBensonAsksOrThatSomethingWentWrong() {
+        XCTAssertEqual(StatusPillController.barFill(isAsking: false, isError: false), .black)
+        XCTAssertEqual(StatusPillController.barFill(isAsking: false, isError: true), StatusPillController.errorFill)
+        XCTAssertEqual(StatusPillController.barFill(isAsking: true, isError: true), StatusPillController.askingFill)
     }
 
     func testOpenMicIndicatorVisibility() {

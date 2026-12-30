@@ -9,6 +9,7 @@ final class UpdateNewsTests: XCTestCase {
     @MainActor private final class Stage {
         var time = Date(timeIntervalSince1970: 1_800_000_000)
         var isRight = true, isPointerOnCard = false, canUpdate = true, starts = true
+        var model: OtherModel?
         var newest: UpdateNotes?
         private(set) var shown: [String] = [], did: [String] = [], timesAsked = 0
         let memory: UserDefaults
@@ -26,7 +27,9 @@ final class UpdateNewsTests: XCTestCase {
                 canUpdate: { [self] in canUpdate },
                 update: { [self] in did.append("update"); return starts },
                 openPage: { [self] in did.append("page") },
-                write: { [self] in did.append("write \($0.version)") },
+                otherModel: { [self] in model },
+                useOtherModel: { [self] in did.append("model"); model = nil },
+                openEmailList: { [self] in did.append("news") },
                 log: { _ in },
                 now: { [self] in time },
                 sleep: { [self] seconds in
@@ -65,6 +68,85 @@ final class UpdateNewsTests: XCTestCase {
     override func tearDown() async throws {
         stages.forEach { $0.clean() }
         stages = []
+    }
+
+    // MARK: - Another model or DeepSeek
+
+    func testWhoeverWorksWithAnotherModelIsAskedOnce() async {
+        let one = stage()
+        one.model = OtherModel(kind: .haiku)
+        one.news.askAboutModel()
+        await one.run(70)
+        XCTAssertEqual(one.shown, ["Switch to DeepSeek?"])
+        one.news.answer(yes: false)
+        XCTAssertEqual(one.did, [], "nothing changes without a yes")
+        let again = stage(memory: one.memory)
+        again.model = OtherModel(kind: .haiku)
+        again.news.askAboutModel()
+        await again.run(300)
+        XCTAssertEqual(again.shown, [])
+        XCTAssertTrue(again.news.hasStarted(as: "1.2.4", isUpdate: true), "the answer has nothing to do with the cards about versions")
+    }
+
+    func testAYesChangesTheModelAndSilenceDoesNot() async {
+        let yes = stage(), silent = stage()
+        for one in [yes, silent] {
+            one.model = OtherModel(kind: .haiku)
+            one.news.askAboutModel()
+            await one.run(70)
+        }
+        yes.news.answer(yes: true)
+        XCTAssertEqual(yes.did, ["model"])
+        await silent.run(60)
+        XCTAssertEqual(silent.shown, ["Switch to DeepSeek?", "-"], "it goes by itself")
+        XCTAssertEqual(silent.did, [])
+        silent.news.askAboutModel()
+        await silent.run(300)
+        XCTAssertEqual(silent.shown.count, 2)
+    }
+
+    func testNobodyIsAskedWhoWorksWithDeepSeekOrHasDecided() async {
+        let other = stage(), decided = stage()
+        other.news.askAboutModel()
+        decided.model = OtherModel(kind: .haiku)
+        decided.memory.set(true, forKey: UpdateNews.modelIsDecidedKey)
+        decided.news.askAboutModel()
+        for one in [other, decided] {
+            await one.run(300)
+            XCTAssertEqual(one.shown, [])
+        }
+    }
+
+    func testTheCardIsAboutWhatTheyWorkWith() async {
+        for kind in OtherModel.Kind.allCases {
+            let one = stage()
+            one.model = OtherModel(kind: kind, needsSignIn: true)
+            one.news.askAboutModel()
+            await one.run(70)
+            XCTAssertEqual(one.news.card?.model, one.model)
+            XCTAssertEqual(one.news.card?.title, kind == .deepSeekItself ? "Switch to OpenRouter?" : "Switch to DeepSeek?")
+        }
+    }
+
+    func testTheModelWaitsForTheCardAboutTheVersionAndForAQuietMoment() async {
+        let one = stage()
+        one.model = OtherModel(kind: .haiku)
+        XCTAssertTrue(one.news.hasStarted(as: "1.2.4", isUpdate: true))
+        one.news.askAboutModel()
+        one.isPointerOnCard = true
+        await one.run(200)
+        XCTAssertEqual(one.shown, ["Benson 1.2.4 is here"])
+        one.isPointerOnCard = false
+        one.news.answer(yes: true)
+        one.isRight = false
+        await one.run(200)
+        XCTAssertEqual(one.shown.count, 2, "nobody is there")
+        one.isRight = true
+        for _ in 0..<61 where one.shown.count == 2 { await one.run(1) }
+        XCTAssertEqual(one.shown.last, "Switch to DeepSeek?")
+        one.news.makeRoom()
+        await one.run(61)
+        XCTAssertEqual(one.shown.filter { $0 == "Switch to DeepSeek?" }.count, 2, "it was hardly there")
     }
 
     // MARK: - After an update
@@ -133,12 +215,12 @@ final class UpdateNewsTests: XCTestCase {
         _ = one.news.hasStarted(as: "1.2.0", isUpdate: true)
         await one.run(10)
         one.news.answer(yes: false)
-        XCTAssertEqual(one.did, ["write 1.2.0"])
+        XCTAssertEqual(one.did, ["news"])
         XCTAssertNil(one.news.card)
         one.news.showAgain("1.2.0")
         XCTAssertEqual(one.news.card?.kind, .isHere, "from Settings, as often as they like")
         one.news.answer(yes: true)
-        XCTAssertEqual(one.did, ["write 1.2.0"])
+        XCTAssertEqual(one.did, ["news"])
         XCTAssertNil(one.news.card)
     }
 
@@ -277,9 +359,10 @@ final class UpdateNewsTests: XCTestCase {
     }
 
     func testWhatIsReadIsKeptShort() {
-        let notes = UpdateNotes(version: "1.2.0", important: "  ", lines: [" One\n two ", "", String(repeating: "x", count: 400), "3", "4", "5"])
+        let notes = UpdateNotes(version: "1.2.0", important: "  ", lines: [" One\n two ", "", String(repeating: "x", count: 400), "3", "4", "5", "6", "7", "And more", "9"])
         XCTAssertNil(notes.important)
-        XCTAssertEqual(notes.lines.count, 4)
+        XCTAssertEqual(notes.lines.suffix(3), ["6", "7", "And more"])
+        XCTAssertEqual(notes.lines.count, 8)
         XCTAssertEqual(notes.lines[0], "One two")
         XCTAssertEqual(notes.lines[1].count, UpdateNotes.longestLine)
         XCTAssertEqual(["1.2.0", "1.2.1", "1.1.2.1", "1.2"].map { UpdateNotes(version: $0).shortVersion }, ["1.2", "1.2.1", "1.1.2.1", "1.2"])

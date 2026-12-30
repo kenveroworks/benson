@@ -328,7 +328,9 @@ final class VoiceTurnPolicyTests: XCTestCase {
 
         // The write is asynchronous on a utility queue.
         let deadline = Date().addingTimeInterval(3)
-        while !FileManager.default.fileExists(atPath: url.path), Date() < deadline {
+        func mode() -> Int? { (try? FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? NSNumber)?.intValue }
+        // Its folder is closed to others from the beginning, and the file itself a moment after it is there.
+        while mode() != 0o600, Date() < deadline {
             Thread.sleep(forTimeInterval: 0.02)
         }
         let text = try String(contentsOf: url, encoding: .utf8)
@@ -336,8 +338,9 @@ final class VoiceTurnPolicyTests: XCTestCase {
         XCTAssertEqual(lines.count, 1)
         XCTAssertTrue(text.contains("\"source\":\"wake\""))
         XCTAssertFalse(text.contains("command"), "Only counts and timings are stored, never the command text")
-        let perms = try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? NSNumber
-        XCTAssertEqual(perms?.intValue, 0o600)
+        XCTAssertEqual(mode(), 0o600)
+        let folder = try FileManager.default.attributesOfItem(atPath: dir.path)[.posixPermissions] as? NSNumber
+        XCTAssertEqual(folder?.intValue, 0o700)
     }
 
     // MARK: - Spoken replies (F6)
@@ -490,7 +493,7 @@ final class VoiceTurnPolicyTests: XCTestCase {
         XCTAssertNil(SystemVoiceSpeaker.pickVoiceIdentifier(from: noveltyOnly, preferredLanguage: "en-US"))
     }
 
-    // MARK: - Echo-cancellation reconfiguration race (voice Bug 1)
+    // MARK: - A microphone that changes by itself
 
     func testAMicrophoneThatKeepsChangingIsLeftInPeaceLongerEachTime() {
         let first = (0...8).map { WakeAndSTTManager.rebuildDelaysMs(shortLives: $0)[0] }
@@ -498,28 +501,6 @@ final class VoiceTurnPolicyTests: XCTestCase {
         XCTAssertEqual(first, first.sorted())
         XCTAssertEqual(first[8], 20_000)
         XCTAssertEqual(WakeAndSTTManager.rebuildDelaysMs(shortLives: 0).count, WakeAndSTTManager.rebuildDelaysMs(shortLives: 5).count)
-    }
-
-    func testConfigurationChangeEchoFromOwnToggleIsIgnored() {
-        let debounce = WakeAndSTTManager.selfReconfigureDebounceSeconds
-        // The notification lands after the toggle finished: the old boolean is already false.
-        XCTAssertTrue(WakeAndSTTManager.shouldIgnoreConfigurationChange(
-            now: 100.25, lastSelfReconfigureAt: 100.0, engineRunning: true, isReconfiguring: false
-        ))
-        XCTAssertTrue(WakeAndSTTManager.shouldIgnoreConfigurationChange(
-            now: 50, lastSelfReconfigureAt: 0, engineRunning: false, isReconfiguring: true
-        ))
-        // A real route change later on is handled.
-        XCTAssertFalse(WakeAndSTTManager.shouldIgnoreConfigurationChange(
-            now: 100.0 + debounce + 0.1, lastSelfReconfigureAt: 100.0, engineRunning: true, isReconfiguring: false
-        ))
-        // If our own toggle left the engine stopped, the rebuild must still run.
-        XCTAssertFalse(WakeAndSTTManager.shouldIgnoreConfigurationChange(
-            now: 100.25, lastSelfReconfigureAt: 100.0, engineRunning: false, isReconfiguring: false
-        ))
-        XCTAssertFalse(WakeAndSTTManager.shouldIgnoreConfigurationChange(
-            now: 100.25, lastSelfReconfigureAt: 0, engineRunning: true, isReconfiguring: false
-        ))
     }
 
     // MARK: - Always-on hygiene (F8)

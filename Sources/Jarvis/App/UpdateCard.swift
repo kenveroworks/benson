@@ -1,6 +1,7 @@
 import AppKit
 
-/// The card about an update, under the bar. Every version gets one, and never two.
+/// The card about an update, under the bar. Every version gets one, and never two. One question that has nothing to do with
+/// a version is asked in the same place (`otherModel`).
 struct UpdateCard: Equatable, Sendable {
     enum Kind: Equatable, Sendable {
         /// Benson was updated and has just started as this version.
@@ -13,12 +14,17 @@ struct UpdateCard: Equatable, Sendable {
         case byHand
         /// It did not pass its signature check. Nothing may point to it then.
         case refused
+        /// They work with another model than the one Benson does best with (`model`). Whether that one may take its place is
+        /// asked a single time, because it costs something else and sends what they say somewhere else.
+        case otherModel
     }
 
     var kind: Kind
     var notes: UpdateNotes
     /// This copy can replace itself. Another one can only show the page.
     var canUpdate = true
+    /// What they work with, for `otherModel`.
+    var model = OtherModel(kind: .haiku)
 
     /// It waits for an answer, and comes back until it got one.
     var isImportant: Bool { notes.important != nil && kind == .isOut }
@@ -30,6 +36,7 @@ struct UpdateCard: Equatable, Sendable {
         case .updating: "Getting Benson \(notes.shortVersion)\u{2026}"
         case .byHand: "Benson \(notes.shortVersion) could not be installed"
         case .refused: "Update refused"
+        case .otherModel: model.title
         }
     }
 
@@ -40,6 +47,7 @@ struct UpdateCard: Equatable, Sendable {
         case .updating: "It restarts by itself once everything is there."
         case .byHand: "You can get it from the download page."
         case .refused: "It did not pass its signature check, so nothing was installed."
+        case .otherModel: model.message
         }
     }
 
@@ -48,7 +56,7 @@ struct UpdateCard: Equatable, Sendable {
         switch kind {
         case .isHere: notes.lines
         case .isOut: isImportant ? [] : notes.lines
-        case .updating, .byHand, .refused: []
+        case .updating, .byHand, .refused, .otherModel: []
         }
     }
 
@@ -59,14 +67,16 @@ struct UpdateCard: Equatable, Sendable {
         case .updating: nil
         case .byHand: "Open the page"
         case .refused: "OK"
+        case .otherModel: model.yes
         }
     }
 
     var no: String? {
         switch kind {
-        case .isHere: "Write to us"
+        case .isHere: "Get news by email"
         case .isOut, .byHand: "Later"
         case .updating, .refused: nil
+        case .otherModel: model.no
         }
     }
 }
@@ -76,6 +86,8 @@ enum UpdateCardRules {
     static let readingSeconds = 30.0
     /// Gone sooner than this, nobody has read it.
     static let glanceSeconds = 6.0
+    /// Two different ones are at least this far apart.
+    static let betweenCardsSeconds = 60.0
     /// An important update that was put off is brought up again after this long.
     static let laterSeconds: TimeInterval = 24 * 60 * 60
     /// Somebody has touched the Mac this recently, so somebody is there to see it.

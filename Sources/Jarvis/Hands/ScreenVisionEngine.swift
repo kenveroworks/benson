@@ -1221,9 +1221,14 @@ public final class ScreenVisionEngine: @unchecked Sendable {
             if capAudio {
                 try? stream.addStreamOutput(output, type: SCStreamOutputType.audio, sampleHandlerQueue: audioStreamQueue)
             }
+            guard await !ProtectedPlayback.shared.blocksCapture(), lock.withLock({ isBufferStarting }) else {
+                lock.withLock { isBufferStarting = false }
+                return
+            }
             try await stream.startCapture()
 
-            let needsFPSResync: Bool = lock.withLock {
+            let (needsFPSResync, isWanted): (Bool, Bool) = lock.withLock {
+                let isWanted = isBufferStarting
                 liveStream = stream
                 liveOutput = output
                 liveDisplayBounds = bounds
@@ -1236,7 +1241,12 @@ public final class ScreenVisionEngine: @unchecked Sendable {
                 pendingDirtyNormalizedTopLeft = nil
                 pendingDirtyRequiresFullOCR = false
                 let desiredNow = isActingHighFPS || settleHighFPSCount > 0
-                return desiredNow != highFPS
+                return (desiredNow != highFPS, isWanted)
+            }
+            // Stopped while it was starting, or a protected player came up.
+            if !isWanted || ProtectedPlayback.shared.isOn {
+                stopLiveBuffer()
+                return
             }
             if needsFPSResync {
                 await applyStreamFrameRateIfNeeded()
@@ -1469,7 +1479,8 @@ public final class ScreenVisionEngine: @unchecked Sendable {
         }
     }
 
-    private func recordOCRSnapshot(
+    /// Remembers a picture that was taken, with the words in it as far as they are known.
+    func recordOCRSnapshot(
         frameID: UUID,
         cgImage: CGImage,
         logicalBounds: CGRect,
@@ -1868,6 +1879,7 @@ public final class ScreenVisionEngine: @unchecked Sendable {
         jpegQuality: CGFloat = ScreenshotPolicy.standardJPEGQuality,
         realPixels: Bool = false
     ) async throws -> CapturedFrame {
+        if await ProtectedPlayback.shared.blocksCapture() { throw VisionError.protectedVideo }
         let clock = ContinuousClock()
         let start = clock.now
         let excludedKey = Self.excludedAppsCacheKey(privacyShieldEnabled: privacyShieldEnabled, excludedAppNames: excludedAppNames)
@@ -2498,6 +2510,7 @@ public final class ScreenVisionEngine: @unchecked Sendable {
 
     /// A part of the screen larger than it is there, see `CloseUp`. The newest picture that is kept stays that of the whole.
     func captureCloseUp(of part: CGRect, privacyShieldEnabled: Bool, excludedAppNames: Set<String>, secureFieldGlobalRects: [CGRect]) async throws -> CapturedFrame {
+        if await ProtectedPlayback.shared.blocksCapture() { throw VisionError.protectedVideo }
         let started = ContinuousClock.now
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         guard let display = content.displays.first(where: { $0.frame.contains(CGPoint(x: part.midX, y: part.midY)) }) ?? content.displays.first else { throw VisionError.noDisplay }
@@ -3050,6 +3063,7 @@ public final class ScreenVisionEngine: @unchecked Sendable {
     }
 
     private func quickDisplayHash(windowFrame: CGRect? = nil, cursorGlobalPoint: CGPoint?) async -> UInt64? {
+        if await ProtectedPlayback.shared.blocksCapture() { return nil }
         guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
               !content.displays.isEmpty else { return nil }
         let displayIdx = Self.selectDisplayIndex(
@@ -3269,6 +3283,7 @@ public final class ScreenVisionEngine: @unchecked Sendable {
         allowAccurateFallback: Bool = true,
         asLabel: Bool = false
     ) async throws -> OCRHit? {
+        if await ProtectedPlayback.shared.blocksCapture() { throw VisionError.protectedVideo }
         let isCareful = allowAccurateFallback && !textSearch.isBehind
         return try await textSearch.within {
             try await self.searchForText(
@@ -4072,11 +4087,12 @@ public final class ScreenVisionEngine: @unchecked Sendable {
     }
 
     /// Average perceptual luminance (`0.0` dark ... `1.0` light) directly behind a global top-left screen rect,
-    /// sampled in <20 µs from the Jarvis-excluded live ring buffer (fallback: last cached screenshot).
+    /// sampled in <20 µs from the Jarvis-excluded live ring buffer. Without a frame there, the last screenshot says it, also
+    /// when a step has made it too old to act on.
     public func regionLuminance(in globalRect: CGRect) -> Double? {
         guard globalRect.width >= 4, globalRect.height >= 4 else { return nil }
-        let snap: (raw: RawBufferedFrame?, cache: CachedCaptureImage?) = lock.withLock {
-            (latestRaw, lastCapturedCache)
+        let snap: (raw: RawBufferedFrame?, picture: CachedOCRSnapshot?) = lock.withLock {
+            (latestRaw, ocrSnapshotCache.last { $0.logicalBounds.intersects(globalRect) })
         }
         if let raw = snap.raw, !raw.logicalBounds.isEmpty {
             let inter = raw.logicalBounds.intersection(globalRect)
@@ -4090,18 +4106,19 @@ public final class ScreenVisionEngine: @unchecked Sendable {
                 return Self.computeRegionLuminance(pixelBuffer: raw.pixelBuffer, normalizedRect: norm)
             }
         }
-        if let cache = snap.cache, !cache.logicalBounds.isEmpty {
-            let inter = cache.logicalBounds.intersection(globalRect)
+        if let picture = snap.picture, !picture.logicalBounds.isEmpty {
+            let inter = picture.logicalBounds.intersection(globalRect)
             if !inter.isNull, inter.width >= 4, inter.height >= 4 {
-                let sx = cache.encodedSize.width / cache.logicalBounds.width
-                let sy = cache.encodedSize.height / cache.logicalBounds.height
+                // The picture may be smaller than the screen it shows.
+                let sx = CGFloat(picture.cgImage.width) / picture.logicalBounds.width
+                let sy = CGFloat(picture.cgImage.height) / picture.logicalBounds.height
                 let crop = CGRect(
-                    x: max(0, (inter.minX - cache.logicalBounds.minX) * sx).rounded(),
-                    y: max(0, (inter.minY - cache.logicalBounds.minY) * sy).rounded(),
+                    x: max(0, (inter.minX - picture.logicalBounds.minX) * sx).rounded(),
+                    y: max(0, (inter.minY - picture.logicalBounds.minY) * sy).rounded(),
                     width: max(4, inter.width * sx).rounded(),
                     height: max(4, inter.height * sy).rounded()
                 )
-                if let cropped = cache.cgImage.cropping(to: crop) {
+                if let cropped = picture.cgImage.cropping(to: crop) {
                     var pixels = [UInt8](repeating: 0, count: 64)
                     if let ctx = CGContext(
                         data: &pixels,
@@ -4126,11 +4143,13 @@ public final class ScreenVisionEngine: @unchecked Sendable {
     public enum VisionError: Error, LocalizedError {
         case noDisplay
         case encodeFailed
+        case protectedVideo
 
         public var errorDescription: String? {
             switch self {
             case .noDisplay: return "No active display found"
             case .encodeFailed: return "Failed to encode screenshot JPEG"
+            case .protectedVideo: return "Screen captures are off while protected video plays. Use the accessibility list instead."
             }
         }
     }

@@ -47,19 +47,24 @@ public sealed class MessageAnswerTests
         }
     }
 
-    /// <summary>Most messages only need "How does that look?". One that could hurt gets Allow and Deny.</summary>
+    /// <summary>Every message gets Allow and Deny. What is special about one is said first.</summary>
     [Test]
-    public void WhichMessagesAreSensitive()
+    public void WhatTheCardSaysAboutAMessage()
     {
-        const string said = "message Anna in Slack that I will be there at noon";
-        bool IsSensitive(string typed, string words = said, string app = "Slack", string? button = null) => Risk(typed, words, app, button: button)!.IsSensitive;
-        Assert.That(IsSensitive("I will be there at noon"), Is.False);
-        Assert.That(IsSensitive("See you at 12:30, bus 45 or 101"), Is.False);
-        Assert.That(IsSensitive("the code is 482913"), Is.True);
-        Assert.That(IsSensitive("the code is 482 913"), Is.True);
-        Assert.That(IsSensitive("the code is 482913", "tell Anna the code is 482913"), Is.False, "their own number");
-        Assert.That(IsSensitive("my card is 4111 1111 1111 1111"), Is.True);
-        Assert.That(IsSensitive("Shipping today", "post shipping today on X", "Google Chrome", "Post"), Is.True, "everyone can read a post");
+        const string said = "message Anna in Slack that I will be there at noon", usual = SafetyGate.EveryMessageReason;
+        string Reason(string typed, string words = said, string app = "Slack", string? button = null)
+        {
+            var asked = Risk(typed, words, app, button: button)!;
+            Assert.That(asked.IsSensitive, Is.True, typed);
+            return asked.Reason;
+        }
+        Assert.That(Reason("I will be there at noon"), Is.EqualTo(usual));
+        Assert.That(Reason("See you at 12:30, bus 45 or 101"), Is.EqualTo(usual));
+        Assert.That(Reason("the code is 482913"), Does.Contain("private"));
+        Assert.That(Reason("the code is 482 913"), Does.Contain("private"));
+        Assert.That(Reason("the code is 482913", "tell Anna the code is 482913"), Is.EqualTo(usual), "their own number");
+        Assert.That(Reason("my card is 4111 1111 1111 1111"), Does.Contain("private"));
+        Assert.That(Reason("Shipping today", "post shipping today on X", "Google Chrome", "Post"), Does.Contain("Everyone"));
     }
 
     /// <summary>After a page, a message is only an ordinary one when the user asked for it, or named the app it goes in.</summary>
@@ -69,12 +74,13 @@ public sealed class MessageAnswerTests
     [TestCase("tell Anna that I'm late", false)]
     [TestCase("send Anna the summary", false)]
     [TestCase("message Anna in Slack about lunch", false)]
-    public void AfterAPageAMessageNobodyAskedForIsSensitive(string command, bool isSensitive)
+    public void AfterAPageTheCardSaysThatNobodyAskedForTheMessage(string command, bool isUnasked)
     {
         var outbound = new SafetyOutboundContext(RecentTypedText: "Hello", WindowTitle: "Anna", UserCommand: command);
         var step = new ActionStep { Op = "key", Key = "enter" };
-        Assert.That(SafetyGate.EvaluateRisk(step, frontmostApp: "Slack", webTainted: true, outbound: outbound)!.IsSensitive, Is.EqualTo(isSensitive));
-        Assert.That(SafetyGate.EvaluateRisk(step, frontmostApp: "Slack", outbound: outbound)!.IsSensitive, Is.False, "no page was read");
+        var asked = SafetyGate.EvaluateRisk(step, frontmostApp: "Slack", webTainted: true, outbound: outbound)!;
+        Assert.That((asked.IsSensitive, asked.Reason != SafetyGate.EveryMessageReason), Is.EqualTo((true, isUnasked)));
+        Assert.That(SafetyGate.EvaluateRisk(step, frontmostApp: "Slack", outbound: outbound)!.Reason, Is.EqualTo(SafetyGate.EveryMessageReason), "no page was read");
     }
 
     /// <summary>The model can ask for more care, never for less.</summary>
@@ -84,7 +90,9 @@ public sealed class MessageAnswerTests
     public void TheModelCanOnlyAskForMoreCare(bool mark, string typed, bool isSensitive)
     {
         var step = new ActionStep { Op = "key", Key = "enter", Sensitive = mark };
-        Assert.That(SafetyGate.EvaluateRisk(step, frontmostApp: "Slack", outbound: new SafetyOutboundContext(RecentTypedText: typed))!.IsSensitive, Is.EqualTo(isSensitive));
+        var outbound = new SafetyOutboundContext(RecentTypedText: typed);
+        Assert.That(SafetyGate.EvaluateRisk(step, frontmostApp: "Claude", outbound: outbound)!.IsSensitive, Is.EqualTo(isSensitive), "for an AI");
+        Assert.That(SafetyGate.EvaluateRisk(step, frontmostApp: "Slack", outbound: outbound)!.IsSensitive, Is.True, "for a person every message is");
     }
 
     [Test]
@@ -244,6 +252,27 @@ public sealed class MessageAnswerTests
     }
 
     [Test]
+    public void WordsThatWereReplacedAreNotShownAgain()
+    {
+        var typed = new UnsentText();
+        typed.Add("chat", "I'm late");
+        Assert.That(typed.MessageIn("chat", "I'm late", "Message Anna"), Is.EqualTo("I'm late"));
+        // "No", and then the message is said anew.
+        typed.Add("chat", "I'm ten minutes late");
+        Assert.That(typed.MessageIn("chat", "I'm ten minutes late", "Message Anna"), Is.EqualTo("I'm ten minutes late"));
+        typed.Add("chat", "Sorry!");
+        Assert.That(typed.MessageIn("chat", "I'm ten minutes late Sorry!", "Message Anna"), Is.EqualTo("I'm ten minutes late Sorry!"));
+
+        // Who it goes to stands in another field, and stays.
+        var mail = new UnsentText();
+        mail.Add("mail", "Anna");
+        mail.MessageIn("mail", "Anna", "To");
+        mail.Add("mail", "Lunch?");
+        Assert.That(mail.MessageIn("mail", "Lunch?", "Message"), Is.EqualTo("Anna\nLunch?"));
+        Assert.That(mail.MessageIn("mail", "", "Message"), Is.EqualTo("Anna\nLunch?"), "a field that reads empty says nothing");
+    }
+
+    [Test]
     public void AMessageThatWaitsIsNotForgotten()
     {
         var clock = new ManualClock();
@@ -386,13 +415,14 @@ public sealed class MessageAnswerTests
         var clock = new ManualClock();
         var gate = new SafetyGate { Clock = clock };
         int questions = 0;
-        bool first = await Ask(gate, Risk("Lunch?", "")!, _ => { questions++; Task.Run(() => gate.AnswerMessage(mayMeanYes)); });
+        // The card of an AI. A message to a person waits for a clear yes each time.
+        bool first = await Ask(gate, Risk("Lunch?", "", "Claude")!, _ => { questions++; Task.Run(() => gate.AnswerMessage(mayMeanYes)); });
         Assert.That((first, questions), Is.EqualTo((false, 1)));
 
         clock.Now += TimeSpan.FromSeconds(secondsLater);
         void No(PendingConfirmation _) { questions++; Task.Run(() => gate.ResolveConfirmation(false)); }
-        Assert.That(await Ask(gate, Risk(text, "", title: title)!, No), Is.EqualTo(goesAtOnce));
-        Assert.That(await Ask(gate, Risk(text, "", title: title)!, No), Is.False, "only once");
+        Assert.That(await Ask(gate, Risk(text, "", "Claude", title)!, No), Is.EqualTo(goesAtOnce));
+        Assert.That(await Ask(gate, Risk(text, "", "Claude", title)!, No), Is.False, "only once");
         Assert.That(questions, Is.EqualTo(goesAtOnce ? 2 : 3));
     }
 
@@ -437,17 +467,17 @@ public sealed class MessageAnswerTests
         Assert.That(await Ask(clear, AfterAPage("summarize this page"), _ => Task.Run(() => clear.ResolveConfirmation(true))), Is.True);
 
         var asked = await TalkAbout(AfterAPage("send Anna the summary"));
-        Assert.That((asked.Card.IsLight, asked.Card.Title, asked.Card.Message), Is.EqualTo((true, "How does that look?", "Slack: Anna")));
-        Assert.That(asked.IsAskedAgain, Is.False);
+        Assert.That((asked.Card.IsLight, asked.Card.Title, asked.Card.Message), Is.EqualTo((false, "Send this?", $"Slack: Anna\n{SafetyGate.EveryMessageReason}")));
+        Assert.That(asked.IsAskedAgain, Is.True, "a message to a person needs a clear yes too");
     }
 
     [Test]
     public async Task NewWordsTakeAnEarlierYesBack()
     {
         var gate = new SafetyGate();
-        await Ask(gate, Risk("Lunch?", "")!, _ => Task.Run(() => gate.AnswerMessage(mayMeanYes: true)));
+        await Ask(gate, Risk("Lunch?", "", "Claude")!, _ => Task.Run(() => gate.AnswerMessage(mayMeanYes: true)));
         gate.ForgetAgreement();
-        Assert.That(await Ask(gate, Risk("Lunch?", "")!, _ => Task.Run(() => gate.ResolveConfirmation(false))), Is.False);
+        Assert.That(await Ask(gate, Risk("Lunch?", "", "Claude")!, _ => Task.Run(() => gate.ResolveConfirmation(false))), Is.False);
     }
 
     [TestCase(true, true, UnifiedBarDisplayMode.TypingSteering)]
@@ -505,6 +535,8 @@ public sealed class MessageAnswerTests
         public override AccessibilitySnapshot CaptureFrontmostSnapshot(int maxElements = 90, int maxDepth = 9, IReadOnlySet<string>? excludedAppNames = null) =>
             new(Front.Pid, Front.AppName, Front.ProcessName, Title, new RectD(0, 0, 1280, 720), SendButton is null ? [] : [SendButton], []);
         public AXNodeSnapshot? SendButton { get; init; }
+        public string? BesideField { get; init; }
+        public override string? SendButtonBesideField(string text, bool isEnterAlone) => BesideField;
         public int Sent;
         public override AXNodeSnapshot? CachedNode(int id) => id == SendButton?.Id ? SendButton : null;
         public override ToolExecResult Press(int id, bool backgroundOnly = false)
@@ -556,13 +588,18 @@ public sealed class MessageAnswerTests
         return rig.State.PendingConfirmation!;
     }
 
-    /// <summary>The draft is on screen, they read it and say "send it". That is the yes.</summary>
-    [TestCase("Benson, great, send it", 0)]
-    [TestCase("Benson, tell Anna the rest too", 1)]
+    /// <summary>An AI, and words for it that the user did not say: its card has "Send" and "Not now".</summary>
+    private static ChatAx Assistant() => new() { Front = new(4242, "Claude", "claude"), Title = "Claude" };
+    private static readonly string TellTheAssistant = Plan(false, ["type_text", "The invoice went out on Monday"], ["key", "enter"]);
+
+    /// <summary>The draft is on screen, they read it and say "send it". For an AI that is the yes. A person's message still has its card.</summary>
+    [TestCase("Benson, great, send it", false, 1)]
+    [TestCase("Benson, tell Anna the rest too", false, 1)]
+    [TestCase("Benson, great, send it", true, 0)]
     [CancelAfter(60_000)]
-    public async Task SendAfterADraftHasBeenShownIsTheYes(string then, int questions)
+    public async Task SendAfterADraftHasBeenShown(string then, bool isForAssistant, int questions)
     {
-        using var rig = Chat(new ChatAx(), Plan(false, ["type_text", "Lunch on Friday?"]), Done, Send);
+        using var rig = Chat(isForAssistant ? Assistant() : new ChatAx(), Plan(false, ["type_text", "Lunch on Friday?"]), Done, Send);
         rig.Say("Benson, write to Anna about lunch on Friday but don't send it");
         await Until(() => !rig.Brain.HasRunningTask && rig.Model.Turns >= 2, "the draft is there");
         rig.Say(then);
@@ -593,6 +630,25 @@ public sealed class MessageAnswerTests
         Assert.That(rig.Questions, Is.EqualTo(questions));
     }
 
+    /// <summary>A chat that no list knows: the button beside the field says that Enter sends.</summary>
+    [TestCase("Send", "key", 1)]
+    [TestCase("Send", "line break", 1)]
+    [TestCase(null, "key", 0)]
+    [CancelAfter(60_000)]
+    public async Task EnterBesideASendButtonIsAskedAbout(string? button, string by, int questions)
+    {
+        var ax = new ChatAx { Front = new(4242, "Google Chrome", "chrome"), Title = "X", BesideField = button };
+        string steps = by == "key" ? TypeAndSend : Plan(false, ["type_text", "Lunch on Friday?\n"], ["key", "enter"]);
+        using var rig = Chat(ax, steps);
+        rig.Say("Benson, message Anna and ask about lunch on Friday");
+        await Until(() => rig.Questions > 0 || rig.Input.Pressed.Contains("enter"), "it is sent or asked about");
+        Assert.That(rig.Questions, Is.EqualTo(questions));
+        if (questions == 0) return;
+        Assert.That(rig.State.PendingConfirmation!.CommandPreview, Is.EqualTo("Lunch on Friday?"));
+        Assert.That(rig.Input.Pressed, Has.None.EqualTo("enter"));
+        if (by == "line break") Assert.That(string.Concat(rig.Input.Typed), Does.Not.Contain("\n"));
+    }
+
     [Test]
     public void OnlyAClearGoAheadIsTakenEarly()
     {
@@ -616,10 +672,12 @@ public sealed class MessageAnswerTests
         rig.Say("Benson, message Anna and ask about lunch on Friday");
         await Question(rig);
         var since = System.Diagnostics.Stopwatch.StartNew();
+        rig.Hum();
         rig.Partial(said);
         if (thenSaid is not null)
         {
             await Task.Delay(120);
+            rig.Hum();
             rig.Partial(thenSaid);
         }
         while (rig.State.PendingConfirmation is not null && since.ElapsedMilliseconds < 700) await Task.Delay(10);
@@ -702,7 +760,7 @@ public sealed class MessageAnswerTests
         using var rig = Chat(new ChatAx(), Saying("Shall I ask Anna about Friday like this?", Plan(true, ["type_text", "Lunch on Friday?"], ["key", "enter"])));
         rig.Say("Benson, message Anna and ask about lunch on Friday");
         var question = await Question(rig);
-        Assert.That(ConfirmCopy.For(question).Title, Is.EqualTo("Shall I ask Anna about Friday like this?"));
+        Assert.That((ConfirmCopy.For(question).Title, ConfirmCopy.For(question).Allow), Is.EqualTo(("Send this?", "Allow")));
         rig.Say("yes, send it");
         await rig.Resting();
         Assert.That(rig.Input.Pressed, Is.EqualTo(new[] { "enter" }));
@@ -713,8 +771,8 @@ public sealed class MessageAnswerTests
     [CancelAfter(60_000)]
     public async Task AfterTheYesNobodyAsksAgain()
     {
-        using var rig = Chat(new ChatAx(), TypeAndSend, Saying("Shall I send it like this?", Plan(true, ["key", "enter"])));
-        rig.Say("Benson, message Anna and ask about lunch on Friday");
+        using var rig = Chat(Assistant(), TellTheAssistant, Saying("Shall I send it like this?", Plan(true, ["key", "enter"])));
+        rig.Say("Benson, ask Claude about lunch on Friday");
         await Question(rig);
         rig.Say("that's perfect");
         await rig.Resting();
@@ -752,14 +810,30 @@ public sealed class MessageAnswerTests
     [CancelAfter(60_000)]
     public async Task ThatsPerfectSendsExactlyThatMessage()
     {
-        using var rig = Chat(new ChatAx(), TypeAndSend, Send);
-        rig.Say("Benson, message Anna and ask about lunch on Friday");
-        await Question(rig);
+        using var rig = Chat(Assistant(), TellTheAssistant, Send);
+        rig.Say("Benson, ask Claude about lunch on Friday");
+        Assert.That(ConfirmCopy.For(await Question(rig)).IsLight, Is.True);
         rig.Say("that's perfect");
         await rig.Resting();
         Assert.That(rig.Input.Pressed, Is.EqualTo(new[] { "enter" }));
         Assert.That(rig.Questions, Is.EqualTo(1));
         Assert.That(rig.Model.Bodies.ElementAt(1), Does.Contain("that's perfect").Or.Contain("that\\u0027s perfect"));
+    }
+
+    /// <summary>A message to a person needs a clear yes: other words of praise bring the card back.</summary>
+    [Test]
+    [CancelAfter(60_000)]
+    public async Task ForAPersonOnlyAClearYesSends()
+    {
+        using var rig = Chat(new ChatAx(), TypeAndSend, Send);
+        rig.Say("Benson, message Anna and ask about lunch on Friday");
+        await Question(rig);
+        rig.Say("that's perfect");
+        Assert.That((await Question(rig, 2)).CommandPreview, Is.EqualTo("Lunch on Friday?"));
+        Assert.That(rig.Input.Pressed, Is.Empty);
+        rig.Say("yes, send it");
+        await rig.Resting();
+        Assert.That(rig.Input.Pressed, Is.EqualTo(new[] { "enter" }));
     }
 
     [Test]

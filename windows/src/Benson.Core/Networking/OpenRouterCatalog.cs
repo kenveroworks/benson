@@ -15,10 +15,18 @@ public static class OpenRouterCatalog
     /// Haiku. Settings from then name it and keep it: another model costs something else and sends what they say somewhere else.</summary>
     public const string DefaultModel = DeepSeekFlashModel;
     public const string HaikuModel = "anthropic/claude-haiku-5.5";
+    public static bool IsHaiku(string modelId) => modelId.Contains("claude-haiku", StringComparison.OrdinalIgnoreCase);
+    /// <summary>The one that everybody new gets, and that whoever works with another is asked about once.</summary>
+    public static bool IsRecommended(string modelId) => modelId.Trim().Equals(DefaultModel, StringComparison.OrdinalIgnoreCase);
     /// <summary>DeepSeek V4.1 Flash of 14 December 2026. It takes pictures and calls tools.</summary>
     public const string DeepSeekFlashModel = "deepseek/deepseek-v4.1-flash-1214";
     public const string AppTitle = "Benson";
     public const string AppReferer = "https://github.com/kenveroworks/benson";
+    /// <summary>OpenRouter keeps requests with the same session at the service that has their beginning in its cache, from the
+    /// first one on. In a header the body stays the same from turn to turn (as <c>ProviderCachePolicy</c> on the Mac).</summary>
+    public const string SessionHeader = "x-session-id";
+    /// <summary>Random at every start, so it says nothing but that these requests are from one run of Benson.</summary>
+    public static string SessionId { get; } = $"benson-{Guid.NewGuid():D}";
 
     private const int MaxCatalogBytes = 16 * 1024 * 1024;
 
@@ -27,6 +35,9 @@ public static class OpenRouterCatalog
     /// <param name="FastestPrice">What that service takes. OpenRouter's list of models has the price of the cheapest one.</param>
     public sealed record QuickPick(string Id, string Title, bool OnFastestService = false, Pricing? FastestPrice = null);
 
+    /// <summary>Stands above the choice of the model, whatever is chosen.</summary>
+    public const string BestInOurTests = "Recommended: DeepSeek V4.1 Flash through OpenRouter. It is ultrafast and got the most right in our tests, ahead of Claude Haiku 5.5.";
+
     public static IReadOnlyList<QuickPick> QuickPicks { get; } =
     [
         new(DeepSeekFlashModel, "DeepSeek V4.1 Flash (recommended)", OnFastestService: true, FastestPrice: new(0.375e-6, 1.50e-6)),
@@ -34,10 +45,11 @@ public static class OpenRouterCatalog
     ];
 
     /// <summary>The only companies that may run the DeepSeek quick pick. OpenRouter's lists of 25 December 2026 (GET /providers,
-    /// GET /endpoints/zdr) name each of them as American, and as keeping no data. DeepSeek itself is not among them.</summary>
-    public static IReadOnlyList<string> FastestServices { get; } = ["fireworks", "baseten", "inference-net", "modal", "morph", "together"];
+    /// GET /endpoints/zdr) name each of them as American, and as keeping no data. DeepSeek itself is not among them,
+    /// and neither is Together: in November 2026 it reported that stored prompts of its customers had been taken.</summary>
+    public static IReadOnlyList<string> FastestServices { get; } = ["fireworks", "baseten", "inference-net", "modal", "morph"];
 
-    public const string QuickPickNote = "DeepSeek runs on OpenRouter’s ultrafast tier, so it is the fastest and costs a little more per task. Zero data retention: it runs only at American companies that store nothing, never at DeepSeek itself.";
+    public const string QuickPickNote = "DeepSeek runs on OpenRouter’s ultrafast tier, so it is the fastest and costs a little more per task. It runs only at American companies that OpenRouter lists as zero data retention, never at DeepSeek itself.";
 
     /// <summary>A readable name for a model ID: "claude-haiku-5-5" is "Claude Haiku 5.5", "openai/gpt-6.1-terra" is "GPT-6.1 Terra".</summary>
     public static string DisplayName(string modelId)

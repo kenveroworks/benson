@@ -49,6 +49,7 @@ struct AboutSettingsPage: View {
                     Button("Show") { UpdateNews.shared.showAgain(version) }
                 }
                 linkRow("Releases", detail: "Release notes and downloads.", url: UpdateChecker.releasesPageURL)
+                linkRow("Get news by email", detail: "When a big update comes out. Leave any time.", url: Feedback.emailList)
                 feedbackRow("Report a bug", detail: "Opens a form on GitHub. Copy Diagnostics on the Activity page helps a lot.", .bug)
                 feedbackRow("Send feedback", detail: "An idea, a wish, or what you think of Benson.", .feedback)
                 linkRow("Write to us", detail: Feedback.address, url: Feedback.mail(about: version))

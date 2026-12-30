@@ -572,6 +572,7 @@ public final class CustomOpenAIClient: JarvisLLMClient, @unchecked Sendable {
         if ProviderCachePolicy.isOpenRouter(endpointURL) {
             req.setValue(ProviderCachePolicy.openRouterSessionID, forHTTPHeaderField: ProviderCachePolicy.sessionHeaderName)
         }
+        ProviderCachePolicy.introduce(&req)
         req.httpBody = try LLMNetworking.serializeRequestBody(body)
         return req
     }
@@ -622,13 +623,16 @@ public final class CustomOpenAIClient: JarvisLLMClient, @unchecked Sendable {
             ]
         ]
 
+        let isDeepSeek = DeepSeekCatalog.isDeepSeek(endpointURL)
+        // A picture from an earlier turn would make DeepSeek's text model refuse the whole request.
+        let sees = !isDeepSeek || DeepSeekCatalog.acceptsImages(payload.modelID)
         for msg in payload.messages {
             if msg.role == .assistant {
                 apiMessages.append([
                     "role": "assistant",
                     "content": msg.text
                 ])
-            } else if msg.hasImage {
+            } else if msg.hasImage, sees {
                 // No `detail`: its default, `auto`, already keeps Benson's screenshots (at most 1280 px wide) at full
                 // size where providers read it. OpenAI sizes `auto` like `original` or `high`, depending on the model,
                 // and Gemini 3 and 4 default to the 1,120 tokens of `high` (checked December 2026). Open-weight hosts
@@ -683,12 +687,15 @@ public final class CustomOpenAIClient: JarvisLLMClient, @unchecked Sendable {
             "tool_choice": toolChoice
         ]
         // Told nothing, DeepSeek thinks as long as its maker chose, which is long.
-        if includeReasoningEffort, let effort = payload.reasoningEffort.customOpenAIValue(isLocal: isLocal) ?? (serviceTier != nil ? "low" : nil) {
+        if includeReasoningEffort, !isDeepSeek, let effort = payload.reasoningEffort.customOpenAIValue(isLocal: isLocal) ?? (serviceTier != nil ? "low" : nil) {
             body["reasoning_effort"] = effort
         }
         if disableReasoning {
             body["reasoning"] = OpenRouterReasoning.offValue
         }
+        // While it thinks, DeepSeek wants the thoughts of every earlier turn sent back, and refuses the request without them.
+        // Benson sends what was said, so DeepSeek answers without thinking here.
+        if isDeepSeek { body["thinking"] = ["type": "disabled"] }
         if includeThinkingToggle && payload.reasoningEffort == .lowest && ModelCoordinateSpace.supportsThinkingToggle(modelID: payload.modelID) {
             body["chat_template_kwargs"] = ["enable_thinking": false]
         }

@@ -10,6 +10,11 @@ struct DoneGate {
     private var known: Set<String> = []
     /// Buttons that finish something, that the steps of this task have brought and that no step has pressed.
     private var unpressed: [String] = []
+    /// What the steps of the last reply have pressed or written into.
+    private var used: [ScreenDigest.Item] = []
+    /// What the steps of this task have written, whole and line by line. On screen it is the user's own message and no question
+    /// to them.
+    private var written: Set<String> = []
 
     /// A page with one more step has a few buttons. A whole app has many, and so has a side bar, which shows other things for
     /// everything that is chosen.
@@ -25,9 +30,18 @@ struct DoneGate {
         known.formUnion(shown.otherNames)
     }
 
+    /// To be told what the steps of a reply have pressed or written into, before `stillOpen`. Where they scrolled to "Send"
+    /// first, it is new on the screen and still no news: told as something to press, it would be pressed twice.
     mutating func pressed(_ controls: [AXNodeSnapshot]) {
+        used = controls.map { ScreenDigest.Item(role: $0.role, title: $0.title, x: $0.x, y: $0.y, w: $0.w, h: $0.h, isControl: true) }
         let titles = Set(controls.map(\.title))
         unpressed.removeAll(where: titles.contains)
+        known.formUnion(used.map(\.name))
+    }
+
+    /// To be told what the steps of a reply have written, before `stillOpen`.
+    mutating func wrote(_ texts: [String]) {
+        for text in texts { written.formUnion(([text] + text.split(whereSeparator: \.isNewline).map(String.init)).map(NameMatching.plain).filter { !$0.isEmpty }) }
     }
 
     /// The task ends without a word on "Check your transfer", with a "Confirm transfer" that its own steps have brought. The
@@ -73,11 +87,18 @@ struct DoneGate {
         let choices = news { TargetResolver.holdsAChoice(role: $0.role, value: $0.value) && !TargetResolver.isTab(role: $0.role) && !Self.isButton($0) && $0.isEnabled }
         let answers = choices + newButtons
         let waits = choices.isEmpty ? nil : news { Self.isButton($0) && !$0.isEnabled }.first?.title
-        if !arrivedOnly, !answers.isEmpty, let asked = newWords.last(where: { !isTold($0) && Self.isQuestion($0.title) }) {
-            let says = "\(Self.trimmed(asked.title)) [\(answers.prefix(4).map(\.title).joined(separator: ", "))]"
+        /// The steps scrolled to the question and chose an answer, and it still stands there.
+        func isAnswered(_ question: ScreenDigest.Item) -> Bool {
+            now.items.contains { item in
+                item.isControl && item.y + item.h > question.y && TargetResolver.holdsAChoice(role: item.role, value: item.value) && used.contains { $0.name == item.name && ScreenChange.samePlace($0, item) }
+            }
+        }
+        if !arrivedOnly, let asked = newWords.last(where: { word in !isTold(word) && Self.isQuestion(word.title) && !written.contains(NameMatching.plain(word.title)) && answers.contains { Self.mayAnswer($0, word) } }), !isAnswered(asked) {
+            let offered = answers.filter { Self.mayAnswer($0, asked) }
+            let says = "\(Self.trimmed(asked.title)) [\(offered.prefix(4).map(\.title).joined(separator: ", "))]"
             if raised.insert("question|" + says).inserted {
                 if let waits { raised.insert("waits|" + waits) }
-                tells(answers)
+                tells(offered)
                 return Self.question(says)
             }
         }
@@ -157,6 +178,13 @@ struct DoneGate {
     }
 
     // MARK: - Text
+
+    /// Something that answers a question stands with it: beside it or below it, and not in the browser's own bar when the
+    /// question is in the page. A post in a feed or a heading ends in a question mark as well, and buttons are everywhere.
+    private static func mayAnswer(_ control: ScreenDigest.Item, _ question: ScreenDigest.Item) -> Bool {
+        control.inPage == question.inPage && control.center.y >= question.frame.minY - 20 && control.frame.minY <= question.frame.maxY + 300
+            && control.frame.maxX >= question.frame.minX - 300 && control.frame.minX <= question.frame.maxX + 300
+    }
 
     /// Ends in a question mark, in any script.
     private static func isQuestion(_ text: String) -> Bool {

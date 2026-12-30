@@ -79,25 +79,12 @@ final class OrchestratorUpgradeTests: XCTestCase {
         XCTAssertNil(simple.end_target_text)
     }
 
-    func testExecuteBatchSchemaIncludesUnderlineAndGroundingProperties() throws {
-        let schema = JarvisPrompts.executeBatchJSONSchema
-        let props = try XCTUnwrap(schema["properties"] as? [String: Any])
-        let annotate = try XCTUnwrap(props["annotate"] as? [String: Any])
-        let items = try XCTUnwrap(annotate["items"] as? [String: Any])
-        let itemProps = try XCTUnwrap(items["properties"] as? [String: Any])
-
-        let kindProp = try XCTUnwrap(itemProps["kind"] as? [String: Any])
-        let kindEnum = try XCTUnwrap(kindProp["enum"] as? [String])
-        XCTAssertTrue(kindEnum.contains("underline"))
-
-        let axIDProp = try XCTUnwrap(itemProps["ax_id"] as? [String: Any])
-        XCTAssertEqual(axIDProp["type"] as? String, "integer")
-
-        let targetTextProp = try XCTUnwrap(itemProps["target_text"] as? [String: Any])
-        XCTAssertEqual(targetTextProp["type"] as? String, "string")
-
-        let endTargetProp = try XCTUnwrap(itemProps["end_target_text"] as? [String: Any])
-        XCTAssertEqual(endTargetProp["type"] as? String, "string")
+    func testDrawingIsAStepLikeAnyOther() throws {
+        let props = try XCTUnwrap(JarvisPrompts.executeBatchJSONSchema["properties"] as? [String: Any])
+        XCTAssertNil(props["annotate"], "with a section of its own, two marks in five were in the wrong place")
+        let step = try XCTUnwrap(((props["actions"] as? [String: Any])?["items"] as? [String: Any])?["properties"] as? [String: Any])
+        for name in ["kind", "persist", "asked_color"] { XCTAssertNotNil(step[name], name) }
+        XCTAssertTrue(try XCTUnwrap((step["op"] as? [String: Any])?["enum"] as? [String]).contains("draw"))
     }
 
     // MARK: - Non-Visual Turn-1 Gate

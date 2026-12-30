@@ -50,6 +50,19 @@ public sealed class StatusPillPolicyTests
             Is.EqualTo("API key rejected"));
     }
 
+    /// <summary>The bar says so while the effort is higher than the user's setting, and only then.</summary>
+    [Test]
+    public void TheBarSaysWhenBensonThinksHarder()
+    {
+        static string Title(JarvisPhase phase, string live) => StatusPillPolicy.ResolvedStatusTitle(phase, live, false, null, false, null);
+        Assert.That(Title(JarvisPhase.Thinking, "Checking screen"), Is.EqualTo("Thinking"));
+        Assert.That(Title(JarvisPhase.Thinking, StatusPillPolicy.ThinkingHarderLabel), Is.EqualTo("Thinking harder"));
+        Assert.That(Title(JarvisPhase.Listening, StatusPillPolicy.ThinkingHarderLabel), Is.EqualTo("Listening"));
+        Assert.That(TurnReasoningPolicy.ThinksHarderInTrouble(ReasoningEffortLevel.Low), Is.True);
+        Assert.That(TurnReasoningPolicy.ThinksHarderInTrouble(ReasoningEffortLevel.Medium), Is.False);
+        Assert.That(TurnReasoningPolicy.ThinksHarderInTrouble(ReasoningEffortLevel.Max), Is.False);
+    }
+
     /// <summary>The name the command gave goes with the first "Opening", and with nothing after it.</summary>
     [Test]
     public void OpeningSaysWhat_Once()

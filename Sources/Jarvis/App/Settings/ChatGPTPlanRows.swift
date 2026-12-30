@@ -49,28 +49,30 @@ struct ChatGPTPlanRows: View {
         SettingsRow(
             title: "ChatGPT account",
             detail: signIn.failureMessage ?? (signIn.isWaiting
-                ? (signIn.asksAgain ? "ChatGPT asks once more. Approve Benson again in your browser." : "Approve Benson in your browser. The sign-in goes to your Keychain.")
+                ? signIn.waitingHint ?? "Approve Benson in your browser. The sign-in goes to your Keychain."
                 : "Signs in with your browser."),
             detailTint: signIn.failureMessage != nil ? .orange : nil
         ) {
-            if signIn.isWaiting {
-                ProgressView()
-                    .controlSize(.small)
-                    .accessibilityLabel("Waiting for the browser")
-                Button("Cancel") { signIn.cancel() }
-            } else {
-                VStack(alignment: .trailing, spacing: 6) {
+            VStack(alignment: .trailing, spacing: 6) {
+                if signIn.isWaiting {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                            .controlSize(.small)
+                            .accessibilityLabel("Waiting for the browser")
+                        Button("Cancel") { signIn.cancel() }
+                    }
+                } else {
                     Button("Continue with ChatGPT") { signIn.start() }
                         .buttonStyle(.borderedProminent)
                         .disabled(signIn.phase == .signingOut)
-                    // OpenAI ties Benson's registration to one account, so another one needs a new registration.
-                    if signIn.knowsAccount {
-                        Button("Use Another Account") { signIn.start(asNewAccount: true) }
-                            .buttonStyle(.link)
-                            .font(.subheadline)
-                            .disabled(signIn.phase == .signingOut)
-                            .help(signIn.email.map { "Benson knows \($0). This lets you pick another ChatGPT account." } ?? "Lets you pick any ChatGPT account.")
-                    }
+                }
+                // OpenAI ties Benson's registration to one account, so another one needs a new registration.
+                if signIn.offersAnotherAccount {
+                    Button("Use Another Account") { signIn.start(asNewAccount: true) }
+                        .buttonStyle(.link)
+                        .font(.subheadline)
+                        .disabled(signIn.phase == .signingOut)
+                        .help(signIn.email.map { "Benson knows \($0). This lets you pick another ChatGPT account or workspace." } ?? "Lets you pick any ChatGPT account.")
                 }
             }
         }

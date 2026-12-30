@@ -59,6 +59,35 @@ struct DialogReader<Node> {
         return Self.isDialog(traits(window)) ? window : nil
     }
 
+    private static var windowButtons: Set<String> { ["AXCloseButton", "AXMinimizeButton", "AXZoomButton", "AXFullScreenButton"] }
+
+    /// The buttons in it and their names, in their order.
+    func buttons(in dialog: Node) -> [(name: String, node: Node)] {
+        var found: [(name: String, node: Node)] = [], visited = 0
+        func walk(_ node: Node, depth: Int) {
+            guard depth < Self.maxDepth else { return }
+            for child in children(node) {
+                guard visited < Self.maxNodes, !isOutOfTime() else { return }
+                visited += 1
+                let t = traits(child)
+                if t.role == "AXButton" {
+                    if !Self.windowButtons.contains(t.subrole) { found.append(([t.title, t.label, t.value].first { !$0.isEmpty } ?? "", child)) }
+                } else if !Self.isDialog(t), !Self.skippedRoles.contains(t.role) {
+                    walk(child, depth: depth + 1)
+                }
+            }
+        }
+        walk(dialog, depth: 0)
+        return found
+    }
+
+    /// The sheet on a window, or the window itself when it has to be answered before anything else.
+    func question(on window: Node) -> Node? {
+        let own = traits(window).isModal ? window : nil
+        for child in children(window).reversed() where !isOutOfTime() && traits(child).role == "AXSheet" { return child }
+        return own
+    }
+
     /// `focused`: the control with the keyboard focus. Return presses it when it is a button and the dialog names no
     /// other. `pressesFocused`: Space, which always presses the focused one.
     func read(_ dialog: Node, focused: Node? = nil, pressesFocused: Bool = false) -> DialogFacts {

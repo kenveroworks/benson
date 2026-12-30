@@ -8,7 +8,9 @@ using Benson.Core;
 using Benson.Core.Abstractions;
 using Benson.Core.Audio;
 using Benson.Core.Brain;
+using Benson.Core.Errands;
 using Benson.Core.MCP;
+using Benson.Core.MiniApps;
 using Benson.Core.Models;
 using Benson.Core.Networking;
 using Benson.Core.Security;
@@ -55,11 +57,16 @@ internal sealed record SettingsHost(
     bool SeesInput = true,
     LocalScheduler? Scheduler = null,
     Action<ScheduledItem>? RunScheduled = null,
+    SkillEditing? Skills = null,
     Action<AboutBenson.Link>? OpenLink = null,
-    UpdateNews? News = null);
+    UpdateNews? News = null,
+    Func<MiniAppWindows?>? MiniApps = null,
+    Func<ErrandDesk?>? BackgroundTasks = null,
+    Func<string?>? NoOwnBrowser = null,
+    ChatGPTSignIn? ChatGPT = null);
 
 /// <summary>
-/// Benson's settings, grouped like the Windows app: Setup, Voice, Shortcuts, Schedule, Privacy &amp; Safety, About. Only the
+/// Benson's settings, grouped like the Windows app: Setup, Voice, Shortcuts, Skills, Schedule, Privacy &amp; Safety, About. Only the
 /// choices people need are settings; speech recognition, Privacy Shield and the rest just work (see AppState's
 /// automatic behaviour). The few rarely needed switches sit in the collapsed Advanced section of Setup.
 /// </summary>
@@ -71,6 +78,7 @@ internal sealed class SettingsWindow : Window
     private readonly AppState _state;
     private readonly TabControl _tabs = new();
     private readonly OpenRouterSignIn _signIn;
+    private readonly ChatGPTSignIn _chatGPT;
     /// <summary>Brings the sign-in buttons on the page up to date.</summary>
     private Action? _syncSignIn;
     /// <summary>They picked a provider here, so a first setup no longer starts on OpenRouter.</summary>
@@ -94,7 +102,8 @@ internal sealed class SettingsWindow : Window
     /// <summary>The key that was pressed for a shortcut, until it is let go.</summary>
     private Avalonia.Input.Key? _chosenKey;
     private TextBlock? _sessionCost;
-    private TextBlock? _monthCost;
+    private TextBlock? _monthCost, _quarterCost, _providerCost;
+    private Control? _providerRow;
     private ContentControl? _updateAvailable;
     private TextBlock? _updateLine;
     private ProgressBar? _updateProgress;
@@ -112,6 +121,8 @@ internal sealed class SettingsWindow : Window
         _state = host.State;
         _signIn = new OpenRouterSignIn(_state, host.Secrets, host.OpenBrowser ?? (_ => Task.FromResult(false)));
         _signIn.Changed += () => Dispatcher.UIThread.Post(() => _syncSignIn?.Invoke());
+        _chatGPT = host.ChatGPT ?? new ChatGPTSignIn(_state, host.OpenBrowser ?? (_ => Task.FromResult(false)));
+        _chatGPT.Changed += () => Dispatcher.UIThread.Post(() => _syncSignIn?.Invoke());
         _recorder = new ShortcutRecorder(_state, action => Dispatcher.UIThread.Post(action)) { Input = host.Input };
         _recorder.Changed += SyncShortcuts;
         Width = 640;
@@ -146,6 +157,8 @@ internal sealed class SettingsWindow : Window
             Dispatcher.UIThread.Post(RefreshUpdateLine);
         else if (e.PropertyName is nameof(AppState.UsageStats) or nameof(AppState.MonthlyUsageStats))
             Dispatcher.UIThread.Post(ShowSpending);
+        else if (e.PropertyName is nameof(AppState.HasChatGPTSignIn) or nameof(AppState.ChatGPTModel))
+            Dispatcher.UIThread.Post(() => _syncSignIn?.Invoke());
     }
 
     public void Rebuild()
@@ -161,7 +174,9 @@ internal sealed class SettingsWindow : Window
         _tabs.Items.Add(Tab("Setup", BuildSetup()));
         _tabs.Items.Add(Tab("Voice", BuildVoice()));
         _tabs.Items.Add(Tab("Shortcuts", BuildShortcuts()));
-        _tabs.Items.Add(Tab("Schedule", new SchedulePage(_host.Scheduler ?? LocalScheduler.Shared, item => _host.RunScheduled?.Invoke(item))));
+        if (_host.Skills is { } skills) _tabs.Items.Add(Tab(SkillSettingsText.PageTitle, new SkillsPage(_state, skills)));
+        if (_host.MiniApps?.Invoke() is { } apps) _tabs.Items.Add(Tab(MiniAppsText.Page, new MiniAppsPage(apps)));
+        _tabs.Items.Add(Tab("Schedule", new SchedulePage(_host.Scheduler ?? LocalScheduler.Shared, item => _host.RunScheduled?.Invoke(item), _host.Skills?.Store)));
         _tabs.Items.Add(Tab("Privacy & Safety", BuildPrivacy()));
         _tabs.Items.Add(Tab("About", BuildAbout()));
         _tabs.SelectedIndex = Math.Min(selected, _tabs.Items.Count - 1);
@@ -203,31 +218,35 @@ internal sealed class SettingsWindow : Window
         if (!_state.HasUsablePrimaryProvider)
         {
             stack.Children.Add(UiKit.Section("Welcome to Benson",
-                UiKit.Text("Add a model provider key below. Benson uses your own key, so you pay the provider directly and nothing to Benson. Recommended: OpenRouter with DeepSeek V4.1 Flash.", 12, UiKit.Muted, wrap: true),
+                UiKit.Text("Add a model provider key below. Benson uses your own key, so you pay the provider directly and nothing to Benson.", 12, UiKit.Muted, wrap: true),
                 UiKit.Text(_host.PlatformSummary(), 12, UiKit.Accent, wrap: true)));
         }
 
         var shown = ShownProvider;
-        var providers = new (LLMProviderChoice, string)[]
+        var providers = new List<(LLMProviderChoice, string)>
         {
-            (LLMProviderChoice.OpenRouter, "OpenRouter"),
+            (LLMProviderChoice.OpenRouter, "OpenRouter (recommended)"),
             (LLMProviderChoice.Anthropic, "Anthropic"),
             (LLMProviderChoice.OpenAI, "OpenAI"),
             (LLMProviderChoice.Custom, "Custom / local (advanced)")
         };
-        var providerCombo = UiKit.Combo(providers, shown, v =>
+        // Not in a first setup: next to the recommended DeepSeek on OpenRouter it would be mistaken for it.
+        if (!IsSetup || shown == LLMProviderChoice.DeepSeek) providers.Insert(3, (LLMProviderChoice.DeepSeek, "DeepSeek"));
+        var providerCombo = UiKit.Combo(providers, shown.Listed(), v =>
         {
             _signIn.Cancel();
+            _chatGPT.Cancel();
             _providerPicked = true;
-            _state.ProviderChoice = v;
+            _state.PickProvider(v);
             Dispatcher.UIThread.Post(Rebuild);
         });
         providerCombo.Name = "ProviderCombo";
 
-        var account = shown switch
+        var account = shown.Listed() switch
         {
             LLMProviderChoice.OpenAI => SecretAccount.OpenAI,
             LLMProviderChoice.OpenRouter => SecretAccount.OpenRouter,
+            LLMProviderChoice.DeepSeek => SecretAccount.DeepSeek,
             LLMProviderChoice.Custom => SecretAccount.Custom,
             _ => SecretAccount.Anthropic
         };
@@ -235,7 +254,9 @@ internal sealed class SettingsWindow : Window
         _keyStatus = UiKit.Text(_host.Secrets.Exists(account) ? "A key is saved in your keyring." : "No key saved yet.", 11.5, UiKit.Muted, wrap: true);
         var keyRow = KeyRow(account, keyBox, _keyStatus);
 
-        var providerSection = UiKit.Section("Model provider", UiKit.Row("Provider", providerCombo));
+        var best = UiKit.Text(OpenRouterCatalog.BestInOurTests, 12, UiKit.Accent, wrap: true);
+        best.Name = "BestInOurTests";
+        var providerSection = UiKit.Section("Model provider", best, UiKit.Row("Provider", providerCombo));
         var providerRows = (StackPanel)providerSection.Child!;
         _syncSignIn = null;
         if (shown == LLMProviderChoice.OpenRouter && !_state.HasOpenRouterKey)
@@ -243,14 +264,27 @@ internal sealed class SettingsWindow : Window
             providerRows.Children.Add(BuildSignIn(keyBox));
             providerRows.Children.Add(UiKit.Text("Or paste a key", 12.5));
         }
+        // A first setup offers the plan above the key, and Settings a choice between the two.
+        bool isOnPlan = shown.Listed() == LLMProviderChoice.OpenAI && (IsSetup ? ChatGPTSignIn.IsUsed(_state) : shown == LLMProviderChoice.ChatGPT);
+        if (shown.Listed() == LLMProviderChoice.OpenAI)
+        {
+            if (!IsSetup) providerRows.Children.Add(BuildOpenAIAccess(shown));
+            if (isOnPlan || (IsSetup && !_state.HasOpenAIKey)) providerRows.Children.Add(BuildChatGPT(keyBox));
+            if (IsSetup && !isOnPlan && !_state.HasOpenAIKey) providerRows.Children.Add(UiKit.Text("Or paste a key", 12.5));
+        }
+        keyRow.IsVisible = _keyStatus.IsVisible = !isOnPlan;
         providerRows.Children.Add(keyRow);
         providerRows.Children.Add(_keyStatus);
         switch (shown)
         {
+            case LLMProviderChoice.ChatGPT or LLMProviderChoice.OpenAI when isOnPlan:
+                break;
             case LLMProviderChoice.OpenRouter:
                 var modelId = TextField(_state.OpenRouterModelId, v => _state.OpenRouterModelId = v);
                 providerRows.Children.Add(UiKit.Row("Model", modelId, $"The OpenRouter model ID, for example {OpenRouterCatalog.DefaultModel}."));
-                providerRows.Children.Add(UiKit.Row("Quick pick", QuickPicks(), OpenRouterCatalog.QuickPickNote));
+                // Beside the two buttons there is no room for so many words.
+                providerRows.Children.Add(UiKit.Row("Quick pick", QuickPicks()));
+                providerRows.Children.Add(UiKit.Text(OpenRouterCatalog.QuickPickNote, 11, UiKit.Muted, wrap: true));
                 // Not in a first setup, which asks for no more than it needs.
                 if (_host.LoadModels is { } load && !IsSetup)
                 {
@@ -261,13 +295,25 @@ internal sealed class SettingsWindow : Window
                     }));
                 }
                 break;
+            case LLMProviderChoice.DeepSeek:
+                var note = UiKit.Text(DeepSeekCatalog.NoteFor(_state.DeepSeekModelId), 11.5, UiKit.Muted, wrap: true);
+                note.Name = "DeepSeekNote";
+                var models = UiKit.Combo(DeepSeekCatalog.SuggestedModels.Select(id => (id, DeepSeekCatalog.DisplayName(id))), _state.DeepSeekModelId, id =>
+                {
+                    _state.DeepSeekModelId = id;
+                    note.Text = DeepSeekCatalog.NoteFor(id);
+                });
+                models.Name = "DeepSeekModelCombo";
+                providerRows.Children.Add(UiKit.Row("Model", models));
+                providerRows.Children.Add(note);
+                break;
             case LLMProviderChoice.Custom:
                 foreach (var row in EndpointRows()) providerRows.Children.Add(row);
                 break;
             default:
-                providerRows.Children.Add(UiKit.Row("Model", UiKit.Text(TunedModelName(shown), 12, UiKit.Muted), shown == LLMProviderChoice.OpenAI ? $"The OpenAI model {AssistantName.Current} uses." : $"The Claude model {AssistantName.Current} uses."));
+                providerRows.Children.Add(UiKit.Row("Model", UiKit.Text(TunedModelName(shown), 12, UiKit.Muted), shown.Listed() == LLMProviderChoice.OpenAI ? $"The OpenAI model {AssistantName.Current} uses." : $"The Claude model {AssistantName.Current} uses."));
                 if (IsSetup) break;
-                providerRows.Children.Add(shown == LLMProviderChoice.OpenAI
+                providerRows.Children.Add(shown.Listed() == LLMProviderChoice.OpenAI
                     ? UiKit.Row("GPT-6.1 Terra for screenshots", UiKit.Toggle(_state.UseOpenAITerraForVision, v => _state.UseOpenAITerraForVision = v),
                         "Stronger vision on steps with a screenshot, at about 10 times the token price of GPT-6 Luna.")
                     : UiKit.Row("Server-side web search", UiKit.Toggle(_state.EnableAnthropicWebSearch, v => _state.EnableAnthropicWebSearch = v),
@@ -291,8 +337,9 @@ internal sealed class SettingsWindow : Window
         });
         launchAtLogin.Name = "LaunchAtLogin";
         stack.Children.Add(UiKit.Section("Behaviour",
-            UiKit.Row("Effort", effort, "Fast acts right away, and thinks first only when you ask for a lot at once. Balanced thinks a little before every step. Thorough thinks carefully before every step. It is best for hard tasks, but slower and costs more."),
+            UiKit.Row("Effort", effort, _state.ProviderChoice == LLMProviderChoice.DeepSeek ? DeepSeekCatalog.EffortNote : "Fast acts right away, and thinks first only when you ask for a lot at once. Balanced thinks a little before every step. Thorough thinks carefully before every step. It is best for hard tasks, but slower and costs more."),
             UiKit.Row("Show the bar when idle", UiKit.Toggle(_state.AlwaysShowCommandBar, v => _state.AlwaysShowCommandBar = v), $"The resting \"Ask {AssistantName.Current}\" bar at the top of the screen. It goes away while listening is off. Drag it to move it; right-click it to put it back."),
+            UiKit.Row(MascotText.Title, UiKit.Toggle(_state.ShowsMascot, v => _state.ShowsMascot = v), MascotText.Detail),
             UiKit.Row("Launch at login", launchAtLogin, $"Opens {AssistantName.Current} when you sign in, so it is always ready.")));
         stack.Children.Add(BuildSpending());
 
@@ -371,6 +418,37 @@ internal sealed class SettingsWindow : Window
         };
     }
 
+    /// <summary>OpenAI by key or on the user's own plan. Only the rows of the one that is chosen show below.</summary>
+    private Control BuildOpenAIAccess(LLMProviderChoice shown)
+    {
+        var access = UiKit.Combo([(LLMProviderChoice.OpenAI, ChatGPTSignIn.ByKey), (LLMProviderChoice.ChatGPT, ChatGPTSignIn.ByPlan)], shown, v =>
+        {
+            _chatGPT.Cancel();
+            _state.ProviderChoice = v;
+            Dispatcher.UIThread.Post(Rebuild);
+        });
+        access.Name = "OpenAIAccessCombo";
+        return UiKit.Row(ChatGPTSignIn.AccessTitle, access, ChatGPTSignIn.AccessDetail(shown));
+    }
+
+    private ChatGPTPanel BuildChatGPT(TextBox keyBox)
+    {
+        var panel = new ChatGPTPanel(_state, _chatGPT, _host.OpenBrowser ?? (_ => Task.FromResult(false)), asNewAccount => _ = SignInToChatGPTAsync(keyBox, asNewAccount), IsSetup);
+        _syncSignIn = panel.Sync;
+        return panel;
+    }
+
+    private async Task SignInToChatGPTAsync(TextBox keyBox, bool asNewAccount)
+    {
+        keyBox.Text = string.Empty;
+        if (!await _chatGPT.StartAsync(asNewAccount) || _disposed) return;
+        _state.ProviderChoice = LLMProviderChoice.ChatGPT;
+        if (IsSetup) _chatGPT.EndWelcome();
+        Rebuild();
+        // Benson comes back in front of the browser.
+        if (IsVisible) Activate();
+    }
+
     private async Task SignInAsync(TextBox keyBox)
     {
         keyBox.Text = string.Empty;
@@ -415,7 +493,7 @@ internal sealed class SettingsWindow : Window
     }
 
     private static string TunedModelName(LLMProviderChoice provider) =>
-        provider == LLMProviderChoice.OpenAI ? "GPT-6 Luna" : "Claude Haiku 5.5";
+        provider.Listed() == LLMProviderChoice.OpenAI ? "GPT-6 Luna" : "Claude Haiku 5.5";
 
     /// <summary>
     /// The one Advanced section: the stop shortcut, terminal commands and the browser bridge. Collapsed, and its open
@@ -435,15 +513,21 @@ internal sealed class SettingsWindow : Window
     {
         var limit = UiKit.Row("Daily spending limit", UiKit.Combo(DailyLimitChoices(), _state.DailySpendLimitUsd, v => _state.DailySpendLimitUsd = v),
             $"{AssistantName.Current} asks before paid models cost more than this in a day. Today so far: {SpendingGuard.FormatUsd(_state.TodaySpendUsd)}. A command that passes {SpendingGuard.FormatUsd(SpendingGuard.FirstCommandCheckpointUsd)} asks first.");
-        (_sessionCost, _monthCost) = (null, null);
+        (_sessionCost, _monthCost, _quarterCost, _providerCost, _providerRow) = (null, null, null, null, null);
         // Before the first command there is nothing to show.
         if (IsSetup) return UiKit.Section("Spending", limit);
         _sessionCost = UiKit.Text(string.Empty, 12, UiKit.Muted);
         _monthCost = UiKit.Text(string.Empty, 12, UiKit.Muted);
+        _quarterCost = UiKit.Text(string.Empty, 12, UiKit.Muted);
+        _providerCost = UiKit.Text(string.Empty, 12, UiKit.Muted);
+        _providerCost.TextAlignment = TextAlignment.Right;
+        _providerRow = UiKit.Row("By provider", _providerCost, "Who the last 30 days were paid to.");
         ShowSpending();
         return UiKit.Section("Spending",
             UiKit.Row("This session", _sessionCost, "Since the current session began."),
             UiKit.Row("Last 30 days", _monthCost, "Estimated from token counts. Models on this computer are free."),
+            UiKit.Row("Last 90 days", _quarterCost, "Days from before this was kept are missing at first."),
+            _providerRow,
             limit);
     }
 
@@ -451,11 +535,17 @@ internal sealed class SettingsWindow : Window
     {
         if (_sessionCost is { } session) session.Text = _state.UsageStats.FormattedCost;
         if (_monthCost is { } month) month.Text = _state.MonthlyUsageStats.FormattedCost;
+        if (_quarterCost is { } quarter) quarter.Text = _state.CostOf90Days;
+        if (_providerCost is null || _providerRow is null) return;
+        _providerCost.Text = _state.CostByProvider;
+        _providerRow.IsVisible = _providerCost.Text.Length > 0;
     }
 
     private Border BuildMemory()
     {
         var detail = UiKit.Text(JarvisMemoryStore.Detail(_state.UsesMemory), 11, UiKit.Muted, wrap: true);
+        var learns = UiKit.Toggle(_state.LearnsFacts, on => _state.LearnsFacts = on);
+        learns.IsEnabled = _state.UsesMemory;
         var shortcuts = UiKit.Text(VoiceShortcutStore.Detail, 11, UiKit.Muted, wrap: true);
         var clearShortcuts = UiKit.Button("Clear", () =>
         {
@@ -466,7 +556,7 @@ internal sealed class SettingsWindow : Window
         return UiKit.Section("Memory and voice shortcuts",
             UiKit.Row("Personal memory", UiKit.Toggle(_state.UsesMemory, on =>
             {
-                _state.UsesMemory = on;
+                _state.UsesMemory = learns.IsEnabled = on;
                 detail.Text = JarvisMemoryStore.Detail(on);
             })),
             detail,
@@ -484,6 +574,7 @@ internal sealed class SettingsWindow : Window
                     }, destructive: true)
                 }
             },
+            UiKit.Row(JarvisMemoryStore.LearnsTitle, learns, JarvisMemoryStore.LearnsDetail),
             UiKit.Text(VoiceShortcutStore.Title, 12.5),
             shortcuts,
             new StackPanel
@@ -655,6 +746,8 @@ internal sealed class SettingsWindow : Window
         _state.RefreshSecretStatus();
         // A first setup shows OpenRouter before it is the provider in use.
         if (account == SecretAccount.OpenRouter) _state.ProviderChoice = LLMProviderChoice.OpenRouter;
+        // Whoever saves a key uses it, and not a plan they are not signed in to.
+        if (account == SecretAccount.OpenAI && _state.ProviderChoice == LLMProviderChoice.ChatGPT) _state.ProviderChoice = LLMProviderChoice.OpenAI;
         if (account is SecretAccount.GeminiDecision or SecretAccount.Jev)
         {
             status.Text = "Key saved.";
@@ -664,6 +757,7 @@ internal sealed class SettingsWindow : Window
         {
             SecretAccount.OpenAI => ApiKeyValidationTarget.OpenAI,
             SecretAccount.OpenRouter => ApiKeyValidationTarget.OpenRouter,
+            SecretAccount.DeepSeek => ApiKeyValidationTarget.DeepSeek,
             SecretAccount.Custom => ApiKeyValidationTarget.Custom(_state.CustomBaseUrl),
             _ => ApiKeyValidationTarget.Anthropic
         };
@@ -998,6 +1092,11 @@ internal sealed class SettingsWindow : Window
             hidden));
         stack.Children.Add(UiKit.Section("Conversations",
             UiKit.Row(ConversationMemory.Title, UiKit.Toggle(_state.RemembersConversation, on => _state.RemembersConversation = on), ConversationMemory.Detail)));
+        if (_host.BackgroundTasks?.Invoke() is { } tasks)
+            stack.Children.Add(UiKit.Section("Background tasks",
+                UiKit.Row(OwnBrowserText.Title, UiKit.Button(OwnBrowserText.Clear, () => _ = tasks.ClearAsync(), tip: OwnBrowserText.ClearHelp), OwnBrowserText.Detail)));
+        else if (_host.NoOwnBrowser?.Invoke() is { } why)
+            stack.Children.Add(UiKit.Section("Background tasks", UiKit.Text(OwnBrowserText.Title, 13), UiKit.Text(why, 12, UiKit.Muted, wrap: true)));
         stack.Children.Add(UiKit.Section("Safety",
             UiKit.Row("Confirm risky actions", UiKit.Toggle(_state.RequireVoiceConfirmation, v => _state.RequireVoiceConfirmation = v),
                 "Ask before deleting, buying, sending or changing settings. Anything after reading web or message content always asks.")));
@@ -1132,6 +1231,7 @@ internal sealed class SettingsWindow : Window
         _state.PropertyChanged -= OnStateChanged;
         _state.LogChanged -= OnLogChanged;
         _signIn.Cancel();
+        _chatGPT.Cancel();
         _recorder.Stop();
         _disposed = true;
         try { Close(); } catch { }

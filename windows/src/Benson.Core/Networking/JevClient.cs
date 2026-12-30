@@ -26,6 +26,10 @@ public readonly struct JevAccess
     public bool ViaOpenRouter { get; }
     public Uri Endpoint => ViaOpenRouter ? OpenRouterEndpoint : TypeSafeEndpoint;
 
+    /// <summary>How a Jev key of its own is called where the cost is shown.</summary>
+    internal const string OwnKey = "Jev";
+    internal string Provider => ViaOpenRouter ? "OpenRouter" : OwnKey;
+
     public static JevAccess TypeSafe(string key) => new(key, viaOpenRouter: false);
     public static JevAccess OpenRouter(string key) => new(key, viaOpenRouter: true);
 }
@@ -135,7 +139,7 @@ public sealed class JevClient
 
         double addrProb = ExtractNoul(resp.Value.Answers, "addressed_to_assistant") ?? 1.0;
         double sleepProb = ExtractNoul(resp.Value.Answers, "wants_sleep") ?? 0.0;
-        return new JevVoiceTriage(addrProb, sleepProb, resp.Value.InputTokens, resp.Value.LatencyMs, resp.Value.CostUsd);
+        return new JevVoiceTriage(addrProb, sleepProb, resp.Value.InputTokens, resp.Value.LatencyMs, resp.Value.CostUsd, access.Provider);
     }
 
     /// <summary>

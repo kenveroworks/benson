@@ -11,6 +11,8 @@ struct RoomVoices {
         var start: Int64
         var end: Int64
         var score: Float
+        /// Seconds of speech in it.
+        var speech = 1.0
     }
 
     enum Voice: Equatable, Sendable { case user, someoneElse }
@@ -56,6 +58,12 @@ struct RoomVoices {
 
     func heardSomeoneElse(since start: Int64, until end: Int64 = .max) -> Bool {
         looks(since: start).contains { Self.voice($0) == .someoneElse && $0.start < end - Self.window / 2 }
+    }
+
+    /// Someone else was talking since `start`, and it was more than a word: the user's own "allow" can score below
+    /// `isSomeoneElse`. Of 2,000 looks at the user's own voice with 0.7 s of speech in them, none did.
+    func heardSomeoneElseTalking(since start: Int64) -> Bool {
+        looks(since: start).contains { Self.voice($0) == .someoneElse && $0.speech >= VoiceCheck.enoughSeconds }
     }
 
     /// The user said something since `start`, and what goes on now is only other people.

@@ -13,8 +13,8 @@ struct WrittenDate: Equatable {
     init(day: Day? = nil, time: Time? = nil) { (self.day, self.time) = (day, time) }
 
     /// nil when `text` is neither, or leaves something open, such as the year. `order`: how a day is written where the field
-    /// is, which tells what "05/07/2027" means.
-    init?(_ text: String, order: [DatePart]) {
+    /// is, which tells what "05/07/2027" means. `inField`: it is meant for a date field, so it can be a short one, see `shortDay`.
+    init?(_ text: String, order: [DatePart], inField: Bool = false, thisYear: Int = Calendar(identifier: .gregorian).component(.year, from: Date())) {
         var rest = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !rest.isEmpty, rest.count <= 60, let (time, range) = Self.time(in: rest) else { return nil }
         self.time = time
@@ -23,7 +23,7 @@ struct WrittenDate: Equatable {
         // "2027-07-05T14:30": what is left ends with the "T".
         if time != nil, rest.last == "T", rest.dropLast().last?.isNumber == true { rest.removeLast() }
         if !rest.isEmpty {
-            guard let day = Self.day(in: rest, order: order) else { return nil }
+            guard let day = Self.day(in: rest, order: order) ?? (inField ? Self.shortDay(in: rest, thisYear: thisYear) : nil) else { return nil }
             self.day = day
         }
         guard day != nil || time != nil else { return nil }
@@ -77,12 +77,31 @@ struct WrittenDate: Equatable {
         return existing(year, month, day)
     }
 
-    private static func month(_ year: Int?, _ month: Int?) -> Day? {
+    /// "25122027" or "12/25/27". Such a day is written in different orders, so it counts only when it can be no other one:
+    /// "07052027" and "05/07/27" are not clear, and "25/12/27" is also 27 December 2025.
+    private static func shortDay(in text: String, thisYear: Int) -> Day? {
+        func only(_ ways: [Day?]) -> Day? {
+            let days = ways.compactMap { $0 }
+            return days.allSatisfy { $0 == days[0] } ? days.first : nil
+        }
+        if let found = text.wholeMatch(of: /(\d\d)(\d\d)(\d\d)(\d\d)/) {
+            let (a, b, c, d) = (Int(found.1) ?? 0, Int(found.2) ?? 0, Int(found.3) ?? 0, Int(found.4) ?? 0)
+            // Nobody means the year 1213.
+            return only([existing(c * 100 + d, b, a), existing(c * 100 + d, a, b), existing(a * 100 + b, c, d)].filter { (1900...2099).contains($0?.year ?? 0) })
+        }
+        guard let found = text.wholeMatch(of: /(\d{1,2})\s?[-\/.\s]\s?(\d{1,2})\s?[-\/.\s]\s?(\d\d)\.?/) else { return nil }
+        let (a, b, c) = (Int(found.1) ?? 0, Int(found.2) ?? 0, Int(found.3) ?? 0)
+        guard found.1.count == 1 || existing(2000 + a, b, c) == nil else { return nil }
+        // A passport or a card runs for up to ten years. A later year could as well be one of the last century.
+        return only([existing(2000 + c, b, a), existing(2000 + c, a, b)]).flatMap { $0.year <= thisYear + 10 ? $0 : nil }
+    }
+
+    static func month(_ year: Int?, _ month: Int?) -> Day? {
         guard let year, let month, year > 0, (1...12).contains(month) else { return nil }
         return Day(year: year, month: month, day: nil)
     }
 
-    private static func existing(_ year: Int, _ month: Int, _ day: Int) -> Day? {
+    static func existing(_ year: Int, _ month: Int, _ day: Int) -> Day? {
         let parts = DateComponents(calendar: Calendar(identifier: .gregorian), year: year, month: month, day: day)
         return (1...9999).contains(year) && parts.isValidDate ? Day(year: year, month: month, day: day) : nil
     }
@@ -192,7 +211,7 @@ enum DateField {
         case 2 where wanted.time != nil: kinds = Array(clock.prefix(2))
         case 3 where !hasHalf && wanted.day?.day != nil: kinds = order
         case 3 where hasHalf && wanted.time != nil || (wanted.time?.second ?? 0) > 0: kinds = clock
-        case 5, 6 where wanted.day == nil || wanted.day?.day != nil: kinds = order + clock.prefix(numbers - 3)
+        case 5...6 where wanted.day == nil || wanted.day?.day != nil: kinds = order + clock.prefix(numbers - 3)
         default: return nil
         }
         // In some languages the half of the day stands before the hour.
@@ -255,9 +274,9 @@ enum DateField {
 
 extension AccessibilityEngine {
     /// The small boxes of a date field, from left to right.
-    private func boxes(of field: AXUIElement) -> [AXUIElement] {
+    func boxes(of field: AXUIElement, levels: Int = 4) -> [AXUIElement] {
         var found: [AXUIElement] = [], level = [field]
-        for _ in 0..<4 where found.isEmpty && !level.isEmpty {
+        for _ in 0..<levels where found.isEmpty && !level.isEmpty {
             level = level.flatMap { el -> [AXUIElement] in
                 var raw: CFTypeRef?
                 guard AXUIElementCopyAttributeValue(el, kAXChildrenAttribute as CFString, &raw) == .success else { return [] }
@@ -276,7 +295,7 @@ extension AccessibilityEngine {
         return abs(number) < 1e9 ? Int(number) : nil
     }
 
-    private func read(_ box: AXUIElement) -> DateField.Box {
+    func read(_ box: AXUIElement) -> DateField.Box {
         let least = number(in: box, kAXMinValueAttribute), most = number(in: box, kAXMaxValueAttribute)
         let range = least.flatMap { least in most.flatMap { least < $0 || least == $0 && least > 0 ? least...$0 : nil } }
         return .init(number: number(in: box), says: stringAttr(box, kAXValueDescriptionAttribute), range: range)
@@ -314,40 +333,70 @@ extension AccessibilityEngine {
         return nil
     }
 
-    /// Typed text that is meant for the date field with the keyboard. nil when the keyboard is elsewhere, or the text is no
-    /// whole date or time, such as a single part of it.
-    func typeDate(_ text: String) -> (ok: Bool, detail: String)? {
-        guard let field = dateFieldWithKeyboard(), WrittenDate(text, order: DateField.order()) != nil else { return nil }
-        return writeDate(text, in: field, what: TargetResolver.describe(role: stringAttr(field, kAXRoleAttribute) ?? "", title: stringAttr(field, kAXTitleAttribute) ?? ""))
-    }
-
     /// Puts a date or a time into `field`, whose app is in front. The field then says itself what it holds: some say yes to
     /// a value and leave everything as it was.
     func writeDate(_ text: String, in field: AXUIElement, what: String) -> (ok: Bool, detail: String) {
+        guard let wanted = WrittenDate(text, order: DateField.order(), inField: true) else { return (false, DateField.notADateDetail(what, text)) }
+        return write(wanted, text, in: field, what: what)
+    }
+
+    /// `inOrder`: what each box is for, when the date was read in the order of the boxes.
+    func write(_ wanted: WrittenDate, _ text: String, inOrder: [DatePart]? = nil, in field: AXUIElement, what: String) -> (ok: Bool, detail: String) {
         let likely = DateField.order()
-        guard let wanted = WrittenDate(text, order: likely) else { return (false, DateField.notADateDetail(what, text)) }
         InputClock.noteInput()
         let boxes = boxes(of: field)
         guard !boxes.isEmpty else { return writeNativeDate(wanted, in: field, what: what) }
-        let read = boxes.map(read), halves = read.map(\.isHalf), known = DateField.parts(byRange: read, order: likely)
+        let read = boxes.map(read), halves = read.map(\.isHalf), known = inOrder ?? DateField.parts(byRange: read, order: likely)
         for order in known == nil ? DateField.orders(likely: likely) : [likely] {
             guard let parts = known ?? DateField.parts(isHalf: halves, wanted: wanted, order: order), DateField.fits(wanted, parts) else { return (false, DateField.notADateDetail(what, text)) }
-            let hasHalf = parts.contains(.half)
-            let isIn = zip(zip(boxes, read), parts).allSatisfy { both, part in
-                let (box, was) = both
-                guard let number = DateField.number(part, of: wanted, hasHalf: hasHalf) else { return true }
-                return part == .half ? choose(half: number + (was.range?.lowerBound ?? 0), in: box) : type(DateField.digits(number, for: part), number, in: box)
-            }
+            let hasHalf = parts.contains(.half), isIn = fill(boxes, read, parts, with: parts.map { DateField.number($0, of: wanted, hasHalf: hasHalf) }) == nil
             if InputInjector.shared.isSecureInputActive() { return (false, "Paused: macOS Secure Input active") }
             let isRight = { DateField.detail(what, wanted: wanted, holds: self.dateHeld(in: field)).ok }
             if isIn, waits(DateField.tellsMs, for: isRight) { break }
+            // It says nothing while a box is empty, so nor does it say that the order was wrong.
+            if isIn, boxes.contains(where: { self.read($0).isEmpty }) { break }
             // Without a day there is no order that could be wrong.
             if known != nil || wanted.day == nil || !parts.contains(.day) { break }
         }
         return DateField.detail(what, wanted: wanted, holds: dateHeld(in: field))
     }
 
-    private func bring(keyboardTo box: AXUIElement) -> Bool {
+    /// Takes out what is in each box of `field`, whose app is in front.
+    func emptyDate(in field: AXUIElement, what: String) -> (ok: Bool, detail: String) {
+        let boxes = boxes(of: field)
+        guard !boxes.isEmpty else { return (false, "\(what) always holds a date, so it was not emptied.") }
+        InputClock.noteInput()
+        // One that takes a single number cannot be changed.
+        func isFull(_ box: AXUIElement) -> Bool {
+            let now = read(box)
+            return !now.isEmpty && now.range?.count != 1
+        }
+        for box in boxes {
+            for _ in 0..<2 where isFull(box) && bring(keyboardTo: box) {
+                if InputInjector.shared.isSecureInputActive() { return (false, "Paused: macOS Secure Input active") }
+                _ = InputInjector.shared.pressKey("delete")
+                _ = waits(DateField.takesMs) { !isFull(box) }
+            }
+        }
+        guard boxes.contains(where: isFull) else { return (true, "\(what) is empty now") }
+        let left = dateHeld(in: field)?.text ?? boxes.map(read).filter { !$0.isEmpty }.compactMap { $0.says ?? $0.number.map(String.init) }.joined(separator: " ")
+        return (false, "\(what) still holds \(left)")
+    }
+
+    /// Types a number into each of the boxes from `first` on, and leaves those as they are for which there is none. Returns the
+    /// one that did not take its number.
+    func fill(_ boxes: [AXUIElement], _ was: [DateField.Box], _ parts: [DatePart], from first: Int = 0, with numbers: [Int?]) -> Int? {
+        for (at, number) in zip(first..., numbers) {
+            // One that takes a single number cannot be changed.
+            guard let number, was[at].range?.count != 1 else { continue }
+            let digits = DateField.digits(number, for: parts[at])
+            guard parts[at] == .half ? choose(half: number + (was[at].range?.lowerBound ?? 0), in: boxes[at]) : type(digits, number, in: boxes[at]) else { return at }
+            noteFilled(boxes[at], with: digits, mayPassOn: at + 1 < boxes.count)
+        }
+        return nil
+    }
+
+    func bring(keyboardTo box: AXUIElement) -> Bool {
         AXUIElementSetAttributeValue(box, kAXFocusedAttribute as CFString, kCFBooleanTrue)
         return waits(DateField.keyboardMs) { self.focused().map { CFEqual($0, box) } == true }
     }

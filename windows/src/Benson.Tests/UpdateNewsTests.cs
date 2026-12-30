@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using Benson.Core.Models;
 using Benson.Core.Networking;
+using Benson.Core.Security;
 using Benson.Core.State;
 using Benson.Core.Updates;
 using NUnit.Framework;
@@ -38,7 +39,13 @@ public sealed class UpdateNewsTests
                     return Starts;
                 },
                 OpenPage = () => Did.Add("page"),
-                Write = () => Did.Add("write"),
+                OtherModel = () => Model,
+                UseOtherModel = () =>
+                {
+                    Did.Add("model");
+                    Model = null;
+                },
+                OpenEmailList = () => Did.Add("news"),
                 Log = _ => { },
                 Recall = () => Memory,
                 Remember = kept => Memory = kept,
@@ -54,6 +61,7 @@ public sealed class UpdateNewsTests
         public bool CanUpdate { get; set; } = true;
         public bool Starts { get; set; } = true;
         public bool InstallsWhenIdle { get; set; } = true;
+        public OtherModel? Model { get; set; }
         public UpdateNotes? Newest { get; set; }
         public List<string> Shown { get; } = [];
         public List<string> Did { get; } = [];
@@ -68,6 +76,87 @@ public sealed class UpdateNewsTests
                 News.Tick();
             }
         }
+    }
+
+    // ---------------- another model or DeepSeek ----------------
+
+    private const string AboutModel = "Switch to DeepSeek?";
+
+    [Test]
+    public void WhoeverWorksWithAnotherModelIsAskedOnce()
+    {
+        var one = new Stage { Model = new(OtherModelKind.Haiku) };
+        one.News.AskAboutModel();
+        one.Run(70);
+        Assert.That(one.Shown, Is.EqualTo(new[] { AboutModel }));
+        one.News.Answer(yes: false);
+        Assert.That(one.Did, Is.Empty, "nothing changes without a yes");
+        var again = new Stage(one.Memory) { Model = new(OtherModelKind.Haiku) };
+        again.News.AskAboutModel();
+        again.Run(300);
+        Assert.That(again.Shown, Is.Empty);
+        Assert.That(again.News.HasStarted("1.2.4", isUpdate: true), Is.True, "the answer has nothing to do with the cards about versions");
+    }
+
+    [Test]
+    public void AYesChangesTheModelAndSilenceDoesNot()
+    {
+        Stage yes = new() { Model = new(OtherModelKind.Haiku) }, silent = new() { Model = new(OtherModelKind.Haiku) };
+        foreach (var one in new[] { yes, silent })
+        {
+            one.News.AskAboutModel();
+            one.Run(70);
+        }
+        yes.News.Answer(yes: true);
+        Assert.That(yes.Did, Is.EqualTo(new[] { "model" }));
+        silent.Run(60);
+        Assert.That(silent.Shown, Is.EqualTo(new[] { AboutModel, "-" }), "it goes by itself");
+        Assert.That(silent.Did, Is.Empty);
+        silent.News.AskAboutModel();
+        silent.Run(300);
+        Assert.That(silent.Shown, Has.Count.EqualTo(2));
+    }
+
+    [Test]
+    public void NobodyIsAskedWhoWorksWithDeepSeekOrHasDecided()
+    {
+        foreach (var one in new[] { new Stage(), new Stage(new() { ModelIsDecided = true }) { Model = new(OtherModelKind.Haiku) } })
+        {
+            one.News.AskAboutModel();
+            one.Run(300);
+            Assert.That(one.Shown, Is.Empty);
+        }
+    }
+
+    [Test]
+    public void TheCardIsAboutWhatTheyWorkWith([Values] OtherModelKind kind)
+    {
+        var one = new Stage { Model = new(kind, NeedsSignIn: true) };
+        one.News.AskAboutModel();
+        one.Run(70);
+        Assert.That(one.News.Card?.Model, Is.EqualTo(one.Model));
+        Assert.That(one.News.Card?.Title, Is.EqualTo(kind == OtherModelKind.DeepSeekItself ? "Switch to OpenRouter?" : AboutModel));
+    }
+
+    [Test]
+    public void TheModelWaitsForTheCardAboutTheVersionAndForAQuietMoment()
+    {
+        var one = new Stage { Model = new(OtherModelKind.Haiku), IsPointerOnCard = true };
+        Assert.That(one.News.HasStarted("1.2.4", isUpdate: true), Is.True);
+        one.News.AskAboutModel();
+        one.Run(200);
+        Assert.That(one.Shown, Is.EqualTo(new[] { "Benson 1.2.4 is here" }));
+        one.IsPointerOnCard = false;
+        one.News.Answer(yes: true);
+        one.IsRight = false;
+        one.Run(200);
+        Assert.That(one.Shown, Has.Count.EqualTo(2), "nobody is there");
+        one.IsRight = true;
+        for (int second = 0; second < 61 && one.Shown.Count == 2; second++) one.Run(1);
+        Assert.That(one.Shown[^1], Is.EqualTo(AboutModel));
+        one.News.MakeRoom();
+        one.Run(61);
+        Assert.That(one.Shown.Count(s => s == AboutModel), Is.EqualTo(2), "it was hardly there");
     }
 
     // ---------------- after an update ----------------
@@ -151,12 +240,12 @@ public sealed class UpdateNewsTests
         one.News.HasStarted("1.2.0", isUpdate: true);
         one.Run(10);
         one.News.Answer(yes: false);
-        Assert.That(one.Did, Is.EqualTo(new[] { "write" }));
+        Assert.That(one.Did, Is.EqualTo(new[] { "news" }));
         Assert.That(one.News.Card, Is.Null);
         one.News.ShowAgain("1.2.0");
         Assert.That(one.News.Card?.Kind, Is.EqualTo(UpdateCardKind.IsHere), "from Settings, as often as they like");
         one.News.Answer(yes: true);
-        Assert.That(one.Did, Is.EqualTo(new[] { "write" }));
+        Assert.That(one.Did, Is.EqualTo(new[] { "news" }));
         Assert.That(one.News.Card, Is.Null);
     }
 
@@ -373,9 +462,10 @@ public sealed class UpdateNewsTests
     [Test]
     public void WhatIsReadIsKeptShort()
     {
-        var notes = new UpdateNotes("1.2.0", "  ", [" One\n two ", "", new string('x', 400), "3", "4", "5"]);
+        var notes = new UpdateNotes("1.2.0", "  ", [" One\n two ", "", new string('x', 400), "3", "4", "5", "6", "7", "And more", "9"]);
         Assert.That(notes.Important, Is.Null);
-        Assert.That(notes.Lines, Has.Count.EqualTo(4));
+        Assert.That(notes.Lines, Has.Count.EqualTo(8));
+        Assert.That(notes.Lines.TakeLast(3), Is.EqualTo(new[] { "6", "7", "And more" }));
         Assert.That(notes.Lines[0], Is.EqualTo("One two"));
         Assert.That(notes.Lines[1], Has.Length.EqualTo(UpdateNotes.LongestLine));
         Assert.That(((string[])["1.2.0", "1.2.1", "1.1.2.1", "1.2"]).Select(v => new UpdateNotes(v).ShortVersion), Is.EqualTo(new[] { "1.2", "1.2.1", "1.1.2.1", "1.2" }));

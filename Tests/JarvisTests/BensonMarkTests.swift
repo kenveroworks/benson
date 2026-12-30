@@ -23,7 +23,7 @@ final class BensonMarkTests: XCTestCase {
     func testAStillMarkHasNoAnimations() throws {
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 40, height: 40), styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        let mark = BensonMarkView(size: 30, showsPointer: true)
+        let mark = BensonMarkView(size: 30, figure: .pointer)
         window.contentView?.addSubview(mark)
         defer { VoiceMeterState.shared.update(0) }
 
@@ -31,7 +31,7 @@ final class BensonMarkTests: XCTestCase {
         let moving = { (disc.sublayers ?? []).filter { $0.animation(forKey: "motion") != nil }.count }
         let innerRing = try XCTUnwrap(disc.sublayers?[2])
 
-        for (motion, layers) in [(BensonMark.Motion.breathing, 3), (.pulsing, 3), (.tapping, 1), (.still, 0), (.voice, 0)] {
+        for (motion, layers) in [(BensonMark.Motion.breathing, 3), (.pulsing, 3), (.tapping, 1), (.happy, 3), (.still, 0), (.voice, 0)] {
             mark.show(.blue, motion: motion)
             XCTAssertEqual(moving(), layers, "\(motion)")
         }
@@ -45,7 +45,7 @@ final class BensonMarkTests: XCTestCase {
     }
 
     func testAFadedMarkFadesAsOnePicture() throws {
-        let mark = BensonMarkView(size: 30, showsPointer: true)
+        let mark = BensonMarkView(size: 30, figure: .pointer)
         mark.show(.amber, motion: .still, strength: 0.75)
         let disc = try XCTUnwrap(mark.layer?.sublayers?.first)
         XCTAssertEqual(disc.opacity, 0.75)

@@ -54,6 +54,13 @@ public sealed record WatchOrder
 
     internal static string Upto(string text, int most) => text.Length <= most ? text : text[..(char.IsHighSurrogate(text[most - 1]) ? most - 1 : most)];
 
+    /// <summary>What the user hears when the task that began it is over.</summary>
+    public string Promise => $"I'm watching until {Condition}.";
+
+    /// <summary>As the last step of a reply that goes on it is only a wait for the next look, and that comes without it.</summary>
+    internal static bool IsOnlyAWait(StepOutcome? last, bool goesOn) => goesOn && last is { Ok: true, Step.Op: "watch_screen" };
+    internal const string OnlyAWait = "not watching: each reply brings a fresh picture anyway. To be called later, make `watch_screen` the last step of a reply with more_steps false";
+
     public bool IsOnlyToTell => Next.Length == 0;
 
     /// <summary>For the bar and the menu.</summary>

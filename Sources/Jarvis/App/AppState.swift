@@ -11,6 +11,8 @@ public enum LLMProviderChoice: String, CaseIterable, Identifiable, Codable, Send
     case openRouter = "openrouter"
     /// OpenAI on the user's ChatGPT plan, signed in to instead of paid for by key (`ChatGPTPlanClient`).
     case chatGPT = "chatgpt"
+    /// DeepSeek itself, by key. The recommended DeepSeek runs through OpenRouter (`DeepSeekCatalog`).
+    case deepSeek = "deepseek"
     case custom = "custom"
 
     public var id: String { rawValue }
@@ -22,6 +24,7 @@ public enum LLMProviderChoice: String, CaseIterable, Identifiable, Codable, Send
         case .openAI: return "OpenAI"
         case .openRouter: return "OpenRouter"
         case .chatGPT: return "ChatGPT"
+        case .deepSeek: return "DeepSeek"
         case .custom: return "Custom"
         }
     }
@@ -50,24 +53,33 @@ public struct HUDDrawing: Identifiable, Sendable, Equatable {
         case label
         case ripple
         case underline
+        /// A small moving picture (`motion`), with `x`, `y` in its middle.
+        case animation
     }
 
     public let id: UUID
-    public let kind: Kind
+    public internal(set) var kind: Kind
     /// Global macOS screen coordinates (top-left origin).
-    public let x: Double
-    public let y: Double
-    public let endX: Double?
-    public let endY: Double?
-    public let width: Double
-    public let height: Double
-    public let label: String?
+    public internal(set) var x: Double
+    public internal(set) var y: Double
+    public internal(set) var endX: Double?
+    public internal(set) var endY: Double?
+    public internal(set) var width: Double
+    public internal(set) var height: Double
+    public internal(set) var label: String?
     public let colorHex: String?
     public let persist: Bool
     /// It marks something that was found on the screen, so it stays exactly there.
     var isOnTarget = false
     /// The words of a label fill its width and height, instead of having the usual size.
     var fillsItsSize = false
+    /// The picture it is part of: what was drawn together stays together when the user drags it.
+    var sheet: UUID?
+    /// How far the user has dragged it from where it was laid out.
+    var dragged = CGVector.zero
+    /// The user has seen how it was drawn: on another display it is there at once.
+    var isDrawn = false
+    var motion: InkMotion?
 
     public init(
         id: UUID = UUID(),
@@ -205,6 +217,10 @@ public struct PendingConfirmation: Sendable, Equatable {
     public let question: String?
     /// `SafetyRisk.isMinor`.
     public let isMinor: Bool
+    /// The button this is about, when it leaves or closes something. Its name is a yes too: "leave".
+    public let leaves: String?
+    /// The button that stays, when an app's own question is on the card.
+    public let stays: String?
 
     public init(
         summary: String,
@@ -216,9 +232,12 @@ public struct PendingConfirmation: Sendable, Equatable {
         isSensitive: Bool = false,
         plain: PlainWords? = nil,
         question: String? = nil,
-        isMinor: Bool = false
+        isMinor: Bool = false,
+        leaves: String? = nil,
+        stays: String? = nil
     ) {
         self.isMinor = isMinor
+        (self.leaves, self.stays) = (leaves, stays)
         self.summary = summary
         self.reason = reason
         self.commandPreview = commandPreview
@@ -228,6 +247,22 @@ public struct PendingConfirmation: Sendable, Equatable {
         self.isSensitive = isSensitive
         self.plain = plain
         self.question = question
+    }
+
+    /// One of its buttons by its name and nothing else, as "leave" or "yes, leave please": true for the one that goes on, false for
+    /// the one that stays.
+    func button(namedIn heard: String, wakeWord: String) -> Bool? {
+        let said = DialogConsequencePolicy.words(heard), name = DialogConsequencePolicy.words(wakeWord)
+        func isNamed(_ button: String?) -> Bool {
+            button.map { DialogConsequencePolicy.isName(said, of: DialogConsequencePolicy.words($0), wakeWord: name) } ?? false
+        }
+        return isNamed(leaves) ? true : isNamed(stays) ? false : nil
+    }
+
+    /// Whether Benson may say this out loud while the card is open: the microphone may hear it, so no button is named in it.
+    func namesNoButton(_ text: String) -> Bool {
+        let said = Set(DialogConsequencePolicy.words(text))
+        return [leaves, stays].compactMap { $0 }.allSatisfy { said.isDisjoint(with: DialogConsequencePolicy.words($0)) }
     }
 }
 
@@ -276,15 +311,21 @@ public struct TokenUsageStats: Codable, Sendable, Equatable {
 public struct DailyUsageBucket: Codable, Sendable, Equatable {
     public let dayKey: String
     public var stats: TokenUsageStats
+    /// What each provider cost that day. Days that an earlier version kept have none.
+    public var usdByProvider: [String: Double]?
 
-    public init(dayKey: String, stats: TokenUsageStats) {
+    public init(dayKey: String, stats: TokenUsageStats, usdByProvider: [String: Double]? = nil) {
         self.dayKey = dayKey
         self.stats = stats
+        self.usdByProvider = usdByProvider
     }
 }
 
-/// Pure, privacy-safe rolling 30-day spend ledger (stores ONLY daily token/USD totals, zero prompts or transcripts).
+/// Pure, privacy-safe rolling spend ledger (stores ONLY daily token/USD totals, zero prompts or transcripts).
 public enum RollingUsageLedger {
+    /// How many days are kept. The number in the menu bar is that of the last 30.
+    public static let daysKept = 90
+
     public static func dayKey(for date: Date) -> String {
         let comps = Calendar.current.dateComponents([.year, .month, .day], from: date)
         let y = comps.year ?? 2026
@@ -299,7 +340,7 @@ public enum RollingUsageLedger {
         return dayKey(for: cutoff)
     }
 
-    public static func pruned(_ buckets: [DailyUsageBucket], now: Date = Date(), maxDays: Int = 30) -> [DailyUsageBucket] {
+    public static func pruned(_ buckets: [DailyUsageBucket], now: Date = Date(), maxDays: Int = daysKept) -> [DailyUsageBucket] {
         let cutoff = cutoffDayKey(now: now, maxDays: maxDays)
         return buckets
             .filter { $0.dayKey >= cutoff }
@@ -312,12 +353,15 @@ public enum RollingUsageLedger {
         cachedReadTokens: Int,
         outputTokens: Int,
         estimatedUSD: Double,
+        provider: String,
         now: Date = Date(),
-        maxDays: Int = 30
+        maxDays: Int = daysKept
     ) -> [DailyUsageBucket] {
         var next = pruned(buckets, now: now, maxDays: maxDays)
         let today = dayKey(for: now)
+        let paid = estimatedUSD > 0 && !provider.isEmpty ? [provider: estimatedUSD] : nil
         if let idx = next.firstIndex(where: { $0.dayKey == today }) {
+            if let paid { next[idx].usdByProvider = (next[idx].usdByProvider ?? [:]).merging(paid, uniquingKeysWith: +) }
             next[idx].stats.totalInputTokens += inputTokens
             next[idx].stats.totalCachedReadTokens += cachedReadTokens
             next[idx].stats.totalOutputTokens += outputTokens
@@ -330,10 +374,33 @@ public enum RollingUsageLedger {
                     totalCachedReadTokens: cachedReadTokens,
                     totalOutputTokens: outputTokens,
                     totalEstimatedUSD: estimatedUSD
-                )
+                ),
+                usdByProvider: paid
             ))
         }
         return next
+    }
+
+    /// Anthropic and OpenAI stand in for each other when one of them is overloaded: the model that answered says who is paid.
+    static func paid(_ label: String, model: String) -> String {
+        guard label == "Anthropic" || label == "OpenAI" else { return label }
+        return model.lowercased().hasPrefix("claude") ? "Anthropic" : "OpenAI"
+    }
+
+    /// Stands for what an earlier version counted without saying who was paid.
+    static let notSplit = "Before this update"
+
+    /// What each provider cost, the most first, and what nobody can split up any more at the end. Empty when nothing is known.
+    static func byProvider(_ buckets: [DailyUsageBucket], now: Date = Date(), maxDays: Int = 30) -> [(name: String, usd: Double)] {
+        var sums: [String: Double] = [:], rest = 0.0
+        for bucket in pruned(buckets, now: now, maxDays: maxDays) {
+            let named = bucket.usdByProvider ?? [:]
+            sums.merge(named, uniquingKeysWith: +)
+            rest += bucket.stats.totalEstimatedUSD - named.values.reduce(0, +)
+        }
+        guard !sums.isEmpty else { return [] }
+        let list = sums.map { (name: $0.key, usd: $0.value) }.sorted { ($1.usd, $0.name) < ($0.usd, $1.name) }
+        return rest < 0.0005 ? list : list + [(notSplit, rest)]
     }
 
     /// Estimated spend recorded for one day (`dayKey`), or 0.
@@ -477,13 +544,14 @@ public final class VoiceMeterState: ObservableObject {
 
     @Published public var level: Float = 0
     /// The last few levels, the newest first: a wave shows them side by side.
-    private(set) var recent: [Float] = [0, 0, 0]
+    private(set) var recent = VoiceMeterState.silence
+    static let silence = [Float](repeating: 0, count: 7)
 
     private init() {}
 
     public func update(_ raw: Float) {
         let clamped: Float = raw.isFinite ? min(1, max(0, raw)) : 0
-        recent = clamped == 0 ? [0, 0, 0] : [clamped] + recent.dropLast()
+        recent = clamped == 0 ? Self.silence : [clamped] + recent.dropLast()
         if abs(level - clamped) > 0.002 || (clamped == 0 && level != 0) || (clamped == 1 && level != 1) {
             level = clamped
         }
@@ -504,13 +572,21 @@ public final class AppState: ObservableObject {
     }
     /// Turned on with its key: `isSessionAwake` until it is turned off, however long that is (`OnOff`).
     var staysOn = false
-    /// The microphone is off, but Benson is on: a task goes on, and you can type.
-    @Published public var isMuted = false {
-        didSet { if oldValue, !isMuted { WakeAndSTTManager.shared.microphoneIsWantedAgain() } }
+    /// The microphone is off, but Benson is on: a task goes on, and you can type. Saved, so that a restart, such as the one
+    /// for an update, does not open the microphone again.
+    @Published public var isMuted: Bool {
+        didSet {
+            if oldValue != isMuted { UserDefaults.standard.set(isMuted, forKey: Self.mutedKey) }
+            if oldValue, !isMuted { WakeAndSTTManager.shared.microphoneIsWantedAgain() }
+        }
     }
+    nonisolated static let mutedKey = "jarvis.isMuted"
     /// Said by the bar for a moment, where it would otherwise be gone.
     @Published var barNote: String?
     private var barNoteTask: Task<Void, Never>?
+    /// The mascot is glad for a moment, because a task went well.
+    @Published private(set) var isSmiling = false
+    private var smileTask: Task<Void, Never>?
     /// The master listening switch. Persisted, so turning it off survives a relaunch or login.
     @Published public var isWakeListeningEnabled: Bool {
         didSet {
@@ -519,6 +595,8 @@ public final class AppState: ObservableObject {
             if oldValue != isWakeListeningEnabled { isMuted = false; OnOff.comesBackMuted = false }
         }
     }
+    /// macOS is taking its time to open the microphone, so nothing said now is heard.
+    @Published var isMicrophoneStarting = false
     /// Set while the microphone cannot be started, so the failure is visible instead of only logged.
     @Published public var micFailureNote: String? = nil
     /// Plain-language summary of the most recent failure, shown in the menu-bar tooltip.
@@ -581,9 +659,13 @@ public final class AppState: ObservableObject {
     private var drawingsOwnerPID: pid_t? = nil
     /// The Space they were drawn on.
     private var drawingsSpace: Int? = nil
-    /// The user is in another app or on another desktop now: the drawings wait there, out of sight, until they are back.
+    /// The user is on another desktop now: the drawings wait on theirs, out of sight.
     @Published var areDrawingsAway = false
     var drawingsInSight: [HUDDrawing] { areDrawingsAway ? [] : drawings }
+    /// What is drawn now belongs to this picture.
+    private var drawingsSheet = UUID()
+    /// The user has hold of them: they don't go away in the middle of it.
+    var isDraggingDrawings = false
 
     /// Backwards-compatible accessors routed to isolated `CursorOverlayState` (60 Hz glides never invalidate `AppState`!).
     public var agentCursorPoint: CGPoint? {
@@ -655,7 +737,8 @@ public final class AppState: ObservableObject {
         didSet {
             guard liveStatusText != oldValue else { return }
             if phase == .acting, !liveStatusText.isEmpty,
-               liveStatusText != "Noted", liveStatusText != "Thinking" {
+               liveStatusText != "Noted", liveStatusText != "Thinking", liveStatusText != StatusPillController.thinkingHarderLabel,
+               !StatusPillController.isEffortLabel(liveStatusText) {
                 StageTimingRecorder.shared.mark(.firstAction)
             }
             // "Opening" gets the known app or site the command named, once. Every other verb is shown bare.
@@ -787,6 +870,7 @@ public final class AppState: ObservableObject {
             // The model goes with the choice. Without this, the next start took somebody new for somebody who had always
             // worked with Haiku, and changed their model.
             if providerChoice == .openRouter { UserDefaults.standard.set(openRouterModelID, forKey: "jarvis.openRouter.modelID") }
+            if oldValue == .openRouter, providerChoice != .openRouter { leftRecommendedModel(openRouterModelID) }
         }
     }
     private static let openAIUsesPlanKey = "jarvis.openAI.usesPlan"
@@ -818,6 +902,16 @@ public final class AppState: ObservableObject {
     @Published public var usesMemory: Bool {
         didSet { UserDefaults.standard.set(usesMemory, forKey: JarvisMemoryStore.isOnKey) }
     }
+    /// "Remember things by itself" and "Suggest skills". Both are off unless the user turns them on.
+    @Published public var learnsFacts: Bool {
+        didSet { UserDefaults.standard.set(learnsFacts, forKey: JarvisMemoryStore.learnsKey) }
+    }
+    @Published public var suggestsSkills: Bool {
+        didSet {
+            UserDefaults.standard.set(suggestsSkills, forKey: SkillHabits.isOnKey)
+            if !suggestsSkills { SkillHabits.shared.clear() }
+        }
+    }
     /// How Benson words its replies, and what it calls the person. Nothing unless chosen.
     @Published public var persona: Persona {
         didSet { UserDefaults.standard.set(persona.rawValue, forKey: Persona.choiceKey) }
@@ -828,7 +922,10 @@ public final class AppState: ObservableObject {
     @Published public var usesSkills: Bool {
         didSet {
             UserDefaults.standard.set(usesSkills, forKey: SkillStore.isOnKey)
-            if !usesSkills { SkillRecorder.shared.clear() }
+            if !usesSkills {
+                SkillRecorder.shared.clear()
+                SkillHabits.shared.clear()
+            }
         }
     }
     /// "Keep listening for", in minutes since Benson was last used: one of `OpenMicWindow.choices`.
@@ -979,6 +1076,16 @@ public final class AppState: ObservableObject {
         KeyCombo.saved(defaults.string(forKey: hotkeyDefaultsKey(use)), else: standardHotkey(for: use))
     }
 
+    func smile(seconds: Double = 1.6) {
+        smileTask?.cancel()
+        isSmiling = true
+        smileTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(seconds))
+            guard !Task.isCancelled else { return }
+            self?.isSmiling = false
+        }
+    }
+
     func showBarNote(_ text: String, seconds: Double = 1.4) {
         barNoteTask?.cancel()
         barNote = text
@@ -1023,7 +1130,29 @@ public final class AppState: ObservableObject {
         didSet { UserDefaults.standard.set(anthropicDeepModel, forKey: "jarvis.anthropic.deep") }
     }
     @Published public var openRouterModelID: String {
-        didSet { UserDefaults.standard.set(openRouterModelID, forKey: "jarvis.openRouter.modelID") }
+        didSet {
+            UserDefaults.standard.set(openRouterModelID, forKey: "jarvis.openRouter.modelID")
+            if providerChoice == .openRouter, openRouterModelID != oldValue { leftRecommendedModel(oldValue) }
+        }
+    }
+    /// They worked with this model and went to another one by themselves. When it was the one Benson does best with, nobody
+    /// needs to ask them about it any more.
+    private func leftRecommendedModel(_ modelID: String) {
+        guard hasOpenRouterKey, OpenRouterCatalog.isRecommended(modelID) else { return }
+        UserDefaults.standard.set(true, forKey: UpdateNews.modelIsDecidedKey)
+    }
+    /// What they work with, when it is not the model Benson does best with.
+    var otherModel: OtherModel? {
+        OtherModel.inUse(.init(
+            provider: providerChoice, openRouterModelID: openRouterModelID,
+            hasOpenRouterKey: hasOpenRouterKey, hasAnthropicKey: hasAnthropicKey, hasOpenAIKey: hasOpenAIKey, hasChatGPTSignIn: hasChatGPTSignIn,
+            hasDeepSeekKey: hasDeepSeekKey, hasCustomKey: hasCustomKey,
+            hasOwnComputer: !customModelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && CustomOpenAIClient.resolvedEndpointURL(from: customBaseURL).map(CustomOpenAIClient.isLocalEndpoint) == true
+        ))
+    }
+    @Published public var deepSeekModelID: String {
+        didSet { UserDefaults.standard.set(deepSeekModelID, forKey: "jarvis.deepSeek.modelID") }
     }
     /// OpenRouter routing Benson picks for the selected model (no setting: see `OpenRouterRouting`). Off when
     /// another provider is in use.
@@ -1070,6 +1199,7 @@ public final class AppState: ObservableObject {
     @Published public var hasAnthropicKey: Bool = false
     @Published public var hasCustomKey: Bool = false
     @Published public var hasOpenRouterKey: Bool = false
+    @Published public var hasDeepSeekKey: Bool = false
     @Published public var hasChatGPTSignIn: Bool = false
     @Published public var hasJevKey: Bool = false
     @Published public var hasGeminiDecisionKey: Bool = false
@@ -1116,6 +1246,7 @@ public final class AppState: ObservableObject {
         // Settings that became automatic or were removed: their saved values go, so none can come back.
         SettingsMigration.run(defaults)
         self.isWakeListeningEnabled = defaults.object(forKey: "jarvis.wakeListeningEnabled") as? Bool ?? true
+        self.isMuted = defaults.bool(forKey: Self.mutedKey)
         let savedProvider = LLMProviderChoice(rawValue: defaults.string(forKey: "jarvis.providerChoice") ?? "")
         self.providerChoice = (savedProvider == nil || savedProvider == .auto) ? .anthropic : savedProvider!
         self.reasoningEffort = SimpleEffortLevel.startingEffort(saved: defaults.string(forKey: "jarvis.reasoningEffort"))
@@ -1128,6 +1259,8 @@ public final class AppState: ObservableObject {
         self.enableChimes = defaults.object(forKey: "jarvis.enableChimes") as? Bool ?? SoundCuePlayer.areOnByDefault
         self.updatesAutomatically = defaults.bool(forKey: "jarvis.updatesAutomatically")
         self.usesMemory = defaults.object(forKey: JarvisMemoryStore.isOnKey) as? Bool ?? true
+        self.learnsFacts = defaults.bool(forKey: JarvisMemoryStore.learnsKey)
+        self.suggestsSkills = defaults.bool(forKey: SkillHabits.isOnKey)
         self.persona = Persona(rawValue: defaults.string(forKey: Persona.choiceKey) ?? "") ?? .none
         self.callMe = defaults.string(forKey: Persona.callMeKey) ?? ""
         self.usesSkills = defaults.object(forKey: SkillStore.isOnKey) as? Bool ?? true
@@ -1166,6 +1299,7 @@ public final class AppState: ObservableObject {
         )
         self.openRouterModelID = routerModel
         if savedProvider == .openRouter { defaults.set(routerModel, forKey: "jarvis.openRouter.modelID") }
+        self.deepSeekModelID = defaults.string(forKey: "jarvis.deepSeek.modelID") ?? DeepSeekCatalog.defaultModel
         self.chatGPTModels = ChatGPTPlanCatalog.saved(in: defaults)
         self.chatGPTModelID = defaults.string(forKey: "jarvis.chatGPT.modelID") ?? ChatGPTPlanCatalog.preferredModelID
         self.chatGPTFastMode = defaults.bool(forKey: "jarvis.chatGPT.fastMode")
@@ -1335,13 +1469,24 @@ public final class AppState: ObservableObject {
         hasAnthropicKey = KeychainStore.exists(.anthropic)
         hasCustomKey = KeychainStore.exists(.custom)
         hasOpenRouterKey = KeychainStore.exists(.openRouter)
+        hasDeepSeekKey = KeychainStore.exists(.deepSeek)
         hasChatGPTSignIn = KeychainStore.exists(.chatGPT)
         hasJevKey = KeychainStore.exists(.jev)
         hasGeminiDecisionKey = KeychainStore.exists(.geminiDecision)
         hasGroqKey = KeychainStore.exists(.groq)
     }
 
-    public func recordUsage(inputTokens: Int, cachedReadTokens: Int, outputTokens: Int, estimatedUSD: Double) {
+    /// What all the days that are kept cost.
+    var costOf90Days: String { RollingUsageLedger.aggregate(monthlyUsageBuckets, maxDays: RollingUsageLedger.daysKept).formattedCost }
+
+    /// What each provider cost in the last 30 days, one per line. Empty when nothing is known.
+    var costByProvider: String {
+        RollingUsageLedger.byProvider(monthlyUsageBuckets)
+            .map { "\($0.name) \(TokenUsageStats(totalEstimatedUSD: $0.usd).formattedCost)" }.joined(separator: "\n")
+    }
+
+    /// - Parameter provider: who is paid for it.
+    public func recordUsage(inputTokens: Int, cachedReadTokens: Int, outputTokens: Int, estimatedUSD: Double, provider: String) {
         usageStats.totalInputTokens += inputTokens
         usageStats.totalCachedReadTokens += cachedReadTokens
         usageStats.totalOutputTokens += outputTokens
@@ -1352,7 +1497,8 @@ public final class AppState: ObservableObject {
             inputTokens: inputTokens,
             cachedReadTokens: cachedReadTokens,
             outputTokens: outputTokens,
-            estimatedUSD: estimatedUSD
+            estimatedUSD: estimatedUSD,
+            provider: provider
         )
         monthlyUsageStats = RollingUsageLedger.aggregate(monthlyUsageBuckets)
         if let encoded = try? JSONEncoder().encode(monthlyUsageBuckets) {
@@ -1692,7 +1838,12 @@ public final class AppState: ObservableObject {
                 colorHex: "blue",
                 persist: false
             )
-            let demoItems = [circle, arrow, box]
+            // Marks, so that they go by themselves.
+            let demoItems = [circle, arrow, box].map { item in
+                var item = item
+                item.isOnTarget = true
+                return item
+            }
             self.demoDrawingIDs = Set(demoItems.map(\.id))
             self.addDrawings(demoItems, fadeAfter: 9)
 
@@ -1872,7 +2023,9 @@ public final class AppState: ObservableObject {
 
     /// New drawings for a request. What was on screen stays when they add to it.
     func draw(_ items: [HUDDrawing], for request: UUID?) {
-        let kept = DrawingsOnScreen.kept(drawings, adding: items, sameTask: request != nil && request == drawingsMadeBy)
+        let isSameTask = request != nil && request == drawingsMadeBy
+        let kept = DrawingsOnScreen.kept(drawings, adding: items, sameTask: isSameTask)
+        drawingsSheet = DrawingsOnScreen.sheet(for: items, among: kept, sameTask: isSameTask) ?? UUID()
         if kept.isEmpty { clearDrawings() } else { drawings = kept }
         drawingsMadeBy = request
         addDrawings(items)
@@ -1887,21 +2040,22 @@ public final class AppState: ObservableObject {
         }
         drawingsSpace = SpaceProbe.spaceInFront()
         areDrawingsAway = false
-        drawings.append(contentsOf: items)
+        drawings.append(contentsOf: items.map { $0.on(sheet: drawingsSheet) })
         if items.contains(where: { !$0.persist }) {
             scheduleEphemeralDrawingFade(after: seconds ?? DrawingsOnScreen.secondsToLook(at: drawings))
         }
     }
 
-    /// Only ever later than it was: a short reply beside a picture does not take it away sooner.
+    /// Only ever later than it was: a short reply beside a mark does not take it away sooner.
     private func scheduleEphemeralDrawingFade(after seconds: Double) {
+        guard !DrawingsOnScreen.passing(drawings).isEmpty else { return }
         drawingFadeTask?.cancel()
         drawingsFadeAt = max(drawingsFadeAt ?? .distantPast, Date().addingTimeInterval(max(1, seconds)))
         drawingFadeTask = Task { @MainActor [weak self] in
             while let self, let end = self.drawingsFadeAt {
                 let left = end.timeIntervalSinceNow
                 // Something is being done, maybe to the drawing: it doesn't go in the middle of that.
-                let isBusy = [.thinking, .acting, .confirming].contains(self.phase)
+                let isBusy = [.thinking, .acting, .confirming].contains(self.phase) || self.isDraggingDrawings
                 if left <= 0, !isBusy { break }
                 try? await Task.sleep(nanoseconds: UInt64(max(left, isBusy ? 2 : 0.05) * 1_000_000_000))
                 if Task.isCancelled { return }
@@ -1923,17 +2077,42 @@ public final class AppState: ObservableObject {
         drawings.removeAll()
     }
 
+    /// The user or Benson has just done something with them, so somebody looks at them: the time starts again.
+    func keepDrawings() { scheduleEphemeralDrawingFade(after: DrawingsOnScreen.secondsToLook(at: drawings)) }
+
+    /// The user has clicked these away.
+    func removeDrawings(_ ids: Set<UUID>) {
+        let left = drawings.filter { !ids.contains($0.id) }
+        if left.isEmpty { clearDrawings() } else { drawings = left }
+    }
+
     func moveDrawings(by d: CGVector) {
         drawings = drawings.map { $0.moved(by: d) }
-        // Moved to be looked at: the time starts again.
-        if drawings.contains(where: { !$0.persist }) { scheduleEphemeralDrawingFade(after: DrawingsOnScreen.secondsToLook(at: drawings)) }
+        keepDrawings()
+    }
+
+    /// The user has dragged some of them. `display`: onto another one, where they are laid out anew.
+    func dragDrawings(_ ids: Set<UUID>, by d: CGVector, onto display: CGRect? = nil) {
+        let shift = display.map { display in
+            let items = drawings.filter { ids.contains($0.id) }, box = DrawingsOnScreen.bounds(items)
+            return DrawingsOnScreen.shift(items, to: CGPoint(x: box.midX + d.dx, y: box.midY + d.dy), displays: [display])
+        }
+        drawings = drawings.map { item in
+            guard ids.contains(item.id) else { return item }
+            guard let shift else { return item.dragged(by: d) }
+            var there = item.moved(by: shift)
+            there.isDrawn = true
+            return there
+        }
+        keepDrawings()
     }
 
     public func clearEphemeralDrawings() {
         drawingFadeTask?.cancel()
         drawingFadeTask = nil
         drawingsFadeAt = nil
-        drawings.removeAll { !$0.persist }
+        let passing = Set(DrawingsOnScreen.passing(drawings).map(\.id))
+        if !passing.isEmpty { drawings.removeAll { passing.contains($0.id) } }
         if drawings.isEmpty {
             drawingsOwnerPID = nil
             drawingsMadeBy = nil
@@ -1941,8 +2120,8 @@ public final class AppState: ObservableObject {
         }
     }
 
-    /// Drawings lie over the app and the desktop they were made on, and nowhere else. A mark or two is gone when the user
-    /// leaves; a picture waits for them, for the time it has.
+    /// A mark or two points at something in an app, and is gone when the user leaves that. A picture stays over every app, but
+    /// only on the desktop it was made on: it waits there for them.
     /// `activePID`: the app in front now, nil when only the desktop changed. Benson itself doesn't count.
     public func handleWorkspaceAppChanged(
         activePID: pid_t? = nil,
@@ -1951,19 +2130,20 @@ public final class AppState: ObservableObject {
         space given: Int? = nil
     ) {
         guard !drawings.isEmpty, let owner = drawingsOwnerPID else { return }
-        if let terminatedPID, terminatedPID == owner {
-            clearDrawings()
+        func leave() {
+            guard DrawingsOnScreen.isPicture(drawings) else { return clearDrawings() }
+            let marks = Set(drawings.filter(\.isOnTarget).map(\.id))
+            if !marks.isEmpty { removeDrawings(marks) }
+        }
+        if let terminatedPID {
+            if terminatedPID == owner { leave() }
             return
         }
+        guard let front = activePID ?? NSWorkspace.shared.frontmostApplication?.processIdentifier else { return }
         let space = given ?? SpaceProbe.spaceInFront()
-        guard terminatedPID == nil, let front = activePID ?? NSWorkspace.shared.frontmostApplication?.processIdentifier else { return }
         let isOtherSpace = space != nil && drawingsSpace != nil && space != drawingsSpace
-        let isElsewhere = isOtherSpace || (front == ownPID ? areDrawingsAway : front != owner)
-        if isElsewhere, !DrawingsOnScreen.isPicture(drawings) { return clearDrawings() }
-        guard isElsewhere != areDrawingsAway else { return }
-        areDrawingsAway = isElsewhere
-        // Back again: there is time to look, however little was left.
-        if !isElsewhere, let end = drawingsFadeAt { drawingsFadeAt = max(end, Date().addingTimeInterval(10)) }
+        if isOtherSpace || (front != ownPID && front != owner) { leave() }
+        if !drawings.isEmpty, areDrawingsAway != isOtherSpace { areDrawingsAway = isOtherSpace }
     }
 
     /// Benson's pointer sets off to a point, for everyone to see, from where it is, else from where the user's own is.
@@ -2038,16 +2218,16 @@ public final class AppState: ObservableObject {
         if isVoiceIDRejectionShown { isVoiceIDRejectionShown = false }
     }
 
-    /// Briefly acknowledge a live steering note on the status pill with an emerald rim flash and `"Noted"` label.
-    public func flashSteeringNoted() {
+    /// Briefly acknowledge a live steering note on the status pill with an emerald rim flash and `"Noted"` label, or `text`.
+    public func flashSteeringNoted(_ text: String = "Noted", seconds: Double = 1) {
         steeringNotedTask?.cancel()
         steeringNotedFlash = true
-        liveStatusText = "Noted"
+        liveStatusText = text
         steeringNotedTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            try? await Task.sleep(for: .seconds(seconds))
             guard !Task.isCancelled, let self else { return }
             self.steeringNotedFlash = false
-            if self.liveStatusText == "Noted" {
+            if self.liveStatusText == text {
                 self.liveStatusText = ""
             }
             self.steeringNotedTask = nil

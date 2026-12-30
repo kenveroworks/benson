@@ -32,11 +32,11 @@ public struct AudioInputDeviceInfo: Equatable, Identifiable, Sendable {
 /// built-in mic (Mac mini, Mac Studio) or the lid closed, the Bluetooth mic is used as before.
 public enum AudioInputDevices {
 
-    /// What the capture engine should do about its input device.
+    /// Which microphone to open.
     public enum Resolution: Equatable, Sendable {
-        /// Leave the engine on the macOS default input (existing behavior, no Core Audio calls).
+        /// The one that is macOS's default.
         case followSystemDefault
-        /// Pin the engine to this device.
+        /// This one, whatever macOS's default is.
         case use(AudioInputDeviceInfo)
     }
 
@@ -65,7 +65,7 @@ public enum AudioInputDevices {
 
     private static let overrideUID = OSAllocatedUnfairLock<String?>(initialState: nil)
 
-    /// UID of the device the capture engine is pinned to, or nil when it follows the system default.
+    /// UID of the microphone that is open, or nil when that is macOS's default.
     public static var activeOverrideUID: String? {
         get { overrideUID.withLock { $0 } }
         set { overrideUID.withLock { $0 = newValue } }
@@ -189,15 +189,65 @@ public enum AudioInputDevices {
         defaultDevice(kAudioHardwarePropertyDefaultInputDevice)
     }
 
-    /// Calls `handler` on the main queue whenever another microphone becomes the default, or the first one is
-    /// connected. For as long as the app runs.
-    static func onDefaultInputChange(_ handler: @escaping @Sendable () -> Void) {
+    private static let isAnyThere = OSAllocatedUnfairLock<Bool?>(initialState: nil)
+
+    /// Whether this Mac has a microphone at all. Remembered once `onChange` watches: while macOS keeps one thread waiting for
+    /// its audio service, asking that on the main thread could hang all of Benson.
+    static var isThereOne: Bool { isAnyThere.withLock { $0 } ?? (defaultInputDeviceID() != nil) }
+
+    /// Calls `handler`, not on the main thread, whenever another microphone becomes the default, or any audio device comes or
+    /// goes. For as long as the app runs.
+    static func onChange(_ handler: @escaping @Sendable () -> Void) {
+        let queue = DispatchQueue(label: "com.kenveroworks.benson.microphones", qos: .userInitiated)
+        let look: @Sendable () -> Void = {
+            let isThere = defaultInputDeviceID() != nil
+            isAnyThere.withLock { $0 = isThere }
+        }
+        let watchDevices: @Sendable () -> Void = {
+            for selector in [kAudioHardwarePropertyDefaultInputDevice, kAudioHardwarePropertyDevices] {
+                watch(selector, on: queue) { look(); handler() }
+            }
+        }
+        watchDevices()
+        // The audio service has started again, and knows nothing of who watched.
+        watch(kAudioHardwarePropertyServiceRestarted, on: queue) { watchDevices(); look(); handler() }
+        queue.sync(execute: look)
+    }
+
+    private static func watch(_ selector: AudioObjectPropertySelector, on queue: DispatchQueue, _ handler: @escaping @Sendable () -> Void) {
         var address = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDefaultInputDevice,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
+            mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain
         )
-        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, .main) { _, _ in handler() }
+        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, queue) { _, _ in handler() }
+    }
+
+    /// What kind of microphone it is, and how far it is turned up in macOS. For the log, so without its name, which is often
+    /// also the owner's.
+    static func kind(of deviceID: UInt32) -> String {
+        let kind = switch transportType(deviceID) {
+        case kAudioDeviceTransportTypeBuiltIn: "built-in"
+        case kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE: "Bluetooth"
+        case kAudioDeviceTransportTypeUSB: "USB"
+        case kAudioDeviceTransportTypeContinuityCaptureWired, kAudioDeviceTransportTypeContinuityCaptureWireless: "iPhone"
+        case kAudioDeviceTransportTypeAggregate, kAudioDeviceTransportTypeVirtual: "virtual"
+        default: "external"
+        }
+        return inputVolume(of: deviceID).map { "\(kind), input volume \(Int(($0 * 100).rounded()))%" } ?? kind
+    }
+
+    private static func inputVolume(of deviceID: AudioObjectID) -> Float32? {
+        // Some have one volume for all channels, some one for each.
+        for element in [kAudioObjectPropertyElementMain, 1] {
+            var address = AudioObjectPropertyAddress(
+                mSelector: kAudioDevicePropertyVolumeScalar, mScope: kAudioObjectPropertyScopeInput, mElement: element
+            )
+            var volume: Float32 = 0
+            var size = UInt32(MemoryLayout<Float32>.size)
+            if AudioObjectHasProperty(deviceID, &address), AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, &volume) == noErr {
+                return volume
+            }
+        }
+        return nil
     }
 
     public static func isDefaultOutputBluetooth() -> Bool {

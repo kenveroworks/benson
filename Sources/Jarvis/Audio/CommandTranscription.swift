@@ -704,6 +704,26 @@ public enum CommandTranscriber {
                                 address: address)
     }
 
+    /// The last pass heard no words in what had some while the user was speaking (`live`): the voice pack listens once more.
+    static func onceMore(
+        _ pass: LocalCommandPass, window: [Int16], live: [String], wakeWord: String, viaWakeWord: Bool,
+        listen: ([Int16]) async -> LocalTranscription? = { await ParakeetLocalSTT.shared.transcribeDetailed(pcm16k: $0) }
+    ) async -> LocalCommandPass {
+        guard pass.status == .silence, SpeechLanguagePlan.current.usesVoicePack else { return pass }
+        func words(_ text: String) -> String { clean(text, wakeWord: wakeWord, viaWakeWord: viaWakeWord) }
+        var again = ShortSaying.heardTwice(live, words: words).map { LocalTranscription(text: $0, words: [], minTokenConfidence: nil, latencyMs: 0, engine: pass.engine) }
+        if again == nil { again = await ShortSaying.hear(window, live: live, words: words, with: listen) }
+        guard let again else { return pass }
+        var heard = pass
+        heard.status = .text
+        heard.text = words(again.text)
+        heard.minConfidence = again.minTokenConfidence
+        heard.latencyMs += again.latencyMs
+        heard.engine = again.engine + (again.latencyMs == 0 ? ", as heard live" : ", second try")
+        if !viaWakeWord { heard.address = SpokenAddress(openMic: again.text, wakeWord: wakeWord) }
+        return heard
+    }
+
     /// The command's final text under the chosen transcription mode. `fallbackText`/`fallbackConfidence`: the live
     /// transcript (Earlybird), used only when no local engine could run.
     public static func finalize(
@@ -765,7 +785,7 @@ public enum CommandTranscriber {
             switch result {
             case .success(let response):
                 let cost = response.reportedCostUSD ?? chosen.estimatedCostUSD(seconds: seconds)
-                Self.recordCost(cost)
+                Self.recordCost(cost, to: chosen.label)
                 let sounds = response.sounds.isEmpty ? "" : ", also heard: \(response.sounds.joined(separator: ", "))"
                 state.appendLog("Cloud transcription: \(chosen.label) \(chosen.model), \(ms) ms, \(String(format: "$%.4f", cost)), \(reason.logText)\(late)\(sounds)")
                 return response
@@ -793,9 +813,9 @@ public enum CommandTranscriber {
                                       latencyMs: local.latencyMs + waitedMs, isSilence: false, usedCloud: true, sounds: response.sounds)
     }
 
-    private static func recordCost(_ usd: Double) {
+    private static func recordCost(_ usd: Double, to provider: String) {
         guard usd > 0, usd.isFinite else { return }
-        AppState.shared.recordUsage(inputTokens: 0, cachedReadTokens: 0, outputTokens: 0, estimatedUSD: usd)
+        AppState.shared.recordUsage(inputTokens: 0, cachedReadTokens: 0, outputTokens: 0, estimatedUSD: usd, provider: provider)
     }
 
     private static func describe(_ failure: CloudTranscriptionClient.Failure) -> String {

@@ -9,8 +9,8 @@ final class SettingsNavigator: ObservableObject {
         case result(String)
     }
 
-    @Published var page: SettingsPage = .general
-    @Published var sidebarSelection: SidebarItem? = .page(.general)
+    @Published var page: SettingsPage = .modelAndKeys
+    @Published var sidebarSelection: SidebarItem? = .page(.modelAndKeys)
     @Published var searchText: String = ""
     @Published private(set) var expandedPages: Set<SettingsPage> = []
     /// The row a search result points at; the page scrolls to it once and clears it.

@@ -8,6 +8,17 @@ struct StepOutcome: Sendable {
     let detail: String
 }
 
+extension NumberTyping.Before {
+    init(_ last: StepOutcome?) {
+        guard let last, last.ok, last.detail != StepExpectation.wentOnDetail else {
+            self = .nothing
+            return
+        }
+        let isKey = last.step.op == "key" || last.step.op == "hotkey", key = StepExpectation.keys(last.step).last ?? "tab"
+        self = StepExpectation.typeOps.contains(last.step.op) ? .typed : isKey && !["tab", "enter", "return"].contains(key) ? .wentToWriteOn : .nothing
+    }
+}
+
 /// How the taking of steps went on after one of them.
 enum StepEnd: Sendable, Equatable {
     case next
@@ -36,6 +47,10 @@ struct StepResult: Sendable {
     var isUnfinished = false
     /// It waited for the end of a command.
     var awaitedCommand = false
+    /// It went to a window whose name fits others as well.
+    var isUnclear = false
+    /// It ended before it did anything, because what it is for is not there.
+    var didNothing = false
 }
 
 enum Performed: Sendable {
@@ -82,11 +97,18 @@ final class StepRun {
     /// The keyboard is in the cells of a sheet since the last step.
     private(set) var isInCells = false
     private(set) var last: (step: ActionStep, control: AXNodeSnapshot?)?
+    /// What the last step that touched the screen pressed. Once something was typed there, that is no longer it.
+    var pressed: AXNodeSnapshot? { last.flatMap { StepExpectation.pressesSomething($0.step.op) ? $0.control : nil } }
     /// The last step that touched the screen did something, and did not only fail to find its control.
     private(set) var lastActed = false
     private(set) var lastClick: CGPoint?
     /// A press that was left out because its goal was there already, in words for the model.
     private(set) var leftOut: String?
+    /// The window in front came by a name that fits others as well. The model has to see which one it is, or a message could
+    /// go to the wrong chat.
+    private(set) var isWindowUnclear = false
+    static let unclearDetail = "not done yet: the name of that window fits others as well, so look which one is in front. If it is the right one, go on. Else bring the right one forward by its whole title, and ask the user when nothing tells which one they mean"
+
     /// The last step stopped at a control that had not come.
     private(set) var mayGoOn = false
     private var goesOn = false, wentOnAt: Int?
@@ -111,6 +133,7 @@ final class StepRun {
         tell(step, ok: result.ok, result.detail)
         if let at = result.at { lastClick = at }
         guard StepExpectation.touchesScreen(step.op) else { return }
+        if StepExpectation.goesToAWindow(step.op) { isWindowUnclear = result.isUnclear }
         touchedScreen = true
         onlyWentSomewhere = onlyWentSomewhere && (step.op == "open_app" || step.op == "open_url")
         changedSomething = changedSomething || result.ok
@@ -139,6 +162,15 @@ final class StepRun {
 
     /// Something to tell that belongs to no single step.
     func note(_ line: String) { results.append(line) }
+
+    /// Which steps were taken, for the log: only their names, never what they pressed or wrote.
+    var names: String { Self.names(story.map(\.step)) }
+
+    nonisolated static func names(_ steps: [ActionStep]) -> String {
+        steps.reduce(into: [(op: String, times: Int)]()) { all, step in
+            if all.last?.op == step.op { all[all.count - 1].times += 1 } else { all.append((step.op, 1)) }
+        }.map { $0.op.prefix(24) + ($0.times > 1 ? " x\($0.times)" : "") }.joined(separator: ", ")
+    }
 
     /// What the last step should have brought has come, or has not.
     func confirm(_ step: ActionStep, ok: Bool, _ detail: String) {

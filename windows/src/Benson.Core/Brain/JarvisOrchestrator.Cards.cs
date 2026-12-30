@@ -41,7 +41,7 @@ public sealed partial class JarvisOrchestrator
                     string answer = meaning.Value.Words;
                     _state.AppendLog("Answered below the card, which stays");
                     _state.CardTalk = _state.CardTalk.With(said, answer);
-                    if (_state.VoiceReplyChoice != DarianVoiceChoice.Off && CardTalk.MaySayOutLoud(answer, VoiceLexicon.Active))
+                    if (_state.VoiceReplyChoice != DarianVoiceChoice.Off && CardTalk.MaySayOutLoud(answer, VoiceLexicon.Active) && card.NamesNoButton(answer))
                         _tts.Speak(answer, _state.VoiceReplyChoice, _setMicMuted);
                     break;
                 case CardTalk.MeaningKind.SomethingElse:
@@ -80,6 +80,8 @@ public sealed partial class JarvisOrchestrator
             EnqueueSteeringNoteNow(said);
             lock (_lock) _cardAnsweredInWords = true;
         }
+        // What an app asks stays for the user to answer: this is no answer to it.
+        else _questions.End();
         _safety.ResolveConfirmation(false, p => _state.PendingConfirmation = p, _tts.Stop);
         if (!goesOn) HandleUserCommand(said);
     }
@@ -117,8 +119,10 @@ public sealed partial class JarvisOrchestrator
             route.CustomBaseUrl,
             route.IsLocal,
             ToolChoiceAuto: route.PrimaryClient is AnthropicClient ? true : null,
-            SwitchedOff: SwitchedOffActions()), static _ => { }, limit.Token).ConfigureAwait(false);
-        _state.RecordUsage(reply.Usage.InputTokens, reply.Usage.CachedReadTokens, reply.Usage.OutputTokens, reply.Usage.EstimatedUsd);
+            SwitchedOff: SwitchedOffActions(),
+            OnAskedAgain: LogAskedAgain), static _ => { }, limit.Token).ConfigureAwait(false);
+        _state.RecordUsage(reply.Usage.InputTokens, reply.Usage.CachedReadTokens, reply.Usage.OutputTokens, reply.Usage.EstimatedUsd,
+            RollingUsageLedger.Paid(route.Label, reply.ModelUsed));
         return CardTalk.MeaningOf(reply.Plan);
     }
 }

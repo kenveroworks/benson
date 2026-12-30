@@ -17,7 +17,10 @@ final class UpdateNews {
         /// Starts the update. False when that is not possible after all.
         var update: @MainActor () -> Bool
         var openPage: @MainActor () -> Void
-        var write: @MainActor (UpdateNotes) -> Void
+        /// What they work with, when it is not the model Benson does best with.
+        var otherModel: @MainActor () -> OtherModel?
+        var useOtherModel: @MainActor () -> Void
+        var openEmailList: @MainActor () -> Void
         var log: @MainActor (String) -> Void
         var now: @MainActor () -> Date
         var sleep: @MainActor (Double) async -> Void
@@ -25,6 +28,8 @@ final class UpdateNews {
     }
 
     static let shownKey = "jarvis.updateCardShown", putOffKey = "jarvis.updateCardPutOffAt", waitingKey = "jarvis.updateCardWaiting"
+    /// Set as well once they leave the model Benson does best with: they know it then (`AppState.leftRecommendedModel`).
+    static let modelIsDecidedKey = "jarvis.otherModelIsDecided"
 
     private let means: Means
     private(set) var card: UpdateCard? {
@@ -32,6 +37,7 @@ final class UpdateNews {
     }
     private var waiting: UpdateCard?
     private var work: Task<Void, Never>?
+    private var question: Task<Void, Never>?
     private var shownAt = Date.distantPast
     /// What the newest release says about itself, asked once per version.
     private var known: UpdateNotes?
@@ -95,6 +101,24 @@ final class UpdateNews {
     /// From Settings: what this version brought, again.
     func showAgain(_ version: String) { put(UpdateCard(kind: .isHere, notes: .own(version: version))) }
 
+    /// To be called at the start. Whoever works with another model is asked once about the one that everybody new gets,
+    /// when nothing else has been on the screen for a while.
+    func askAboutModel() {
+        guard mayAskAboutModel else { return }
+        question?.cancel()
+        question = Task { [weak self] in
+            while !Task.isCancelled, let means = self?.means {
+                await means.sleep(UpdateCardRules.betweenCardsSeconds)
+                guard let self, !Task.isCancelled, mayAskAboutModel, let model = means.otherModel() else { return }
+                guard card == nil, waiting == nil, means.isRightMoment() else { continue }
+                put(UpdateCard(kind: .otherModel, notes: UpdateNotes(version: ""), model: model))
+                return
+            }
+        }
+    }
+
+    private var mayAskAboutModel: Bool { means.otherModel() != nil && !means.memory.bool(forKey: Self.modelIsDecidedKey) }
+
     // MARK: - The card
 
     private func bringUp(_ next: UpdateCard) {
@@ -118,7 +142,7 @@ final class UpdateNews {
         card = next
         shownAt = means.now()
         means.log("Update card: \(next.title)")
-        guard next.kind == .isHere || next.kind == .isOut, !next.isImportant else { return }
+        guard [.isHere, .isOut, .otherModel].contains(next.kind), !next.isImportant else { return }
         // It needs no answer, so it goes by itself. The time stands still while the pointer is on it.
         work = Task { [weak self] in
             var left = UpdateCardRules.readingSeconds
@@ -135,8 +159,12 @@ final class UpdateNews {
     private func close() {
         guard let was = card else { return }
         work?.cancel()
-        means.memory.set(was.notes.version, forKey: Self.shownKey)
-        means.memory.removeObject(forKey: Self.waitingKey)
+        if was.kind == .otherModel {
+            means.memory.set(true, forKey: Self.modelIsDecidedKey)
+        } else {
+            means.memory.set(was.notes.version, forKey: Self.shownKey)
+            means.memory.removeObject(forKey: Self.waitingKey)
+        }
         card = nil
     }
 
@@ -145,7 +173,7 @@ final class UpdateNews {
         guard let was = card, was.kind != .updating else { return }
         guard was.isImportant || means.now().timeIntervalSince(shownAt) < UpdateCardRules.glanceSeconds else { return close() }
         card = nil
-        bringUp(was)
+        if was.kind == .otherModel { askAboutModel() } else { bringUp(was) }
     }
 
     /// The release on GitHub, with everything that is new.
@@ -156,9 +184,10 @@ final class UpdateNews {
         if was.kind == .isOut, !yes { means.memory.set(means.now(), forKey: Self.putOffKey) }
         close()
         switch (was.kind, yes) {
-        case (.isHere, false): means.write(was.notes)
+        case (.isHere, false): means.openEmailList()
         case (.isOut, true) where was.canUpdate: startUpdate(was.notes)
         case (.isOut, true), (.byHand, true): means.openPage()
+        case (.otherModel, true): means.useOtherModel()
         default: break
         }
     }
@@ -191,7 +220,9 @@ extension UpdateNews.Means {
             canUpdate: { AppUpdater.shared.canUpdate },
             update: { AppUpdater.shared.updateNow() },
             openPage: { NSWorkspace.shared.open(UpdateChecker.releasesPageURL) },
-            write: { NSWorkspace.shared.open(Feedback.mail(about: $0.version)) },
+            otherModel: { AppState.shared.hasCompletedOnboarding ? AppState.shared.otherModel : nil },
+            useOtherModel: { ModelSwitch.shared.start() },
+            openEmailList: { NSWorkspace.shared.open(Feedback.emailList) },
             log: { AppState.shared.appendLog($0) },
             now: { Date() },
             sleep: { try? await Task.sleep(for: .seconds($0)) },

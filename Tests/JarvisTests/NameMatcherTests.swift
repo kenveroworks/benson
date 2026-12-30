@@ -120,6 +120,9 @@ final class NameMatcherTests: XCTestCase {
     // MARK: - What exists
 
     func testKnownSitesLeadSomewhereSafe() {
+        XCTAssertEqual(NameCatalog.site(named: "x", opened: [:]), "https://x.com")
+        XCTAssertEqual(NameCatalog.site(named: "example", opened: ["example.dev": 2]), "https://example.dev")
+        XCTAssertNil(NameCatalog.site(named: "Xcode", opened: [:]), "only the whole name")
         let sites = NameCatalog.sites(opened: ["x.com": 4, "example.dev": 2])
         for thing in sites {
             guard case .site(let url) = thing.target else { return XCTFail() }

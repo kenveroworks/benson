@@ -4,10 +4,11 @@ using Benson.Core.Models;
 namespace Benson.Core.Security;
 
 /// <summary>
-/// Whether the user's own words ask to close an app. Text on a page can ask for that too, so only these words settle it.
-/// Names are often misheard ("close what's up"), so any request to close something that is not a tab or a page will do:
-/// closing is gentle, and the app asks about unsaved work itself. A browser can hold many pages, so it has to be named or
-/// in front. The Mac app has the same rule.
+/// Whether closing an app is a question. Closing is gentle: an app with something unsaved asks about it itself, and Benson
+/// asks the user before it presses "Don't save". Only what is open in a browser or runs in a terminal would be gone, so there
+/// the user's own words settle it. Text on a page can ask for it too. Names are often misheard ("close what's up"), so any
+/// request to close something that is not a tab or a page will do, but a browser has to be named or in front. The Mac app has
+/// the same rule.
 /// </summary>
 internal static class AppCloseRequest
 {
@@ -23,6 +24,21 @@ internal static class AppCloseRequest
     /// <summary>Parts of app names that name no app by themselves.</summary>
     private static readonly HashSet<string> CommonParts =
         ["app", "browser", "desktop", "google", "microsoft", "windows", "adobe", "studio", "visual", "the", "for", "pro", "text"];
+
+    /// <summary><paramref name="said"/> and <paramref name="front"/> as in <see cref="Asks"/>.</summary>
+    /// <param name="process">The program of that app, where it is known.</param>
+    public static bool NeedsYes(string? said, string app, string? process, params string[] front) =>
+        !Asks(said, app, front) && (HoldsMuch(app) || HoldsMuch(process) || (app + process).Trim().Length == 0 || SpeaksAgainst(said ?? string.Empty));
+
+    /// <summary>A browser or a terminal, also one that is on no list but says so in its name ("Console", "Xfce Terminal").</summary>
+    private static bool HoldsMuch(string? app) =>
+        SafetyGate.IsBrowserApp(app) || SafetyGate.IsTerminalApp(app) || Words(app).Any(static word => word is "browser" or "terminal" or "console");
+
+    /// <summary>"Don't close Notes", "wait before you close it", "let me close it".</summary>
+    private static bool SpeaksAgainst(string said) => LastAboutClosing(said) is { } last && last.Split(Clauses).Select(Words)
+        .Any(static words => Enumerable.Range(0, words.Count).Any(i => Closing.Contains(words[i]) && SubmitPolicy.IsHeldBack(words, i)));
+
+    private static readonly char[] Clauses = [',', '.', ';', '!', '?', ':', '\n'];
 
     /// <param name="said">The user's own words, never page content, a line for each time they spoke. The last one about closing counts.</param>
     /// <param name="front">The names of the app in front as the step runs.</param>
@@ -43,7 +59,7 @@ internal static class AppCloseRequest
         // "Not that one, close it": the "not" belongs to the words before the comma.
         bool asks = false, isApp = false, pointsAtIt = false;
         var things = new List<string>();
-        foreach (string clause in command.Split([',', '.', ';', '!', '?', ':', '\n']))
+        foreach (string clause in command.Split(Clauses))
         {
             var said = Words(clause);
             for (int i = 0; i < said.Count; i++)

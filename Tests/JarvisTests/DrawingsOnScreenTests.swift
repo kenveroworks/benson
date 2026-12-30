@@ -89,26 +89,77 @@ final class DrawingsOnScreenTests: XCTestCase {
         XCTAssertEqual(DrawingsOnScreen.kept(two, adding: sketch(["Three"], x: 800), sameTask: false), [])
     }
 
-    func testAPictureStaysLongEnoughToRead() {
-        XCTAssertLessThan(DrawingsOnScreen.secondsToLook(at: [mark(100)]), 9)
-        XCTAssertGreaterThan(DrawingsOnScreen.secondsToLook(at: sketch(["Read", "Listen", "Write"])), 30)
-        let wordy = sketch(Array(repeating: "read something out loud every day", count: 8))
-        XCTAssertGreaterThan(DrawingsOnScreen.secondsToLook(at: wordy), 80)
-        XCTAssertLessThan(DrawingsOnScreen.secondsToLook(at: wordy + wordy + wordy), 125)
+    func testWhatIsDrawnOverAnOldDrawingTakesItsPlace() {
+        // As models draw: a box, and its words as a label of their own.
+        func steps(_ words: [String], x: Double, y: Double = 200, w: Double = 180) -> [HUDDrawing] {
+            words.enumerated().flatMap { [HUDDrawing(kind: .box, x: x, y: y + Double($0.offset) * 90, width: w, height: 60),
+                                          HUDDrawing(kind: .label, x: x + w / 2, y: y + Double($0.offset) * 90 + 30, label: $0.element)] }
+        }
+        let picture = steps(["Read", "Listen", "Write"], x: 200)
+        for sameTask in [true, false] {
+            XCTAssertEqual(DrawingsOnScreen.kept(picture, adding: steps(["Sun", "Earth", "Moon"], x: 320, y: 190, w: 260), sameTask: sameTask), [], "across it")
+            XCTAssertEqual(DrawingsOnScreen.kept(picture, adding: steps(["Sun", "Earth", "Moon"], x: 700), sameTask: sameTask), picture, "beside it")
+            let rings = (0..<3).map { HUDDrawing(kind: .circle, x: 290, y: 230 + Double($0) * 90, width: 200, height: 70) }
+            XCTAssertEqual(DrawingsOnScreen.kept(picture, adding: rings, sameTask: sameTask), picture, "rings around its steps belong to it")
+        }
+        // A mark that was to stay gives way to one drawn over it, or to itself drawn again.
+        func kept(_ x: Double, _ label: String) -> HUDDrawing { HUDDrawing(kind: .box, x: x, y: 500, width: 120, height: 40, label: label, persist: true) }
+        XCTAssertEqual(DrawingsOnScreen.kept([kept(100, "one"), kept(600, "two")], adding: [kept(140, "three")], sameTask: false).map(\.label), ["two"])
+        XCTAssertEqual(DrawingsOnScreen.kept([kept(100, "one")], adding: [kept(900, "one")], sameTask: false), [])
     }
 
-    @MainActor func testAShortReplyDoesNotTakeAPictureAwaySooner() {
+    func testMarksGoByThemselvesAndAPictureStays() {
+        XCTAssertLessThan(DrawingsOnScreen.secondsToLook(at: [mark(100)]), 9)
+        let picture = sketch(["Read", "Listen", "Write"]), one = mark(100)
+        XCTAssertEqual(DrawingsOnScreen.passing([one]), [one])
+        XCTAssertEqual(DrawingsOnScreen.passing(Array(picture.prefix(2))).count, 2, "a shape or two is no picture")
+        XCTAssertEqual(DrawingsOnScreen.passing(picture), [])
+        XCTAssertEqual(DrawingsOnScreen.passing(picture + [one]), [one])
+    }
+
+    func testClearingRightBehindAnAnimationMeansTheOnesBefore() {
+        let old = sketch(["Read", "Listen", "Write"]), new = HUDDrawing(kind: .animation, x: 700, y: 400, width: 420, height: 300)
+        func before(_ op: String, ok: Bool = true) -> StepOutcome { StepOutcome(step: ActionStep(op: op), ok: ok, detail: "") }
+        XCTAssertEqual(DrawingsOnScreen.cleared(old + [new], after: before("animate")), Set(old.map(\.id)))
+        // The user has seen it for a while, or it was not made: then everything goes.
+        for step in [nil, before("wait_ms"), before("press"), before("animate", ok: false)] {
+            XCTAssertEqual(DrawingsOnScreen.cleared(old + [new], after: step), Set((old + [new]).map(\.id)))
+        }
+    }
+
+    @MainActor func testAPictureStaysUntilItIsTakenAway() {
         let state = AppState.shared
         state.clearDrawings()
         defer { state.clearDrawings(); state.dismissReply() }
         let request = UUID()
         state.draw(sketch(["Read", "Listen", "Write"]), for: request)
-        XCTAssertGreaterThan(state.secondsUntilDrawingsFade ?? 0, 29)
+        XCTAssertNil(state.secondsUntilDrawingsFade)
         state.showReply("There you go.", autoHideAfter: 6, speak: false)
-        XCTAssertGreaterThan(state.secondsUntilDrawingsFade ?? 0, 29)
+        XCTAssertNil(state.secondsUntilDrawingsFade)
         state.draw([HUDDrawing(kind: .label, x: 600, y: 100, label: "Every day")], for: request)
+        // The next command scrolls or does something else.
+        state.clearEphemeralDrawings()
         XCTAssertEqual(state.drawings.count, 4)
         XCTAssertEqual(state.drawingsMadeBy, request)
+        // A mark beside it goes again.
+        state.draw([mark(900)], for: UUID())
+        XCTAssertGreaterThan(state.secondsUntilDrawingsFade ?? 0, 7)
+        state.clearEphemeralDrawings()
+        XCTAssertEqual(state.drawings.count, 4)
+        XCTAssertNil(state.secondsUntilDrawingsFade)
+        state.clearDrawings()
+        XCTAssertNil(state.drawingsMadeBy)
+    }
+
+    @MainActor func testAShortReplyDoesNotTakeAMarkAwaySooner() {
+        let state = AppState.shared
+        state.clearDrawings()
+        defer { state.clearDrawings(); state.dismissReply() }
+        state.draw([mark(100)], for: nil)
+        let left = state.secondsUntilDrawingsFade ?? 0
+        XCTAssertGreaterThan(left, 7)
+        state.showReply("There you go.", autoHideAfter: 3, speak: false)
+        XCTAssertGreaterThan(state.secondsUntilDrawingsFade ?? 0, left - 1)
         state.clearEphemeralDrawings()
         XCTAssertNil(state.secondsUntilDrawingsFade)
         XCTAssertNil(state.drawingsMadeBy)

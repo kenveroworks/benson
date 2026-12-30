@@ -58,6 +58,8 @@ struct AppOrder: Equatable, Sendable {
 public final class PreviousApp {
     public static let shared = PreviousApp()
     private var order = AppOrder()
+    /// The pages and windows that were in front, for a name that two of them go by.
+    private(set) var seen = SeenInFront()
 
     private init() {
         note(NSWorkspace.shared.frontmostApplication)
@@ -78,7 +80,19 @@ public final class PreviousApp {
     private func note(_ app: NSRunningApplication?) {
         // Benson's own windows and helpers without a Dock icon are not apps the user was in.
         guard let app, app.activationPolicy == .regular, app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return }
+        let left = order.pids.first
         order.cameToFront(app.processIdentifier)
+        noteTitles(of: left == app.processIdentifier ? [app.processIdentifier] : [left, app.processIdentifier].compactMap { $0 })
+    }
+
+    /// The page in the browser can be another one since it came to the front.
+    func noteFront() { note(NSWorkspace.shared.frontmostApplication) }
+
+    private func noteTitles(of pids: [pid_t]) {
+        Task {
+            let titles = await Task.detached(priority: .utility) { pids.map { AccessibilityEngine.shared.focusedWindow(for: $0)?.title ?? "" } }.value
+            for (pid, title) in zip(pids, titles) { seen.note(app: NSRunningApplication(processIdentifier: pid)?.localizedName ?? "", title: title) }
+        }
     }
 
     /// The app that was last in front and can be again. Benson itself never counts.

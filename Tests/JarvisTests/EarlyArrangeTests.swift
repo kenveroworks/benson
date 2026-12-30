@@ -57,6 +57,13 @@ final class EarlyArrangeTests: XCTestCase {
         XCTAssertEqual(WindowPlan.question("put this", isFinished: false, open: [], front: nil), "Open apps: none\nThey said so far: \"put this\u{2026}\"")
     }
 
+    /// "Can you move it further left?" right after a question about a file moved the terminal.
+    func testTheQuestionSaysWhatTheyTalkedAboutBefore() {
+        XCTAssertEqual(WindowPlan.question("move it left", before: ["what is that file", "read it to me"], isFinished: true, open: ["Notes"], front: "Notes"),
+                       "Open apps: Notes (in front)\nBefore that they said: \"what is that file\", then \"read it to me\"\nThey said: \"move it left\"")
+        XCTAssertTrue(WindowPlan.question("left", before: [String(repeating: "a", count: 300)], isFinished: true, open: [], front: nil).contains("\"\(String(repeating: "a", count: 200))\""))
+    }
+
     // MARK: One sentence
 
     @MainActor
@@ -165,12 +172,12 @@ final class EarlyArrangeTests: XCTestCase {
 
     /// "Make it full screen" was done with a key. The answer that came right after it undid that.
     func testNothingMovesForWhatWasDoneInAnotherWay() async {
-        let (arranger, desk) = arranger(["a": WindowPlan(places: [terminal], isAll: true), "b": WindowPlan(places: [calculator], isAll: true)])
+        let (arranger, desk) = arranger(["terminal right": WindowPlan(places: [terminal], isAll: true), "calculator left": WindowPlan(places: [calculator], isAll: true)])
         desk.isHeld = true
-        let end = await arranger.handOver("a") { true }
+        let end = await arranger.handOver("terminal right") { true }
         arranger.wasDoneOtherwise()
         arranger.newSentence()
-        arranger.paused("b")
+        arranger.paused("calculator left")
         desk.isHeld = false
         let late = await end.later?.value
         await settle()
@@ -207,6 +214,46 @@ final class EarlyArrangeTests: XCTestCase {
         XCTAssertEqual(desk.asked.count, 1, "the same words are not asked about again")
     }
 
+    /// "Can you move it | further left?": the model guessed a place at the pause, and the terminal was made large.
+    func testAPauseMovesOnlyWhatWasSaid() async {
+        let guess = WindowPlan(places: [.init(app: "Terminal", layout: .maximize)], isAll: true)
+        let (arranger, desk) = arranger(["can you move it": guess, "can you move it further left": WindowPlan()])
+        arranger.paused("can you move it")
+        await settle()
+        XCTAssertEqual(desk.moved, [])
+        let end = await arranger.handOver("can you move it further left") { true }
+        _ = await end.later?.value
+        XCTAssertFalse(end.isAll)
+        XCTAssertEqual(desk.moved, [], "the guess is not taken up later either")
+    }
+
+    /// The first answer is still on its way when the user has said the rest.
+    func testALateGuessFromThePauseMovesNothing() async {
+        let guess = WindowPlan(places: [.init(app: "Terminal", layout: .maximize)], isAll: true)
+        let (arranger, desk) = arranger(["can you move it": guess, "can you move it further left": WindowPlan()])
+        desk.isHeld = true
+        arranger.paused("can you move it")
+        await settle()
+        let end = await arranger.handOver("can you move it further left") { true }
+        desk.isHeld = false
+        _ = await end.later?.value
+        await settle()
+        XCTAssertEqual(desk.moved, [])
+    }
+
+    /// The model's word counts once the sentence is over, also for a place said in other words.
+    func testAPlaceInOtherWordsMovesAtTheEnd() async {
+        let said = "das Terminal bitte nach rechts"
+        let (arranger, desk) = arranger([said: WindowPlan(places: [terminal], isAll: true)])
+        arranger.paused(said)
+        await settle()
+        XCTAssertEqual(desk.moved, [])
+        let end = await arranger.handOver(said) { true }
+        XCTAssertTrue(end.isAll)
+        XCTAssertEqual(desk.moved, ["Terminal right"])
+        XCTAssertEqual(desk.asked.count, 1)
+    }
+
     func testWhatElseWasAskedForGoesToTheModel() async {
         let (arranger, desk) = arranger(["terminal right and tell me the time": WindowPlan(places: [terminal])])
         arranger.paused("terminal right and tell me the time")
@@ -220,12 +267,12 @@ final class EarlyArrangeTests: XCTestCase {
 
     /// Its picture of the screen would be wrong.
     func testNothingMovesUnderTheModelUnlessThatIsAll() async {
-        let (arranger, desk) = arranger(["a": WindowPlan(places: [terminal]), "b": WindowPlan(places: [terminal], isAll: true)])
+        let (arranger, desk) = arranger(["terminal right and": WindowPlan(places: [terminal]), "terminal right": WindowPlan(places: [terminal], isAll: true)])
         desk.isModelLooking = true
-        arranger.paused("a")
+        arranger.paused("terminal right and")
         await settle()
         XCTAssertEqual(desk.moved, [])
-        arranger.paused("b")
+        arranger.paused("terminal right")
         await settle()
         XCTAssertEqual(desk.moved, ["Terminal right"])
     }
@@ -264,11 +311,11 @@ final class EarlyArrangeTests: XCTestCase {
     }
 
     func testAWindowThatDidNotMoveIsNotDone() async {
-        let (arranger, desk) = arranger(["a": WindowPlan(places: [terminal], isAll: true)])
+        let (arranger, desk) = arranger(["terminal right": WindowPlan(places: [terminal], isAll: true)])
         desk.works = false
-        arranger.paused("a")
+        arranger.paused("terminal right")
         await settle()
-        let end = await arranger.handOver("a") { true }
+        let end = await arranger.handOver("terminal right") { true }
         XCTAssertFalse(end.isAll)
     }
 
@@ -286,9 +333,9 @@ final class EarlyArrangeTests: XCTestCase {
     }
 
     func testStopEndsIt() async {
-        let (arranger, desk) = arranger(["a": WindowPlan(places: [terminal], isAll: true)])
+        let (arranger, desk) = arranger(["terminal right": WindowPlan(places: [terminal], isAll: true)])
         desk.isHeld = true
-        arranger.paused("a")
+        arranger.paused("terminal right")
         await settle()
         arranger.drop()
         desk.isHeld = false
@@ -298,18 +345,18 @@ final class EarlyArrangeTests: XCTestCase {
 
     /// Somebody else talks right after the command: nothing moves for them, and the command keeps its windows.
     func testNothingMovesForSomebodyElse() async {
-        let (arranger, desk) = arranger(["a": WindowPlan(places: [terminal], isAll: true), "b": WindowPlan(places: [calculator], isAll: true)])
-        arranger.paused("a")
+        let (arranger, desk) = arranger(["terminal right": WindowPlan(places: [terminal], isAll: true), "calculator left": WindowPlan(places: [calculator], isAll: true)])
+        arranger.paused("terminal right")
         await settle()
         arranger.newSentence()
         desk.isHeld = true
-        arranger.paused("b")
+        arranger.paused("calculator left")
         await settle()
         arranger.leaveOutThis()
         desk.isHeld = false
         await settle()
         XCTAssertEqual(desk.moved, ["Terminal right"])
-        let end = await arranger.handOver("a") { true }
+        let end = await arranger.handOver("terminal right") { true }
         XCTAssertTrue(end.isAll)
         XCTAssertEqual(end.moves.map(\.app), ["Terminal"])
     }
@@ -317,9 +364,9 @@ final class EarlyArrangeTests: XCTestCase {
     /// Side talk is known for it only when it is over, and the next sentence may have begun.
     func testNothingMovesForSideTalk() async {
         for hasNextBegun in [false, true] {
-            let (arranger, desk) = arranger(["a": WindowPlan(places: [terminal], isAll: true)])
+            let (arranger, desk) = arranger(["terminal right": WindowPlan(places: [terminal], isAll: true)])
             desk.isHeld = true
-            arranger.paused("a")
+            arranger.paused("terminal right")
             await settle()
             if hasNextBegun { arranger.newSentence() }
             arranger.leaveOutUntaken()

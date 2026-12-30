@@ -1,3 +1,5 @@
+using Benson.Core.Models;
+
 namespace Benson.Core.Audio.TalkOver;
 
 /// <summary>What words heard while Benson speaks come to.</summary>
@@ -26,6 +28,8 @@ internal sealed record TalkOverContext
     /// quiet moment, so that nothing Benson says can ever approve anything.
     /// </summary>
     public bool IsConfirming { get; init; }
+    /// <summary>The card with that question, whose buttons can be named.</summary>
+    public PendingConfirmation? Card { get; init; }
     /// <summary>What Benson is saying around now.</summary>
     public string Reply { get; init; } = "";
     /// <summary>How loud the user usually is at this microphone, from their earlier commands. Null until there are some.</summary>
@@ -86,7 +90,10 @@ internal static class TalkOverPolicy
         var addressee = OpenMicAddressee.Assess(text);
         if (wantsQuiet) return heard.IsOver ? TalkOverVerdict.Quiet : TalkOverVerdict.Hush;
         if (context.IsConfirming)
-            return VoiceTurnPolicy.ConfirmationAnswer(text, VoiceLexicon.Active) == false && words.Count <= 4 ? TalkOverVerdict.TakeOver : no;
+        {
+            bool? answer = context.Card?.ButtonNamedIn(text, context.WakeWord) ?? VoiceTurnPolicy.ConfirmationAnswer(text, VoiceLexicon.Active);
+            return answer == false && words.Count <= 4 ? TalkOverVerdict.TakeOver : no;
+        }
         if (VoiceHoldPolicy.AddressesBenson(text, context.WakeWord)) return TalkOverVerdict.TakeOver;
         if (context.NeedsWakeWord || addressee == OpenMicAddressee.Verdict.SideChatter) return no;
         // Before the first command it is not known how loud the user is.

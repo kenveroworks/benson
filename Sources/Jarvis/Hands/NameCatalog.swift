@@ -50,6 +50,15 @@ public enum NameCatalog {
         return out
     }
 
+    /// The front page of the site that goes by exactly this name, for "open X" where no app is called that.
+    static func site(named name: String, opened: [String: Double]) -> String? {
+        let wanted = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        for site in sites(opened: opened) where site.name.caseInsensitiveCompare(wanted) == .orderedSame {
+            if case .site(let url) = site.target { return url }
+        }
+        return nil
+    }
+
     static func host(of url: String) -> String {
         let host = (URL(string: url)?.host ?? "").lowercased()
         return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
@@ -138,11 +147,14 @@ public enum NameCatalog {
         return out
     }
 
-    /// The names a title is made of: "Home / X", "work — caffeinate ◂ claude — 80×24" (a terminal, with what runs in it).
-    static func names(inTitle title: String) -> [String] {
+    /// The names in a title.
+    static func names(inTitle title: String) -> [String] { parts(ofTitle: title).flatMap(NameMatcher.names(in:)) }
+
+    /// What a title is made of: "Home / X", "work — caffeinate ◂ claude — 80×24" (a terminal, with what runs in it).
+    static func parts(ofTitle title: String) -> [String] {
         var parts = title.components(separatedBy: CharacterSet(charactersIn: "|·—–◂▸"))
         for mark in [" - ", " / "] { parts = parts.flatMap { $0.components(separatedBy: mark) } }
-        return parts.flatMap(NameMatcher.names(in:))
+        return parts
     }
 
     /// Open tabs, by site and by title.

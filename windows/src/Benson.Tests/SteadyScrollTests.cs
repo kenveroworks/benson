@@ -112,7 +112,7 @@ public sealed class SteadyScrollTests
     {
         using var desk = Page();
         // The page goes on and on.
-        using var moving = new Timer(_ => desk.App.Picture++, null, 0, 100);
+        using var moving = new Timer(_ => { if (desk.Input.Scrolls > 0) desk.App.Picture++; }, null, 0, 100);
         var task = desk.Do("keep scrolling");
         await Task.Delay(4_000);
         Assert.That(task.IsCompleted, Is.False, "it goes on while the page moves");

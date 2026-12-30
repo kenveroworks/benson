@@ -27,7 +27,7 @@ final class InkDrawingTests: XCTestCase {
         switch part.ink {
         case .stroke(let line): return line.outline().boundingRect
         case .words(let text, let c, let s, _): let z = size(text, s); return CGRect(x: c.x - z.width / 2, y: c.y - z.height / 2, width: z.width, height: z.height)
-        case .wash(let r): return r
+        case .wash(let r), .motion(_, let r): return r
         }
     }
     private func part(_ page: InkPage, _ item: HUDDrawing, _ name: String) throws -> InkPart {
@@ -190,6 +190,41 @@ final class InkDrawingTests: XCTestCase {
         }
     }
 
+    /// A cycle as a model lays it out: two arrows between the same two boxes, and words that stand by themselves.
+    private func cycle() -> [HUDDrawing] {
+        [label("The water cycle", 1100, 70), box(900, 160, 400, 90), label("Clouds", 1100, 205), box(900, 700, 400, 90), label("Sea", 1100, 745),
+         arrow(930, 695, 930, 255), arrow(1270, 255, 1270, 695), label("Evaporation", 780, 470), label("Rain", 1390, 470),
+         label("Warm air rises", 300, 400), label("It cools high up", 300, 412), label("Drops grow heavy", 300, 424)]
+    }
+
+    /// When the boxes alone came closer together, the words and the arrows beside them were left behind.
+    func testADiagramWithLooseWordsStandsAsItWasAskedFor() throws {
+        let items = cycle(), page = page(items)
+        for i in [1, 3] {
+            let r = bounds(try part(page, items[i], "box"))
+            XCTAssertLessThan(InkPen.distance(CGPoint(x: r.midX, y: r.midY), CGPoint(x: 1100, y: items[i].y + 45)), 8)
+            XCTAssertEqual(r.width, 400, accuracy: 14)
+        }
+        for (i, x) in [(5, 930.0), (6, 1270)] {
+            guard case .stroke(let shaft) = try part(page, items[i], "arrow0").ink else { return XCTFail("no shaft") }
+            XCTAssertEqual(shaft.points[0].x, x, accuracy: 4, "each arrow keeps its own side")
+        }
+        for i in [7, 8, 9] {
+            let r = bounds(try part(page, items[i], "words"))
+            XCTAssertLessThan(InkPen.distance(CGPoint(x: r.midX, y: r.midY), CGPoint(x: items[i].x, y: items[i].y)), 2)
+        }
+        let words = page.parts.filter { if case .words = $0.ink { return true }; return false }.map(bounds)
+        for (i, a) in words.enumerated() { for b in words[(i + 1)...] { XCTAssertFalse(a.intersects(b), "\(a) \(b)") } }
+    }
+
+    func testTakingAWordAwayLeavesTheRestOfADiagramWhereItIs() throws {
+        let items = flow() + [label("a note", 300, 800)], fewer = Array(items.dropLast()), first = page(items)
+        XCTAssertEqual(first.isAsAsked, true)
+        let then = InkPage.compose(fewer, in: screen, notchHeight: 0, asAsked: first.isAsAsked, textSize: size, luminance: { _ in 0.1 })
+        XCTAssertEqual(bounds(try part(then, items[1], "box")), bounds(try part(first, items[1], "box")))
+        XCTAssertEqual(page(fewer).isAsAsked, false, "alone it is put in line")
+    }
+
     func testMarksStayWhereTheyWereAskedFor() throws {
         let items = marks(), page = page(items)
         let box = bounds(try part(page, items[1], "box"))
@@ -204,6 +239,77 @@ final class InkDrawingTests: XCTestCase {
         guard case .stroke(let shaft) = try part(page, items[2], "arrow0").ink else { return XCTFail("no shaft") }
         XCTAssertLessThan(InkPen.distance(shaft.points.last!, CGPoint(x: 1180, y: 300)), 5)
         XCTAssertEqual(page.parts.filter { if case .words = $0.ink { return true }; return false }.count, 3)
+    }
+
+    // MARK: - What lies over the ink
+
+    func testAPictureStandsClearOfTheBar() {
+        let bar = CGRect(x: 606, y: 40, width: 300, height: 40)
+        func page(_ items: [HUDDrawing]) -> InkPage {
+            InkPage.compose(items, in: screen, notchHeight: 32, bar: bar, textSize: size, luminance: { _ in 0.1 })
+        }
+        let steps = ["Read", "Listen", "Write"].enumerated().map { box(660, 130 + Double($0.offset) * 120, 190, 80, label: $0.element) }
+        let high = [label("How to speak well", 756, 60)] + steps
+        XCTAssertTrue(self.page(high).areas.contains { $0.intersects(bar) }, "the title would be under it")
+        XCTAssertFalse(page(high).areas.contains { $0.intersects(bar) })
+        // All of it moves, so it is still one drawing.
+        let before = self.page(high).areas, after = page(high).areas, d = after[0].minY - before[0].minY
+        XCTAssertGreaterThan(d, 0)
+        for (a, b) in zip(before, after) { XCTAssertEqual(b.minY - a.minY, d, accuracy: 0.01); XCTAssertEqual(a.minX, b.minX, accuracy: 0.01) }
+        // What is clear of it stays, and so does a mark on something.
+        XCTAssertEqual(page(steps).areas, self.page(steps).areas)
+        var marks = high
+        for i in marks.indices { marks[i].isOnTarget = true }
+        XCTAssertEqual(page(marks).areas, self.page(marks).areas)
+    }
+
+    func testAReplyKeepsOffTheInk() {
+        let area = CGRect(x: 8, y: 40, width: 1496, height: 934), home = CGPoint(x: 756, y: 160), card = CGSize(width: 380, height: 120)
+        func rect(_ c: CGPoint, _ z: CGSize) -> CGRect { CGRect(x: c.x - z.width / 2, y: c.y - z.height / 2, width: z.width, height: z.height) }
+        func place(_ ink: [CGRect], _ z: CGSize, last: CGRect? = nil) -> CGPoint { HUDCanvasView.replyCenter(near: home, clearOf: ink, cardSize: z, last: last, area: area) }
+        XCTAssertEqual(place([], card), home)
+        XCTAssertEqual(place([CGRect(x: 100, y: 500, width: 900, height: 300)], card), home, "nothing in the way")
+        for items in [flow(), column(), namedColumn()] {
+            let ink = page(items.map { $0.moved(by: CGVector(dx: 0, dy: -150)) }).areas, at = place(ink, card)
+            XCTAssertFalse(ink.contains { $0.intersects(rect(at, card)) })
+            XCTAssertTrue(area.contains(rect(at, card)))
+            // It grows while it comes in, and stays where it is as long as there is room.
+            let taller = CGSize(width: 380, height: 150), first = rect(at, card), grown = place(ink, taller, last: first)
+            if !ink.contains(where: { $0.intersects(CGRect(x: first.minX, y: first.minY, width: 380, height: 150)) }), at != home, first.minY + 150 <= area.maxY {
+                XCTAssertEqual(rect(grown, taller).minY, first.minY, accuracy: 0.01)
+                XCTAssertEqual(grown.x, at.x, accuracy: 0.01)
+            }
+        }
+        // No room anywhere: it covers as little as it can, and stays on the screen.
+        let full = place([CGRect(x: 0, y: 0, width: 1512, height: 700), CGRect(x: 0, y: 700, width: 700, height: 282)], CGSize(width: 900, height: 200))
+        XCTAssertTrue(area.contains(rect(full, CGSize(width: 900, height: 200))))
+        XCTAssertGreaterThan(full.y, 700)
+    }
+
+    func testANameKeepsOffOtherMarks() throws {
+        let upper = box(400, 300, 300, 100), lower = box(400, 420, 300, 100, label: "Your price")
+        let page = page([upper, lower]), words = bounds(try part(page, lower, "words"))
+        XCTAssertFalse(words.intersects(CGRect(x: 400, y: 300, width: 300, height: 100)))
+        XCTAssertGreaterThan(words.minY, 515, "under its own box")
+        // A frame around it is no obstacle: the name stands above its own mark, as always.
+        let frame = box(200, 150, 800, 500), inside = box(400, 420, 300, 100, label: "Your price")
+        XCTAssertLessThan(bounds(try part(self.page([frame, inside]), inside, "words")).maxY, 420)
+    }
+
+    func testDrawnInWhiteOrBlackUnlessAColorWasAskedFor() {
+        for dark in [true, false] {
+            let items = [box(300, 300, 200, 80), HUDDrawing(kind: .circle, x: 700, y: 300), arrow(800, 300, 900, 380), HUDDrawing(kind: .underline, x: 300, y: 600, width: 260, height: 20)]
+            XCTAssertTrue(page(items, luminance: dark ? 0.1 : 0.9).parts.allSatisfy { $0.color == .main(onDark: dark) })
+            XCTAssertTrue(page(flow([nil, nil, nil, nil, nil]), luminance: dark ? 0.1 : 0.9).parts.allSatisfy { $0.color == .main(onDark: dark) })
+        }
+        // Black when nobody knows what is behind it.
+        for items in [flow([nil, nil, nil, nil, nil]), [box(300, 300, 200, 80)]] {
+            let page = InkPage.compose(items, in: screen, notchHeight: 32, textSize: size, luminance: { _ in nil })
+            XCTAssertTrue(!page.parts.isEmpty && page.parts.allSatisfy { !$0.onDark && $0.color == .main(onDark: false) })
+        }
+        XCTAssertGreaterThan(InkColor.main(onDark: true).luminance, 0.95)
+        XCTAssertLessThan(InkColor.main(onDark: false).luminance, 0.1)
+        XCTAssertNotEqual(page([box(300, 300, 200, 80, "red")]).parts[0].color, .main(onDark: true))
     }
 
     func testOneThingAfterTheOther() {

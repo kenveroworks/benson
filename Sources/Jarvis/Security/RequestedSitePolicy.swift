@@ -45,6 +45,18 @@ public enum RequestedSitePolicy {
         }
     }
 
+    private static let searchPages = ["google.com": "/search", "bing.com": "/search", "search.brave.com": "/search", "duckduckgo.com": "/"]
+
+    /// What is looked for, when the address is a search engine's page of results and holds nothing besides. Such a search
+    /// is the same as `web_search`. One that sends the visitor straight on to another site ("!") is none.
+    static func wordsLookedFor(at url: URL) -> String? {
+        guard url.scheme?.lowercased() == "https", url.port == nil, url.user == nil, url.password == nil, (url.fragment ?? "").isEmpty,
+              let page = searchPages[canonical(url.host ?? "")], page == (url.path.isEmpty ? "/" : url.path),
+              let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems, items.count == 1, items[0].name == "q" else { return nil }
+        let words = (items[0].value ?? "").replacingOccurrences(of: "+", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        return words.isEmpty || words.contains("!") || words.hasPrefix("\\") ? nil : words
+    }
+
     /// Two-label public suffixes, so the main label of "bbc.co.uk" is "bbc".
     private static let twoLabelSuffixes: Set<String> = [
         "co.uk", "org.uk", "ac.uk", "gov.uk", "com.au", "net.au", "org.au", "co.nz", "co.jp", "ne.jp", "or.jp",
@@ -62,7 +74,8 @@ public enum RequestedSitePolicy {
         "website", "page", "app", "tab", "web", "online", "hey", "ok", "okay", "benson", "jarvis", "um", "uh"
     ]
 
-    private static func canonical(_ host: String) -> String {
+    /// Without "www.", in small letters.
+    static func canonical(_ host: String) -> String {
         var low = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         while low.hasSuffix(".") { low.removeLast() }
         if low.hasPrefix("www.") { low = String(low.dropFirst(4)) }

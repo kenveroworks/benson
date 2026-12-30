@@ -25,6 +25,8 @@ final class WindowCamera {
             return .closed
         }
         guard Self.mayBeSeen(window) else { return .hidden("it is left out of what Benson sees") }
+        // A picture of another window would turn the video black too.
+        if await ProtectedPlayback.shared.blocksCapture() { return .hidden("protected video plays") }
         do {
             if known[id]?.size != frame.size {
                 let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)

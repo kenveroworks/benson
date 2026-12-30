@@ -263,7 +263,30 @@ public sealed class AgentCoreFileTests
         var formatted = FileTools.FormatResults(results, "invoice", homeDirectory: _tempDir);
         Assert.That(formatted, Does.Contain("FILES matching \"invoice\""));
         Assert.That(formatted, Does.Contain("invoice-2026.txt"));
-        Assert.That(FileTools.FormatResults([], "nothing"), Is.EqualTo("No files found for \"nothing\"."));
+        Assert.That(FileTools.FormatResults([], "nothing"), Is.EqualTo("No files found for \"nothing\" in the user's own folders. With `path` it looks in another one."));
+        Assert.That(FileTools.FormatResults([], "nothing", folder: "/opt/music"), Is.EqualTo("No files found for \"nothing\" in /opt/music."));
+    }
+
+    /// <summary>It looked in the user's own folders only, found nothing, and the model went on with a script that needs a yes.</summary>
+    [Test]
+    public async Task ASearchLooksInTheFolderThatWasNamed()
+    {
+        File.WriteAllText(Path.Combine(_tempDir, "Alarm03.wav"), "a");
+        File.WriteAllText(Path.Combine(_tempDir, "ding.wav"), "a");
+        File.WriteAllText(Path.Combine(_tempDir, "notes.txt"), "a");
+
+        Assert.That(FileTools.SearchFolder(null), Is.EqualTo(((string?)null, (string?)null)));
+        Assert.That(FileTools.SearchFolder(Path.Combine(_tempDir, "gone")).Why, Does.StartWith("No folder at "));
+        Assert.That(FileTools.SearchFolder(Path.Combine(_tempDir, ".ssh")).Why, Does.StartWith("Blocked"));
+        string folder = FileTools.SearchFolder(_tempDir).Folder!;
+        Assert.That(folder, Is.Not.Null);
+
+        async Task<string[]> Found(string? query, string? kind) =>
+            [.. (await FileTools.FindFilesAsync(query, kind, searchRoots: [folder])).Select(static f => f.Name).Order(StringComparer.Ordinal)];
+        Assert.That(await Found("alarm03", null), Is.EqualTo(new[] { "Alarm03.wav" }));
+        Assert.That(await Found("*.wav", null), Is.EqualTo(new[] { "Alarm03.wav", "ding.wav" }));
+        Assert.That(await Found("ding", "any"), Is.EqualTo(new[] { "ding.wav" }));
+        Assert.That(await Found(null, "any"), Is.EqualTo(new[] { "Alarm03.wav", "ding.wav", "notes.txt" }));
     }
 
     [Test]

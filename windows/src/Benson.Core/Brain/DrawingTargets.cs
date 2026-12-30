@@ -4,6 +4,11 @@ using Benson.Core.Security;
 
 namespace Benson.Core.Brain;
 
+/// <summary>What was placed for a reply. One shape can take several strokes of the pen.</summary>
+/// <param name="Shapes">How many of the shapes that were asked for have a place.</param>
+/// <param name="Missing">What the others were to mark, and what is nowhere on the screen.</param>
+public sealed record PlacedDrawings(List<HUDDrawing> Drawings, int Shapes, List<string> Missing);
+
 /// <summary>
 /// Puts marks exactly onto what they mark: the control or the text that the model names. The shapes of a diagram stay
 /// where they were put, even when its words can also be read somewhere on the screen.
@@ -13,54 +18,156 @@ public static class DrawingTargets
     /// <summary>Text that is further away than this is another one with the same words.</summary>
     private const double Reach = 160;
 
+    internal const int Most = 100;
+
+    /// <summary>A box around something and an arrow to it, so that the eye finds it.</summary>
+    public const string Point = "point";
+
     /// <param name="lines">Text that was read in the picture the model has. Null when nobody has read it yet.</param>
-    /// <param name="controlAt">Where the control with this number is, in that picture.</param>
+    /// <param name="controls">What the app lists, as the model saw it.</param>
     /// <param name="search">Reads the screen for some words, the ones nearest to a point. Only used without <paramref name="lines"/>.</param>
-    public static async Task<List<HUDDrawing>> PlaceAsync(
+    /// <param name="lineAt">Reads the screen for the line of text at a place. Only used without <paramref name="lines"/>.</param>
+    /// <param name="cellAt">The cell of a sheet, or several, with an address such as "C2" or "A1:B4". Null for any other name.</param>
+    public static async Task<PlacedDrawings> PlaceAsync(
         IReadOnlyList<PlanAnnotation>? asked, CapturedFrame? frame, ModelCoordinateSpace space,
-        IReadOnlyList<OcrLine>? lines, Func<int, RectD?> controlAt, bool privacyEnabled, Func<string, PointD, Task<RectD?>>? search = null)
+        IReadOnlyList<OcrLine>? lines, IReadOnlyList<AXNodeSnapshot> controls, bool privacyEnabled, Func<string, PointD?, Task<RectD?>>? search = null,
+        Func<PointD, Task<RectD?>>? lineAt = null, Func<string, RectD?>? cellAt = null)
     {
         var specs = new List<PlanAnnotation>();
         var drawings = new List<HUDDrawing>();
-        foreach (var spec in (asked ?? []).Take(16))
+        var missing = new List<string>();
+        RectD? screen = frame is { LogicalBounds.IsEmpty: false } ? frame.LogicalBounds : null;
+        IReadOnlyList<OcrLine> read = screen is not null && lines is not null ? lines : [];
+        int shapes = Math.Min(asked?.Count ?? 0, Most);
+        foreach (var spec in WithWordsAtTheirMark((asked ?? []).Take(Most)))
         {
-            if (OrchestratorHelpers.MapDrawings([spec], frame, space) is not [var drawing]) continue;
+            if ((spec.HasPlace ? Drawn(spec) : await ByNameAsync(spec).ConfigureAwait(false)) is not { } drawing)
+            {
+                shapes--;
+                if (spec is { HasPlace: false, HasTarget: true }) missing.Add(spec.TargetText ?? spec.EndTargetText ?? $"control {spec.AxId}");
+                continue;
+            }
             specs.Add(spec);
             drawings.Add(drawing);
         }
-        IReadOnlyList<OcrLine> read = frame is { LogicalBounds.IsEmpty: false } && lines is not null ? lines : [];
-        bool NamesTarget(int i) =>
-            specs[i].AxId is not null || !string.IsNullOrWhiteSpace(specs[i].TargetText) || !string.IsNullOrWhiteSpace(specs[i].EndTargetText);
         async Task<HUDDrawing> There(int i) =>
-            await OnTargetAsync(specs[i], drawings[i], Find, controlAt, frame).ConfigureAwait(false)
-            ?? OrchestratorHelpers.SnapDrawingsToOcr([drawings[i]], frame, read, privacyEnabled, NamesTarget(i))[0];
-        async Task<RectD?> Find(string? text, PointD near)
+            await OnTargetAsync(specs[i], drawings[i], Find, KnownAt, frame).ConfigureAwait(false)
+            ?? (IsSpot(specs[i]) && await WhatIsAt(new RectD(drawings[i].X, drawings[i].Y, drawings[i].Width, drawings[i].Height).Center).ConfigureAwait(false) is { } thing ? On(drawings[i], thing, frame) : null)
+            ?? OrchestratorHelpers.SnapDrawingsToOcr([drawings[i]], frame, read, privacyEnabled, specs[i].HasTarget)[0];
+        async Task<RectD?> Find(string? text, PointD? near)
         {
             string words = (text ?? string.Empty).Trim();
             if (words.Length < 2 || frame is null) return null;
             RectD? found = null;
             if (read.Count > 0) found = PrivacyRedactor.SearchLines(read, words, frame.LogicalBounds, privacyEnabled, near)?.Frame;
             else if (lines is null && search is not null) found = await search(words, near).ConfigureAwait(false);
-            return found is { } place && place.Center.DistanceTo(near) <= Reach ? place : null;
+            return found is { } place && (near is not { } at || place.Center.DistanceTo(at) <= Reach) ? place : null;
+        }
+        RectD? ControlAt(int number) =>
+            controls.FirstOrDefault(n => n.Number == number) is { } control ? InSight(control) : null;
+        RectD? InSight(AXNodeSnapshot control) =>
+            !control.IsOutOfView && control.Frame is { Width: >= 4, Height: >= 4 } box && (screen is not { } all || !box.Intersect(all).IsEmpty) ? box : null;
+        RectD? CellAt(string? name) => string.IsNullOrWhiteSpace(name) ? null : cellAt?.Invoke(name.Trim());
+        RectD? KnownAt(PlanAnnotation spec) => (spec.AxId is { } number ? ControlAt(number) : null) ?? CellAt(spec.TargetText);
+        async Task<RectD?> Called(string? name) =>
+            string.IsNullOrWhiteSpace(name) ? null
+            : CellAt(name) is { } cell ? cell
+            : (TargetResolver.BestMatch(name, controls, orLonger: true) ?? TargetResolver.DifferingInSigns(name, controls)) is { } match && InSight(match.Node) is { } box ? box
+            : await Find(name, near: null).ConfigureAwait(false);
+        // Something small: the page or the text around the place is not what a point is for.
+        async Task<RectD?> WhatIsAt(PointD spot)
+        {
+            RectD all = screen ?? RectD.Empty;
+            bool IsSmall(RectD r) => r.Height <= 120 && r.Width <= all.Width * 0.4;
+            var there = controls.Select(InSight).OfType<RectD>().Where(r => r.Contains(spot) && IsSmall(r)).ToList();
+            if (there.Count > 0) return there.MinBy(static r => r.Area);
+            var line = read.Count > 0 ? PrivacyRedactor.TextAt(read, spot, all) : lines is null && lineAt is not null ? await lineAt(spot).ConfigureAwait(false) : null;
+            return line is { } text && IsSmall(text) ? text : null;
+        }
+        HUDDrawing? Drawn(PlanAnnotation spec)
+        {
+            // The place of a point is its middle, or two corners, like that of a circle.
+            bool isPoint = IsPoint(spec);
+            if (OrchestratorHelpers.MapDrawings([isPoint ? spec with { Kind = "circle" } : spec], frame, space) is not [var item]) return null;
+            return isPoint ? item with { Kind = HUDDrawingKind.Box, X = item.X - item.Width / 2, Y = item.Y - item.Height / 2 } : item;
+        }
+        // Nothing but a name says where it goes, so without that thing it goes nowhere.
+        async Task<HUDDrawing?> ByNameAsync(PlanAnnotation spec)
+        {
+            if (Drawn(spec with { X = 0, Y = 0, EndX = null, EndY = null, Width = null, Height = null }) is not { } item) return null;
+            bool isPath = item.Kind is HUDDrawingKind.Arrow or HUDDrawingKind.Line;
+            var first = (spec.AxId is { } number ? ControlAt(number) : null) ?? await Called(spec.TargetText).ConfigureAwait(false);
+            var second = await Called(spec.EndTargetText).ConfigureAwait(false);
+            if (isPath && first is { } from && !string.IsNullOrWhiteSpace(spec.EndTargetText))
+                return second is { } to ? Along(item, EdgeOf(from, to.Center), EdgeOf(to, from.Center)) : null;
+            if ((first ?? second) is not { } target) return null;
+            if (!isPath) return On(item, target, frame);
+            return WayTo(target, screen) is { } way ? Along(item, way.From, way.To) : null;
         }
 
         var placed = new List<HUDDrawing>();
         for (int i = 0; i < drawings.Count; i++)
         {
-            var there = NamesTarget(i) ? await There(i).ConfigureAwait(false) : drawings[i];
-            placed.Add(there == drawings[i] ? there : there with { IsOnTarget = true });
+            var there = specs[i] is { HasTarget: true, HasPlace: true } ? await There(i).ConfigureAwait(false) : drawings[i];
+            placed.Add(there == drawings[i] && specs[i].HasPlace && !IsPoint(specs[i]) ? there : there with { IsOnTarget = true });
         }
-        if (InkPage.IsDiagram(placed)) return placed;
-        for (int i = 0; i < drawings.Count; i++)
-            if (!NamesTarget(i)) placed[i] = await There(i).ConfigureAwait(false);
-        return placed;
+        if (!InkPage.IsDiagram(placed))
+            for (int i = 0; i < drawings.Count; i++)
+                if (!specs[i].HasTarget) placed[i] = (await There(i).ConfigureAwait(false)) with { IsOnTarget = placed[i].IsOnTarget };
+        return new([.. placed.SelectMany((item, i) => IsPoint(specs[i]) ? PointAt(item, IsItsName(specs[i]) ? null : item.Label, screen) : [item])], shapes, missing);
+
+        bool IsItsName(PlanAnnotation spec) =>
+            new[] { spec.TargetText, controls.FirstOrDefault(n => n.Number == spec.AxId)?.Title }.Any(name => NameMatching.Fit(spec.Label, name) == NameFit.Same);
     }
+
+    /// <summary>A point that says a place and nothing else.</summary>
+    private static bool IsSpot(PlanAnnotation spec) => IsPoint(spec) && spec is { HasPlace: true, EndX: null, EndY: null, Width: null, Height: null };
+
+    private static bool IsPoint(PlanAnnotation spec) => string.Equals(spec.Kind?.Trim(), Point, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Words for something that the reply marks anyway stand at that mark. Alone they stand at an arrow to it, not on top of it.</summary>
+    private static IEnumerable<PlanAnnotation> WithWordsAtTheirMark(IEnumerable<PlanAnnotation> asked)
+    {
+        var all = asked.ToList();
+        foreach (var words in all.Where(a => a is { HasPlace: false, HasTarget: true } && IsLabel(a)).ToList())
+        {
+            int mark = all.FindIndex(a => a is { HasPlace: false } && !IsLabel(a) && string.IsNullOrWhiteSpace(a.Label) && a.AxId == words.AxId && a.TargetText == words.TargetText);
+            if (mark >= 0) all[mark] = all[mark] with { Label = words.Label };
+            else all.Add(words with { Kind = "arrow" });
+            all.Remove(words);
+        }
+        return all;
+
+        static bool IsLabel(PlanAnnotation a) => string.Equals(a.Kind?.Trim(), "label", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>The box, and an arrow to it with the words at its tail. Only the box when it fills the screen.</summary>
+    private static HUDDrawing[] PointAt(HUDDrawing box, string? words, RectD? screen)
+    {
+        if (WayTo(new RectD(box.X, box.Y, box.Width, box.Height), screen) is not { } way) return [box with { Label = words }];
+        return [box with { Label = null }, Along(box with { Id = Guid.NewGuid(), Kind = HUDDrawingKind.Arrow, Label = words }, way.From, way.To)];
+    }
+
+    /// <summary>From the side where the middle of the screen is, as there is always room, to just outside of it.</summary>
+    private static (PointD From, PointD To)? WayTo(RectD target, RectD? screen)
+    {
+        const double length = 90, gap = 7, margin = 30;
+        double dx = 1, dy = 1;
+        if (screen is { } all && all.Center.DistanceTo(target.Center) > 40) (dx, dy) = (all.Center.X - target.MidX, all.Center.Y - target.MidY);
+        double size = double.Hypot(dx, dy);
+        (dx, dy) = (dx / size, dy / size);
+        double edge = Math.Min(target.Width / 2 / Math.Max(Math.Abs(dx), 1e-6), target.Height / 2 / Math.Max(Math.Abs(dy), 1e-6)) + gap;
+        PointD to = new(target.MidX + dx * edge, target.MidY + dy * edge), from = new(to.X + dx * length, to.Y + dy * length);
+        return screen is { } s && !s.InsetBy(margin, margin).Contains(from) ? null : (from, to);
+    }
+
+    private static HUDDrawing Along(HUDDrawing item, PointD from, PointD to) => item with { X = from.X, Y = from.Y, EndX = to.X, EndY = to.Y };
 
     /// <summary>The drawing on the control or the text it is about. Null when there is none.</summary>
     private static async Task<HUDDrawing?> OnTargetAsync(
-        PlanAnnotation spec, HUDDrawing item, Func<string?, PointD, Task<RectD?>> find, Func<int, RectD?> controlAt, CapturedFrame? frame)
+        PlanAnnotation spec, HUDDrawing item, Func<string?, PointD?, Task<RectD?>> find, Func<PlanAnnotation, RectD?> knownAt, CapturedFrame? frame)
     {
-        RectD? control = spec.AxId is { } number && controlAt(number) is { Width: >= 4, Height: >= 4 } box ? box : null;
+        RectD? control = knownAt(spec);
         // Without a target its own name may be what it is about.
         string? wanted = spec.TargetText ?? (spec.Label is { Length: <= 48 } && item.Kind != HUDDrawingKind.Label ? spec.Label : null);
 
@@ -84,15 +191,26 @@ public static class DrawingTargets
                 else atStart ??= known;
             }
             if (atStart is null && atEnd is null) return null;
+            if (item.EndX is null)
+            {
+                // One place and one thing: from there to it, or simply to it when that is where it is.
+                var only = (atEnd ?? atStart)!.Value;
+                if (!only.InsetBy(-24, -24).Contains(start)) return Along(item, start, EdgeOf(only, start));
+                return WayTo(only, frame is { LogicalBounds.IsEmpty: false } ? frame.LogicalBounds : null) is { } way ? Along(item, way.From, way.To) : null;
+            }
             if (atStart is { } first) start = EdgeOf(first, end);
             if (atEnd is { } last) end = EdgeOf(last, start);
-            return item with { X = start.X, Y = start.Y, EndX = item.EndX is null ? null : end.X, EndY = item.EndY is null ? null : end.Y };
+            return Along(item, start, end);
         }
 
         bool isCentered = item.Kind is HUDDrawingKind.Circle or HUDDrawingKind.Ripple or HUDDrawingKind.Label;
         var middle = isCentered ? new PointD(item.X, item.Y) : new PointD(item.X + item.Width * 0.5, item.Y + item.Height * 0.5);
-        if ((control ?? await find(wanted, middle).ConfigureAwait(false)) is not { } target) return null;
+        return (control ?? await find(wanted, middle).ConfigureAwait(false)) is { } target ? On(item, target, frame) : null;
+    }
 
+    /// <summary>The shape around, under or in the middle of something. Null when that is too small or out of sight.</summary>
+    private static HUDDrawing? On(HUDDrawing item, RectD target, CapturedFrame? frame)
+    {
         RectD Inside(RectD r)
         {
             if (frame is null || frame.LogicalBounds.IsEmpty) return r;

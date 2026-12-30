@@ -2,8 +2,8 @@ import AppKit
 import Combine
 import SwiftUI
 
-/// Benson's mark: flat rings spreading from the tip of a white pointer, cut to a circle. The same
-/// drawing as the app icon.
+/// Benson's mark: flat rings, cut to a circle, and on them the mascot (`BensonFace`) or a white pointer, whichever the user
+/// likes.
 ///
 /// It is made of Core Animation layers, so its movements run in the window server and cost the app
 /// nothing, and a still mark costs nothing at all. Only the listening rings need the app: they read
@@ -41,15 +41,22 @@ struct BensonMark: NSViewRepresentable {
         case tapping
         /// The rings fade in and out gently.
         case pulsing
+        /// Something went well: the mascot smiles. The rings move as in `breathing`.
+        case happy
     }
+
+    /// What lies on the rings.
+    enum Figure { case mascot, pointer, none }
 
     var size: CGFloat = 30
     var palette: Palette = .blue
     var motion: Motion = .still
-    var showsPointer = true
+    /// False leaves the rings alone, for a sign that is put on them.
+    var showsFigure = true
     /// Below 1 the mark fades as one picture. SwiftUI's `opacity` would fade each ring by itself, so the
     /// rings would show through the pointer.
     var strength: Float = 1
+    @AppStorage(MascotSettings.defaultsKey) private var showsMascot: Bool = MascotSettings.defaultValue
 
     /// What the working bar shows for each state.
     static func look(phase: JarvisPhase, isRecording: Bool, isError: Bool, isPaused: Bool) -> (palette: Palette, motion: Motion) {
@@ -65,12 +72,21 @@ struct BensonMark: NSViewRepresentable {
         }
     }
 
+    /// What the bar shows while no task runs. Muted, the mascot sleeps.
+    static func restingLook(isOpenMic: Bool, isListening: Bool, isMuted: Bool, isSmiling: Bool) -> (palette: Palette, motion: Motion) {
+        if isMuted || !isListening && !isOpenMic { return (.softBlue, .still) }
+        return (.blue, isSmiling ? .happy : isOpenMic ? .voice : .still)
+    }
+
+    private var figure: Figure { !showsFigure ? .none : showsMascot ? .mascot : .pointer }
+
     func makeNSView(context: Context) -> BensonMarkView {
-        BensonMarkView(size: size, showsPointer: showsPointer)
+        BensonMarkView(size: size, figure: figure)
     }
 
     func updateNSView(_ view: BensonMarkView, context: Context) {
-        view.show(palette, motion: context.environment.accessibilityReduceMotion ? .still : motion, strength: strength)
+        view.figure = figure
+        view.show(palette, motion: motion, strength: strength, moves: !context.environment.accessibilityReduceMotion)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: BensonMarkView, context: Context) -> CGSize? {
@@ -89,13 +105,25 @@ final class BensonMarkView: NSView {
     private let rings = radii.map { _ in CALayer() }
     private let pointer = CAShapeLayer()
     private var palette: BensonMark.Palette?
+    private let face: BensonFaceLayer
     private var motion = BensonMark.Motion.still
+    /// False for who asked for less movement: the face still shows what Benson does.
+    private var moves = true
+    var figure: BensonMark.Figure {
+        didSet {
+            guard figure != oldValue else { return }
+            showFigure()
+            startMotion()
+        }
+    }
     private var voice: AnyCancellable?
 
-    init(size: CGFloat, showsPointer: Bool) {
+    init(size: CGFloat, figure: BensonMark.Figure) {
+        let scale = size / Self.side
+        self.figure = figure
+        face = BensonFaceLayer(scale: scale)
         super.init(frame: CGRect(x: 0, y: 0, width: size, height: size))
         wantsLayer = true
-        let scale = size / Self.side
         let tip = CGPoint(x: Self.tip * scale, y: Self.tip * scale)
 
         disc.frame = bounds
@@ -110,7 +138,6 @@ final class BensonMarkView: NSView {
             disc.addSublayer(ring)
         }
 
-        guard showsPointer else { return }
         let length = 11.6 * scale
         let path = CGMutablePath()
         path.addLines(between: [
@@ -127,6 +154,15 @@ final class BensonMarkView: NSView {
         pointer.lineJoin = .round
         pointer.position = tip
         disc.addSublayer(pointer)
+        disc.addSublayer(face.layer)
+        showFigure()
+    }
+
+    private func showFigure() {
+        Self.change(seconds: 0) {
+            pointer.isHidden = figure != .pointer
+            face.layer.isHidden = figure != .mascot
+        }
     }
 
     @available(*, unavailable)
@@ -140,6 +176,7 @@ final class BensonMarkView: NSView {
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
         pointer.contentsScale = window?.backingScaleFactor ?? 2
+        face.setContentsScale(window?.backingScaleFactor ?? 2)
     }
 
     /// Animations are dropped while a layer is in no window.
@@ -148,7 +185,9 @@ final class BensonMarkView: NSView {
         startMotion()
     }
 
-    func show(_ palette: BensonMark.Palette, motion: BensonMark.Motion, strength: Float = 1) {
+    func show(_ palette: BensonMark.Palette, motion: BensonMark.Motion, strength: Float = 1, moves: Bool = true) {
+        let isNewFace = palette != self.palette || motion != self.motion || moves != self.moves
+        self.moves = moves
         if strength != disc.opacity {
             Self.change(seconds: self.palette == nil ? 0 : 0.2) { disc.opacity = strength }
         }
@@ -156,27 +195,28 @@ final class BensonMarkView: NSView {
             let isFirst = self.palette == nil
             self.palette = palette
             Self.change(seconds: isFirst ? 0 : 0.2) {
-                for (layer, hex) in zip([disc] + rings, palette.colors) {
-                    layer.backgroundColor = CGColor(
-                        srgbRed: CGFloat(hex >> 16 & 0xFF) / 255,
-                        green: CGFloat(hex >> 8 & 0xFF) / 255,
-                        blue: CGFloat(hex & 0xFF) / 255,
-                        alpha: 1
-                    )
-                }
+                for (layer, hex) in zip([disc] + rings, palette.colors) { layer.backgroundColor = Self.color(hex) }
+                face.setInk(Self.color(BensonFace.ink(palette)))
             }
         }
-        if motion != self.motion {
+        if isNewFace {
             self.motion = motion
             startMotion()
         }
     }
 
+    private static func color(_ hex: UInt32) -> CGColor {
+        CGColor(srgbRed: CGFloat(hex >> 16 & 0xFF) / 255, green: CGFloat(hex >> 8 & 0xFF) / 255, blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
+    }
+
     private func startMotion() {
         voice = nil
         (rings + [pointer]).forEach { $0.removeAllAnimations() }
-        if motion != .voice { setRingScales([1, 1, 1], seconds: 0.2) }
-        guard window != nil else { return }
+        face.stop()
+        Self.change(seconds: window == nil ? 0 : BensonFace.changeSeconds) { face.show(BensonFace.mood(palette ?? .blue, motion)) }
+        if motion != .voice || !moves { setRingScales([1, 1, 1], seconds: 0.2) }
+        guard window != nil, moves else { return }
+        if figure == .mascot { face.move() }
 
         switch motion {
         case .still:
@@ -184,13 +224,14 @@ final class BensonMarkView: NSView {
         case .voice:
             voice = VoiceMeterState.shared.$level.sink { [weak self] level in
                 let v = CGFloat(level)
-                self?.setRingScales([0.88 + v * 0.22, 0.78 + v * 0.42, 0.65 + v * 0.75], seconds: 0.12)
+                self?.setRingScales([0.88 + v * 0.22, 0.78 + v * 0.42, 0.65 + v * 0.75], seconds: 0.12) { self?.face.hear(Double(level)) }
             }
-        case .breathing:
+        case .breathing, .happy:
             animateRings("transform.scale", from: 0.76, to: 1.16, seconds: 1.5, stagger: 0.4)
         case .pulsing:
             animateRings("opacity", from: 0.35, to: 1, seconds: 1.3, stagger: 0.3)
         case .tapping:
+            guard figure == .pointer else { break }
             let point = bounds.width / Self.side
             let tap = CAKeyframeAnimation(keyPath: "transform")
             tap.keyTimes = [0, 0.46, 0.58, 0.68, 0.8, 1]
@@ -224,9 +265,10 @@ final class BensonMarkView: NSView {
         }
     }
 
-    private func setRingScales(_ scales: [CGFloat], seconds: Double) {
+    private func setRingScales(_ scales: [CGFloat], seconds: Double, and more: () -> Void = {}) {
         Self.change(seconds: window == nil ? 0 : seconds) {
             for (ring, scale) in zip(rings, scales) { ring.transform = CATransform3DMakeScale(scale, scale, 1) }
+            more()
         }
     }
 

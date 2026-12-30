@@ -64,6 +64,13 @@ internal static partial class WindowSwitch
 
     public static bool Begins(string command) => Following(DesktopCommand.WithoutLeadIn(command)) is not null;
 
+    /// <summary>"Go to Claude": the app or the site of that name first. An open window counts when there is none (<c>OpenedClosestNameAsync</c>).</summary>
+    public static bool GoesThere(string command)
+    {
+        var words = DesktopCommand.WithoutLeadIn(command);
+        return Enumerable.Range(1, 5).Any(count => count < words.Count && DesktopCommand.Ways.Contains(string.Join(' ', words.Take(count))));
+    }
+
     /// <summary>The words behind "switch back to", for what is not an open window.</summary>
     public static string? Rest(string command) => Following(DesktopCommand.WithoutLeadIn(command)) is { } said ? string.Join(' ', said.Words) : null;
 
@@ -178,6 +185,11 @@ internal static partial class WindowSwitch
             .Select(w => (Window: w, Names: Names(w).Select(NameMatcher.Joined).ToHashSet(), Best: Names(w).Select(n => (Name: n, Score: Likeness(n))).DefaultIfEmpty((string.Empty, 0)).MaxBy(static b => b.Item2)))
             .ToList();
         if (windows.Count == 0) return null;
+        // The name was heard right, and the other words say which one is meant: "my first terminal".
+        string[] parts = heard.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        bool IsPart(string name) => name.Length >= FewestLetters && Enumerable.Range(0, parts.Length).Any(from =>
+            Enumerable.Range(1, parts.Length - from).Any(count => count < parts.Length && NameMatcher.Joined(string.Concat(parts.Skip(from).Take(count))) == name));
+        if (windows.Any(w => w.Names.Any(IsPart))) return null;
         var top = windows.Select(static w => w.Best).MaxBy(static b => b.Item2);
         string topName = NameMatcher.Joined(top.Item1);
         if (top.Item2 < Needed || windows.FirstOrDefault(w => w.Names.Contains(topName)).Window is not { } window) return null;
@@ -186,11 +198,40 @@ internal static partial class WindowSwitch
         int before = DesktopCommand.Split(command).Count - DesktopCommand.WithoutLeadIn(command).Count;
         return new(window, top.Item1, steps.Count == 1 ? AfterSwitch.Nothing : NextIn(command, before + DesktopCommand.WithoutLeadIn(steps[0]).Count));
     }
+
+    // ---------------- a tab of that name ----------------
+
+    /// <summary>
+    /// A tab in the back of the browser in front can go by the name as well as the window <paramref name="match"/> does. "Back"
+    /// means the one that was in front later, and the tab when neither was: it is nearer. Its place among
+    /// <paramref name="tabs"/>, null for the window.
+    /// </summary>
+    public static int? Tab(string command, WindowMatch match, IReadOnlyList<BrowserTab> tabs, SeenInFront seen)
+    {
+        var steps = SpokenPlaces.Steps(command);
+        if (match.IsApp || tabs.Count == 0 || steps.Count == 0 || Following(DesktopCommand.BareWords(steps[0]) ?? DesktopCommand.WithoutLeadIn(steps[0])) is not (var rest, _)) return null;
+        string heard = SpokenPlaces.WithoutKind(string.Join(' ', rest)), said = NameMatcher.Joined(heard), called = NameMatcher.Joined(match.Name);
+        var sounds = SoundMatch.Pronunciations(heard);
+        double enough = Math.Max(Needed, NameMatcher.Likeness(said, sounds, match.Name));
+        bool IsPage(string title) => NameCatalog.NamesInTitle(title).Any(n => NameMatcher.Joined(n) == called || NameMatcher.Likeness(said, sounds, n) >= enough);
+        bool IsWindow(string title) => NameCatalog.NamesInTitle(title).Any(n => NameMatcher.Joined(n) == called);
+        // Somebody who looks at such a page already wants the window.
+        if (tabs.Any(t => t.IsShown && IsPage(t.Title))) return null;
+        int at = tabs.ToList().FindIndex(t => IsPage(t.Title));
+        return at < 0 || seen.WasPageLater(IsPage, IsWindow) == false ? null : at;
+    }
 }
+
+/// <summary>A tab of the browser in front.</summary>
+internal readonly record struct BrowserTab(string Title, bool IsShown);
 
 /// <summary>What is open, and the app in front.</summary>
 internal sealed record WindowsNow(IReadOnlyList<OpenWindow> Open, RunningAppInfo Front)
 {
+    /// <summary>The tabs of the browser in front.</summary>
+    public IReadOnlyList<BrowserTab> Tabs { get; init; } = [];
+    public SeenInFront Seen { get; init; } = new();
+
     public bool IsBrowserInFront => Security.SafetyGate.IsBrowserApp(Front.AppName) || Security.SafetyGate.IsBrowserApp(Front.ProcessName);
 }
 

@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using Benson.Core.Abstractions;
+using Benson.Core.Audio;
 using Benson.Core.Models;
 using Benson.Core.State;
 using Benson.Core.Vision;
@@ -107,6 +108,36 @@ public sealed class GuideModeController : INotifyPropertyChanged, IDisposable
             StartLocalTransitionWatch();
         }
     }
+
+    /// <summary>The step before, for one that went by too quickly.</summary>
+    public void GoBack()
+    {
+        lock (_lock)
+        {
+            if (_activeSteps.Count == 0) return;
+            _lastAdvanceAt = DateTimeOffset.UtcNow;
+            _currentStepIndex = Math.Max(0, _currentStepIndex - 1);
+        }
+        _cues.Play(SoundCue.Wake);
+        NotifyChanged();
+        StartLocalTransitionWatch();
+    }
+
+    /// <summary>What its buttons do, said or typed.</summary>
+    public void Take(GuideOrder order)
+    {
+        _appState.AppendLog($"Guide: {order.ToString().ToLowerInvariant()}, from step {StepProgressLabel}");
+        switch (order)
+        {
+            case GuideOrder.Next: AdvanceStep(); break;
+            case GuideOrder.Back: GoBack(); break;
+            case GuideOrder.Done: Stop(); break;
+        }
+    }
+
+    /// <summary>For the model, which moves it when the user says it in other words. The labels come from the screen, so they stay out.</summary>
+    public string? Note() => StepProgressLabel is { Length: > 0 } step
+        ? $"YOUR GUIDE IS ON SCREEN, at step {step}. When the user wants it to move: `guide_steps` with `text` next, back or done, without steps." : null;
 
     public void Stop(bool completed = false)
     {

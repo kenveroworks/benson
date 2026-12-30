@@ -53,6 +53,7 @@ public enum ErrorPresenter {
         case .openAI: return "OpenAI"
         case .openRouter: return "OpenRouter"
         case .chatGPT: return "ChatGPT"
+        case .deepSeek: return "DeepSeek"
         case .custom: return "custom endpoint"
         }
     }
@@ -63,6 +64,7 @@ public enum ErrorPresenter {
         case .openAI: return "https://platform.openai.com/settings/organization/billing/overview"
         case .openRouter: return "https://openrouter.ai/credits"
         case .chatGPT: return ChatGPTOAuth.usageURL.absoluteString
+        case .deepSeek: return DeepSeekCatalog.billingURL
         case .custom: return nil
         }
     }
@@ -425,6 +427,7 @@ public enum APIKeyValidator {
         case anthropic
         case openAI
         case openRouter
+        case deepSeek
         case custom(baseURL: String)
     }
 
@@ -449,6 +452,10 @@ public enum APIKeyValidator {
             request.setValue("Bearer \(trimmedKey)", forHTTPHeaderField: "Authorization")
             request.setValue("Benson", forHTTPHeaderField: "X-Title")
             request.setValue("https://github.com/kenveroworks/benson", forHTTPHeaderField: "HTTP-Referer")
+        case .deepSeek:
+            guard let url = URL(string: DeepSeekCatalog.baseURL + "/models") else { return nil }
+            request = URLRequest(url: url)
+            request.setValue("Bearer \(trimmedKey)", forHTTPHeaderField: "Authorization")
         case .custom(let baseURL):
             // Same rule as the chat client: HTTPS anywhere, plain HTTP only to this Mac. A key is
             // never sent in plaintext across a network, not even to check it.

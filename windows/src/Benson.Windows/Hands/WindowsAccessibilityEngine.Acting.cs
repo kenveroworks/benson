@@ -140,8 +140,10 @@ public sealed partial class WindowsAccessibilityEngine
                 if (node.NeedsEnter && !backgroundOnly) return new ToolExecResult(false, $"{Name(node)} has to be typed into");
                 // The old drop-down fields, such as the file name in every "Save as", show it and go on with what they held.
                 if (IsInOldDropDown(known)) return new ToolExecResult(false, $"{Name(node)} has to be typed into");
-                // Firefox and Thunderbird show the text, but their page is not told of it.
-                if (!backgroundOnly && Uia.IsGecko(known)) return new ToolExecResult(false, $"{Name(node)} has to be typed into");
+                // Firefox and Thunderbird show the text, but their page is not told of it. In Chrome and Edge neither is one that
+                // has made a number field itself, and the boxes of a week say yes and stay as they were.
+                if (!backgroundOnly && (Uia.IsGecko(known) || (node.Role == "Spinner" && Uia.ToolkitOf(known) == "Chrome")))
+                    return new ToolExecResult(false, $"{Name(node)} has to be typed into");
                 // The number of such a field counts at once. Its text often counts only once the field has been left.
                 var numbered = now.Number is not null ? known : known.Parent is { Type: UiaType.Spinner, Number: not null } whole ? whole : null;
                 if (numbered is not null && double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out double number) && Tried(() => Uia.SetNumber(numbered, number)))

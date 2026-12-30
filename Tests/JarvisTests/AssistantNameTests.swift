@@ -19,7 +19,7 @@ final class AssistantNameTests: XCTestCase {
     func testItSpeaksOfItselfByThatName() {
         AssistantName.follow(wakeWord: "athena")
         let texts = [
-            ThingsToTry.howToStop, ThingsToTry.examples.map { "\($0.phrase) \($0.note)" }.joined(separator: "\n"), CardTalk.tooShortForVoiceID,
+            ThingsToTry.howToStop, ThingsToTry.examples.map { "\($0.phrase) \($0.note)" }.joined(separator: "\n"), CardTalk.tooShortForVoiceID, CardTalk.notKnownByVoiceID,
             SensitiveSites.refusal(for: .builtIn), KeyCombo.Use.talk.label, KeyCombo.Use.onOff.label
         ]
         for text in texts {

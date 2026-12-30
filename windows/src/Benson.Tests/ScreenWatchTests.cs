@@ -51,6 +51,54 @@ public class ScreenWatchTests
         Assert.That(ms, Is.LessThan(60));
     }
 
+    private static AXNodeSnapshot Tab(string name, int x = 300) => new(0, "TabItem", name, null, x, 40, 120, 24, IsEnabled: true) { Key = $"tab {x}" };
+
+    /// <summary>The sign in front of a terminal's name turns while something runs in it, and the model was given that name cut off at its end.</summary>
+    [TestCase("⠂ Fix the men…", '⠂', '⠐')]
+    [TestCase("· Fix the men…", '·', '*')]
+    [TestCase("· Fix the menu", '·', '*')]
+    public async Task AControlWhoseNameChangesByItselfIsFound(string asked, char one, char other)
+    {
+        void Turn(int i) => _app.Set(Button("New", 10, 10), Tab($"{(i % 2 == 0 ? one : other)} Fix the menu"), Tab("Notes", 500));
+        Turn(0);
+        var w = _app.Watch();
+        for (int i = 1; i < 60; i++) { int at = i; _app.In(i * 30, () => Turn(at)); }
+
+        FoundControl found = null!;
+        long ms = await Took(async () => found = await Find(w, asked, first: true));
+
+        Assert.That(found.Node?.Key, Is.EqualTo("tab 300"), found.Problem);
+        Assert.That(ms, Is.LessThan(500));
+    }
+
+    /// <summary>"Save!" is another control than "Save" where both are there.</summary>
+    [Test]
+    public async Task AControlWithOtherSignsIsOnlyMeantWhenItIsNotAnotherOne()
+    {
+        _app.Add(Button("Save", 300, 300), Button("Save!", 400, 300));
+        var w = _app.Watch();
+        Assert.That((await Find(w, "Save!", first: true)).Node?.X, Is.EqualTo(400));
+        _app.Remove("Save!");
+        _clock.Pass(300);
+        Assert.That((await Find(w, "Save!", first: true)).Problem, Does.StartWith("no control named 'Save!' appeared"));
+        w = _app.Watch();
+        Assert.That((await Find(w, "Save!", first: true)).Node?.X, Is.EqualTo(300), "the model has not seen another one now");
+        // The very name goes first, also where one has to scroll to it.
+        _app.Below.Add(Button("Save!", 300, 1500));
+        w = _app.Watch();
+        Assert.That((await Find(w, "Save!", first: true)).Node?.Title, Is.EqualTo("Save!"));
+        Assert.That(_app.Scrolled, Is.EqualTo(new[] { "Save!" }));
+    }
+
+    [Test]
+    public async Task TwoThatBeginWithACutNameAreAChoiceForTheModel()
+    {
+        _app.Add(Tab("⠐ Fix the menu"), Tab("Fix the mentions", 500));
+        var found = await Find(_app.Watch(), "⠂ Fix the men…", first: true);
+        Assert.That(found.Problem, Is.EqualTo("2 controls match '⠂ Fix the men…': '⠐ Fix the menu', 'Fix the mentions'. Nothing was pressed: use the full name or the id, or add `near`"));
+        Assert.That((await Find(_app.Watch(), "⠂ Fix the men…")).Problem, Does.StartWith("no control named"), "in a later step the whole name may still come");
+    }
+
     /// <summary>
     /// A page of a dialog as LibreOffice brings it: first a button that is called after the colour it shows, then the words
     /// around it, and only then the button by the name that stands beside it.
@@ -214,6 +262,16 @@ public class ScreenWatchTests
         Assert.That((await Find(w, "Width", role: TargetResolver.RoleWithValue)).Node?.Role, Is.EqualTo("Edit"));
         Assert.That((await Find(w, "Width", role: "button")).Node?.Role, Is.EqualTo("Button"));
         Assert.That((await Find(w, "Width")).Node, Is.Null, "a field and a button of one name are a choice");
+    }
+
+    [Test]
+    public async Task InADialogThatHasJustOpenedAValueIsForTheFieldThatTheWordsBelongTo()
+    {
+        var w = WatchAfterAPress();
+        _app.Add(Text("Width:", 300, 100) with { InPopup = true }, Field("Width: in centimetres, up to 40", 360, 100) with { InPopup = true });
+        Assert.That((await Find(w, "Width", role: TargetResolver.RoleWithValue)).Node?.Role, Is.EqualTo("Edit"));
+        Assert.That((await Find(w, "Width", role: "field")).Node?.Role, Is.EqualTo("Edit"), "text is typed into it as well");
+        Assert.That((await Find(w, "Width")).Node?.Role, Is.EqualTo("Text"), "only a value cannot be meant for the words");
     }
 
     [Test]
@@ -456,6 +514,21 @@ public class ScreenWatchTests
         var found = await w.FollowAsync(w.Seen.Nodes[1], CancellationToken.None);
         Assert.That(found.Node, Is.Null);
         Assert.That(found.Problem, Is.EqualTo("'Open' is gone"));
+    }
+
+    [Test]
+    public async Task AControlWhoseSignHasTurnedIsFollowed()
+    {
+        _app.Add(Tab("· Fix the menu"), Button("Save", 300, 300), Button("Save!", 400, 300));
+        var w = _app.Watch();
+        var tab = w.Seen.Nodes.First(n => n.Title == "· Fix the menu");
+        var save = w.Seen.Nodes.First(n => n.Title == "Save!");
+        _app.Change("· Fix the menu", c => c with { Title = "* Fix the menu" });
+        Assert.That((await w.FollowAsync(tab, CancellationToken.None)).Node?.Title, Is.EqualTo("* Fix the menu"));
+        _app.Change("* Fix the menu", c => c with { Key = "drawn anew" });
+        Assert.That((await w.FollowAsync(tab, CancellationToken.None)).Node?.Key, Is.EqualTo("drawn anew"));
+        _app.Remove("Save!");
+        Assert.That((await w.FollowAsync(save, CancellationToken.None)).Problem, Is.EqualTo("'Save!' is gone"), "the one beside it was there before");
     }
 
     [Test]
@@ -814,6 +887,22 @@ public class ScreenWatchTests
         Assert.That(await Took(() => w.EffectAsync(null, CancellationToken.None, typesNext: true)), Is.GreaterThan(1000), "the keyboard is on a button");
     }
 
+    [TestCase(true, false, 300, 400, true)]
+    [TestCase(null, false, 300, 400, true, Description = "an app need not tell of a field that is no text field")]
+    [TestCase(false, false, ScreenWatch.EffectMs, ScreenWatch.EffectMs + 100, false, Description = "the keyboard is on a button")]
+    [TestCase(true, true, 60, 299, false, Description = "the press met one of its arrows")]
+    public async Task APressOnANumberFieldOnlyPutsTheCursor_UnlessItChangesTheNumber(bool? takes, bool changes, int from, int to, bool isAtCursor)
+    {
+        _app.Add(new AXNodeSnapshot(0, "Spinner", "Copies", "1", 300, 300, 60, 24, IsEnabled: true));
+        _app.KeyboardTakes = takes;
+        var w = _app.Watch();
+        w.BeforeInput(Expected.Change, w.Seen.Nodes.First(n => n.Title == "Copies"));
+        w.AfterInput();
+        if (changes) _app.In(60, () => _app.Change("Copies", n => n with { Value = "2" }));
+        Assert.That(await Took(() => w.EffectAsync(null, CancellationToken.None, typesNext: true)), Is.InRange(from, to));
+        Assert.That(w.IsAtCursor, Is.EqualTo(isAtCursor));
+    }
+
     [Test]
     public async Task AtTheEndAButtonThatOnlyLooksPressedIsNoAnswerYet()
     {
@@ -905,6 +994,18 @@ public class ScreenWatchTests
         w.BeforeTyping();
         _app.In(100, () => _app.Change("Name", n => n with { Value = "Ada" }));
         Assert.That(await w.TookTextAsync(CancellationToken.None), Is.True);
+    }
+
+    /// <summary>Asked alone, a field at the end of a long form tells what it holds. The next list leaves it out again, and nothing has changed by that.</summary>
+    [Test]
+    public async Task WhatTheListLeavesOutIsNoTextThatWasTaken()
+    {
+        _app.Set(Field("Name", 100, 300, "Ada"));
+        _app.AsListed = n => n with { Value = null, IsValueLeftOut = true };
+        var w = _app.Watch();
+        Assert.That(w.WithValue(w.Seen.Nodes[0]).Value, Is.EqualTo("Ada"));
+        w.BeforeTyping();
+        Assert.That(await w.TookTextAsync(CancellationToken.None), Is.False);
     }
 
     [Test]
@@ -1523,6 +1624,27 @@ public class ScreenWatchTests
         }
     }
 
+    /// <summary>The button for a new tab is there only while the pointer is over the tabs.</summary>
+    [Test]
+    public void AButtonThatComesBesideTheTabsIsNoNewScreen()
+    {
+        AXNodeSnapshot[] seen = [Button("Notes", 100, 10) with { Role = "TabItem" }, Button("Code", 300, 10) with { Role = "TabItem" }, Button("Run", 100, 60)];
+        var plus = Button("new tab", 500, 10);
+        bool IsOutdated(AXNodeSnapshot[] was, params AXNodeSnapshot[] now)
+        {
+            _app.Set(was);
+            var w = _app.Watch();
+            _app.Set(now);
+            return w.IsOutdated();
+        }
+        Assert.That(IsOutdated(seen, [.. seen, plus]), Is.False);
+        Assert.That(IsOutdated([.. seen, plus], seen), Is.False);
+        Assert.That(IsOutdated(seen, [.. seen, Button("Stop", 500, 60)]), Is.True, "not beside the tabs");
+        Assert.That(IsOutdated(seen, [.. seen, plus, Button("Stop", 500, 60)]), Is.True, "more than that");
+        Assert.That(IsOutdated(seen, [.. seen, Button("Logs", 500, 10) with { Role = "TabItem" }]), Is.True, "another tab");
+        Assert.That(IsOutdated([seen[2]], [seen[2], plus]), Is.True, "no tabs there");
+    }
+
     [TestCase("letter.txt", "\u2022 letter.txt", true)]
     [TestCase("Inbox (2)", "Inbox (3)", false)]
     [TestCase("+", "-", false, Description = "without words the sign is the name")]
@@ -1920,5 +2042,113 @@ public class ScreenWatchTests
         w.EnsureFresh(-1);
         _app.Set(page);
         Assert.That(w.Receipt(_app.CaptureFrontmostSnapshot(120)), Is.EqualTo(ScreenReceipt.Heading + "nothing yet"));
+    }
+
+    [Test]
+    public void ATitleThatIsAllThatChangedIsTold()
+    {
+        _app.Title = "\u25CF Notes";
+        var w = _app.Watch();
+        _app.Title = "Notes";
+        Assert.That(w.Receipt(_app.CaptureFrontmostSnapshot(120)), Is.EqualTo(ScreenReceipt.Heading + "only the window's title: it was \"\u25CF Notes\" and is \"Notes\" now"));
+        _app.Add(Button("Later", 300, 300));
+        Assert.That(w.Receipt(_app.CaptureFrontmostSnapshot(120)), Is.EqualTo(ScreenReceipt.Heading + "appeared: 'Later'"), "the window line in the list says the rest");
+    }
+
+    // ---------------- whether the pointer is still needed ----------------
+
+    private static void PressOn(ScreenWatch w, string name) => w.BeforeInput(Expected.Change, w.Now.Nodes.First(n => n.Title == name));
+
+    [Test]
+    public async Task AMenuIsMoreThanWasThereAndAnotherPageIsNot()
+    {
+        _app.Add(Button("Open menu", 10, 60), Button("Search", 10, 90));
+        var w = _app.Watch();
+        PressOn(w, "Open menu");
+        _app.In(60, () =>
+        {
+            _app.Remove("Open menu");
+            _app.Add(Button("Close menu", 10, 60), Button("Rename", 10, 120), Button("Delete", 10, 150));
+        });
+        await w.SettleAsync(default);
+        Assert.That(w.BroughtMore, Is.True);
+        PressOn(w, "Rename");
+        _app.In(60, () => { _app.Remove("Rename"); _app.Remove("Delete"); });
+        await w.SettleAsync(default);
+        Assert.That(w.BroughtMore, Is.False, "it has closed");
+        PressOn(w, "Search");
+        _app.In(60, () => _app.Set([.. Enumerable.Range(0, 5).Select(i => Button($"Result {i}", 100, 100 + i * 40))]));
+        await w.SettleAsync(default);
+        Assert.That(w.BroughtMore, Is.False, "another page");
+        PressOn(w, "Result 1");
+        _app.In(60, () => { _app.Title = "Result 1"; _app.Add(Button("Back", 10, 10)); });
+        await w.SettleAsync(default);
+        Assert.That(w.BroughtMore, Is.False, "another window");
+    }
+
+    /// <summary>Straight from one open menu to the next one. The first closes with all it held, and the page is there as before.</summary>
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task TheNextMenuTakesThePlaceOfTheOneBeforeIt(bool looksBetween)
+    {
+        string[] first = ["Save", "Print", "Share", "Export"], second = ["Undo", "Copy", "Paste"];
+        _app.Set(Button("File", 10, 60), Button("Edit", 100, 60), Button("Search", 10, 700), Button("Help", 100, 700));
+        var w = _app.Watch();
+        void Look() { if (looksBetween) w.Show(_app.CaptureFrontmostSnapshot(120), [], 120); }
+        PressOn(w, "File");
+        _app.In(60, () => _app.Add([.. first.Select((name, i) => Button(name, 10, 90 + i * 30))]));
+        await w.SettleAsync(default);
+        Assert.That(w.BroughtMore, Is.True);
+        Look();
+        PressOn(w, "Edit");
+        _app.In(60, () =>
+        {
+            foreach (string name in first) _app.Remove(name);
+            _app.Add([.. second.Select((name, i) => Button(name, 100, 90 + i * 30))]);
+        });
+        await w.SettleAsync(default);
+        Assert.That(w.BroughtMore, Is.True);
+        Look();
+        PressOn(w, "Copy");
+        _app.In(60, () => _app.Set([.. Enumerable.Range(0, 5).Select(i => Button($"Result {i}", 100, 100 + i * 40))]));
+        await w.SettleAsync(default);
+        Assert.That(w.BroughtMore, Is.False, "another page");
+    }
+
+    [Test]
+    public async Task WhatAnUnfinishedReadingLeavesOutIsNotTakenForGone()
+    {
+        _app.Set([.. Enumerable.Range(0, 6).Select(i => Button($"Row {i}", 10, 60 + i * 40))]);
+        var w = _app.Watch();
+        PressOn(w, "Row 0");
+        _app.In(60, () =>
+        {
+            for (int row = 2; row < 6; row++) _app.Remove($"Row {row}");
+            _app.Add(Button("Rename", 200, 60), Button("Delete", 200, 90));
+            _app.Busy = true;
+        });
+        await w.SettleAsync(default);
+        Assert.That(w.BroughtMore, Is.True);
+    }
+
+    /// <summary>A day chosen in a calendar closes it, and what comes then does not need the pointer.</summary>
+    [Test]
+    public async Task WhatWasChosenInAMenuIsNoOtherMenu()
+    {
+        _app.Set(Button("Date", 10, 60), Button("Search", 10, 700), Button("Help", 100, 700));
+        var w = _app.Watch();
+        PressOn(w, "Date");
+        _app.In(60, () => _app.Add([.. Enumerable.Range(1, 5).Select(day => Button($"{day} June", 10, 90 + day * 30))]));
+        await w.SettleAsync(default);
+        Assert.That(w.BroughtMore, Is.True);
+        w.Show(_app.CaptureFrontmostSnapshot(120), [], 120);
+        PressOn(w, "3 June");
+        _app.In(60, () =>
+        {
+            for (int day = 1; day < 6; day++) _app.Remove($"{day} June");
+            _app.Add(Button("Clear the date", 200, 60));
+        });
+        await w.SettleAsync(default);
+        Assert.That(w.BroughtMore, Is.False);
     }
 }

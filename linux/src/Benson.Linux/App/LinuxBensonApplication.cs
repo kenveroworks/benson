@@ -144,7 +144,7 @@ internal sealed partial class LinuxBensonApplication : IOverlayHost, IOwnWindows
     private int _siteCheckBusy;
     private int _lastSiteFrontPid;
     private readonly LiveScreenBuffer _liveScreen;
-    private bool _lastParakeetShouldLoad;
+    private readonly VoicePackResidency _voicePackStay;
     private CancellationTokenSource? _parakeetDownloadCts;
     private bool _wasListeningBeforeLock;
     private bool _isLocked;
@@ -222,6 +222,7 @@ internal sealed partial class LinuxBensonApplication : IOverlayHost, IOwnWindows
             SetMuteKeyActive = _platform.Input.SetMuteKeyActive
         });
 
+        _voicePackStay = new VoicePackResidency(LoadVoicePack, () => _ = _parakeet.UnloadFromMemoryAsync());
         _liveScreen = new LiveScreenBuffer(
             start: () => _platform.Vision.StartLiveBuffer(false, 0, _state.ExcludedAppNameSet()),
             stop: _platform.Vision.StopLiveBuffer,
@@ -687,7 +688,7 @@ internal sealed partial class LinuxBensonApplication : IOverlayHost, IOwnWindows
                 _state.IsParakeetDownloading = false;
                 _state.ParakeetStatusNote = string.Empty;
                 _state.IsParakeetInstalled = _parakeet.IsModelDownloaded;
-                _lastParakeetShouldLoad = false;
+                _voicePackStay.Forget();
                 SyncParakeetResidency();
                 _settings.RefreshVoicePack();
                 break;
@@ -787,18 +788,13 @@ internal sealed partial class LinuxBensonApplication : IOverlayHost, IOwnWindows
 
     private void SyncParakeetResidency()
     {
-        bool shouldLoad = _state.IsSessionAwake && _state.NeedsParakeet && _parakeet.IsModelDownloaded;
-        if (shouldLoad == _lastParakeetShouldLoad) return;
-        _lastParakeetShouldLoad = shouldLoad;
-        if (shouldLoad)
-        {
-            _ = _parakeet.WarmLoadIfInstalledAsync().ContinueWith(loaded =>
-            {
-                if (!loaded.Result && SherpaLibrary.Note is { } note) _state.ParakeetStatusNote = note;
-            }, TaskContinuationOptions.OnlyOnRanToCompletion);
-        }
-        else _ = _parakeet.UnloadFromMemoryAsync();
+        _voicePackStay.Sync(_state.IsSessionAwake, _state.NeedsParakeet && _parakeet.IsModelDownloaded);
     }
+
+    private void LoadVoicePack() => _ = _parakeet.WarmLoadIfInstalledAsync().ContinueWith(loaded =>
+    {
+        if (!loaded.Result && SherpaLibrary.Note is { } note) _state.ParakeetStatusNote = note;
+    }, TaskContinuationOptions.OnlyOnRanToCompletion);
 
     /// <summary>What recognizes speech, for diagnostics (it picks itself; Linux has no system speech engine).</summary>
     private string SpeechSummary() =>
@@ -903,7 +899,7 @@ internal sealed partial class LinuxBensonApplication : IOverlayHost, IOwnWindows
         {
             await _parakeet.UnloadFromMemoryAsync().ConfigureAwait(false);
             _parakeet.RemoveDownloadedModel();
-            _lastParakeetShouldLoad = false;
+            _voicePackStay.Forget();
             _state.IsParakeetInstalled = false;
             _state.ParakeetStatusNote = "Voice pack removed.";
         }
@@ -1092,6 +1088,7 @@ internal sealed partial class LinuxBensonApplication : IOverlayHost, IOwnWindows
         try { _guide.Stop(completed: false); } catch { }
         try { _platform.Input.StopHardwareMonitor(); } catch { }
         _liveScreen.Dispose();
+        _voicePackStay.Dispose();
         try { _platform.Vision.StopLiveBuffer(); } catch { }
         try { _earlybird.StopAndSuppress(); } catch { }
         try { CloseWebViews(); } catch { }

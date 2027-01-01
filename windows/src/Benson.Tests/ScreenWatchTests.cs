@@ -1,4 +1,5 @@
 using Benson.Core.Accessibility;
+using Benson.Core.Security;
 using Benson.Core.Brain;
 using Benson.Core.Models;
 using NUnit.Framework;
@@ -1077,6 +1078,39 @@ public class ScreenWatchTests
     }
 
     [Test]
+    public async Task AfterAStepThatOftenShowsNothingTheLookComesSooner()
+    {
+        var w = _app.Watch();
+        w.BeforeInput(Expected.Nothing);
+        w.AfterInput();
+        Assert.That(await Took(() => w.SettleAsync(CancellationToken.None)), Is.InRange(ScreenWatch.QuietNoChangeMs, ScreenWatch.QuietNoChangeMs + 120));
+        Assert.That(w.Answered, Is.False);
+
+        // What a command opens may come after it has ended.
+        w.BeforeInput(Expected.Nothing);
+        w.AfterInput();
+        w.MayStillOpen();
+        _app.In(400, () => _app.Add(Text("Colors", 300, 300)));
+        Assert.That(await Took(() => w.SettleAsync(CancellationToken.None)), Is.InRange(400, 620));
+        Assert.That(w.Now.Nodes.Select(n => n.Title), Has.Member("Colors"));
+
+        // That holds until the next look, and no longer.
+        w.BeforeInput(Expected.Nothing);
+        w.AfterInput();
+        Assert.That(await Took(() => w.SettleAsync(CancellationToken.None)), Is.LessThan(ScreenWatch.QuietNoChangeMs + 120));
+    }
+
+    [TestCase("Start-Process ms-settings:colors", true, true)]
+    [TestCase("$p = Start-Process notepad -PassThru; $p.Id", false, true)]
+    [TestCase("start ms-settings:colors", true, true)]
+    [TestCase("notepad list.txt", true, true)]
+    [TestCase("Get-ChildItem Documents", false, false)]
+    [TestCase("ls Documents", true, false)]
+    [TestCase("New-Object System.Drawing.Bitmap 10, 10; Write-Output saved", false, false)]
+    public void OnlyACommandThatMayOpenSomethingIsWaitedForLonger(string command, bool saidNothing, bool isLonger) =>
+        Assert.That(CommandFacts.MayOpenAWindow(new ActionStep { Op = "shell", Command = command }, saidNothing), Is.EqualTo(isLonger));
+
+    [Test]
     public async Task TheEndIsNotWaitedForWithoutEnd()
     {
         var w = _app.Watch();
@@ -1752,6 +1786,37 @@ public class ScreenWatchTests
                 if (to - from >= 4) _app.Add(Button(_names[i], 100, Top + from, h: to - from) with { Role = "ListItem", InPopup = true, Key = ReusesRows ? $"row {i % (Rows + 2)}" : $"entry {i}" });
             }
         }
+    }
+
+    private static string[] Hours => [.. Enumerable.Range(0, 24).Select(i => $"{i:00}:00")];
+
+    [TestCase("3:00 PM", 0, "15:00")]
+    [TestCase("3 PM", 12, "15:00")]
+    [TestCase("9 a.m.", 12, "09:00", Description = "above where the list opened")]
+    [TestCase("3:00", 12, null, Description = "15:00 is in view, and 03:00 is further up")]
+    [TestCase("3:30 PM", 0, null)]
+    public async Task ATimeThatTheListWritesInAnotherWayIsScrolledTo(string words, int startsAt, string? chosen)
+    {
+        var w = _app.Watch();
+        w.BeforeInput(Expected.Nothing, w.Seen.Nodes[0]);
+        var list = new ScrolledList(_app, Hours, startsAt);
+
+        var found = await w.FindOptionAsync(words, 1500, CancellationToken.None, wheel: list.Turn);
+
+        Assert.That(found.Option?.Title, Is.EqualTo(chosen), string.Join(" ", list.Turns));
+    }
+
+    [Test]
+    public async Task ATimeThatCanBeTwoOptionsIsNotChosenThoughOnlyOneIsInView()
+    {
+        var w = _app.Watch();
+        w.BeforeInput(Expected.Nothing, w.Seen.Nodes[0]);
+        _app.Add(Choice("14:00", 40), Choice("15:00", 60));
+        Assert.That((await w.FindOptionAsync("3:00", 1500, CancellationToken.None)).Option?.Title, Is.EqualTo("15:00"));
+
+        _app.Below.Add(ScriptedApp.Unseen("03:00"));
+        Assert.That((await w.FindOptionAsync("3:00", 1500, CancellationToken.None)).Option, Is.Null);
+        Assert.That((await w.FindOptionAsync("3:00 PM", 1500, CancellationToken.None)).Option?.Title, Is.EqualTo("15:00"));
     }
 
     private static string[] Sizes => [.. Enumerable.Range(1, 60).Select(i => $"Size {i}")];

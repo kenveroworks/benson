@@ -498,6 +498,51 @@ public sealed class TalkOverTests
         finally { Directory.Delete(folder, true); }
     }
 
+    /// <summary>Asked again for every sentence: a video may begin or stop while Benson speaks.</summary>
+    [Test]
+    public void OnlyWhatPlaysNowAsksForTheName()
+    {
+        string folder = Directory.CreateTempSubdirectory("benson-talk-over").FullName;
+        try
+        {
+            using var earlybird = new EarlybirdLocalStt();
+            var voice = new FakeVoice();
+            using var controller = MakeController(voice, earlybird, hasEarlybird: false, folder);
+            bool plays = true;
+            controller.IsOpenMicHeldForMedia = () => plays;
+            bool NeedsName() => controller.ContextOverReply("One, two, three.", null, (false, null)).NeedsWakeWord;
+            controller.SetOutputSpeechMuted(true);
+            Assert.That(NeedsName(), Is.True);
+            controller.HandleTalkOver(new TalkOverEvent(TalkOverEventKind.Ignored, Text: "the other one"), (false, null));
+            plays = false;
+            Assert.That(NeedsName(), Is.False, "it has stopped since the reply began");
+            controller.HandleTalkOver(new TalkOverEvent(TalkOverEventKind.Ignored, Text: "the other one"), (false, null));
+            string log = string.Join("\n", voice.State!.GetRecentLog());
+            Assert.That(log, Does.Contain("not for Benson (3 words, its name was needed: something else plays").And.Contain("not for Benson (3 words)"));
+            Assert.That(log, Does.Not.Contain("the other one"), "what was said stays out of the log");
+            voice.State!.IsSessionAwake = false;
+            Assert.That(NeedsName(), Is.True, "asleep");
+        }
+        finally { Directory.Delete(folder, true); }
+    }
+
+    [Test]
+    public void BensonsOwnVoiceIsNoVideo()
+    {
+        const uint own = 7;
+        static bool Heard(params AppSound[] sounds) => OthersSound.IsHeard(sounds, own);
+        Assert.That(Heard(), Is.False);
+        Assert.That(Heard(new AppSound(own, 0.4f)), Is.False);
+        Assert.That(Heard(new(own, 0.4f), new(8, 0f)), Is.False, "a page with a silent stream");
+        Assert.That(Heard(new(own, 0.4f), new(8, 0.1f)), Is.True, "a video under Benson's voice");
+        Assert.That(Heard(new AppSound(8, 0.1f)), Is.True);
+        Assert.That(Heard(new AppSound(8, 0.1f, IsMuted: true)), Is.False);
+        Assert.That(Heard(new AppSound(8, 0.1f, IsSystemSound: true)), Is.False, "an alert");
+        // Nobody says how loud it is.
+        Assert.That(Heard(new(own, 0f), new(8, null)), Is.True);
+        Assert.That(Heard(new(own, 0.4f), new(8, null)), Is.False);
+    }
+
     [Test]
     public void WhatWasSaidBeforeAQuestionDoesNotAnswerIt()
     {

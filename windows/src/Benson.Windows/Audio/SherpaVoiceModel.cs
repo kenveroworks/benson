@@ -59,7 +59,7 @@ public sealed class SherpaVoiceModel(Action<string>? log = null) : IVoiceModel
         {
             if (IsReady) return true;
             var config = new SpeakerEmbeddingExtractorConfig { Model = BensonPaths.VoiceModelPath, NumThreads = 1, Provider = "cpu", Debug = 0 };
-            var loaded = new SpeakerEmbeddingExtractor(config);
+            var loaded = SherpaLibrary.Voices(config);
             lock (_lock)
             {
                 if (!_disposed && loaded.Dim > 0) { _model = loaded; return true; }

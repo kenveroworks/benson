@@ -2788,13 +2788,23 @@ public final class WakeAndSTTManager {
         AppState.shared.phase == .confirming ? AppState.shared.pendingConfirmation : nil
     }
 
+    /// Why only its name and "stop" count while Benson speaks, for the log. Nil: anything said to it counts.
+    private var needsNameBecause: String?
+
     /// Listens for somebody speaking over the reply that is being spoken now. `saying`: what Benson says around now.
     func listenOverReply(saying: String) {
-        let state = AppState.shared
+        let state = AppState.shared, now = ProcessInfo.processInfo.systemUptime
         let question = openQuestion
+        if !state.isSessionAwake {
+            needsNameBecause = "it was asleep"
+        } else if OpenMicMediaPolicy.playsNow(effectivePlayback(speechStart: now), now: now) {
+            needsNameBecause = MediaPlaybackMonitor.shared.isInCall ? "in a call" : "something else plays"
+        } else {
+            needsNameBecause = nil
+        }
         let context = TalkOverPolicy.Context(
             wakeWord: state.wakeWord,
-            needsWakeWord: !state.isSessionAwake || isSpeechHeldForMedia(),
+            needsWakeWord: needsNameBecause != nil,
             isConfirming: state.phase == .confirming,
             question: question.map { "\($0.summary)\n\($0.commandPreview)" } ?? "",
             card: question,
@@ -2850,7 +2860,8 @@ public final class WakeAndSTTManager {
         case .kept:
             state.appendLog("Spoken over: heard next")
         case .ignored(let words):
-            state.appendLog("Spoken over: not for Benson (\(words.split(separator: " ").count) words)")
+            let why = needsNameBecause.map { ", its name was needed: \($0)" } ?? ""
+            state.appendLog("Spoken over: not for Benson (\(words.split(separator: " ").count) words\(why))")
         }
     }
 

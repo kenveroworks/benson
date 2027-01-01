@@ -430,9 +430,10 @@ public sealed class WindowsSystemToolsEngine : ISystemToolsEngine, IDisposable
                 catch { }
             }
 
-            if (requested > 0)
+            // Most apps are gone long before that. One that asks something, or saves first, stays.
+            for (long until = Environment.TickCount64 + 550; requested > 0 && Environment.TickCount64 < until && !matches.TrueForAll(SafeHasExited);)
             {
-                await Task.Delay(550, ct).ConfigureAwait(false);
+                await Task.Delay(25, ct).ConfigureAwait(false);
             }
 
             foreach (var p in matches)

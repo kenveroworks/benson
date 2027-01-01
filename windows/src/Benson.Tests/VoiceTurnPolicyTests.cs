@@ -448,7 +448,8 @@ public sealed class VoiceTurnPolicyTests
     {
         var normal = new VoicePowerPolicy(LowPowerMode: false, ThermalPressure: false);
         Assert.That(normal.IsConstrained, Is.False);
-        Assert.That(normal.ParakeetLingerSeconds, Is.EqualTo(VoicePowerPolicy.DefaultParakeetLingerSeconds));
+        Assert.That(normal.LingerSeconds(8L << 30), Is.EqualTo(VoicePowerPolicy.DefaultParakeetLingerSeconds));
+        Assert.That(normal.LingerSeconds(16_900_000_000), Is.EqualTo(VoicePowerPolicy.RoomyParakeetLingerSeconds), "sold as 16 GB");
         Assert.That(normal.WakeIntervalMs(250), Is.EqualTo(250));
         Assert.That(normal.Summary, Is.EqualTo("normal"));
 

@@ -1031,7 +1031,7 @@ public sealed class WindowsInputInjector : IInputInjector
             var pt = new PointD(start.X + (target.X - start.X) * eased, start.Y + (target.Y - start.Y) * eased);
             MoveMouseImmediate(pt);
             EmitGlideFrame(pt);
-            if (i < steps) await Task.Delay(stepMs, ct).ConfigureAwait(false);
+            if (i < steps) await ShortPause.For(stepMs, ct).ConfigureAwait(false);
         }
     }
 
@@ -1057,7 +1057,7 @@ public sealed class WindowsInputInjector : IInputInjector
             RecordSyntheticPoint(point);
             SendMouseButton(point, downFlag);
             // Not stopped in between: the button would stay down.
-            await Task.Delay(28, CancellationToken.None).ConfigureAwait(false);
+            await ShortPause.For(28, CancellationToken.None).ConfigureAwait(false);
             SendMouseButton(point, upFlag);
             if (i < clicks - 1) await Task.Delay(24, ct).ConfigureAwait(false);
         }

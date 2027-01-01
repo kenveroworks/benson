@@ -37,7 +37,7 @@ public sealed class WindowsScreenVisionEngine : IScreenVisionEngine
         .FirstOrDefault(c => c.FormatID == Imaging.ImageFormat.Jpeg.Guid);
 
     private readonly object _lock = new();
-    private readonly object _ocrInitLock = new();
+    private readonly System.Collections.Concurrent.ConcurrentBag<WinOcr.OcrEngine> _ocrEngines = [];
     private readonly object _audioLock = new();
     private readonly LinearPcm16kResampler _loopbackResampler = new();
 
@@ -61,8 +61,7 @@ public sealed class WindowsScreenVisionEngine : IScreenVisionEngine
     private bool _latestPrivacyShieldEnabled;
     private string _latestExcludedKey = string.Empty;
 
-    private WinOcr.OcrEngine? _ocrEngine;
-    private bool _ocrInitAttempted;
+    private volatile bool _hasOcr, _hasNoOcr;
     private long _invalidationGen;
     private (List<CoreOcrLine> Lines, ulong DHash, RectD Bounds, ulong RawFrameSeq, long CapturedTickMs, bool PrivacyShieldEnabled, string ExcludedKey)? _ocrCache;
     private (List<CoreOcrLine> Lines, ulong DHash, RectD Bounds, long CapturedTickMs)? _lastFrameOcrCache;
@@ -126,6 +125,7 @@ public sealed class WindowsScreenVisionEngine : IScreenVisionEngine
             ClearCachedFramesLocked();
             ClearScreenHistoryLocked();
         }
+        lock (_readStrips) _readStrips.Clear();
         if (cts is not null)
         {
             try { cts.Cancel(); } catch { }
@@ -1181,9 +1181,7 @@ public sealed class WindowsScreenVisionEngine : IScreenVisionEngine
 
     private async Task<List<CoreOcrLine>?> RunOcrAsync(byte[] bgra, int width, int height, CancellationToken ct)
     {
-        var engine = GetOcrEngine();
-        if (engine is null || width < 4 || height < 4) return null;
-
+        if (width < 4 || height < 4) return null;
         try
         {
             byte[] srcBytes = bgra;
@@ -1200,51 +1198,20 @@ public sealed class WindowsScreenVisionEngine : IScreenVisionEngine
                 srcBytes = CopyBitmapToBgra(resized, out srcW, out srcH, out _);
             }
 
-            using var softwareBitmap = WinImaging.SoftwareBitmap.CreateCopyFromBuffer(
-                srcBytes.AsBuffer(),
-                WinImaging.BitmapPixelFormat.Bgra8,
-                srcW,
-                srcH,
-                WinImaging.BitmapAlphaMode.Ignore);
-
-            var result = await engine.RecognizeAsync(softwareBitmap).AsTask(ct).ConfigureAwait(false);
-            if (result is null || result.Lines.Count == 0) return [];
-
-            var lines = new List<CoreOcrLine>(result.Lines.Count);
-            double invW = 1.0 / srcW;
-            double invH = 1.0 / srcH;
-
-            foreach (var line in result.Lines)
+            var strips = ScreenStrips.Of(srcH, OcrLanes);
+            if (strips.Count > 1)
             {
-                string text = (line.Text ?? string.Empty).Trim();
-                if (text.Length == 0 || line.Words.Count == 0) continue;
-
-                double minX = double.MaxValue, minY = double.MaxValue, maxX = double.MinValue, maxY = double.MinValue;
-                var words = new List<CoreOcrWord>(line.Words.Count);
-                foreach (var word in line.Words)
+                try
                 {
-                    var r = word.BoundingRect;
-                    double nx = Math.Clamp(r.X * invW, 0.0, 1.0);
-                    double ny = Math.Clamp(r.Y * invH, 0.0, 1.0);
-                    double nw = Math.Clamp(r.Width * invW, 0.0, 1.0 - nx);
-                    double nh = Math.Clamp(r.Height * invH, 0.0, 1.0 - ny);
-                    words.Add(new CoreOcrWord(word.Text, new RectD(nx, ny, nw, nh)));
-                    minX = Math.Min(minX, nx);
-                    minY = Math.Min(minY, ny);
-                    maxX = Math.Max(maxX, nx + nw);
-                    maxY = Math.Max(maxY, ny + nh);
+                    var read = await Task.WhenAll(strips.Select(s => Task.Run(() => ReadStripAsync(srcBytes, srcW, srcH, s, ct), ct))).ConfigureAwait(false);
+                    if (read.All(r => r is not null) && ScreenStrips.Join(strips, read!, srcH) is { } lines) return lines;
                 }
-
-                if (maxX > minX && maxY > minY)
+                catch (Exception ex) when (ex is not OperationCanceledException)
                 {
-                    lines.Add(new CoreOcrLine(text, new RectD(minX, minY, maxX - minX, maxY - minY), 0.95f, words));
+                    Debug.WriteLine($"[Benson.Vision] Reading in strips failed: {ex.GetType().Name}");
                 }
             }
-            return lines;
-        }
-        catch (OperationCanceledException)
-        {
-            return null;
+            return await ReadStripAsync(srcBytes, srcW, srcH, new(0, srcH, 0, srcH), ct).ConfigureAwait(false);
         }
         catch
         {
@@ -1252,29 +1219,110 @@ public sealed class WindowsScreenVisionEngine : IScreenVisionEngine
         }
     }
 
-    private WinOcr.OcrEngine? GetOcrEngine()
+    /// <summary>One lane stays free for the rest of Benson and the app in front.</summary>
+    private static readonly int OcrLanes = Math.Clamp(Environment.ProcessorCount - 1, 1, 4);
+
+    /// <summary>What was read in strips that looked exactly like this, newest last. Only marks of the pictures are kept.</summary>
+    private readonly List<(string Mark, List<CoreOcrLine> Lines)> _readStrips = [];
+    private const int MostReadStrips = 12;
+
+    private async Task<List<CoreOcrLine>?> ReadStripAsync(byte[] bgra, int width, int height, ScreenStrips.Strip strip, CancellationToken ct)
     {
-        lock (_ocrInitLock)
+        int from = strip.From * width * 4, length = (strip.To - strip.From) * width * 4;
+        string mark = $"{width}x{height} {strip.From} {Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bgra.AsSpan(from, length)))}";
+        lock (_readStrips)
         {
-            if (!_ocrInitAttempted)
+            int at = _readStrips.FindIndex(r => r.Mark == mark);
+            if (at >= 0)
             {
-                _ocrInitAttempted = true;
-                try
-                {
-                    _ocrEngine = WinOcr.OcrEngine.TryCreateFromUserProfileLanguages();
-                    if (_ocrEngine is null)
-                    {
-                        Debug.WriteLine("[Benson.Vision] Windows OCR engine unavailable for current user profile languages.");
-                    }
-                }
-                catch (Exception ex)
-                {
-                    _ocrEngine = null;
-                    Debug.WriteLine($"[Benson.Vision] Windows OCR engine initialization failed: {ex.GetType().Name}: {ex.Message}");
-                }
+                var known = _readStrips[at];
+                _readStrips.RemoveAt(at);
+                _readStrips.Add(known);
+                return known.Lines;
             }
-            return _ocrEngine;
         }
+
+        var engine = TakeOcrEngine();
+        if (engine is null) return null;
+        List<CoreOcrLine> lines;
+        try
+        {
+            using var softwareBitmap = WinImaging.SoftwareBitmap.CreateCopyFromBuffer(
+                bgra.AsBuffer(from, length),
+                WinImaging.BitmapPixelFormat.Bgra8,
+                width,
+                strip.To - strip.From,
+                WinImaging.BitmapAlphaMode.Ignore);
+            var result = await engine.RecognizeAsync(softwareBitmap).AsTask(ct).ConfigureAwait(false);
+            lines = result is null ? [] : LinesOf(result, width, height, strip.From);
+        }
+        finally
+        {
+            _ocrEngines.Add(engine);
+        }
+        lock (_readStrips)
+        {
+            _readStrips.Add((mark, lines));
+            if (_readStrips.Count > MostReadStrips) _readStrips.RemoveAt(0);
+        }
+        return lines;
+    }
+
+    private static List<CoreOcrLine> LinesOf(WinOcr.OcrResult result, int width, int height, int top)
+    {
+        var lines = new List<CoreOcrLine>(result.Lines.Count);
+        double invW = 1.0 / width;
+        double invH = 1.0 / height;
+        foreach (var line in result.Lines)
+        {
+            string text = (line.Text ?? string.Empty).Trim();
+            if (text.Length == 0 || line.Words.Count == 0) continue;
+
+            double minX = double.MaxValue, minY = double.MaxValue, maxX = double.MinValue, maxY = double.MinValue;
+            var words = new List<CoreOcrWord>(line.Words.Count);
+            foreach (var word in line.Words)
+            {
+                var r = word.BoundingRect;
+                double nx = Math.Clamp(r.X * invW, 0.0, 1.0);
+                double ny = Math.Clamp((r.Y + top) * invH, 0.0, 1.0);
+                double nw = Math.Clamp(r.Width * invW, 0.0, 1.0 - nx);
+                double nh = Math.Clamp(r.Height * invH, 0.0, 1.0 - ny);
+                words.Add(new CoreOcrWord(word.Text, new RectD(nx, ny, nw, nh)));
+                minX = Math.Min(minX, nx);
+                minY = Math.Min(minY, ny);
+                maxX = Math.Max(maxX, nx + nw);
+                maxY = Math.Max(maxY, ny + nh);
+            }
+
+            if (maxX > minX && maxY > minY)
+            {
+                lines.Add(new CoreOcrLine(text, new RectD(minX, minY, maxX - minX, maxY - minY), 0.95f, words));
+            }
+        }
+        return lines;
+    }
+
+    /// <summary>One that reads nothing at the moment. They go back into <see cref="_ocrEngines"/>.</summary>
+    private WinOcr.OcrEngine? TakeOcrEngine()
+    {
+        if (_ocrEngines.TryTake(out var free)) return free;
+        if (_hasNoOcr) return null;
+        try
+        {
+            if (WinOcr.OcrEngine.TryCreateFromUserProfileLanguages() is { } engine)
+            {
+                _hasOcr = true;
+                return engine;
+            }
+            Debug.WriteLine("[Benson.Vision] Windows OCR engine unavailable for current user profile languages.");
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"[Benson.Vision] Windows OCR engine initialization failed: {ex.GetType().Name}: {ex.Message}");
+        }
+        // One that worked may be busy.
+        _hasNoOcr = !_hasOcr;
+        return null;
     }
 
     private List<CoreOcrLine>? TryGetCachedOcrLines(

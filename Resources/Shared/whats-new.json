@@ -1,30 +1,22 @@
 {
   "comment": "What the next release brings, for the people who use Benson: one to seven short lines for each system, in plain words and the most important first, and then \"And more\" when something new was left out. The app shows them once after the update, and the release signs them into benson-update.json for copies that ask before they update. `important` is one sentence about what this update mends when it should not wait, and empty for every other release. `version` has to be the version that is released.",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "important": "",
   "mac": [
-    "Drag a file or a picture onto the bar and ask about it",
-    "Learns names it mishears: type the command again with the right one, or spell it",
-    "Stays quiet while you are in a call, until you say its name",
-    "Boxes and arrows move along when you scroll",
-    "Sees the end of long files too, not only the beginning",
-    "And more"
+    "Talking over Benson works better: it no longer takes its own voice for another app",
+    "Reads the screen on Macs set to Japanese or Ukrainian too"
   ],
   "windows": [
-    "Drag a file or a picture onto the bar and ask about it",
-    "Makes images: ask for “a red boat at sea”, then say what should be different",
-    "Opens any app in your Start menu right away, also several at once",
-    "Learns names it mishears: type the command again with the right one, or spell it",
-    "Stays quiet while you are in a call, until you say its name",
-    "Boxes and arrows move along when you scroll",
-    "And more"
+    "The voice pack and Benson's own voices also work on PCs where Windows blocks the speech library",
+    "Less waiting: runs at full speed while it works, and goes on at once when something did not open",
+    "Notices sooner that you have stopped talking",
+    "Talking over Benson works better: it no longer takes its own voice for another app",
+    "Finds a date or time in a list that writes it another way"
   ],
   "linux": [
-    "Makes images: ask for “a red boat at sea”, then say what should be different",
-    "Opens apps by a part of their name, also several at once",
-    "Learns names it mishears: type the command again with the right one, or spell it",
-    "Stays quiet while you are in a call, until you say its name",
-    "Boxes and arrows move along when you scroll (X11)",
-    "And more"
+    "Notices sooner that you have stopped talking",
+    "Waits less after steps that show nothing",
+    "Finds a date or time in a list that writes it another way",
+    "The blue button on a card stays blue under the mouse"
   ]
 }

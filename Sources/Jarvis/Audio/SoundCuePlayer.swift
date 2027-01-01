@@ -42,6 +42,7 @@ public final class SoundCuePlayer {
         setupIfNeeded()
         guard let buf = buffers[cue] else { return }
         playingUntilUptime = ProcessInfo.processInfo.systemUptime + Double(buf.frameLength) / format.sampleRate
+        OthersSound.bensonChimes(until: playingUntilUptime)
         idleStopTask?.cancel()
         if !engine.isRunning {
             try? engine.start()

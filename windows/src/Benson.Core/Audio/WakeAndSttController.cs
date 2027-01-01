@@ -983,7 +983,6 @@ public sealed partial class WakeAndSttController : IReplyListener, IDisposable
     {
         // Somebody began to speak while Benson was still speaking: their words count from the first one.
         bool hasSpeaker = !muted && _talkOver.EndReply(_appState.Phase == JarvisPhase.Confirming);
-        if (muted) _playedBeforeReply = _appState.RequireWakeWordDuringMedia && (IsOpenMicHeldForMedia?.Invoke() ?? false);
         if (!muted)
         {
             // The next reply starts at its usual volume, whoever was speaking when this one ended.
@@ -1051,8 +1050,8 @@ public sealed partial class WakeAndSttController : IReplyListener, IDisposable
     private ITtsPlayer? _voice;
     /// <summary>What is being said now and what was said just before.</summary>
     private readonly List<string> _saying = [];
-    /// <summary>Something else was playing through the speakers when Benson began to speak.</summary>
-    private bool _playedBeforeReply;
+    /// <summary>Why only its name and "stop" count while Benson speaks, for the log. Null: anything said to it counts.</summary>
+    private volatile string? _needsNameBecause;
     /// <summary>How loud the last few commands were: the user's usual level at this microphone.</summary>
     private readonly Queue<float> _recentLevels = new();
 
@@ -1129,17 +1128,10 @@ public sealed partial class WakeAndSttController : IReplyListener, IDisposable
             saying = string.Join(' ', _saying);
             usual = _recentLevels.Count == 0 ? null : _recentLevels.Order().ElementAt(_recentLevels.Count / 2);
         }
-        var context = new TalkOverContext
-        {
-            WakeWord = _appState.WakeWord,
-            NeedsWakeWord = !_appState.IsSessionAwake || _playedBeforeReply,
-            IsConfirming = question.IsOpen,
-            Card = question.Question,
-            Reply = saying,
-            UsualLevel = usual
-        };
         _ = Task.Run(() =>
         {
+            // Asked here, where the voice does not wait for the answer.
+            var context = ContextOverReply(saying, usual, question);
             // Not loaded yet only the first time.
             if (_earlybird.SharedModel() is not { } model) return;
             lock (_audioLock)
@@ -1150,6 +1142,21 @@ public sealed partial class WakeAndSttController : IReplyListener, IDisposable
             _talkOver.Listen(() => TalkOverPolicy.MakeStream(model, context.WakeWord, openings), e => HandleTalkOver(e, question));
             _talkOver.Update(context);
         });
+    }
+
+    /// <summary>What counts over the sentence that is being spoken now. Something else may have begun or stopped to play since the last one.</summary>
+    internal TalkOverContext ContextOverReply(string saying, float? usual, (bool IsOpen, PendingConfirmation? Question) question)
+    {
+        _needsNameBecause = !_appState.IsSessionAwake ? "it was asleep" : IsHeldForMedia ? "something else plays, or a call is on" : null;
+        return new TalkOverContext
+        {
+            WakeWord = _appState.WakeWord,
+            NeedsWakeWord = _needsNameBecause is not null,
+            IsConfirming = question.IsOpen,
+            Card = question.Question,
+            Reply = saying,
+            UsualLevel = usual
+        };
     }
 
     /// <param name="question">The one that was open when Benson began to say what was spoken over.</param>
@@ -1195,6 +1202,10 @@ public sealed partial class WakeAndSttController : IReplyListener, IDisposable
                 _appState.IsSessionAwake = true;
                 OpenMicUsed();
                 voice.ReopenMicrophone();
+                break;
+            case TalkOverEventKind.Ignored:
+                string why = _needsNameBecause is { } because ? $", its name was needed: {because}" : "";
+                _appState.AppendLog($"Spoken over: not for Benson ({e.Text.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length} words{why})");
                 break;
         }
     }

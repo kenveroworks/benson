@@ -1133,6 +1133,9 @@ internal sealed class TopBarWindow : Window
     {
         var button = UiKit.Button(label, onClick);
         button.Background = UiKit.Hex(fill);
+        // The theme turns every button grey under the mouse: the blue one stays the one that goes on.
+        var under = UiKit.Lighter(fill);
+        foreach (string state in new[] { "PointerOver", "Pressed" }) (button.Resources[$"ButtonBackground{state}"], button.Resources[$"ButtonForeground{state}"]) = (under, UiKit.White);
         button.FontSize = isSmall ? 12 : 14;
         button.FontWeight = FontWeight.SemiBold;
         button.Height = isSmall ? 26 : 38;

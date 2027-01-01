@@ -80,7 +80,7 @@ public sealed partial class BensonApplication : IOverlayHost, IDisposable
     private int _lastGuardFrontPid;
 
     private readonly LiveScreenBuffer _liveScreen;
-    private bool _lastParakeetShouldLoad;
+    private readonly VoicePackResidency _voicePackStay;
     private CancellationTokenSource? _parakeetDownloadCts;
     private CancellationTokenSource? _unlockRetryCts;
     private bool _wasListeningBeforeLock;
@@ -186,6 +186,7 @@ public sealed partial class BensonApplication : IOverlayHost, IDisposable
         _orchestrator.IsScreenLocked = () => _isSessionLocked;
         _wakeStt.GetReadyWith(_orchestrator);
 
+        _voicePackStay = new VoicePackResidency(LoadVoicePack, UnloadVoicePack);
         _liveScreen = new LiveScreenBuffer(
             start: () => _vision.StartLiveBuffer(_state.EnableSystemAudioEar, _state.SystemAudioBufferSeconds, _state.ExcludedAppNameSet()),
             stop: _vision.StopLiveBuffer,
@@ -968,6 +969,7 @@ public sealed partial class BensonApplication : IOverlayHost, IDisposable
         {
             case nameof(AppState.Phase):
                 _vision.SetActingHighFps(_state.Phase == JarvisPhase.Acting);
+                FullSpeed.Ask(_state.Phase != JarvisPhase.Sleeping);
                 if (_state.Phase == JarvisPhase.Thinking) _tts.WarmUp(_state.VoiceReplyChoice);
                 SyncLiveVisionBuffer();
                 _tray.UpdatePhase(_state.Phase, _state.IsWakeListeningEnabled && !_state.IsListeningPausedForLock, _state.IsSessionAwake);
@@ -1046,7 +1048,7 @@ public sealed partial class BensonApplication : IOverlayHost, IDisposable
                 _state.ParakeetStatusNote = string.Empty;
                 _state.IsParakeetInstalled = _parakeet.IsModelDownloaded;
                 _state.IsParakeetLoadedInRam = _parakeet.IsLoadedInRam;
-                _lastParakeetShouldLoad = false;
+                _voicePackStay.Forget();
                 _state.AppendLog($"Voice pack follows the language: {choice.ShortName()} ({(_state.IsParakeetInstalled ? "cached" : "not downloaded")})");
                 SyncParakeetResidency();
                 break;
@@ -1060,28 +1062,17 @@ public sealed partial class BensonApplication : IOverlayHost, IDisposable
         _liveScreen.Sync(_state.IsSessionAwake, _state.Phase, settings, staysOn: _state.EnableSystemAudioEar);
     }
 
-    private void SyncParakeetResidency()
-    {
-        bool shouldLoad = _state.IsSessionAwake
-                          && _state.NeedsParakeet
-                          && _parakeet.IsModelDownloaded;
-        if (shouldLoad == _lastParakeetShouldLoad) return;
-        _lastParakeetShouldLoad = shouldLoad;
+    private void SyncParakeetResidency() =>
+        _voicePackStay.Sync(_state.IsSessionAwake, _state.NeedsParakeet && _parakeet.IsModelDownloaded);
 
-        if (shouldLoad)
-        {
-            _ = _parakeet.WarmLoadIfInstalledAsync().ContinueWith(_ =>
-            {
-                _state.IsParakeetLoadedInRam = _parakeet.IsLoadedInRam;
-                if (!_parakeet.IsLoadedInRam && SherpaLibrary.Note is { } note) _state.ParakeetStatusNote = note;
-            });
-        }
-        else
-        {
-            _ = _parakeet.UnloadFromMemoryAsync().ContinueWith(_ =>
-                _state.IsParakeetLoadedInRam = _parakeet.IsLoadedInRam);
-        }
-    }
+    private void LoadVoicePack() => _ = _parakeet.WarmLoadIfInstalledAsync().ContinueWith(_ =>
+    {
+        _state.IsParakeetLoadedInRam = _parakeet.IsLoadedInRam;
+        if (!_parakeet.IsLoadedInRam && SherpaLibrary.Note is { } note) _state.ParakeetStatusNote = note;
+    });
+
+    private void UnloadVoicePack() => _ = _parakeet.UnloadFromMemoryAsync().ContinueWith(_ =>
+        _state.IsParakeetLoadedInRam = _parakeet.IsLoadedInRam);
 
     private void StartWakeListenerSafe()
     {
@@ -1257,7 +1248,7 @@ public sealed partial class BensonApplication : IOverlayHost, IDisposable
         {
             await _parakeet.UnloadFromMemoryAsync().ConfigureAwait(false);
             _parakeet.RemoveDownloadedModel();
-            _lastParakeetShouldLoad = false;
+            _voicePackStay.Forget();
             _state.IsParakeetInstalled = false;
             _state.IsParakeetLoadedInRam = false;
             _state.ParakeetStatusNote = "Parakeet model removed.";
@@ -1495,7 +1486,7 @@ public sealed partial class BensonApplication : IOverlayHost, IDisposable
         }
         try { _wakeStt.Stop(); } catch { }
         try { _input.StopHardwareMonitor(); } catch { }
-        try { _vision.PurgeSystemAudio(); _liveScreen.Dispose(); _vision.StopLiveBuffer(); } catch { }
+        try { _vision.PurgeSystemAudio(); _liveScreen.Dispose(); _voicePackStay.Dispose(); _vision.StopLiveBuffer(); } catch { }
         var dlCts = Interlocked.Exchange(ref _parakeetDownloadCts, null);
         if (dlCts is not null)
         {

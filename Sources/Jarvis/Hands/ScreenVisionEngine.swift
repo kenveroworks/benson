@@ -1742,8 +1742,8 @@ public final class ScreenVisionEngine: @unchecked Sendable {
         let roi = CGRect(x: 0.0, y: visionMinY, width: 1.0, height: visionH)
 
         let req = VNRecognizeTextRequest()
-        req.recognitionLevel = .fast
-        req.usesLanguageCorrection = false
+        req.recognitionLevel = .quick
+        req.usesLanguageCorrection = req.recognitionLevel == .accurate
         req.regionOfInterest = roi
 
         let handler = VNImageRequestHandler(cgImage: rawCG, options: [:])
@@ -2846,8 +2846,8 @@ public final class ScreenVisionEngine: @unchecked Sendable {
             observations = cachedObs
         } else {
             let req = VNRecognizeTextRequest()
-            req.recognitionLevel = .fast
-            req.usesLanguageCorrection = false
+            req.recognitionLevel = .quick
+            req.usesLanguageCorrection = req.recognitionLevel == .accurate
             let handler = VNImageRequestHandler(cgImage: matched.cgImage, options: [:])
             try? handler.perform([req])
             let fresh = (req.results as? [VNRecognizedTextObservation]) ?? []
@@ -2913,8 +2913,8 @@ public final class ScreenVisionEngine: @unchecked Sendable {
             if let rect = acceptIfNear(hit) { return rect }
         } else {
             let fastReq = VNRecognizeTextRequest()
-            fastReq.recognitionLevel = .fast
-            fastReq.usesLanguageCorrection = false
+            fastReq.recognitionLevel = .quick
+            fastReq.usesLanguageCorrection = fastReq.recognitionLevel == .accurate
             let handler = VNImageRequestHandler(cgImage: matched.cgImage, options: [:])
             if (try? handler.perform([fastReq])) != nil {
                 let fresh = (fastReq.results as? [VNRecognizedTextObservation]) ?? []

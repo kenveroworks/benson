@@ -32,6 +32,14 @@ internal static class UiKit
     public static readonly IBrush CardBg = Hex("#FF1E2026");
     public static readonly IBrush FieldBg = Hex("#FF262931");
 
+    /// <summary>A colour as it looks under the mouse.</summary>
+    public static IBrush Lighter(string hex)
+    {
+        var c = Color.Parse(hex);
+        static byte Up(byte part) => (byte)(part + (255 - part) * 0.14);
+        return new SolidColorBrush(Color.FromArgb(c.A, Up(c.R), Up(c.G), Up(c.B)));
+    }
+
     /// <summary>A field that lies in a round box of its own: the theme draws no second one around it while it is typed into, and does not darken its hint.</summary>
     public static TextBox Bare(TextBox field)
     {

@@ -95,6 +95,12 @@ public enum OpenMicMediaPolicy {
         return .open
     }
 
+    /// Whether somebody who begins to speak now could be what the speakers play. What played while the last command was
+    /// given, and has stopped since, does not matter for that.
+    static func playsNow(_ playback: [PlaybackInterval], now: Double) -> Bool {
+        verdict(speechStart: now, now: now, playback: playback) == .held
+    }
+
     /// Playback as it stands after Benson itself pressed pause at `pausedAt`: over, once the microphone stayed
     /// quiet from then until this speech began. `onsets` are the times it heard speech begin since the pause.
     public static func afterOwnPause(
@@ -403,7 +409,7 @@ final class AudioOutputProbe: @unchecked Sendable {
 
     private let state = OSAllocatedUnfairLock(initialState: State())
     private struct State: Sendable {
-        var lastLoudAt = -1.0
+        var loudness = Loudness()
         var browserPlaysSound = false
         var askedBrowserAt = -1.0
         var trust = TapTrust(isProven: UserDefaults.standard.bool(forKey: AudioOutputProbe.tapProvenKey))
@@ -428,16 +434,43 @@ final class AudioOutputProbe: @unchecked Sendable {
         // With echo cancellation on, what the Mac plays is already here: an open but silent stream does not count.
         let loopback = SystemAudioLoopback.shared
         if loopback.isRunning, trusts(loopback, now: now) {
-            let loud = loopback.readRecent(count: Int(Self.listenSeconds * 16_000)).rms >= 0.002
-            let heard = state.withLock { s -> Bool in
-                if loud { s.lastLoudAt = now }
-                return now - s.lastLoudAt <= Self.quietSeconds
-            }
+            let loud = Self.isLoudBesidesBenson(loopback, now: now)
+            let heard = state.withLock { s in s.loudness.look(loud: loud, now: now) }
             guard heard else { return .init(playing: false) }
-            return .init(playing: true, app: app.isEmpty ? nil : app, isLoud: loud)
+            return .init(playing: true, app: app.isEmpty ? nil : app, isLoud: loud ?? false)
         }
         return .init(playing: true, app: app.isEmpty ? nil : app)
     }
+
+    /// How long ago something was last loud. While nobody can say, that does not change.
+    struct Loudness: Equatable, Sendable {
+        private var lastLoudAt = -1.0
+        private var lastLook = -1.0
+
+        /// `loud`: nil when nobody can say. Whether it still counts as playing.
+        mutating func look(loud: Bool?, now: Double) -> Bool {
+            if loud == true { lastLoudAt = now } else if loud == nil, lastLook >= 0 { lastLoudAt += now - lastLook }
+            lastLook = now
+            return now - lastLoudAt <= AudioOutputProbe.quietSeconds
+        }
+    }
+
+    /// Whether something other than Benson makes a sound right now. Nil: Benson makes one it has no samples of.
+    private static func isLoudBesidesBenson(_ loopback: SystemAudioLoopback, now: Double) -> Bool? {
+        guard !OthersSound.isUnknown(at: now) else { return nil }
+        let count = Int(listenSeconds * 16_000), late = Int(ownSoundDelay * 16_000)
+        guard OthersSound.hasBensonSpoken(since: now - listenSeconds - ownSoundDelay) else { return loopback.readRecent(count: count).rms >= leastLevel }
+        // Benson speaks too. Its own samples come in blocks, after they were played: this looks as far back as they are known.
+        let mix = Array(loopback.readRecent(count: count + late).samples.dropLast(late))
+        guard mix.count == count else { return nil }
+        let own = TalkOverMonitor.shared.playedSamples(from: ReplyReference.position(now) - Int64(count + late + OthersSound.reach),
+                                                       count: count + 2 * OthersSound.reach)
+        return OthersSound.level(in: mix, own: own) >= leastLevel
+    }
+
+    private static let leastLevel: Float = 0.002
+    /// By then Benson's own samples are here: a block is a tenth of a second.
+    private static let ownSoundDelay = 0.2
 
     private func trusts(_ loopback: SystemAudioLoopback, now: Double) -> Bool {
         let carriedSound = loopback.hasCarriedSound

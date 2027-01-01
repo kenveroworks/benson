@@ -17,6 +17,9 @@ public sealed record VoicePowerPolicy(bool LowPowerMode, bool ThermalPressure)
     /// </summary>
     public const double DefaultParakeetLingerSeconds = 300.0;
 
+    /// <summary>The same where there is memory to spare: a PC takes longer to load it than a Mac.</summary>
+    public const double RoomyParakeetLingerSeconds = 1_800.0;
+
     private const double CacheWindowSeconds = 5.0;
     private static readonly object CacheLock = new();
     private static VoicePowerPolicy? _overrideForTesting;
@@ -27,7 +30,11 @@ public sealed record VoicePowerPolicy(bool LowPowerMode, bool ThermalPressure)
 
     public bool IsConstrained => LowPowerMode || ThermalPressure;
 
-    public double ParakeetLingerSeconds => IsConstrained ? 0.0 : DefaultParakeetLingerSeconds;
+    public double ParakeetLingerSeconds => LingerSeconds(GC.GetGCMemoryInfo().TotalAvailableMemoryBytes);
+
+    /// <summary>A PC sold with 16 GB says a little less.</summary>
+    internal double LingerSeconds(long memoryBytes) =>
+        IsConstrained ? 0.0 : memoryBytes >= 15L << 30 ? RoomyParakeetLingerSeconds : DefaultParakeetLingerSeconds;
 
     /// <summary>
     /// Poll or wake-retry interval in milliseconds, scaled up when power-constrained.

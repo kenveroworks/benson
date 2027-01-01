@@ -76,6 +76,8 @@ public sealed partial class ScreenWatch(
     public const int KnownNextMs = 300;
     /// <summary>A press that has shown nothing by now is taken to do nothing.</summary>
     public const int NoChangeMs = 650;
+    /// <summary>The same for a step that often shows nothing: a command, text that was typed, a list that is at its end.</summary>
+    public const int QuietNoChangeMs = 180;
     /// <summary>After the last press of a request. A server that needs a second may still come back with a question.</summary>
     public const int LastAnswerMs = 1500;
     public const int SettleMs = 1800;
@@ -151,7 +153,7 @@ public sealed partial class ScreenWatch(
     private List<RectD> _quietAreas = [];
     private ScreenPrint? _lastPrint;
     private long _movedAt = long.MinValue, _listAt = long.MinValue, _changedAt = long.MinValue / 2;
-    private bool _movedSinceInput, _mayHaveOpened, _hasActed;
+    private bool _movedSinceInput, _mayHaveOpened, _mayStillOpen, _hasActed;
     /// <summary>The screen before the first of the menus that opened one after another.</summary>
     private AccessibilitySnapshot? _underMenus;
     private (AccessibilitySnapshot Seen, IReadOnlyList<AXNodeSnapshot> FurtherDown, (string, AXNodeSnapshot)[] Came, DateTime? FileAt, DateTime ShownAt)? _earlier;
@@ -650,6 +652,9 @@ public sealed partial class ScreenWatch(
 
     // ---------------- before the next look ----------------
 
+    /// <summary>A command has ended, and a window may still come of it. Until the next look that is waited for.</summary>
+    public void MayStillOpen() => _mayStillOpen = true;
+
     /// <summary>
     /// Waits until the screen has answered the last step and is at rest, so that the next picture shows the result and
     /// not the way there.
@@ -666,7 +671,9 @@ public sealed partial class ScreenWatch(
         _expected = Expected.Nothing;
         saves &= Document is not null;
         bool isLastPress = isEnd && _mayHaveOpened;
-        await RestAsync(limit, saves || isLastPress ? LastAnswerMs : NoChangeMs, ct, saves, onlyByList: isLastPress).ConfigureAwait(false);
+        await RestAsync(limit, saves || isLastPress ? LastAnswerMs : _mayHaveOpened || _mayStillOpen ? NoChangeMs : QuietNoChangeMs, ct, saves, onlyByList: isLastPress).ConfigureAwait(false);
+
+        _mayStillOpen = false;
 
         // Controls went away and nothing has come: a page that is being replaced. Or nothing has come yet and something has
         // begun to turn: the server has not answered. What comes next is what the model needs.
@@ -1387,7 +1394,9 @@ public sealed partial class ScreenWatch(
         // One that begins with the words is most likely it. To have them somewhere in its name does for no more than a guess.
         bool isGuess = inView == NameFit.Inside;
         if (all.Count == offered.Count) return isGuess && wheel is not null ? await ScrollToOptionAsync(words, offered, wheel, ct).ConfigureAwait(false) : null;
-        return TargetResolver.OptionCalled(words, all, anywhere: true) is { } best && (best.Fit > inView || (isGuess && best.Ties > 0)) ? new(best.Ties == 0 ? best.Node : null, NamesOf(all)) : null;
+        // Of two that are the same time, one in the morning and one in the evening, neither is meant.
+        if (TargetResolver.OptionCalled(words, all, anywhere: true) is not { } best) return new(null, NamesOf(all));
+        return best.Fit > inView || (isGuess && best.Ties > 0) ? new(best.Ties == 0 ? best.Node : null, NamesOf(all)) : null;
     }
 
     /// <summary>

@@ -2,7 +2,6 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Net.Http;
-using System.Runtime.InteropServices;
 using Benson.Core.Abstractions;
 using Benson.Core.Audio;
 using Benson.Core.Models;
@@ -39,8 +38,8 @@ public sealed class SherpaParakeetStt : IParakeetStt
     private ParakeetModelChoice _activeChoice = ParakeetModelChoice.EnglishV2;
     private ParakeetModelChoice? _loadedChoice;
     private ParakeetModelChoice? _activeLoadChoice;
-    private OfflineRecognizer? _recognizer;
-    private Task<OfflineRecognizer?>? _activeLoadTask;
+    private IHearsWords? _recognizer;
+    private Task<IHearsWords?>? _activeLoadTask;
     private ulong _loadGeneration;
     private int _activeTranscriptions;
     private bool _pendingUnload;
@@ -60,7 +59,7 @@ public sealed class SherpaParakeetStt : IParakeetStt
 
     public void SetActiveModelChoice(ParakeetModelChoice choice)
     {
-        OfflineRecognizer? toDispose = null;
+        IHearsWords? toDispose = null;
         lock (_stateLock)
         {
             if (_disposed || _activeChoice == choice) return;
@@ -227,7 +226,7 @@ public sealed class SherpaParakeetStt : IParakeetStt
 
     public Task UnloadFromMemoryAsync()
     {
-        OfflineRecognizer? toDispose = null;
+        IHearsWords? toDispose = null;
         lock (_stateLock)
         {
             _loadGeneration++;
@@ -296,13 +295,7 @@ public sealed class SherpaParakeetStt : IParakeetStt
             var heard = await Task.Run(() =>
             {
                 ct.ThrowIfCancellationRequested();
-                using var stream = recognizer.CreateStream();
-                stream.AcceptWaveform(16000, prepared);
-                recognizer.Decode(stream);
-                var result = stream.Result;
-                return new HeardSpeech(
-                    CloudSttClient.CleanCloudTranscript(result.Text ?? string.Empty, string.Empty),
-                    RecognizedWord.FromTokens(result.Tokens, result.Timestamps, RecognizedWord.LengthsFromJson(ResultJson(stream))));
+                return recognizer.Hear(prepared);
             }, ct).ConfigureAwait(false);
 
             if (heard.Text.Length > 0)
@@ -326,25 +319,7 @@ public sealed class SherpaParakeetStt : IParakeetStt
         }
     }
 
-    /// <summary>
-    /// The result as the library writes it. The package's own Durations (1.12.20) reads the wrong place in memory and gives
-    /// nonsense; here they are right.
-    /// </summary>
-    private static string? ResultJson(OfflineStream stream)
-    {
-        IntPtr json = SherpaOnnxGetOfflineStreamResultAsJson(stream.Handle);
-        if (json == IntPtr.Zero) return null;
-        try { return Marshal.PtrToStringUTF8(json); }
-        finally { SherpaOnnxDestroyOfflineStreamResultJson(json); }
-    }
-
-    [DllImport("sherpa-onnx-c-api")]
-    private static extern IntPtr SherpaOnnxGetOfflineStreamResultAsJson(IntPtr stream);
-
-    [DllImport("sherpa-onnx-c-api")]
-    private static extern void SherpaOnnxDestroyOfflineStreamResultJson(IntPtr json);
-
-    private async Task<OfflineRecognizer?> AcquireForTranscriptionAsync(CancellationToken ct)
+    private async Task<IHearsWords?> AcquireForTranscriptionAsync(CancellationToken ct)
     {
         while (true)
         {
@@ -366,7 +341,7 @@ public sealed class SherpaParakeetStt : IParakeetStt
 
     private void ReleaseAfterTranscription()
     {
-        OfflineRecognizer? toDispose = null;
+        IHearsWords? toDispose = null;
         lock (_stateLock)
         {
             _activeTranscriptions = Math.Max(0, _activeTranscriptions - 1);
@@ -384,10 +359,10 @@ public sealed class SherpaParakeetStt : IParakeetStt
         }
     }
 
-    private async Task<OfflineRecognizer?> EnsureLoadedAsync(CancellationToken ct)
+    private async Task<IHearsWords?> EnsureLoadedAsync(CancellationToken ct)
     {
-        OfflineRecognizer? toDispose = null;
-        Task<OfflineRecognizer?>? loadTask = null;
+        IHearsWords? toDispose = null;
+        Task<IHearsWords?>? loadTask = null;
         while (loadTask is null)
         {
             lock (_stateLock)
@@ -443,9 +418,9 @@ public sealed class SherpaParakeetStt : IParakeetStt
         }
     }
 
-    private OfflineRecognizer? CreateRecognizer(ulong expectedGeneration, ModelSpec spec)
+    private IHearsWords? CreateRecognizer(ulong expectedGeneration, ModelSpec spec)
     {
-        OfflineRecognizer? created = null;
+        IHearsWords? created = null;
         try
         {
             string dir = BensonPaths.ParakeetModelDirectoryFor(spec.Choice);
@@ -477,9 +452,10 @@ public sealed class SherpaParakeetStt : IParakeetStt
             cfg.ModelConfig.Debug = 0;
             cfg.DecodingMethod = "greedy_search";
 
-            created = SherpaLibrary.Recognizer(cfg);
+            if (SherpaLibrary.Problem is { } problem) _log?.Invoke($"The speech library is refused ({problem}). Benson runs the voice pack without it.");
+            created = SherpaLibrary.Words(cfg);
             bool keep;
-            OfflineRecognizer? displaced = null;
+            IHearsWords? displaced = null;
             lock (_stateLock)
             {
                 keep = !_disposed && _loadGeneration == expectedGeneration && _activeChoice == spec.Choice;
@@ -546,7 +522,7 @@ public sealed class SherpaParakeetStt : IParakeetStt
 
     public void Dispose()
     {
-        OfflineRecognizer? toDispose = null;
+        IHearsWords? toDispose = null;
         lock (_stateLock)
         {
             if (_disposed) return;

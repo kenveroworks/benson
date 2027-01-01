@@ -174,7 +174,8 @@ public sealed class WindowsAudioInputDevices : IAudioInputDeviceProvider
 
     /// <summary>
     /// Best-effort check for whether audible media is currently playing through speakers (not headphones,
-    /// not muted, volume above floor). Returns <c>false</c> when hardware cannot be queried.
+    /// not muted, volume above floor), besides Benson's own voice and sounds. Returns <c>false</c> when hardware
+    /// cannot be queried.
     /// </summary>
     public bool IsLikelyPlayingThroughSpeakers()
     {
@@ -187,12 +188,26 @@ public sealed class WindowsAudioInputDevices : IAudioInputDeviceProvider
             using var device = enumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Console);
             if (device.AudioEndpointVolume.Mute) return false;
             if (device.AudioEndpointVolume.MasterVolumeLevelScalar < 0.06f) return false;
-            return device.AudioMeterInformation.MasterPeakValue > 0.005f;
+            return device.AudioMeterInformation.MasterPeakValue > OthersSound.LeastPeak && OthersSound.IsHeard(SoundsAt(device), (uint)Environment.ProcessId);
         }
         catch
         {
             return false;
         }
+    }
+
+    /// <summary>What each app plays there right now.</summary>
+    private static List<AppSound> SoundsAt(MMDevice device)
+    {
+        var sounds = new List<AppSound>();
+        var sessions = device.AudioSessionManager.Sessions;
+        for (int i = 0; i < (sessions?.Count ?? 0); i++)
+        {
+            using var session = sessions![i];
+            if (session.State != AudioSessionState.AudioSessionStateActive) continue;
+            sounds.Add(new(session.GetProcessID, session.AudioMeterInformation?.MasterPeakValue, session.SimpleAudioVolume?.Mute == true, session.IsSystemSoundsSession));
+        }
+        return sounds;
     }
 
     /// <summary>Whether another app plays something, also into headphones. One that has a microphone open too is in a call, which plays nothing.</summary>

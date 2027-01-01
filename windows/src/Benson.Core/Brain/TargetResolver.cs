@@ -200,7 +200,8 @@ public static partial class TargetResolver
 
     /// <summary>
     /// The option that a name means in a menu or list that is open. Nobody can know its exact words before it shows, so it
-    /// may be called something longer ("4 guests" for "4", "January 12" for "12"). Several that answer are all told.
+    /// may be called something longer ("4 guests" for "4", "January 12" for "12"), or be the same date or time written
+    /// another way ("15:00" for "3:00 PM"). Several that answer are all told.
     /// </summary>
     /// <param name="anywhere">The words may stand anywhere in it. Without it only a number may, because "Turn off sound" is not "Sound".</param>
     /// <param name="role">Chooses between a field and the text or button of the same name next to it.</param>
@@ -217,6 +218,14 @@ public static partial class TargetResolver
             if (!string.IsNullOrWhiteSpace(role)) Prefer(called, n => RoleMatches(role, n));
             Prefer(called, n => IsAsWritten(name, n));
             if (WithoutNested(called) is { Count: > 0 } options) return new TargetMatch(options[0], fit, options);
+        }
+        // The same date or time in other words. One that only the rest of the list can settle is no more than a guess.
+        if (anywhere && ListDates.Choose(name, [.. offered.Select(n => n.Title)]) is { } same)
+        {
+            var called = offered.Where(n => n.Title == offered[same.Index].Title).ToList();
+            Prefer(called, n => IsInteractive(n.Role));
+            var options = WithoutNested(called);
+            return new TargetMatch(options[0], same.IsCertain ? NameFit.Same : NameFit.Inside, options);
         }
         return null;
     }

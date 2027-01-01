@@ -10,7 +10,7 @@ namespace Benson.Windows.Audio;
 /// <summary>
 /// The Paradee voice (Kokoro distilled to 8 million parameters, by Sahil Mahendrakar, Apache-2.0), run on this computer.
 /// It comes with the app, is loaded when it is needed and let go when Benson has not spoken for a while. On Windows and
-/// Linux alike, over the ONNX Runtime library that the speech recognizer brings along.
+/// Linux alike, over the ONNX Runtime library that the speech recognizer brings along, or the one that Windows has.
 /// </summary>
 public sealed class ParadeeVoice : IDisposable
 {
@@ -119,6 +119,7 @@ public sealed class ParadeeVoice : IDisposable
 
     private Loaded Load()
     {
+        OnnxLibrary.ThrowIfMissing();
         using var options = new SessionOptions
         {
             IntraOpNumThreads = Math.Clamp(Environment.ProcessorCount / 2, 1, 4),

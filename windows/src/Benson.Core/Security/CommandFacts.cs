@@ -46,6 +46,21 @@ public static class CommandFacts
         _ => null
     };
 
+    /// <summary>
+    /// Whether a window may come after the command has ended: it opens something, or it said nothing and runs something
+    /// that is not known here. Only for how long to wait, never for what is allowed.
+    /// </summary>
+    public static bool MayOpenAWindow(ActionStep step, bool saidNothing)
+    {
+        string text = (step.Op == "applescript" ? step.Script : step.Command) ?? string.Empty;
+        bool isWindows = !HostPlatform.IsLinux;
+        return saidNothing && Of(step) is not { IsClear: true } ||
+               Parts(text, isWindows).Any(part => part.Words.Any(word => Openers.Contains(ProgramName(word, isWindows))));
+    }
+
+    private static readonly HashSet<string> Openers = new(StringComparer.Ordinal)
+        { "open", "xdg-open", "start", "saps", "start-process", "ii", "invoke-item", "explorer", "gio" };
+
     internal static string List(IReadOnlyList<string> items) =>
         items.Count < 2 ? string.Concat(items) : $"{string.Join(", ", items.SkipLast(1))} and {items[^1]}";
 

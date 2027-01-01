@@ -155,7 +155,7 @@ public final class DarianTTSPlayer {
     private var pendingSentences: [String] = []
     private var queueVoice: DarianVoiceChoice = .off
     private var isSentenceActive: Bool = false
-    private var speechSessionActive: Bool = false
+    private var speechSessionActive: Bool = false { didSet { OthersSound.bensonSpeaks(speechSessionActive, hasSamples: isHeardByBenson) } }
     private var replyChunker = StreamingSentenceChunker()
     private var isStreamingReply: Bool = false
     private var spokenCharsThisReply: Int = 0
@@ -174,7 +174,7 @@ public final class DarianTTSPlayer {
     private var lastSnapshot: String = ""
     private let playedSamples = SixteenKilohertz()
     /// The reply plays through Benson's own audio engine, so that every sample of it is known.
-    private(set) var isHeardByBenson: Bool = false
+    private(set) var isHeardByBenson: Bool = false { didSet { OthersSound.bensonSpeaks(speechSessionActive, hasSamples: isHeardByBenson) } }
     /// Somebody is speaking, and it is not clear yet whether to Benson.
     private(set) var isSoft: Bool = false
     /// How loud Benson is meanwhile, against its usual volume: 18 dB less.

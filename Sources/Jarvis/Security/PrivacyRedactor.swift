@@ -376,8 +376,8 @@ public enum PrivacyRedactor {
                 capturedObservations = observations
             }
         }
-        request.recognitionLevel = recognitionLevel
-        request.usesLanguageCorrection = (recognitionLevel == .accurate)
+        request.recognitionLevel = recognitionLevel == .fast ? .quick : recognitionLevel
+        request.usesLanguageCorrection = request.recognitionLevel == .accurate
 
         let handler = VNImageRequestHandler(cgImage: image, options: [:])
         try handler.perform([request])
@@ -536,7 +536,7 @@ public enum PrivacyRedactor {
                 }
             }
         }
-        req.recognitionLevel = .fast
+        req.recognitionLevel = .quick
         req.usesLanguageCorrection = false
 
         let handler = VNImageRequestHandler(cgImage: image, options: [:])

@@ -128,6 +128,9 @@ final class TalkOverMonitor: @unchecked Sendable {
         lock.withLock { reference.write(samples, at: ReplyReference.position(seconds)) }
     }
 
+    /// What Benson played there, silence where it played nothing.
+    func playedSamples(from position: Int64, count: Int) -> [Float] { lock.withLock { reference.read(from: position, count: count) } }
+
     /// The microphone heard this at this time. True: this monitor passes it on, and nothing else may.
     func hear(_ samples: [Float], at seconds: Double) -> Bool {
         let (isTaken, isOwner) = lock.withLock { () -> (Bool, Bool) in

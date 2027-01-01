@@ -1,7 +1,9 @@
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Benson.Core.Models;
 using Benson.Linux.Platform.Input;
 using Benson.Windows.Audio;
+using Microsoft.ML.OnnxRuntime;
 using NUnit.Framework;
 using SherpaOnnx;
 
@@ -21,13 +23,33 @@ public sealed class SpeechLibraryTests
         Assert.That(SherpaLibrary.Note, Is.Null);
     }
 
+    /// <summary>Benson then runs the voice pack itself. Without its files that ends with an exception, as everything else
+    /// does that Benson catches.</summary>
     [Test]
     public void NothingOfABlockedLibraryIsCreated()
     {
         SherpaLibrary.Pretended.Value = "blocked by a rule";
-        Assert.That(() => SherpaLibrary.Detector(new VadModelConfig(), 30), Throws.TypeOf<DllNotFoundException>().With.Message.EqualTo("blocked by a rule"));
-        Assert.That(() => SherpaLibrary.Recognizer(new OfflineRecognizerConfig()), Throws.TypeOf<DllNotFoundException>().With.Message.EqualTo("blocked by a rule"));
+        var talk = new VadModelConfig();
+        talk.SileroVad.Model = Path.Combine(Path.GetTempPath(), "not-there", "silero.onnx");
+        var words = new OfflineRecognizerConfig();
+        words.ModelConfig.Tokens = Path.Combine(Path.GetTempPath(), "not-there", "tokens.txt");
+        Assert.That(() => SherpaLibrary.Talk(talk, 30), Throws.InstanceOf<OnnxRuntimeException>());
+        Assert.That(() => SherpaLibrary.Words(words), Throws.InstanceOf<OnnxRuntimeException>());
+        Assert.That(() => SherpaLibrary.Voices(new SpeakerEmbeddingExtractorConfig()), Throws.TypeOf<DllNotFoundException>().With.Message.EqualTo("blocked by a rule"));
         Assert.That(SherpaLibrary.Note, Does.StartWith("The voice pack cannot load"));
+    }
+
+    [Test]
+    public void TheNextLibraryIsTakenWhenTheFirstIsRefused()
+    {
+        string ours = Directory.EnumerateFiles(AppContext.BaseDirectory, "libonnxruntime*", SearchOption.AllDirectories)
+            .First(f => f.Contains(OperatingSystem.IsMacOS() ? "osx-arm64" : "linux-x64") || Path.GetDirectoryName(f) == AppContext.BaseDirectory.TrimEnd('/'));
+        static IntPtr Refused() => throw new DllNotFoundException("An Application Control policy has blocked this file.");
+        Assert.That(OnnxLibrary.Find(Refused, [ours]).Library, Is.Not.EqualTo(IntPtr.Zero));
+        Assert.That(OnnxLibrary.Find(Refused, []), Is.EqualTo((IntPtr.Zero, "An Application Control policy has blocked this file.")));
+        Assert.That(OnnxLibrary.Find(Refused, [Path.Combine(Path.GetTempPath(), "not-there.dll")]).Problem, Does.StartWith("An Application Control"));
+        string other = OperatingSystem.IsMacOS() ? "/usr/lib/libSystem.B.dylib" : "libc.so.6";
+        Assert.That(OnnxLibrary.Find(() => NativeLibrary.Load(other), []).Problem, Is.Not.Empty, "a library that is something else");
     }
 
     /// <summary>One that is created anywhere else ends the app on such a computer, when .NET cleans it up.</summary>
@@ -38,7 +60,7 @@ public sealed class SpeechLibraryTests
         if (!Directory.Exists(audio)) Assert.Ignore("The sources are not here.");
         var places = Directory.EnumerateFiles(audio, "*.cs", SearchOption.AllDirectories)
             .Where(f => !f.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}"))
-            .Where(f => File.ReadAllText(f) is var code && (code.Contains("new VoiceActivityDetector(") || code.Contains("new OfflineRecognizer(")))
+            .Where(f => File.ReadAllText(f) is var code && (code.Contains("new VoiceActivityDetector(") || code.Contains("new OfflineRecognizer(") || code.Contains("new SpeakerEmbeddingExtractor(")))
             .Select(Path.GetFileName);
         Assert.That(places, Is.EqualTo(new[] { "SherpaLibrary.cs" }));
     }

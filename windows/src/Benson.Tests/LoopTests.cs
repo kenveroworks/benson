@@ -3360,6 +3360,23 @@ public sealed partial class LoopTests
         Assert.That(task.Outcome, Is.EqualTo(TaskRunOutcome.Completed), task.Detail);
     }
 
+    /// <summary>Benson waited eight seconds for the window of a settings page that does not exist.</summary>
+    [TestCase("""{"op":"open_system_settings","target":"nowhere"}""", "Unknown settings page")]
+    [TestCase("""{"op":"open_app","target":"Nowhere"}""", "did not start")]
+    [CancelAfter(30_000)]
+    public async Task NothingIsWaitedFor_WhenItDidNotOpen(string step, string told)
+    {
+        using var desk = new Desk(n => n == 1 ? Plan(step, done: false) : [new(0, Finished)]);
+        desk.App.Set(Button("Save", 100, 100));
+        desk.Tools.WhenAppOpened = name => new ToolExecResult(false, $"{name} did not start");
+
+        long start = Environment.TickCount64;
+        await desk.Do("open it");
+
+        Assert.That(desk.Model.Asked(2), Does.Contain(told), desk.Told());
+        Assert.That(Environment.TickCount64 - start, Is.LessThan(ScreenWatch.WindowMs / 2));
+    }
+
     // ---------------- helpers ----------------
 
     private static AXNodeSnapshot Option(string name, int y) => new(0, "MenuItem", name, null, 100, y, 120, 18, IsEnabled: true) { Key = $"option {name}", InPopup = true };

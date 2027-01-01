@@ -2,7 +2,6 @@ using System.Runtime.InteropServices;
 using Benson.Core.Audio;
 using Benson.Core.Models;
 using Benson.Windows.Audio;
-using Microsoft.ML.OnnxRuntime;
 using NUnit.Framework;
 
 namespace Benson.Linux.Tests;
@@ -19,8 +18,7 @@ public class ParadeeVoiceTests
         // On Linux and Windows the library has the name .NET looks for. On a Mac, where only tests run, it does not.
         if (!OperatingSystem.IsMacOS()) return;
         string native = Path.Combine(AppContext.BaseDirectory, "runtimes", $"osx-{RuntimeInformation.OSArchitecture.ToString().ToLowerInvariant()}", "native");
-        NativeLibrary.SetDllImportResolver(typeof(InferenceSession).Assembly, (name, _, _) =>
-            name == "onnxruntime" ? NativeLibrary.Load(Path.Combine(native, "libonnxruntime.dylib")) : IntPtr.Zero);
+        OnnxLibrary.Others.Add(Path.Combine(native, "libonnxruntime.dylib"));
     }
 
     [TestCase(DarianVoiceChoice.Heart)]

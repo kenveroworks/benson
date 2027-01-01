@@ -31,6 +31,12 @@ public static class SttAudioHelpers
     public const float SileroSplitSilenceThreshold = 0.25f;
 
     /// <summary>
+    /// No silence has to pass before speech counts as over: the pause is counted afterwards, once. Not written as 0, which
+    /// sherpa-onnx takes for "not set" and replaces with half a second.
+    /// </summary>
+    public const float SileroNoExtraSilence = 0.00001f;
+
+    /// <summary>
     /// Gently normalizes quiet speech chunks before Silero VAD so soft/mumbled trailing consonants
     /// stay above the exit threshold without amplifying dead silence.
     /// Returns the original array instance when no boost is required.

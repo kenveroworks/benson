@@ -37,7 +37,7 @@ public sealed class SherpaSileroVad : ISileroVad, IAsyncDisposable
     private bool _disposed;
     private int _resetPending;
 
-    private VoiceActivityDetector? _vad;
+    private IHearsTalk? _vad;
     private Channel<float[]>? _channel;
     private CancellationTokenSource? _workerCts;
     private Task? _workerTask;
@@ -273,7 +273,7 @@ public sealed class SherpaSileroVad : ISileroVad, IAsyncDisposable
             string modelPath = BensonPaths.SileroVadModelPath;
             if (!File.Exists(modelPath)) return false;
 
-            VoiceActivityDetector? created = null;
+            IHearsTalk? created = null;
             try
             {
                 var cfg = new VadModelConfig();
@@ -282,7 +282,7 @@ public sealed class SherpaSileroVad : ISileroVad, IAsyncDisposable
                 // sherpa-onnx derives exit hysteresis internally (threshold - 0.15 = 0.25) and does not
                 // expose separate negativeThresholdOffset or silenceThresholdForSplit config fields.
                 cfg.SileroVad.Threshold = SttAudioHelpers.SileroDefaultThreshold;
-                cfg.SileroVad.MinSilenceDuration = 0.0f;
+                cfg.SileroVad.MinSilenceDuration = SttAudioHelpers.SileroNoExtraSilence;
                 cfg.SileroVad.MinSpeechDuration = 0.08f;
                 cfg.SileroVad.MaxSpeechDuration = 30.0f;
                 cfg.SileroVad.WindowSize = ChunkSize;
@@ -291,7 +291,7 @@ public sealed class SherpaSileroVad : ISileroVad, IAsyncDisposable
                 cfg.Provider = "cpu";
                 cfg.Debug = 0;
 
-                created = SherpaLibrary.Detector(cfg, 30.0f);
+                created = SherpaLibrary.Talk(cfg, 30.0f);
             }
             catch (Exception ex)
             {
@@ -356,7 +356,7 @@ public sealed class SherpaSileroVad : ISileroVad, IAsyncDisposable
         }
     }
 
-    private async Task ConsumeLoopAsync(VoiceActivityDetector vad, ChannelReader<float[]> reader, CancellationToken ct)
+    private async Task ConsumeLoopAsync(IHearsTalk vad, ChannelReader<float[]> reader, CancellationToken ct)
     {
         try
         {
@@ -373,12 +373,7 @@ public sealed class SherpaSileroVad : ISileroVad, IAsyncDisposable
                 {
                     // Pass raw high-pass-filtered 16 kHz samples so Silero sees natural amplitude
                     // rather than per-chunk gain that amplifies quiet room hiss up to 6x.
-                    vad.AcceptWaveform(chunk);
-                    bool detected = vad.IsSpeechDetected();
-                    while (!vad.IsEmpty())
-                    {
-                        vad.Pop();
-                    }
+                    bool detected = vad.Hears(chunk);
 
                     double now = NowSeconds();
                     lock (_lock)
@@ -427,7 +422,7 @@ public sealed class SherpaSileroVad : ISileroVad, IAsyncDisposable
         Channel<float[]>? oldChannel;
         CancellationTokenSource? oldCts;
         Task? oldTask;
-        VoiceActivityDetector? oldVad;
+        IHearsTalk? oldVad;
 
         lock (_lock)
         {

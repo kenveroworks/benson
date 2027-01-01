@@ -8,7 +8,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <RootNamespace>Benson.Linux</RootNamespace>
     <AssemblyName>Benson</AssemblyName>
-    <Version>2.1.0</Version>
+    <Version>2.1.1</Version>
     <Product>Benson</Product>
     <Company>Kenvero Works</Company>
     <Description>Linux voice and vision desktop agent</Description>
@@ -46,6 +46,9 @@
     <Compile Include="..\..\..\windows\src\Benson.Windows\Audio\SherpaParakeetStt.cs" Link="Shared\SherpaParakeetStt.cs" />
     <Compile Include="..\..\..\windows\src\Benson.Windows\Audio\SherpaSileroVad.cs" Link="Shared\SherpaSileroVad.cs" />
     <Compile Include="..\..\..\windows\src\Benson.Windows\Audio\SherpaVoiceModel.cs" Link="Shared\SherpaVoiceModel.cs" />
+    <Compile Include="..\..\..\windows\src\Benson.Windows\Audio\OnnxLibrary.cs" Link="Shared\OnnxLibrary.cs" />
+    <Compile Include="..\..\..\windows\src\Benson.Windows\Audio\ParakeetNetwork.cs" Link="Shared\ParakeetNetwork.cs" />
+    <Compile Include="..\..\..\windows\src\Benson.Windows\Audio\SileroNetwork.cs" Link="Shared\SileroNetwork.cs" />
     <Compile Include="..\..\..\windows\src\Benson.Windows\Audio\ParadeeVoice.cs" Link="Shared\ParadeeVoice.cs" />
   </ItemGroup>
 

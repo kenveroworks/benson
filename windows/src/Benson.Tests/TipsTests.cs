@@ -217,9 +217,95 @@ public sealed class TipsTests
         foreach (var tip in Enum.GetValues<Tip>())
         {
             Assert.That(tip.Text(), Has.Length.LessThanOrEqualTo(120));
-            Assert.That(tip.Text(), Does.StartWith("Tip: "), "so nobody takes it for a part of the answer");
+            if (!tip.IsIdea()) Assert.That(tip.Text(), Does.StartWith("Tip: "), "so nobody takes it for a part of the answer");
+            else Assert.That(tip.Text(), Has.Length.LessThanOrEqualTo(62), "two lines under the bar");
             Assert.That(tip.Text(), Does.Not.Contain("\u2014"));
         }
+    }
+
+    // ---------------- while the user waits ----------------
+
+    private static readonly HashSet<Tip> All = [.. Enum.GetValues<Tip>()];
+
+    [Test]
+    public void OneThingADayThatTheUserDoesNotKnowYet()
+    {
+        var tips = NewTips();
+        tips.WasUsed(Tip.Ramble);
+        var seen = new List<Tip>();
+        for (int day = 0; day < 40; day++)
+        {
+            if (tips.Idea(All, Later(day)) is not { } idea) continue;
+            tips.WasShown(idea, Later(day));
+            seen.Add(idea);
+            Assert.That(tips.Idea(All, Later(day, minutes: 600)), Is.Null, "one a day");
+        }
+        Assert.That(seen, Does.Not.Contain(Tip.Ramble).And.Not.Contain(Tip.Balanced).And.Not.Contain(Tip.Background));
+        Assert.That(seen.Take(9).Distinct().Count(), Is.EqualTo(9), "each of them once before one comes again");
+        Assert.That(seen, Has.Count.EqualTo(18), "and each twice at most");
+        Assert.That(NewTips().Idea(new HashSet<Tip> { Tip.Ramble }, Later(60)), Is.Null);
+    }
+
+    [Test]
+    public void AnotherSuggestionCountsAndNoMoreMeansNone()
+    {
+        bool isOn = true;
+        DateTimeOffset? offered = Start;
+        var tips = new Tips(() => _memory, kept => _memory = kept, () => isOn, () => offered);
+        Assert.That(tips.Idea(All, Later(minutes: 600)), Is.Null, "notes were offered in a call today");
+        Assert.That(tips.MayShow(Tip.Background, Later(minutes: 600)), Is.False);
+        Assert.That(tips.Idea(All, Later(1)), Is.EqualTo(Tip.Ramble));
+        isOn = false;
+        Assert.That(tips.Idea(All, Later(1)), Is.Null);
+        Assert.That(tips.MayShow(Tip.Balanced, Later(1)), Is.False, "those under a reply as well");
+    }
+
+    /// <param name="muted">In a call that somebody muted Benson for.</param>
+    [TestCase(false, false, false, true)]
+    [TestCase(true, false, false, false)]
+    [TestCase(false, true, false, false)]
+    [TestCase(false, false, true, false)]
+    [CancelAfter(60_000)]
+    public async Task ALineShowsWhileATaskGoesOnAndGoesWithIt(bool muted, bool byItself, bool off, bool shows)
+    {
+        using var go = new SemaphoreSlim(0);
+        using var desk = new LoopTests.Desk(n =>
+        {
+            if (n == 1) go.Wait(TimeSpan.FromSeconds(20));
+            return [new(0, """{"say":"Done.","actions":[]}""")];
+        });
+        desk.State.HasCompletedOnboarding = true;
+        desk.State.ShowsTips = !off;
+        desk.State.IsMuted = muted;
+        desk.Brain.TimeForAnIdea = TimeSpan.FromMilliseconds(30);
+        var seen = new List<Tip?>();
+        desk.State.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(AppState.Idea)) lock (seen) seen.Add(desk.State.Idea); };
+        var task = desk.Do("tidy up my invoices", afterReadingTheWeb: byItself);
+        // A busy machine may need longer to show it. That nothing shows is only looked at for a moment.
+        for (int i = 0; i < (shows ? 800 : 40) && desk.State.Idea is null; i++) await Task.Delay(10);
+        var shown = desk.State.Idea;
+        go.Release();
+        await task;
+        Assert.That(shown is not null, Is.EqualTo(shows));
+        for (int i = 0; i < 100 && desk.State.Idea is not null; i++) await Task.Delay(10);
+        Assert.That(desk.State.Idea, Is.Null, "it goes with the task");
+        lock (seen) Assert.That(seen, Is.EqualTo(shows ? new List<Tip?> { shown, null } : []));
+    }
+
+    [Test]
+    public void TheButtonOpensThePlaceAndThenItIsKnown()
+    {
+        using var folder = new NameCheckTests.TempFolder();
+        var state = folder.NewState(new InMemorySecretStore());
+        int opened = 0;
+        state.PhoneSetting = (() => false, () => opened++);
+        state.Idea = Tip.Wait;
+        state.FollowIdea();
+        Assert.That((opened, state.Idea), Is.EqualTo((0, (Tip?)Tip.Wait)), "this one has no button");
+        state.Idea = Tip.Phone;
+        state.FollowIdea();
+        Assert.That((opened, state.Idea), Is.EqualTo((1, (Tip?)null)));
+        Assert.That(state.Tips.MayShow(Tip.Phone, DateTimeOffset.UtcNow), Is.False);
     }
 
     // ---------------- after a task ----------------

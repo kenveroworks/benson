@@ -11,8 +11,6 @@ public static class EndpointModels
 {
     public const string OllamaBaseUrl = "http://127.0.0.1:11434/v1";
     public static string PickAVisionModel => $"{AssistantName.Current} sends screenshots, so pick a vision model (for example Qwen-VL, GLM-4V or Pixtral).";
-    public const string CoordinatesNote =
-        "Click coordinate scale for custom models. Auto picks 0-1000 for Gemini, Qwen3+, Holo, and GUI-Owl; 0-1 for Moondream; exact pixels otherwise.";
     private const int MaxResponseBytes = 1024 * 1024;
 
     /// <summary>A server that Settings fills in with one press.</summary>

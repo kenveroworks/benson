@@ -42,6 +42,10 @@ struct SideRequest: Sendable {
     var maxTokens = 2_000
     /// Off: it answers at once, where the model can.
     var thinks = true
+    /// For code: the likeliest next word, so that hardly a slip gets in. Only a model that is known to take it hears of it.
+    var isExact = false
+    /// What it is counted as with Benson Pro. The same name again is the same command: one that is tried twice, or all that a background task asks.
+    var command = BensonPro.newCommand()
 
     func send() async throws -> Reply {
         let token = route.api == .chatGPTPlan ? try await ChatGPTSession.shared.accessToken() : route.key
@@ -84,6 +88,12 @@ struct SideRequest: Sendable {
             }
             // Told nothing, it thinks at high effort.
             if DeepSeekCatalog.isDeepSeek(url) { body["thinking"] = ["type": "disabled"] }
+            // Told nothing, some of its models think long, and the thoughts take up room as well.
+            if GeminiCatalog.isGemini(url) {
+                body["reasoning_effort"] = GeminiCatalog.effort(thinks ? .low : .lowest, modelID: route.modelID)
+                body["max_tokens"] = maxTokens + (thinks ? 4_096 : 1_024)
+            }
+            if isExact, body["service_tier"] != nil || DeepSeekCatalog.isDeepSeek(url) { body["temperature"] = 0.2 }
         case .responses, .chatGPTPlan:
             body["instructions"] = instructions
             body["input"] = said
@@ -127,6 +137,7 @@ struct SideRequest: Sendable {
             request.setValue(OpenRouterCatalog.appReferer, forHTTPHeaderField: "HTTP-Referer")
         }
         ProviderCachePolicy.introduce(&request)
+        BensonPro.name(&request, command: command, isBeside: false)
         request.httpBody = try LLMNetworking.serializeRequestBody(body(url: url))
         return request
     }
@@ -207,6 +218,7 @@ struct SideRequest: Sendable {
 
     /// For the user, in plain words.
     static func explain(_ error: any Error) -> String {
+        if let problem = BensonPro.problem(error) { return problem.text }
         switch error {
         case let plan as ChatGPTPlanError: return plan.errorDescription ?? "ChatGPT did not answer."
         case LLMClientError.httpError(401, _), LLMClientError.httpError(403, _): return "Your AI provider turned the key down."

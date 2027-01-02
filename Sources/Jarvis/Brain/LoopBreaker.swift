@@ -199,6 +199,10 @@ public struct LoopBreaker: Sendable {
         }.joined(separator: "|")
     }
 
+    /// The user spoke before the steps were taken, and none of them had failed. That says nothing against the steps: after what
+    /// the user said, the same ones may be just right.
+    static func wasNotTried(_ story: [StepOutcome], interrupted: Bool) -> Bool { interrupted && story.allSatisfy(\.ok) }
+
     /// True if this exact `(state, actionSignature)` already failed earlier in the task.
     public func failedReasonIfExactRepeat(state: StateFingerprint, actionSignature: String) -> String? {
         guard !actionSignature.isEmpty else { return nil }

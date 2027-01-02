@@ -53,17 +53,63 @@ public sealed class MiniAppTests : IDisposable
     }
 
     [Test]
+    public async Task APageThatDoesNotRunGoesBackWithItsError()
+    {
+        List<string> asked = [];
+        Queue<SideRequest.Reply> answers = [];
+        async Task<string> Write(params string?[] slips)
+        {
+            asked.Clear();
+            Queue<string?> left = new(slips);
+            var app = await MiniAppWriter.WriteAsync("a timer", null, "timer", new(SideRequest.Api.Messages, "m", "k"),
+                request => { asked.Add(request.Text); return Task.FromResult(answers.Dequeue()); }, _ => Task.FromResult(left.Count > 0 ? left.Dequeue() : null));
+            return app.Html;
+        }
+        static SideRequest.Reply Says(string body) => new(Page(body: body));
+
+        answers = new([Says("one")]);
+        Assert.That(await Write((string?)null), Does.Contain("one"));
+        Assert.That(asked, Is.EqualTo(new[] { "a timer" }));
+
+        answers = new([Says("one"), Says("two")]);
+        Assert.That(await Write("Can't find variable: letI (line 3)", null), Does.Contain("two"));
+        Assert.That(asked[1], Does.Contain("letI (line 3)").And.Contain("a timer").And.Contain("one"));
+
+        answers = new([Says("try 1"), Says("try 2"), Says("try 3")]);
+        Assert.ThrowsAsync<MiniAppException>(() => Write("a", "b", MiniAppWindows.Endless), "one that never ends is not shown");
+
+        answers = new([Says("try 1"), Says("try 2"), Says("try 3")]);
+        Assert.That(await Write("a", "b", "c"), Does.Contain("try 3"), "after two times it is shown as it is");
+
+        answers = new([Says("one"), new("Sorry.")]);
+        Assert.That(await Write("a"), Does.Contain("one"), "an answer without a page mends nothing");
+
+        answers = new([new("<!doctype html><p>", WasCutOff: true), Says("short")]);
+        Assert.That(await Write((string?)null), Does.Contain("short"));
+        Assert.That(asked[1], Does.EndWith(MiniAppWriter.TooLong));
+        answers = new([new("<!doctype html><p>", WasCutOff: true), new("<!doctype html><p>", WasCutOff: true)]);
+        Assert.That(async () => await Write((string?)null), Throws.TypeOf<MiniAppException>());
+    }
+
+    [Test]
     public void EachProviderIsAskedInItsOwnWay()
     {
         static JsonObject Sent(SideRequest.Api api, string address) => MiniAppWriter.Request("a timer", null, new(api, "m", "k")).Body(new Uri(address));
         var claude = Sent(SideRequest.Api.Messages, "https://api.anthropic.com/v1/messages");
         Assert.That((string?)claude["system"], Is.EqualTo(MiniAppWriter.Instructions));
-        Assert.That((int?)claude["max_tokens"], Is.EqualTo(16_000), "a page is long");
+        Assert.That((int?)claude["max_tokens"], Is.EqualTo(32_000), "a page is long");
+        Assert.That(claude.ContainsKey("temperature"), Is.False);
         Assert.That((string?)claude["messages"]![0]!["content"], Is.EqualTo("a timer"));
         var openAI = Sent(SideRequest.Api.Responses, "https://api.openai.com/v1/responses");
         Assert.That((bool?)openAI["store"], Is.False);
-        Assert.That((int?)openAI["max_output_tokens"], Is.EqualTo(16_000));
+        Assert.That((int?)openAI["max_output_tokens"], Is.EqualTo(32_000));
         Assert.That(Sent(SideRequest.Api.Chat, "http://localhost:11434/v1/chat/completions").ContainsKey("provider"), Is.False);
+        // 28 of 48 apps never got done on 31 December: the model had thought until there was no room left to write in.
+        JsonObject quick = MiniAppWriter.Request("chess", null, new(SideRequest.Api.Chat, OpenRouterCatalog.DefaultModel, "k", OpenRouterCatalog.BaseUrl)).Body(new Uri("https://openrouter.ai/api/v1/chat/completions"));
+        Assert.That((string?)quick["reasoning"]!["effort"], Is.EqualTo("none"));
+        Assert.That(((double?)quick["temperature"], (int?)quick["max_tokens"]), Is.EqualTo(((double?)0.2, (int?)32_000)));
+        JsonObject other = MiniAppWriter.Request("chess", null, new(SideRequest.Api.Chat, "some/model", "k", OpenRouterCatalog.BaseUrl)).Body(new Uri("https://openrouter.ai/api/v1/chat/completions"));
+        Assert.That((other.ContainsKey("temperature"), (string?)other["reasoning_effort"]), Is.EqualTo((false, "low")), "not every model takes it");
         Assert.That((string?)MiniAppWriter.Request("make it red", App("Timer", "<html>now</html>"), new(SideRequest.Api.Chat, "m", "k")).Text, Does.Contain("make it red").And.EndsWith("<html>now</html>"));
     }
 
@@ -325,9 +371,46 @@ public sealed class MiniAppTests : IDisposable
     private sealed class TriedPage(string found, int refused, Func<string, Task>? leaks = null) : ISealedPage
     {
         public int Refused => refused;
-        public Task LoadAsync(string html) => leaks?.Invoke(html) ?? Task.CompletedTask;
+        public Task LoadAsync(string html, bool runsText = false) => leaks?.Invoke(html) ?? Task.CompletedTask;
         public Task<string?> AskAsync(string expression) => Task.FromResult<string?>(found);
         public void Dispose() { }
+    }
+
+    /// <summary>A page that is tried out of sight, and what it was given.</summary>
+    private sealed class PageOutOfSight(Func<string, string?> answers, List<(string Html, bool RunsText)> given) : ISealedPage
+    {
+        public int Refused => 0;
+        public Task LoadAsync(string html, bool runsText = false)
+        {
+            given.Add((html, runsText));
+            return Task.CompletedTask;
+        }
+        public Task<string?> AskAsync(string expression) => Task.FromResult(answers(expression));
+        public void Dispose() { }
+    }
+
+    [Test]
+    public async Task AnErrorWithoutWordsIsLookedForAgainWithThem()
+    {
+        List<(string Html, bool RunsText)> given = [];
+        async Task<string?> Slips(Func<string, string?> answers)
+        {
+            given.Clear();
+            var windows = new MiniAppWindows(new MiniAppStore("unused"), new ScriptedScreens { Sealed = () => new PageOutOfSight(answers, given) });
+            return await windows.SlipsAsync(MiniApp.Read(Page(body: "<script>let a = 1;</script>"), false, "timer"), null, CancellationToken.None);
+        }
+        Assert.That(await Slips(static _ => ""), Is.Null);
+        Assert.That(await Slips(static _ => null), Is.EqualTo(MiniAppWindows.Endless));
+        Assert.That(await Slips(static _ => "TypeError: a is null (line 3)"), Is.EqualTo("TypeError: a is null (line 3)"));
+        Assert.That(given, Has.Count.EqualTo(1), "it had its words");
+
+        Assert.That(await Slips(static q => q == MiniAppSeal.Slips ? "Script error. (line 0)" : "ReferenceError: letI"), Is.EqualTo("ReferenceError: letI"));
+        Assert.That(given.Select(static g => g.RunsText), Is.EqualTo(new[] { false, true }));
+        Assert.That(given[1].Html, Does.Contain("<script type=\"text/plain\">let a = 1;"));
+        Assert.That(await Slips(static q => q == MiniAppSeal.Slips ? "Script error. (line 0)" : null), Is.EqualTo("Script error. (line 0)"));
+
+        Assert.That(MiniAppSeal.Sealed("x"), Does.Not.Contain("unsafe-eval"));
+        Assert.That(MiniAppSeal.Sealed("x", runsText: true), Does.Contain("script-src 'unsafe-inline' 'unsafe-eval';").And.Contain("connect-src 'none'"));
     }
 
     [Test]

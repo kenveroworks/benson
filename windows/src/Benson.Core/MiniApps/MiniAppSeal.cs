@@ -14,10 +14,13 @@ public static class MiniAppSeal
     internal const string Policy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; " +
                                    "media-src data: blob:; connect-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'";
 
+    private static readonly string TrialPolicy = Policy.Replace("script-src 'unsafe-inline'", "script-src 'unsafe-inline' 'unsafe-eval'", StringComparison.Ordinal);
+
     /// <summary>What the web view loads, with no address of its own.</summary>
     // The second line keeps it from looking up addresses, which the policy does not cover. Once off, a page can't turn it on.
-    public static string Sealed(string html) =>
-        $"<!doctype html><meta charset=\"utf-8\"><meta http-equiv=\"x-dns-prefetch-control\" content=\"off\"><meta http-equiv=\"Content-Security-Policy\" content=\"{Policy}\">{html}";
+    /// <param name="runsText">A page that is only tried out may also run a text as code (<see cref="Aloud"/>). It reaches nothing more with that.</param>
+    public static string Sealed(string html, bool runsText = false) =>
+        $"<!doctype html><meta charset=\"utf-8\"><meta http-equiv=\"x-dns-prefetch-control\" content=\"off\"><meta http-equiv=\"Content-Security-Policy\" content=\"{(runsText ? TrialPolicy : Policy)}\">{html}";
 
     /// <summary>
     /// For a web view that takes a list of rules: blocks every load but pictures, fonts and sounds that are part of the page
@@ -65,6 +68,36 @@ public static class MiniAppSeal
           Object.defineProperty(window, "benson", { value: Object.freeze({ saved: {{JsonSerializer.Serialize(saved)}}, save: text => { port?.postMessage(String(text)); } }) });
         })();
         """;
+
+    /// <summary>
+    /// Keeps the first errors of the page's code. Goes before all of the page, so that it hears its very first line, and stays
+    /// on that line, so that the errors have the right number.
+    /// </summary>
+    internal const string Listening =
+        "<script>(() => { const slips = [], add = text => { if (slips.length < 5) slips.push(String(text).slice(0, 300)); }; " +
+        "addEventListener('error', e => { if (e.message && !e.message.startsWith('ResizeObserver loop')) add(e.message + ' (line ' + e.lineno + ')'); }); " +
+        "addEventListener('unhandledrejection', e => add(e.reason)); " +
+        "Object.defineProperty(window, 'bensonSlips', { value: () => slips.join('\\n') }); })();</script>";
+    internal const string Slips = "bensonSlips()";
+
+    /// <summary>
+    /// The same page with its code run by a script that catches what stops it. WebKit does not say the words of an error in a
+    /// page that belongs to no site, only that there was one, and nobody can put that right.
+    /// </summary>
+    internal static string Aloud(string html) => System.Text.RegularExpressions.Regex.Replace(html, @"<script(?=[\s>])", "<script type=\"text/plain\"", System.Text.RegularExpressions.RegexOptions.IgnoreCase) + """
+        <script>(() => {
+          const code = [...document.querySelectorAll("script[type='text/plain']")].map(s => s.textContent).join("\n;\n"), lines = code.split("\n");
+          let told = "";
+          const say = e => { const line = lines[e?.line - 1]?.trim(); told ||= String(e) + (line ? " In this line: " + line.slice(0, 200) : ""); };
+          const heard = f => typeof f === "function" ? function (...all) { try { return f.apply(this, all); } catch (e) { say(e); throw e; } } : f;
+          const listen = EventTarget.prototype.addEventListener;
+          EventTarget.prototype.addEventListener = function (kind, f, how) { return listen.call(this, kind, heard(f), how); };
+          for (const name of ["setTimeout", "setInterval", "requestAnimationFrame"]) { const own = window[name]; window[name] = (f, ...rest) => own(heard(f), ...rest); }
+          try { (0, eval)(code); } catch (e) { say(e); }
+          Object.defineProperty(window, "bensonWords", { value: () => told || "An error without words. Perhaps a script runs before the part of the page that it looks for is there." });
+        })()</script>
+        """;
+    internal const string Words = "bensonWords()";
 
     /// <summary>How high the page is with everything in it: the AI only guesses that.</summary>
     public const string PageHeight =

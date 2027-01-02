@@ -4,62 +4,19 @@ import SwiftUI
 // left with an optional one-line explanation under it, and the control on the right, inside
 // grouped inset sections like System Settings.
 
-extension SettingsPage {
-    /// Tile color in the sidebar and page header.
-    var tint: Color {
-        switch self {
-        case .general: return Color(nsColor: .systemGray)
-        case .voice: return Color(nsColor: .systemPink)
-        case .skills: return Color(nsColor: .systemPurple)
-        case .miniApps: return Color(nsColor: .systemBrown)
-        case .schedule: return Color(nsColor: .systemRed)
-        case .modelAndKeys: return Color(nsColor: .systemIndigo)
-        case .permissions: return Color(nsColor: .systemBlue)
-        case .privacy: return Color(nsColor: .systemTeal)
-        case .localModels: return Color(nsColor: .systemOrange)
-        case .activity: return Color(nsColor: .systemGreen)
-        case .about: return Color(nsColor: .systemGray)
-        }
-    }
-}
-
-/// A white SF Symbol on a colored rounded square, like the System Settings sidebar.
-struct SettingsIconTile: View {
-    let symbol: String
-    let tint: Color
-    var size: CGFloat = 20
-
-    var body: some View {
-        RoundedRectangle(cornerRadius: size * 0.27, style: .continuous)
-            .fill(
-                LinearGradient(
-                    colors: [tint.opacity(0.92), tint],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: size * 0.27, style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.5)
-            )
-            .frame(width: size, height: size)
-            .overlay(
-                Image(systemName: symbol)
-                    .font(.system(size: size * 0.56, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .symbolRenderingMode(.monochrome)
-            )
-            .accessibilityHidden(true)
-    }
-}
-
 /// The name of a setting with an optional plain explanation underneath.
 struct SettingLabel: View {
     let title: String
     var detail: String? = nil
     var detailTint: Color? = nil
+    /// Off where a click on the words opens something: words that can be selected would keep the click.
+    var isSelectable = true
 
     var body: some View {
+        if isSelectable { words.textSelection(.enabled) } else { words }
+    }
+
+    private var words: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title)
             if let detail, !detail.isEmpty {
@@ -184,6 +141,7 @@ struct SettingsNote: View {
             Text(text)
                 .foregroundStyle(tint == .secondary ? Color.secondary : Color.primary)
                 .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
         }
         .font(.subheadline)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -214,98 +172,71 @@ struct SettingsStatusBadge: View {
     }
 }
 
-/// Icon, title and one line about the page, at the top of every page.
+/// The name of the page and one line about it. Behind a card also the way back to the cards, and on a feature's own page its icon.
 struct SettingsPageHeader: View {
-    let page: SettingsPage
-
-    var body: some View {
-        HStack(spacing: 13) {
-            SettingsIconTile(symbol: page.symbol, tint: page.tint, size: 38)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(page.title)
-                    .font(.system(size: 17, weight: .semibold))
-                Text(page.summary)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.vertical, 3)
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isHeader)
-    }
-}
-
-/// The per-page "Show advanced" row. The advanced sections follow it when it is open.
-struct SettingsAdvancedToggle: View {
-    let page: SettingsPage
+    let title: String, summary: String
+    var icon: String?
+    /// The page this one was opened from.
+    var back: SettingsPage?
     @EnvironmentObject private var navigator: SettingsNavigator
 
     var body: some View {
-        let expanded = navigator.isAdvancedExpanded(page)
-        Section {
-            Button {
-                withAnimation(.snappy(duration: 0.22)) {
-                    navigator.setAdvancedExpanded(page, !expanded)
+        VStack(alignment: .leading, spacing: 12) {
+            if let back {
+                Button { navigator.show(back) } label: {
+                    Label(back.title, systemImage: "chevron.left").font(.system(size: 12.5, weight: .medium)).contentShape(Rectangle())
                 }
-            } label: {
-                HStack {
-                    Text(expanded ? "Hide advanced" : "Show advanced")
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.tertiary)
-                        .rotationEffect(.degrees(expanded ? 90 : 0))
-                }
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .foregroundStyle(.tint)
+                .keyboardShortcut("[", modifiers: .command)
+                .accessibilityLabel("Back to \(back.title)")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Advanced settings")
-            .accessibilityValue(expanded ? "Shown" : "Hidden")
-            .accessibilityHint(expanded ? "Hides the advanced settings on this page" : "Shows the advanced settings on this page")
+            HStack(spacing: 13) {
+                if let icon { SettingsIcon(id: icon, size: 44) }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title)
+                        .font(.system(size: 22, weight: .bold))
+                        .foregroundStyle(Color.primary)
+                    if !summary.isEmpty {
+                        Text(summary)
+                            .font(.system(size: 13))
+                            .foregroundStyle(Color.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isHeader)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
-/// The scrolling grouped form every page uses, with the page header first and search scrolling.
+/// Rows in groups, for what stands behind a card: a feature's own page, and Advanced. The words at the top are in the same
+/// column and scroll with the rows.
 struct SettingsForm<Content: View>: View {
     let page: SettingsPage
-    var showsHeader: Bool = true
+    /// Set on the page of one feature.
+    var feature: SettingsFeature?
+    var isAdvanced = false
     @ViewBuilder var content: () -> Content
-    @EnvironmentObject private var navigator: SettingsNavigator
+
+    private var title: String { feature?.title ?? (isAdvanced ? "Advanced" : page.title) }
 
     var body: some View {
         ScrollViewReader { proxy in
             Form {
-                if showsHeader {
-                    Section {
-                        SettingsPageHeader(page: page)
-                    }
+                Section {} header: {
+                    SettingsPageHeader(title: title, summary: feature?.summary ?? (isAdvanced ? page.advanced : page.summary),
+                                       icon: feature?.id, back: feature != nil ? .features : isAdvanced ? page : nil)
+                        .textCase(nil)
                 }
                 content()
             }
             .formStyle(.grouped)
-            .onAppear { scrollIfNeeded(proxy) }
-            .onChange(of: navigator.scrollTarget) { _, _ in scrollIfNeeded(proxy) }
+            .scrollsToSetting(proxy) { $0.page == page && $0.feature == feature && $0.isAdvanced == isAdvanced }
         }
-        .navigationTitle(page.title)
-    }
-
-    private func scrollIfNeeded(_ proxy: ScrollViewProxy) {
-        guard let target = navigator.scrollTarget,
-              SettingsIndex.entry(withID: target)?.page == page else { return }
-        Task { @MainActor in
-            // Let a just-opened "Show advanced" section lay out first.
-            try? await Task.sleep(nanoseconds: 120_000_000)
-            withAnimation(.easeInOut(duration: 0.25)) {
-                proxy.scrollTo(target, anchor: .center)
-            }
-            if navigator.scrollTarget == target {
-                navigator.scrollTarget = nil
-            }
-        }
+        .navigationTitle(title)
     }
 }
 
@@ -393,6 +324,7 @@ struct SettingsBanner: View {
                     .foregroundStyle(title == nil ? Color.primary : Color.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            .textSelection(.enabled)
             Spacer(minLength: 4)
             if let buttonTitle, let action {
                 if prominent {
@@ -434,5 +366,19 @@ struct SettingsRowIcon: View {
                     .fill(tint.opacity(0.13))
             )
             .accessibilityHidden(true)
+    }
+}
+
+/// The words under a section. Without the frame, a form puts a second line at the right.
+struct SettingsFooter: View {
+    private let text: String
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        Text(text)
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.leading)
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

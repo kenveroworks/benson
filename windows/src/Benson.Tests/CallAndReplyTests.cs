@@ -15,15 +15,20 @@ public sealed class CallAndReplyTests
         var now = new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
         bool inCall = true;
         int looks = 0;
-        var watch = new CallWatch(() => { looks++; return inCall; }, TimeSpan.FromSeconds(1), () => now);
+        // Looking takes until the answer is there, however quick the computer is.
+        using var answered = new ManualResetEventSlim();
+        var watch = new CallWatch(() => { answered.Wait(TimeSpan.FromSeconds(10)); looks++; return inCall; }, TimeSpan.FromSeconds(1), () => now);
         Assert.That(watch.IsInCall(), Is.False, "it tells what it knows and looks meanwhile");
+        answered.Set();
         await watch.LastLook;
         Assert.That(watch.IsInCall(), Is.True);
         Assert.That(looks, Is.EqualTo(1), "not again within the second");
 
         inCall = false;
         now = now.AddSeconds(2);
+        answered.Reset();
         Assert.That(watch.IsInCall(), Is.True);
+        answered.Set();
         await watch.LastLook;
         Assert.That(watch.IsInCall(), Is.False);
     }

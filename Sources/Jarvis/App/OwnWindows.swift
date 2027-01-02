@@ -29,6 +29,16 @@ enum OwnWindows {
             || app.windows.contains { $0.canBecomeMain && $0.isVisible && !$0.isMiniaturized && $0.isOnActiveSpace }
     }
 
+    /// Whether something of Benson's own is under the pointer: its bar and cards, a mini app, one of its windows.
+    /// - Parameter point: from the top left corner of the first screen, as events have it.
+    static func isUnder(_ point: CGPoint) -> Bool {
+        if StatusPillController.shared.overlapsGlobalPoint(point, padding: 0) { return true }
+        guard let height = NSScreen.screens.first?.frame.height else { return false }
+        let here = NSPoint(x: point.x, y: height - point.y)
+        let number = NSWindow.windowNumber(at: here, belowWindowWithWindowNumber: 0)
+        return NSApplication.shared.windows.contains { $0.windowNumber == number && !$0.ignoresMouseEvents }
+    }
+
     /// "Close your settings": every window of Benson's own with a close button. The bar and the mini apps stay, and Benson
     /// goes on. Pressing and typing in these windows stays off limits for the model.
     static func close() -> (closed: Int, stillOpen: [String]) {

@@ -21,7 +21,11 @@ enum MenuBarPanelRow: Hashable {
     case model
     /// The AI that makes images, and how much work goes into one.
     case images
+    case voiceID
+    /// Starts and ends a live talk.
+    case live
     case commandBar
+    case features
     case activity
     case settings
     case quit
@@ -173,15 +177,27 @@ struct MenuBarPanelInputs: Equatable {
     var updateStatus: UpdateStatus = .idle
     var monthlySpendUSD: Double = 0
     var hasMonthlyUsage = false
+    /// What is left of Benson Pro's month, while Benson works with it. Its requests cost nothing more.
+    var proPlan: BensonPro.Plan? = nil
     var sessionSpendUSD: Double = 0
     /// The command bar shortcut in menu glyphs ("⌥Space"), or nil when it could not be registered.
     var commandBarShortcut: String? = nil
     var hasCommandBar = true
+    var isVoiceIDSupported = false
+    /// There is a voice to tell apart, and the model for it.
+    var isVoiceIDReady = false
+    var isVoiceIDOn = false
+    var voiceIDShortcut: String? = nil
+    /// Switched on in Settings, with a key for it.
+    var usesLive = false
+    var isLive = false
     var effort: SimpleEffortLevel = .fast
     var providerChoice: LLMProviderChoice = .anthropic
     var hasAnthropicKey = true
     var hasOpenAIKey = false
     var hasOpenRouterKey = false
+    var hasPro = false
+    var proModelID = OpenRouterCatalog.defaultModel
     var hasCustomKey = false
     var anthropicModelID = "claude-haiku-5-5"
     var openAIModelID = "gpt-6-luna"
@@ -191,6 +207,8 @@ struct MenuBarPanelInputs: Equatable {
     var chatGPTModels: [ChatGPTPlanModel] = []
     var hasDeepSeekKey = false
     var deepSeekModelID = DeepSeekCatalog.defaultModel
+    var hasGeminiKey = false
+    var geminiModelID = GeminiCatalog.defaultModel
     var customBaseURL = ""
     var customModelID = ""
     var imageModelID = ""
@@ -277,6 +295,16 @@ struct MenuBarPanelContent: Equatable {
         var qualities: [Model.Choice]
     }
 
+    struct VoiceID: Equatable {
+        /// False: the row opens the window to set it up.
+        var isReady: Bool
+        var isOn: Bool
+        var shortcut: String?
+        static let detail = "Only acts on your voice"
+        /// It can be wrong about a voice.
+        static let limits = "Experimental: it can miss you, or let someone else through."
+    }
+
     struct Controls: Equatable {
         var effort: SimpleEffortLevel
         var model: Model
@@ -290,9 +318,12 @@ struct MenuBarPanelContent: Equatable {
     var session: Session?
     /// Effort and model. Hidden while no model is connected (the setup checklist covers that).
     var controls: Controls?
+    var voiceID: VoiceID?
+    /// Whether a live talk is on. Nil while Live is not switched on in Settings.
+    var isLive: Bool?
     var hasCommandBar: Bool
     var commandBarShortcut: String?
-    /// The 30-day spend for the Activity row ("$0.57 in 30 days"), nil when nothing was spent.
+    /// What stands beside "Usage": the 30-day spend ("$0.57 in 30 days"), or what is left of the plan. Nil when there is nothing to say.
     var spendLabel: String?
     var spendHelp: String?
 
@@ -332,9 +363,18 @@ struct MenuBarPanelContent: Equatable {
             ? Controls(effort: input.effort, model: Self.model(input), images: Self.images(input))
             : nil
 
+        isLive = input.usesLive && (input.hasOpenRouterKey || input.providerChoice == .pro && input.hasPro) && !input.isSetupNeeded ? input.isLive : nil
+        voiceID = input.isVoiceIDSupported && !input.isSetupNeeded
+            ? VoiceID(isReady: input.isVoiceIDReady, isOn: input.isVoiceIDReady && input.isVoiceIDOn, shortcut: input.isVoiceIDReady ? input.voiceIDShortcut : nil)
+            : nil
+
         hasCommandBar = input.hasCommandBar
         commandBarShortcut = input.hasCommandBar ? input.commandBarShortcut : nil
-        if input.hasMonthlyUsage {
+        if input.providerChoice == .pro && input.hasPro {
+            let plan = input.proPlan.flatMap { $0.active ? $0 : nil }
+            spendLabel = plan?.leftInWords
+            spendHelp = plan.map { [$0.inWords, $0.untilInWords].compactMap(\.self).joined(separator: " ") }
+        } else if input.hasMonthlyUsage {
             spendLabel = "\(Self.dollars(input.monthlySpendUSD)) in 30 days"
             spendHelp = "Spent on model calls in the last 30 days: \(Self.dollars(input.monthlySpendUSD)). This session: \(Self.dollars(input.sessionSpendUSD))."
         } else {
@@ -363,8 +403,10 @@ struct MenuBarPanelContent: Equatable {
             rows.append(contentsOf: [.effort, .model])
             if controls.images != nil { rows.append(.images) }
         }
+        if isLive != nil { rows.append(.live) }
+        if voiceID != nil { rows.append(.voiceID) }
         if hasCommandBar { rows.append(.commandBar) }
-        rows.append(contentsOf: [.activity, .settings, .quit])
+        rows.append(contentsOf: [.features, .activity, .settings, .quit])
         return rows
     }
 
@@ -437,8 +479,8 @@ struct MenuBarPanelContent: Equatable {
     // MARK: - Model
 
     /// The model the next command goes to. Follows the same order as the orchestrator's provider
-    /// route: the chosen provider first, then the other configured ones (OpenRouter, the ChatGPT plan and
-    /// DeepSeek never fall back to another provider).
+    /// route: the chosen provider first, then the other configured ones (OpenRouter, the ChatGPT plan,
+    /// DeepSeek and Gemini never fall back to another provider).
     static func model(_ input: MenuBarPanelInputs) -> Model {
         let customEndpoint = CustomOpenAIClient.resolvedEndpointURL(from: input.customBaseURL)
         let customModel = input.customModelID.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -479,6 +521,12 @@ struct MenuBarPanelContent: Equatable {
                 status: !input.hasOpenRouterKey ? .missingKey : (id.isEmpty ? .notSetUp : .ready),
                 choices: id.isEmpty ? [] : choices
             )
+        case .pro:
+            let name = displayName(forModelID: input.proModelID)
+            model = Model(
+                name: name, place: BensonPro.name, title: BensonPro.name, provider: .pro, status: input.hasPro ? .ready : .signedOut,
+                choices: [Model.Choice(id: input.proModelID, name: name, isCurrent: true)]
+            )
         case .chatGPT:
             let id = ChatGPTPlanCatalog.selection(input.chatGPTModelID, in: input.chatGPTModels)
             var choices = input.chatGPTModels.map { Model.Choice(id: $0.id, name: $0.name, isCurrent: $0.id == id) }
@@ -494,6 +542,13 @@ struct MenuBarPanelContent: Equatable {
                 name: name, place: "DeepSeek", title: "\(name) \u{00B7} DeepSeek", provider: .deepSeek,
                 status: input.hasDeepSeekKey ? .ready : .missingKey,
                 choices: DeepSeekCatalog.models.map { Model.Choice(id: $0, name: DeepSeekCatalog.displayName($0), isCurrent: $0 == input.deepSeekModelID) }
+            )
+        case .gemini:
+            let name = GeminiCatalog.displayName(input.geminiModelID)
+            model = Model(
+                name: name, place: "Google", title: "\(name) \u{00B7} Google", provider: .gemini,
+                status: input.hasGeminiKey ? .ready : .missingKey,
+                choices: GeminiCatalog.models.map { Model.Choice(id: $0, name: GeminiCatalog.displayName($0), isCurrent: $0 == input.geminiModelID) }
             )
         case .openAI:
             if input.hasOpenAIKey { model = openAI(.ready) }
@@ -519,9 +574,10 @@ struct MenuBarPanelContent: Equatable {
     }
 
     static func images(_ input: MenuBarPanelInputs) -> Images? {
-        let there = ImageModels.there(hasOpenRouterKey: input.hasOpenRouterKey, hasOpenAIKey: input.hasOpenAIKey)
+        let isPro = input.providerChoice == .pro && input.hasPro
+        let there = ImageModels.there(hasOpenRouterKey: input.hasOpenRouterKey, hasOpenAIKey: input.hasOpenAIKey, isPro: isPro)
         guard let used = ImageModels.inUse(
-            picked: input.imageModelID, prefersOpenAI: input.providerChoice == .openAI, hasOpenRouterKey: input.hasOpenRouterKey, hasOpenAIKey: input.hasOpenAIKey
+            picked: input.imageModelID, prefersOpenAI: input.providerChoice == .openAI, hasOpenRouterKey: input.hasOpenRouterKey, hasOpenAIKey: input.hasOpenAIKey, isPro: isPro
         ) else { return nil }
         let isPicked = used.id == input.imageModelID, quality = used.hasQualities ? input.imageQuality : .automatic
         let chosen = [isPicked ? used.name : nil, quality == .automatic ? nil : quality.name].compactMap { $0 }

@@ -7,7 +7,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <RootNamespace>Benson.Core</RootNamespace>
     <AssemblyName>Benson.Core</AssemblyName>
-    <Version>2.1.1</Version>
+    <Version>3.0.0</Version>
     <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
     <Deterministic>true</Deterministic>
   </PropertyGroup>
@@ -22,7 +22,12 @@
   <ItemGroup>
     <EmbeddedResource Include="$(BensonUpdatePublicKeyFile)" LogicalName="update-public-key.txt" />
     <EmbeddedResource Include="$(MSBuildThisFileDirectory)../../../Resources/Shared/talk-over.json" LogicalName="Benson.Shared.talk-over.json" />
+    <EmbeddedResource Include="$(MSBuildThisFileDirectory)../../../Resources/Shared/lead-ins.json" LogicalName="Benson.Shared.lead-ins.json" />
     <EmbeddedResource Include="$(MSBuildThisFileDirectory)../../../Resources/Shared/whats-new.json" LogicalName="Benson.Shared.whats-new.json" />
+    <EmbeddedResource Include="$(MSBuildThisFileDirectory)../../../Resources/Shared/settings.json" LogicalName="Benson.Shared.settings.json" />
+    <EmbeddedResource Include="$(MSBuildThisFileDirectory)../../../Resources/Shared/spoken-languages.json" LogicalName="Benson.Shared.spoken-languages.json" />
+    <EmbeddedResource Include="$(MSBuildThisFileDirectory)../../../Resources/Shared/phone.html" LogicalName="Benson.Shared.phone.html" />
+    <EmbeddedResource Include="$(MSBuildThisFileDirectory)../../../Resources/Shared/phone-icon.png" LogicalName="Benson.Shared.phone-icon.png" />
     <!-- Reads and presses pages in Benson's own browser, as on the Mac. -->
     <EmbeddedResource Include="$(MSBuildThisFileDirectory)../../../browser-extension/extension/content.js" LogicalName="Benson.Shared.page-agent.js" />
     <AssemblyMetadata Include="BensonUpdateManifestUrl" Value="$(BensonUpdateManifestUrl)" />

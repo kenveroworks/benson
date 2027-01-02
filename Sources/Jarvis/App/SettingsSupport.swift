@@ -10,7 +10,7 @@ public enum SimpleEffortLevel: String, CaseIterable, Identifiable, Sendable {
     case thorough
 
     /// For everyone who has not chosen one.
-    public static let standard = SimpleEffortLevel.balanced
+    public static let standard = SimpleEffortLevel.fast
 
     public var id: String { rawValue }
 
@@ -21,6 +21,19 @@ public enum SimpleEffortLevel: String, CaseIterable, Identifiable, Sendable {
         case .thorough: return "Thorough"
         }
     }
+
+    /// On its card.
+    var shortDetail: String {
+        switch self {
+        case .fast: return "Acts right away."
+        case .balanced: return "Thinks a little first."
+        case .thorough: return "For hard tasks. Costs more."
+        }
+    }
+
+    /// How quick and how careful it is, out of five: the bars on its card.
+    var speed: Int { self == .fast ? 5 : self == .balanced ? 4 : 2 }
+    var care: Int { self == .fast ? 2 : self == .balanced ? 4 : 5 }
 
     public var detail: String {
         switch self {
@@ -290,9 +303,12 @@ public enum DiagnosticsReport {
         hasAnthropicKey: Bool,
         hasOpenAIKey: Bool,
         hasOpenRouterKey: Bool,
+        hasPro: Bool = false,
         hasChatGPTSignIn: Bool = false,
         hasDeepSeekKey: Bool = false,
         deepSeekModelID: String = DeepSeekCatalog.defaultModel,
+        hasGeminiKey: Bool = false,
+        geminiModelID: String = GeminiCatalog.defaultModel,
         hasCustomKey: Bool,
         openRouterModelID: String,
         customBaseURL: String,
@@ -307,10 +323,14 @@ public enum DiagnosticsReport {
             if !hasOpenRouterKey { return "missing key" }
             let model = openRouterModelID.trimmingCharacters(in: .whitespacesAndNewlines)
             return model.isEmpty ? "missing model" : "ready (\(model))"
+        case .pro:
+            return hasPro ? "ready" : "not signed in"
         case .chatGPT:
             return hasChatGPTSignIn ? "ready" : "not signed in"
         case .deepSeek:
             return hasDeepSeekKey ? "ready (\(deepSeekModelID))" : "missing key"
+        case .gemini:
+            return hasGeminiKey ? "ready (\(geminiModelID))" : "missing key"
         case .custom:
             let model = customModelID.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !model.isEmpty else { return "missing model" }
@@ -336,9 +356,12 @@ public enum DiagnosticsReport {
             hasAnthropicKey: state.hasAnthropicKey,
             hasOpenAIKey: state.hasOpenAIKey,
             hasOpenRouterKey: state.hasOpenRouterKey,
+            hasPro: state.hasPro,
             hasChatGPTSignIn: state.hasChatGPTSignIn,
             hasDeepSeekKey: state.hasDeepSeekKey,
             deepSeekModelID: state.deepSeekModelID,
+            hasGeminiKey: state.hasGeminiKey,
+            geminiModelID: state.geminiModelID,
             hasCustomKey: state.hasCustomKey,
             openRouterModelID: state.openRouterModelID,
             customBaseURL: state.customBaseURL,
@@ -366,8 +389,6 @@ public enum DiagnosticsReport {
             ("browser hidden for its site", SensitiveSiteGuard.shared.hiddenBrowsers.isEmpty ? "no" : "yes"),
             ("confirm risky actions", onOff(state.requireVoiceConfirmation)),
             ("terminal commands", onOff(state.allowShellCommands)),
-            ("background mode", onOff(state.backgroundModeEnabled)),
-            ("cdp", onOff(state.enableBrowserCDP)),
             ("browser extension", BrowserBridge.shared.readyConnections().isEmpty
                 ? "not connected"
                 : "connected" + (BrowserPageAgent.shared.lastReadSummary.map { ", last page \($0)" } ?? "")),

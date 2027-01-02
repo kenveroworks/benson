@@ -85,7 +85,7 @@ public sealed class ImageDesk : IDisposable
     /// <param name="downloads">The user's folder for downloads.</param>
     public ImageDesk(AppState state, ISecretStore secrets, string downloads, IWallpaper wallpaper) : this(new Means
     {
-        Model = () => ImageModels.InUse(state.ImageModel, state.ProviderChoice == LLMProviderChoice.OpenAI, state.HasOpenRouterKey, state.HasOpenAIKey),
+        Model = () => ImageModels.InUse(state.ImageModel, state.ProviderChoice == LLMProviderChoice.OpenAI, state.HasOpenRouterKey, state.HasOpenAIKey, state.UsesPro),
         Send = (prompt, before, model, ct) => SendAsync(state, secrets, prompt, before, model, ct),
         KeptMinutes = () => state.ImagesKeptMinutes,
         Folder = BensonPaths.ImagesDirectory,
@@ -108,11 +108,12 @@ public sealed class ImageDesk : IDisposable
 
     private static async Task<ImageData> SendAsync(AppState state, ISecretStore secrets, string prompt, ImageData? before, ImageModel model, CancellationToken ct)
     {
-        if (secrets.Load(model.Provider == ImageProvider.OpenRouter ? SecretAccount.OpenRouter : SecretAccount.OpenAI) is not { Length: > 0 } key) throw new ImageException(ImageProblem.NoKey);
+        bool isPro = model.Provider == ImageProvider.OpenRouter && state.UsesPro;
+        if (secrets.Load(isPro ? SecretAccount.Pro : model.Provider == ImageProvider.OpenRouter ? SecretAccount.OpenRouter : SecretAccount.OpenAI) is not { Length: > 0 } key) throw new ImageException(ImageProblem.NoKey);
         if (SpendingGuard.IsOverDailyLimit(state.TodaySpendUsd, state.SpendLimitTodayUsd)) throw new ImageException(ImageProblem.DailyLimit);
         long began = Stopwatch.GetTimestamp();
         var (picture, usage) = await new ImageRequest(model, key, state.EnablePrivacyShield ? PrivacyRedactor.RedactText(prompt) : prompt, before, ImageQuality.Of(state.ImageQuality)).SendAsync(ct).ConfigureAwait(false);
-        state.RecordUsage(usage.InputTokens, 0, usage.OutputTokens, usage.EstimatedUsd, model.Provider.ToString());
+        state.RecordUsage(usage.InputTokens, 0, usage.OutputTokens, usage.EstimatedUsd, isPro ? BensonPro.Name : model.Provider.ToString());
         state.AppendLog($"Image: {picture.Bytes.Length / 1_024} KB from {model.Name} in {Stopwatch.GetElapsedTime(began).TotalSeconds:0} s, {SpendingGuard.FormatUsd(usage.EstimatedUsd)}");
         return picture;
     }

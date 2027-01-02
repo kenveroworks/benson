@@ -1,0 +1,64 @@
+{
+  "starts": [
+    "ramble mode", "Ramble mode on.", "Benson, turn on ramble mode", "start ramble mode please", "go into ramble mode", "let me ramble for a bit", "I just want to ramble",
+    "take notes", "Can you take notes while I talk?", "start taking notes", "Hey Benson, take some notes while I think out loud", "okay, take notes now"
+  ],
+  "startsNot": [
+    "ramble mode off", "stop ramble mode", "what is ramble mode", "is ramble mode on", "did you take notes", "take notes on this article", "open my notes", "take a note: call the bank",
+    "don't take notes", "show me the notes", "turn on dark mode", "go to sleep mode", "take a screenshot", "start the call", "he rambles a lot"
+  ],
+  "mayStart": [
+    "I need to think this through out loud", "just listen to me for a minute", "can we brainstorm my launch", "I want to get my thoughts down", "help me with this meeting"
+  ],
+  "mayStartNot": ["open spotify", "what's the weather", "scroll down"],
+  "orders": [
+    { "said": "ramble mode off", "is": "done" },
+    { "said": "Turn off ramble mode.", "is": "done" },
+    { "said": "stop taking notes", "is": "done" },
+    { "said": "Benson, I'm done", "is": "done" },
+    { "said": "Okay, that's all, Benson, I'm finished", "is": "done" },
+    { "said": "Benson stop", "is": "done" },
+    { "said": "stop", "is": "done" },
+    { "said": "okay stop now", "is": "done" },
+    { "said": "end the notes", "is": "done" },
+    { "said": "Benson, cancel", "is": "drop" },
+    { "said": "throw the notes away", "is": "drop" },
+    { "said": "Benson, forget it", "is": "drop" },
+    { "said": "I'm done", "is": null },
+    { "said": "I'm done with the kitchen, now the bathroom", "is": null },
+    { "said": "I should turn the heating off", "is": null },
+    { "said": "we have to stop losing people at the door", "is": null },
+    { "said": "don't stop taking notes", "is": null },
+    { "said": "forget it", "is": null },
+    { "said": "that's enough of that", "is": null },
+    { "said": "Benson, open Spotify", "is": null }
+  ],
+  "summaries": [
+    {
+      "answer": "{\"title\":\"Launch\",\"summary\":\"The launch moves to March.\",\"mine\":[\"Tell the printer\",\"Book the hall\"],\"others\":[{\"who\":\"Anna\",\"task\":\"Send the prices\"},{\"who\":\"the other person\",\"task\":\"Bring the numbers\"},{\"who\":\"your sister\",\"task\":\"Lend the blazer\"},{\"who\":\"Tom\",\"task\":\"\"}],\"open\":[\"Who pays for the hall?\"]}",
+      "words": "# Launch\n\nThe launch moves to March.\n\n## To do\n\n- Tell the printer\n- Book the hall\n- Anna: Send the prices\n- Others: Bring the numbers\n- Your sister: Lend the blazer\n\n## Still open\n\n- Who pays for the hall?\n",
+      "mine": ["Tell the printer", "Book the hall"]
+    },
+    { "answer": "Here you go:\n```json\n{\"summary\":\"Nothing decided.\",\"mine\":[],\"others\":[],\"open\":[],}\n```", "words": "# Notes\n\nNothing decided.\n", "mine": [] },
+    { "answer": "I could not make a summary.", "words": null, "mine": [] },
+    { "answer": "{\"title\":\"Empty\",\"summary\":\"\",\"mine\":[],\"others\":[],\"open\":[]}", "words": null, "mine": [] },
+    { "answer": "{\"summary\":\"Cut off", "words": null, "mine": [] }
+  ],
+  "voices": [
+    { "why": "two people, in the order they first speak",
+      "lines": [[0.1, 1, 0, 6], [1, 0.1, 0, 5], [0, 1, 0.1, 6], [1, 0, 0.2, 7], [0.1, 0.9, 0, 2]], "people": [0, 1, 0, 1, 0] },
+    { "why": "one person has nobody to be told from",
+      "lines": [[1, 0.1, 0, 9], [1, 0, 0.1, 8], [0.9, 0.2, 0, 7]], "people": [-1, -1, -1] },
+    { "why": "a line that could be either's is nobody's",
+      "lines": [[1, 0, 0, 8], [0, 1, 0, 8], [1, 0, 0, 8], [0, 1, 0, 8], [0.7, 0.75, 0, 1.2]], "people": [0, 1, 0, 1, -1] },
+    { "why": "somebody who hardly spoke is no person of their own, and is not taken for another",
+      "lines": [[1, 0, 0, 9], [0, 0, 1, 4], [0, 1, 0, 9], [1, 0, 0, 9], [0, 1, 0, 9]], "people": [0, -1, 1, 0, 1] },
+    { "why": "a short line can be theirs, but makes nobody new, and without a voice there is nothing to tell",
+      "lines": [[1, 0, 0, 12], null, [0, 1, 0, 0.6], [0, 1, 0, 12], [0, 0, 1, 0.8]], "people": [0, -1, 1, 1, -1] },
+    { "why": "three people, and what is alike is put together on average",
+      "lines": [[1, 0.3, 0, 6], [0, 1, 0, 11], [0.8, -0.4, 0.1, 6], [0, 0.1, 1, 6], [0.1, 0, 1, 6], [1, 0, 0, 3]], "people": [0, 1, 0, 2, 2, 0] },
+    { "why": "only one of them is clear, so there is nobody to be told from",
+      "lines": [[1, 0, 0, 20], [1, 0.1, 0, 20], [0, 0, 1, 3]], "people": [-1, -1, -1] },
+    { "why": "no lines", "lines": [], "people": [] }
+  ]
+}

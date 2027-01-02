@@ -474,6 +474,10 @@ jobs:
       - name: Run unit tests
         run: dotnet test src/Benson.Linux.Tests/Benson.Linux.Tests.csproj -c Release --verbosity normal
 
+      # For the recognizer in third_party/tinyasr, which build.sh makes for both.
+      - name: Linker for arm64
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+
       # build.sh takes the version from GITHUB_REF_NAME when it is a v* tag, and otherwise keeps the
       # version in the .csproj files.
       - name: Publish self-contained linux-x64

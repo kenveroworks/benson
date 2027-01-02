@@ -1,8 +1,9 @@
 import SwiftUI
 
+/// All the models OpenRouter has for Benson, in a sheet over Settings. A click on one takes it and closes the sheet.
 struct OpenRouterModelPicker: View {
     @Binding var selection: String
-    var listHeight: CGFloat = 128
+    @Environment(\.dismiss) private var dismiss
 
     @State private var models: [OpenRouterCatalog.Model] = []
     @State private var query = ""
@@ -17,14 +18,9 @@ struct OpenRouterModelPicker: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Model").fontWeight(.medium)
-                Text(selection)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .help(selection)
+                Text("Choose a model").font(.headline)
                 Spacer(minLength: 4)
                 if loading {
                     ProgressView().controlSize(.small)
@@ -57,8 +53,9 @@ struct OpenRouterModelPicker: View {
             }
 
             if !models.isEmpty {
-                TextField("Search by name or model ID", text: $query)
+                TextField("Search", text: $query, prompt: Text("Search by name or model ID"))
                     .textFieldStyle(.roundedBorder)
+                    .labelsHidden()
                     .focused($searching)
                     .onSubmit {
                         if let model = results.first { select(model) }
@@ -66,6 +63,7 @@ struct OpenRouterModelPicker: View {
 
                 if results.isEmpty {
                     Text("No matching models").font(.callout).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     ScrollViewReader { proxy in
                         ScrollView {
@@ -77,7 +75,7 @@ struct OpenRouterModelPicker: View {
                                 }
                             }
                         }
-                        .frame(height: listHeight)
+                        .frame(maxHeight: .infinity)
                         .onAppear { proxy.scrollTo(selection, anchor: .center) }
                         .onChange(of: query) { _, value in
                             if value.isEmpty {
@@ -88,11 +86,23 @@ struct OpenRouterModelPicker: View {
                         }
                     }
                 }
-                Text("\(models.count) models with image input and tool calling")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+            } else {
+                Spacer(minLength: 0)
+            }
+            HStack {
+                if !models.isEmpty {
+                    Text("\(models.count) models that can see the screen and use tools. Prices are for a million tokens in and out.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 8)
+                Button("Cancel", role: .cancel) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
             }
         }
+        .padding(18)
+        .frame(width: 540, height: 480)
+        .onAppear { searching = true }
         .task(id: refreshID) {
             loading = true
             failed = false
@@ -154,7 +164,6 @@ struct OpenRouterModelPicker: View {
 
     private func select(_ model: OpenRouterCatalog.Model) {
         selection = model.id
-        searching = false
-        query = ""
+        dismiss()
     }
 }

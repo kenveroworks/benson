@@ -70,6 +70,12 @@ public sealed partial class WindowsAccessibilityEngine
         }
     }, false);
 
+    /// <summary>Task View. Its number in the shell only brings up an error on newer versions of Windows.</summary>
+    public IReadOnlyList<string> KeysForAllWindows => ["win", "tab"];
+
+    /// <summary>Task View is a window of the shell's that has the keyboard while it is open.</summary>
+    public bool? IsShowingAllWindows() => Win32.ReadWindowClassName(Win32.GetForegroundWindow()) is "XamlExplorerHostIslandWindow" or "MultitaskingViewFrame";
+
     public bool MinimizeWindows()
     {
         var open = WindowsToSwitchTo().Where(w => !Win32.IsIconic(w.App.MainWindowHandle)).ToList();

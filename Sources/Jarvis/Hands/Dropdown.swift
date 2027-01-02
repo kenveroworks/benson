@@ -14,13 +14,21 @@ public enum DropdownPolicy {
     }
 
     /// The option that `value` means: the one with that very name, else the only one that has it as a whole part, begins
-    /// with it or holds its words (rule 2.5). Nobody can know the exact words of a list that was closed.
+    /// with it or holds its words (rule 2.5), else the one that is the same date or time. Nobody can know the exact words of a
+    /// list that was closed.
     public static func option(for value: String, in names: [String]) -> Choice {
         for fit in [NameFit.same, .part, .longer, .inside] {
             let found = names.indices.filter { NameMatching.fits(value, names[$0], fit) }
             if !found.isEmpty { return found.count == 1 ? .one(found[0]) : .several(found) }
         }
-        return .none
+        guard let date = ListDates.choose(value, from: names) else { return .none }
+        let found = names.indices.filter { names[$0] == names[date.index] }
+        return found.count == 1 ? .one(found[0]) : .several(found)
+    }
+
+    /// Whether `option` is what `asked` means, whatever else the list has: the very name, or the same date or time.
+    static func isSurely(_ option: String, asked: String) -> Bool {
+        NameMatching.fit(asked, option) == .same || ListDates.choose(asked, from: [option])?.isCertain == true
     }
 
     /// The user was asked about the words of the step, not about this longer name.
@@ -198,8 +206,8 @@ extension AccessibilityEngine {
         func frameNow() -> CGPoint? { frameAttr(box).map { CGPoint(x: $0.midX, y: $0.midY) } }
 
         let saidBefore = textsNow(of: box)
-        if saidBefore.contains(where: { NameMatching.fit(value, $0) == .same }) {
-            return (true, frameNow(), "\(what) already says \"\(value.prefix(60))\"")
+        if let now = saidBefore.first(where: { DropdownPolicy.isSurely($0, asked: value) }) {
+            return (true, frameNow(), "\(what) already says \"\(now.prefix(60))\"")
         }
         func options(in now: (names: [String: Int], nodes: [AXNodeSnapshot], elements: [Int: AXUIElement]), since known: [String: Int]) -> [Option] {
             let fresh = now.nodes.filter { (now.names["\($0.role)\u{1F}\($0.title)"] ?? 0) > (known["\($0.role)\u{1F}\($0.title)"] ?? 0) }
@@ -242,7 +250,7 @@ extension AccessibilityEngine {
             offered = found
             choice = DropdownPolicy.option(for: value, in: offered.map(\.name))
             // The very name is taken at once. For a longer one the list has to be complete.
-            if case .one(let index) = choice, NameMatching.fit(value, offered[index].name) == .same || time - sameSince >= 0.12 { break }
+            if case .one(let index) = choice, DropdownPolicy.isSurely(offered[index].name, asked: value) || time - sameSince >= 0.12 { break }
             if !offered.isEmpty, time - sameSince >= 0.3 { break }
             guard time < end else { break }
             if openSince == nil, DropdownPolicy.opensAgain(afterMs: Int((time - opened) * 1_000), isExpanded: expanded(box), offered: offered.count, isAgain: isAgain) {
@@ -253,7 +261,7 @@ extension AccessibilityEngine {
         var names = offered.map(\.name), isOpen = true, goesOn = false, meant: Option?
         if case .one(let index) = choice { meant = offered[index] }
         // A longer name is only the one meant when the rest of the list has none that fits better.
-        let isCertain = meant.map { NameMatching.fit(value, $0.name) == .same } ?? false
+        let isCertain = meant.map { DropdownPolicy.isSurely($0.name, asked: value) } ?? false
         if !isCertain, !backgroundOnly, let list = offered.first?.list, let walked = walk(list, for: value, in: app, beside: box, others: {
             let now = look()
             return now.nodes.map { ($0.frame, now.elements[$0.id]) }

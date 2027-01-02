@@ -1,6 +1,14 @@
 import AppKit
 import SwiftUI
 
+/// Each page says its own name, large. In the bar it would stand there twice, and SwiftUI switches it on again with every page.
+final class SettingsWindow: NSWindow {
+    override var titleVisibility: NSWindow.TitleVisibility {
+        get { super.titleVisibility }
+        set { super.titleVisibility = .hidden }
+    }
+}
+
 /// Owns Benson's Settings window. Closing the window tears its views down, so typed keys and
 /// pending key checks never outlive it (as they never outlived the old popover).
 @MainActor
@@ -17,8 +25,8 @@ public final class SettingsWindowController: NSObject, NSWindowDelegate {
     let navigator = SettingsNavigator()
 
     private static let autosaveName = "BensonSettingsWindow"
-    static let defaultSize = NSSize(width: 820, height: 620)
-    static let minimumSize = NSSize(width: 720, height: 480)
+    static let defaultSize = NSSize(width: 960, height: 720)
+    static let minimumSize = NSSize(width: 840, height: 480)
 
     private override init() {
         super.init()
@@ -36,6 +44,13 @@ public final class SettingsWindowController: NSObject, NSWindowDelegate {
     }
 
     func owns(_ other: NSWindow) -> Bool { other === window }
+
+    /// Shows the window at one row, and does what the user came for: it unfolds, or its own window opens.
+    func show(_ entry: SettingsSearchEntry) {
+        navigator.searchText = ""
+        show(page: entry.page)
+        navigator.reveal(entry, opens: true)
+    }
 
     /// Shows the window (creating it if needed) and optionally jumps to a page.
     public func show(page: SettingsPage? = nil) {
@@ -75,7 +90,7 @@ public final class SettingsWindowController: NSObject, NSWindowDelegate {
     }
 
     private func makeWindow() -> NSWindow {
-        let win = NSWindow(
+        let win = SettingsWindow(
             contentRect: NSRect(origin: .zero, size: Self.defaultSize),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
@@ -84,7 +99,8 @@ public final class SettingsWindowController: NSObject, NSWindowDelegate {
         win.contentViewController = makeHost()
         win.title = "\(AssistantName.current) Settings"
         win.toolbarStyle = .unified
-        win.titlebarSeparatorStyle = .automatic
+        win.titleVisibility = .hidden
+        win.titlebarSeparatorStyle = .none
         win.isReleasedWhenClosed = false
         win.isRestorable = false
         win.contentMinSize = Self.minimumSize

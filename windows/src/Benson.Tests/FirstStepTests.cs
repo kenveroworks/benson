@@ -78,6 +78,49 @@ public sealed class FirstStepTests
         Assert.That(More(pause: 1_000, heard: 20, target: 2_200, text: 2_500), Is.EqualTo(1_300), "a longer wait is kept");
     }
 
+    [Test]
+    public void WhoeverIsStillTalkingIsNotCutByTheTimer()
+    {
+        static int? More(int? voice, int text = 850) => VoiceEndpointPolicy.FallbackExtensionMs(0, 9_999, 460, null, text, 850, msSinceVoice: voice);
+        Assert.That(More(40), Is.EqualTo(200), "a word the live transcript does not get");
+        Assert.That(More(40, 3_000), Is.EqualTo(200));
+        Assert.That(More(40, 5_000), Is.Null, "a noise that never stops");
+        Assert.That(More(400), Is.Null, "a loud room in which nobody goes on");
+        Assert.That(More(null), Is.Null);
+    }
+
+    [TestCase(460, 1, 30, 460)]
+    [TestCase(460, 2, 12, 700)]
+    [TestCase(460, 3, 8, 460, Description = "short orders one after the other")]
+    [TestCase(1_200, 3, 30, 1_200)]
+    public void ARequestThatWentOnTwiceGetsMoreTimeAtItsNextPauses(int target, int pieces, int words, int expected) =>
+        Assert.That(VoiceEndpointPolicy.TargetSilenceMs(target, pieces, words), Is.EqualTo(expected));
+
+    /// <summary>
+    /// "... to the office, [a third of a second] and ...": the command is handed over in the pause, and what follows is something new
+    /// that Benson has to wait for. Without a command in between it is the same sentence.
+    /// </summary>
+    [TestCase(true)]
+    [TestCase(false)]
+    public void TheVoiceThatGoesOnAfterACommandIsNoticedAtOnce(bool isHandedOver)
+    {
+        var vad = new RmsHysteresisVad();
+        int onsets = 0;
+        void Hear(double from, double to, float rms)
+        {
+            for (double now = from; now < to - 0.001; now += 0.02)
+                if (vad.Update(rms, null, now, commandActive: true).SpeechOnset) onsets++;
+        }
+        Hear(0.02, 1.0, 0.05f);
+        Assert.That(onsets, Is.EqualTo(1));
+        Hear(1.0, 1.34, 0.0002f);
+        if (isHandedOver) vad.NoteHandOver();
+        Hear(1.34, 1.40, 0.0002f);
+        Assert.That(onsets, Is.EqualTo(1), "quiet is no beginning");
+        Hear(1.40, 1.60, 0.05f);
+        Assert.That(onsets, Is.EqualTo(isHandedOver ? 2 : 1));
+    }
+
     // A page that is still opening
 
     [Test]
@@ -210,6 +253,19 @@ public sealed class FirstStepTests
     public void EnglishLiveWordsStillStandInForATranscriptThatWasCutOff() =>
         Assert.That(VoiceCommandParsers.SelectBestRefinedTranscript("move the last two photos to the album", "to the album"),
             Is.EqualTo("move the last two photos to the album"));
+
+    [Test]
+    public void ALongCommandKeepsItsFirstSentence()
+    {
+        const string beginning = "Write a message to the group and say that I looked at the three houses today. The first one ";
+        const string rest = "is too close to the road. You can hear the trucks in every room, and the second one has a garden.";
+        string live = beginning + "is too close to the road you can hear the trucks in every room and the second one";
+        Assert.That(VoiceCommandParsers.SelectBestRefinedTranscript(live, rest), Is.EqualTo(beginning + rest), "the first sentence was lost");
+        Assert.That(VoiceCommandParsers.SelectBestRefinedTranscript(live, "Uh, " + rest), Is.EqualTo(beginning + rest));
+        Assert.That(VoiceCommandParsers.SelectBestRefinedTranscript(live, beginning + rest), Is.EqualTo(beginning + rest));
+        Assert.That(VoiceCommandParsers.WithBeginning("Open the door to the garden and wait there.", "open the door no open the door to the garden"),
+            Is.EqualTo("Open the door to the garden and wait there."), "short speech is heard in one piece");
+    }
 
     // Instant path
 

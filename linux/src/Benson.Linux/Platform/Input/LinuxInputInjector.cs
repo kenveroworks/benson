@@ -75,6 +75,9 @@ internal sealed class LinuxInputInjector : IInputInjector
     public long? ClipboardChanges => _monitor?.ClipboardChanges;
     public bool IsAvailable => _backend.IsAvailable;
 
+    public bool SeesHands => _monitor?.SeesGlobalInput == true;
+    public void WatchHands(Action<Benson.Core.Brain.HandMove>? tell) => _monitor?.WatchHands(tell);
+
     public LinuxInputInjector(IInputBackend backend, IInputMonitor? monitor)
     {
         _backend = backend;

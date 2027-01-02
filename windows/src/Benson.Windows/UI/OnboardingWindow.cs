@@ -43,6 +43,7 @@ internal sealed class OnboardingWindow : Wpf.Window
     private readonly Func<Task> _onDownloadSileroVad;
     private readonly Action _onRefreshPermissions;
     private readonly OpenRouterSignIn _signIn;
+    private readonly BensonProAccount _pro;
     private readonly ChatGPTSignIn _chatGPT;
     private readonly int _initialStep;
     /// <summary>What the "Launch at login" switch shows. Finish Setup applies it.</summary>
@@ -123,6 +124,11 @@ internal sealed class OnboardingWindow : Wpf.Window
         {
             if (!_closed && _step == 1) RefreshProviderStepVisuals();
         };
+        _pro = new BensonProAccount(_state, _secrets, WpfHelpers.OpenInBrowser);
+        _pro.Changed += () => Dispatcher.BeginInvoke(() =>
+        {
+            if (!_closed && _step == 1) RefreshProviderStepVisuals();
+        });
         _chatGPT = new ChatGPTSignIn(_state, WpfHelpers.OpenInBrowser);
         _chatGPT.Changed += () => Dispatcher.BeginInvoke(() =>
         {
@@ -235,6 +241,7 @@ internal sealed class OnboardingWindow : Wpf.Window
             _closed = true;
             CancelKeyValidation();
             _signIn.Cancel();
+            _pro.Cancel();
             _chatGPT.Cancel();
             _state.PropertyChanged -= OnStatePropertyChanged;
         };
@@ -254,6 +261,8 @@ internal sealed class OnboardingWindow : Wpf.Window
             or nameof(AppState.HasOpenAIKey)
             or nameof(AppState.HasOpenRouterKey)
             or nameof(AppState.HasDeepSeekKey)
+            or nameof(AppState.HasGeminiKey)
+            or nameof(AppState.HasPro)
             or nameof(AppState.HasAnthropicKey)
             or nameof(AppState.HasChatGPTSignIn)
             or nameof(AppState.Permissions)))
@@ -462,21 +471,25 @@ internal sealed class OnboardingWindow : Wpf.Window
         var stack = new WpfControls.StackPanel { Margin = new Wpf.Thickness(0, 18, 0, 0) };
         stack.Children.Add(MakeStepHeader(
             "Connect a model",
-            "Recommended: OpenRouter with DeepSeek V4.1 Flash. Local models are experimental."));
+            BensonPro.IsOffered(_state) ? "With Benson Pro the AI is included. Or use your own key: we recommend OpenRouter with DeepSeek V4.1 Flash."
+                : "Recommended: OpenRouter with DeepSeek V4.1 Flash. Local models are experimental."));
 
-        // Segmented control (OpenRouter | Anthropic | OpenAI | Local)
+        // Segmented control (OpenRouter | Anthropic | OpenAI | Gemini | Local)
         var segGrid = new WpfControls.Grid();
         var options = new List<(LLMProviderChoice Choice, string Label)>
         {
             (LLMProviderChoice.OpenRouter, "OpenRouter"),
             (LLMProviderChoice.Anthropic, "Anthropic"),
             (LLMProviderChoice.OpenAI, "OpenAI"),
+            (LLMProviderChoice.Gemini, "Gemini"),
             (LLMProviderChoice.Custom, "Local")
         };
         // A key from DeepSeek itself is for Settings. Next to the recommended DeepSeek on OpenRouter it would be mistaken for it.
-        if (_state.ProviderChoice == LLMProviderChoice.DeepSeek) options.Insert(3, (LLMProviderChoice.DeepSeek, "DeepSeek"));
+        if (_state.ProviderChoice == LLMProviderChoice.DeepSeek) options.Insert(4, (LLMProviderChoice.DeepSeek, "DeepSeek"));
+        if (BensonPro.IsOffered(_state)) options.Insert(0, (LLMProviderChoice.Pro, "Pro"));
         for (int col = 0; col < options.Count; col++)
-            segGrid.ColumnDefinitions.Add(new WpfControls.ColumnDefinition { Width = new Wpf.GridLength(1, Wpf.GridUnitType.Star) });
+            // All equally wide as long as every name fits. With more of them each gets the room its name needs.
+            segGrid.ColumnDefinitions.Add(new WpfControls.ColumnDefinition { Width = new Wpf.GridLength(options.Count > 5 ? options[col].Label.Length + 3 : 1, Wpf.GridUnitType.Star) });
         for (int i = 0; i < options.Count; i++)
         {
             var opt = options[i];
@@ -488,6 +501,7 @@ internal sealed class OnboardingWindow : Wpf.Window
                     if (_isValidatingKey) return;
                     CancelKeyValidation();
                     _signIn.Cancel();
+                    _pro.Cancel();
                     _chatGPT.Cancel();
                     _provider = opt.Choice;
                     _pendingApiKey = string.Empty;
@@ -537,6 +551,10 @@ internal sealed class OnboardingWindow : Wpf.Window
                 Margin = new Wpf.Thickness(0, 8, 0, 0)
             });
         }
+        else if (_provider == LLMProviderChoice.Pro)
+        {
+            foreach (var part in MakePro()) stack.Children.Add(part);
+        }
         else if (UsesChatGPTPlan)
         {
             foreach (var part in MakeChatGPTConnected()) stack.Children.Add(part);
@@ -549,6 +567,7 @@ internal sealed class OnboardingWindow : Wpf.Window
                 LLMProviderChoice.OpenAI => "OpenAI",
                 LLMProviderChoice.OpenRouter => "OpenRouter",
                 LLMProviderChoice.DeepSeek => "DeepSeek",
+                LLMProviderChoice.Gemini => "Gemini",
                 _ => "Provider"
             };
             string ph = _provider switch
@@ -563,6 +582,7 @@ internal sealed class OnboardingWindow : Wpf.Window
             {
                 LLMProviderChoice.Anthropic => "Uses Claude Haiku 5.5.",
                 LLMProviderChoice.OpenAI => "Uses GPT-6 Luna.",
+                LLMProviderChoice.Gemini => $"Uses {GeminiCatalog.DisplayName(_state.GeminiModelId)}. {GeminiCatalog.WhereKeys} {GeminiCatalog.Note}",
                 LLMProviderChoice.DeepSeek => $"Uses {DeepSeekCatalog.DisplayName(_state.DeepSeekModelId)}. {DeepSeekCatalog.Note}",
                 LLMProviderChoice.OpenRouter => $"Uses {OpenRouterCatalog.DisplayName(_state.OpenRouterModelId)}. Change models anytime in Settings.",
                 _ => string.Empty
@@ -676,13 +696,13 @@ internal sealed class OnboardingWindow : Wpf.Window
 
         if (_signInBtn is not null && _signInCancelBtn is not null && _signInNote is not null)
         {
-            bool isChatGPT = _provider == LLMProviderChoice.OpenAI, waiting = IsWaitingForBrowser;
-            string? problem = isChatGPT ? _chatGPT.Problem : _signIn.Problem;
-            _signInBtn.Content = waiting ? OpenRouterSignIn.Waiting : isChatGPT ? ChatGPTSignIn.Title : OpenRouterSignIn.Title;
+            bool isChatGPT = _provider == LLMProviderChoice.OpenAI, isPro = _provider == LLMProviderChoice.Pro, waiting = IsWaitingForBrowser;
+            string? problem = isPro ? _pro.Trouble : isChatGPT ? _chatGPT.Problem : _signIn.Problem;
+            _signInBtn.Content = waiting ? OpenRouterSignIn.Waiting : isPro ? BensonPro.Get : isChatGPT ? ChatGPTSignIn.Title : OpenRouterSignIn.Title;
             _signInBtn.IsEnabled = !waiting && !_isValidatingKey;
             _signInBtn.Opacity = _signInBtn.IsEnabled ? 1.0 : 0.72;
             _signInCancelBtn.Visibility = waiting ? Wpf.Visibility.Visible : Wpf.Visibility.Collapsed;
-            _signInNote.Text = isChatGPT ? _chatGPT.SetupNote : _signIn.Note;
+            _signInNote.Text = isPro ? _pro.Note : isChatGPT ? _chatGPT.SetupNote : _signIn.Note;
             _signInNote.Foreground = problem is null ? WpfHelpers.TextMutedBrush : WpfHelpers.AccentAmberBrush;
             if (_anotherAccountBtn is not null)
             {
@@ -693,6 +713,7 @@ internal sealed class OnboardingWindow : Wpf.Window
             }
         }
         if (_chatGPTConnected is not null) _chatGPTConnected.Text = $"\u2713 {_chatGPT.Connected}";
+        if (_proConnected is not null) _proConnected.Text = _pro.Trouble ?? $"\u2713 {_pro.Note}";
 
         if (_providerPrimaryBtn is not null)
         {
@@ -719,7 +740,7 @@ internal sealed class OnboardingWindow : Wpf.Window
         }
     }
 
-    private bool IsWaitingForBrowser => _signIn.IsWaiting || _chatGPT.IsWaiting;
+    private bool IsWaitingForBrowser => _signIn.IsWaiting || _pro.IsWaiting || _chatGPT.IsWaiting;
     private bool UsesChatGPTPlan => _provider == LLMProviderChoice.OpenAI && ChatGPTSignIn.IsUsed(_state);
 
     /// <summary>What stands where the key would be, once the ChatGPT plan is connected.</summary>
@@ -739,6 +760,26 @@ internal sealed class OnboardingWindow : Wpf.Window
         var usage = MakeQuietButton(ChatGPTSignIn.ManageUsage, () => _ = WpfHelpers.OpenInBrowser(new Uri(ChatGPTOAuth.UsageUrl)));
         usage.ToolTip = ChatGPTSignIn.ManageUsageHelp;
         return [card, note, usage];
+    }
+
+    private WpfControls.TextBlock? _proConnected;
+
+    /// <summary>Benson Pro: one button, and once that is done what the plan holds. There is no key to paste.</summary>
+    private Wpf.UIElement[] MakePro()
+    {
+        if (!_state.HasPro)
+        {
+            _proConnected = null;
+            return [MakeSignInBlock()];
+        }
+        _proConnected = new WpfControls.TextBlock
+        {
+            FontSize = 12.5, Foreground = WpfHelpers.AccentGreenBrush, VerticalAlignment = Wpf.VerticalAlignment.Center, TextWrapping = Wpf.TextWrapping.Wrap
+        };
+        var card = WpfHelpers.MakeRoundedBorder(_proConnected, cornerRadius: 9, background: CardBrush, borderBrush: CardBorderBrush, borderThickness: 0.85, padding: new Wpf.Thickness(12, 9, 12, 9));
+        card.Margin = new Wpf.Thickness(0, 22, 0, 0);
+        _ = _pro.RefreshAsync();
+        return [card, MakeQuietButton(BensonPro.Account, _pro.OpenAccount)];
     }
 
     private static WpfControls.Button MakeQuietButton(string title, Action onClick)
@@ -762,9 +803,9 @@ internal sealed class OnboardingWindow : Wpf.Window
     /// </summary>
     private WpfControls.StackPanel MakeSignInBlock()
     {
-        bool isChatGPT = _provider == LLMProviderChoice.OpenAI;
-        _signInBtn = MakePrimaryPill(isChatGPT ? ChatGPTSignIn.Title : OpenRouterSignIn.Title, () => _ = SignInAsync(), highlighted: true);
-        _signInBtn.ToolTip = isChatGPT ? "Opens ChatGPT in your browser" : "Opens OpenRouter in your browser";
+        bool isChatGPT = _provider == LLMProviderChoice.OpenAI, isPro = _provider == LLMProviderChoice.Pro;
+        _signInBtn = MakePrimaryPill(isPro ? BensonPro.Get : isChatGPT ? ChatGPTSignIn.Title : OpenRouterSignIn.Title, () => _ = SignInAsync(), highlighted: true);
+        _signInBtn.ToolTip = isPro ? BensonPro.GetHelp : isChatGPT ? "Opens ChatGPT in your browser" : "Opens OpenRouter in your browser";
         _anotherAccountBtn = isChatGPT ? MakeQuietButton(ChatGPTSignIn.AnotherAccount, () => _ = SignInAsync(asNewAccount: true)) : null;
         _signInNote = new WpfControls.TextBlock
         {
@@ -774,7 +815,7 @@ internal sealed class OnboardingWindow : Wpf.Window
         };
         _signInCancelBtn = WpfHelpers.MakeModernButton(
             content: "Cancel",
-            onClick: () => { _signIn.Cancel(); _chatGPT.Cancel(); },
+            onClick: () => { _signIn.Cancel(); _pro.Cancel(); _chatGPT.Cancel(); },
             cornerRadius: 6,
             padding: new Wpf.Thickness(8, 1, 0, 1),
             background: WpfHelpers.TransparentBrush,
@@ -805,6 +846,10 @@ internal sealed class OnboardingWindow : Wpf.Window
             if (!await _chatGPT.StartAsync(asNewAccount)) return;
             _state.ProviderChoice = LLMProviderChoice.ChatGPT;
         }
+        else if (_provider == LLMProviderChoice.Pro)
+        {
+            if (!await _pro.SignInAsync()) return;
+        }
         else if (!await _signIn.StartAsync()) return;
         if (_closed || _step != 1) return;
         // The page shows what is connected, and Benson comes back in front of the browser.
@@ -821,6 +866,8 @@ internal sealed class OnboardingWindow : Wpf.Window
             LLMProviderChoice.OpenAI => _state.HasOpenAIKey || UsesChatGPTPlan,
             LLMProviderChoice.OpenRouter => _state.HasOpenRouterKey,
             LLMProviderChoice.DeepSeek => _state.HasDeepSeekKey,
+            LLMProviderChoice.Gemini => _state.HasGeminiKey,
+            LLMProviderChoice.Pro => _state.HasPro,
             LLMProviderChoice.Custom =>
                 !string.IsNullOrWhiteSpace(_localModel) &&
                 CustomOpenAIClient.ResolvedEndpointUrl(_localUrl) is { } uri &&
@@ -833,7 +880,15 @@ internal sealed class OnboardingWindow : Wpf.Window
     {
         if (_isValidatingKey) return;
 
-        if (_provider is LLMProviderChoice.Anthropic or LLMProviderChoice.OpenAI or LLMProviderChoice.OpenRouter or LLMProviderChoice.DeepSeek)
+        if (_provider == LLMProviderChoice.Pro)
+        {
+            if (_state.HasPro) _state.ProviderChoice = LLMProviderChoice.Pro;
+            _onRefreshPermissions();
+            GoTo(AfterProviderStep);
+            return;
+        }
+
+        if (_provider is LLMProviderChoice.Anthropic or LLMProviderChoice.OpenAI or LLMProviderChoice.OpenRouter or LLMProviderChoice.DeepSeek or LLMProviderChoice.Gemini)
         {
             string trimmed = (_providerKeyBox?.Password ?? _pendingApiKey).Trim();
             if (trimmed.Length == 0)
@@ -883,6 +938,7 @@ internal sealed class OnboardingWindow : Wpf.Window
             LLMProviderChoice.OpenAI => ApiKeyValidationTarget.OpenAI,
             LLMProviderChoice.OpenRouter => ApiKeyValidationTarget.OpenRouter,
             LLMProviderChoice.DeepSeek => ApiKeyValidationTarget.DeepSeek,
+            LLMProviderChoice.Gemini => ApiKeyValidationTarget.Gemini,
             _ => ApiKeyValidationTarget.Anthropic
         };
 
@@ -943,6 +999,7 @@ internal sealed class OnboardingWindow : Wpf.Window
             LLMProviderChoice.OpenAI => SecretAccount.OpenAI,
             LLMProviderChoice.OpenRouter => SecretAccount.OpenRouter,
             LLMProviderChoice.DeepSeek => SecretAccount.DeepSeek,
+            LLMProviderChoice.Gemini => SecretAccount.Gemini,
             _ => SecretAccount.Anthropic
         };
 

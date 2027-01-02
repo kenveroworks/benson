@@ -17,7 +17,7 @@ namespace Benson.Tests;
 public sealed class TalkOverTests
 {
     /// <summary>The same buzz with the rhythm of speech as TalkOverBuzz in the Mac tests, sample for sample.</summary>
-    private static class Buzz
+    internal static class Buzz
     {
         private sealed class Dice(string name)
         {
@@ -197,6 +197,18 @@ public sealed class TalkOverTests
     {
         Assert.That(Judge(text, over: false), Is.EqualTo(TalkOverVerdict.Hush));
         Assert.That(Judge(text), Is.EqualTo(TalkOverVerdict.Quiet));
+    }
+
+    [TestCase("sleep")]
+    [TestCase("go to sleep")]
+    [TestCase("mute")]
+    [TestCase("mute yourself")]
+    public void SleepAndMuteGetTheFloorWhenTheSentenceIsOver(string text)
+    {
+        Assert.That(Judge(text, over: false), Is.EqualTo(TalkOverVerdict.Wait));
+        Assert.That(Judge(text), Is.EqualTo(TalkOverVerdict.TakeOver));
+        Assert.That(Judge(text, level: -44), Is.EqualTo(TalkOverVerdict.Ignore));
+        Assert.That(Judge(text, context: new TalkOverContext { UsualLevel = -30, NeedsWakeWord = true }), Is.EqualTo(TalkOverVerdict.Ignore));
     }
 
     [Test]

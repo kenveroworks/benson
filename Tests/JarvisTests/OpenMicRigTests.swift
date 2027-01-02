@@ -32,9 +32,16 @@ import XCTest
 /// - roomnote:   the same, and the owner adds something to the task in between
 ///               (all three with BENSON_RIG_VOICE_ID=1 for Voice ID, set up with three sentences of that voice)
 /// - mute:       a command, muted 50 to 800 ms after its last word, and then other people talking
+/// - long:       a long request by name, with pauses for breath in it: whether it is heard as one, and all of it
+/// - people:     real people who talk on for a while behind the name: when Benson takes them for done
+/// - longmusic, longvideo: the long requests while something plays
+/// - talkson:    "Benson, ..." over a talking video that goes on when the command is over
+///
+/// BENSON_RIG_GAIN_DB turns the microphone down (-6) or up. BENSON_RIG_FAR_DB is how much quieter than the voice the video
+/// is in the last two (18).
 ///
 ///     BENSON_EVAL_DIR=TestData/stt-eval BENSON_RIG_OUT=<file.jsonl> BENSON_RIG_GROUPS=video,late,...
-///     BENSON_RIG_LIMIT=<per group>
+///     BENSON_RIG_LIMIT=<per group> BENSON_RIG_ONLY=<parts of clip names>
 ///
 /// Run with CFFIXED_USER_HOME pointing at a scratch folder whose FluidAudio models link to TestData/models
 /// (`scripts/stt_eval/run_eval.sh openmic`), outside any sandbox (the Neural Engine and `say` are system services).
@@ -49,6 +56,8 @@ final class OpenMicRigTests: XCTestCase {
         var openMic: Bool
         /// The sentence with Benson's name in it, as the name check gets it.
         var sentence: String?
+        /// How long it had really been quiet by then, in ms.
+        var quietMs: Int?
     }
     struct Caption: Encodable {
         var at: Double
@@ -79,6 +88,11 @@ final class OpenMicRigTests: XCTestCase {
         var closedAt: Double?
         var cpuMs = 0
         var seconds = 0.0
+        /// What Benson was doing, whenever that changed ("+" while it holds still for the voice).
+        var phases: [Heard] = []
+        /// With a stand-in for the model: every start of the work with its words, and when a step ran.
+        var starts: [Heard] = []
+        var acts: [Double] = []
         var log: [String] = []
     }
 
@@ -122,6 +136,7 @@ final class OpenMicRigTests: XCTestCase {
             if farStart + i < total { mic[farStart + i] += far[i] * farGain }
             if farStart + i + echo < total { mic[farStart + i + echo] += far[i] * farGain * 0.4 }
         }
+        if let db = env["BENSON_RIG_GAIN_DB"].flatMap({ Float($0) }) { mic = mic.map { $0 * pow(10, db / 20) } }
         let bounds = near.isEmpty
             ? { () -> (Double, Double) in
                 let b = AppCapture.speechBounds(far, rate: rate)
@@ -154,6 +169,14 @@ final class OpenMicRigTests: XCTestCase {
         ("scroll down|scroll down", 2), ("scroll down|scroll down|scroll down", 3), ("scroll up|scroll up|scroll up", 3),
         ("scroll down|scroll down|go to sleep", 2), ("scroll down and open Slack", 1),
         ("scroll down|scroll down|open the second link", 2), ("scroll down to the comments section", 1)
+    ]
+
+    /// What people dictate when they have more to say. The pauses are in ms, as `say` takes them.
+    private static let longRequests = [
+        "Benson, write to Anna that the meeting moved to Thursday at three, [[slnc 450]] because the room was taken on Wednesday, [[slnc 600]] and that she should bring the printed plans, [[slnc 300]] the ones with the new kitchen on the second page, [[slnc 550]] and ask her whether the electrician has said anything about the wiring in the hall.",
+        "Benson, open my notes and write down that the garden needs new soil before spring, [[slnc 500]] that the fence at the back has two loose boards, [[slnc 400]] um, and that we should ask the neighbour whether they want to share the cost of a new one, [[slnc 650]] because the last time we talked about it they said that they would think it over, and then add a line at the end that says call the shop on Monday.",
+        "Benson, tell the agent in my terminal that the search on the map is still too slow, [[slnc 500]] it takes about four seconds before anything shows up, [[slnc 350]] and when I type the name of a street with two words it only finds the first one, [[slnc 600]] so please look at how the words are split, [[slnc 400]] and also check whether the results are sorted by distance, [[slnc 500]] because yesterday the closest one was at the very bottom of the list, [[slnc 450]] and when you are done with that, write a short summary of what you changed and why, [[slnc 350]] so that I can read it in the morning before the others get to the office.",
+        "Benson, write a message to the group and say that I looked at the three houses today, [[slnc 500]] the first one is too close to the road, [[slnc 400]] you can hear the trucks in every room, [[slnc 550]] the second one has a lovely garden but the roof has to be done again, [[slnc 450]] and the agent could not tell me what that costs, [[slnc 600]] and the third one is the one I like best, [[slnc 350]] it has a big kitchen, two bathrooms and a room that we could use as an office, [[slnc 500]] the only thing is that it is twenty minutes further away from the school, [[slnc 450]] so let me know what you all think, [[slnc 400]] and whether anybody has time on Saturday to come along and see it, [[slnc 500]] because the agent said that two other families are interested as well, [[slnc 350]] and I would rather not wait until the end of the month with this."
     ]
 
     /// Said to Benson, then said about it to someone else.
@@ -349,6 +372,59 @@ final class OpenMicRigTests: XCTestCase {
                 return made
             }
         }
+        add("long") {
+            Self.longRequests.enumerated().compactMap { i, text in
+                let voice = speakers[i % speakers.count]
+                guard let said = VoicePipelineDiagnosisTests.say48k(text, voice: voice, scratch: scratch) else { return nil }
+                let ref = text.replacingOccurrences(of: #" ?\[\[slnc \d+\]\]"#, with: "", options: .regularExpression)
+                return trial(group: "long", clip: "say:\(voice):\(i)", ref: ref, near: said, rate: 48_000, awake: true, mediaFrom: nil)
+            }
+        }
+        // The same while music or a video plays: what follows a pause has no name in front of it.
+        let below = env["BENSON_RIG_FAR_DB"].flatMap { Float($0) } ?? 18
+        func loudness(_ audio: [Float]) -> Float {
+            SpeechLoudness.of(stride(from: 0, to: audio.count, by: 3).map { Int16(max(-1, min(1, audio[$0])) * 32_767) })
+        }
+        func talk(from first: Int, seconds: Double) -> [Float] {
+            var played: [Float] = []
+            for i in 0..<conversation.count where Double(played.count) < seconds * 48_000 {
+                played += audio(conversation[(first + i) % conversation.count]).map(at48k) ?? []
+            }
+            return Array(played.prefix(Int(seconds * 48_000)))
+        }
+        let playsBefore = [Float](repeating: 0, count: 3 * 48_000)
+        for isVideo in [false, true] {
+            add(isVideo ? "longvideo" : "longmusic") {
+                Self.longRequests.enumerated().compactMap { i, text in
+                    let voice = speakers[i % speakers.count], group = isVideo ? "longvideo" : "longmusic"
+                    guard let said = VoicePipelineDiagnosisTests.say48k(text, voice: voice, scratch: scratch) else { return nil }
+                    let ref = text.replacingOccurrences(of: #" ?\[\[slnc \d+\]\]"#, with: "", options: .regularExpression)
+                    let near = playsBefore + said, seconds = Self.lead + Double(near.count) / 48_000 + Self.trail
+                    let far = isVideo ? talk(from: i * 5, seconds: seconds) : Self.music(seconds: seconds, rate: 48_000)
+                    return trial(group: group, clip: "say:\(voice):\(i)", ref: ref, near: near, rate: 48_000, awake: true,
+                                 far: far, farAt: 0, farGain: isVideo ? pow(10, (loudness(said) - below - loudness(far)) / 20) : 1, mediaFrom: 0)
+                }
+            }
+        }
+        // The user is done, and the video talks on: none of it may join the command.
+        add("talkson") {
+            wakeClips.enumerated().compactMap { i, clip in
+                guard let a = audio(clip, wake: clip.source == "voices").map(at48k) else { return nil }
+                let said = a[..<AppCapture.speechBounds(a, rate: 48_000).1], near = playsBefore + said
+                let far = talk(from: i * 3, seconds: Self.lead + Double(near.count) / 48_000 + 5)
+                return trial(group: "talkson", clip: clip.id, ref: clip.ref, near: near, rate: 48_000, awake: true,
+                             far: far, farAt: 0, farGain: pow(10, (loudness(Array(said)) - below - loudness(far)) / 20), mediaFrom: 0)
+            }
+        }
+        add("people") {
+            core.filter { $0.source == "edacc" && $0.ref.split(separator: " ").count >= 16 }.enumerated().compactMap { i, clip in
+                guard let a = audio(clip).map(at48k), let name = VoicePipelineDiagnosisTests.say48k("Benson", voice: speakers[i % speakers.count], scratch: scratch) else { return nil }
+                let said = AppCapture.speechBounds(a, rate: 48_000), called = AppCapture.speechBounds(name, rate: 48_000)
+                let gain = Self.level(Array(a[said.0..<said.1])) / max(Self.level(Array(name[called.0..<called.1])), 1e-6)
+                let near = name[called.0..<called.1].map { max(-1, min(1, $0 * gain)) } + [Float](repeating: 0, count: 9_600) + a[said.0..<said.1]
+                return trial(group: "people", clip: clip.id, ref: clip.ref, near: near, rate: 48_000, awake: true, mediaFrom: nil)
+            }
+        }
         add("wake") {
             let more = (1...32).filter { ![2, 30].contains($0) }.map { String(format: "o%02d", $0) }
                 .enumerated().compactMap { voiceClip($1, $0) }
@@ -359,6 +435,15 @@ final class OpenMicRigTests: XCTestCase {
             }
         }
         return trials
+    }
+
+    /// How long nobody had said anything by then, whatever Benson made of it.
+    private static func quietMs(before end: Double, in trial: Trial) -> Int {
+        let frame = Int(trial.rate * 0.02), speech = trial.audio[Int(trial.speechStart * trial.rate)..<min(trial.audio.count, Int(trial.speechEnd * trial.rate))]
+        let least = level(Array(speech)) * 0.04
+        var at = min(trial.audio.count, Int(end * trial.rate)), quiet = 0
+        while at >= frame, level(Array(trial.audio[(at - frame)..<at])) < least { (at, quiet) = (at - frame, quiet + 20) }
+        return quiet
     }
 
     private static func level(_ x: [Float]) -> Float {
@@ -395,7 +480,8 @@ final class OpenMicRigTests: XCTestCase {
         let state = AppState.shared
         state.enableChimes = false
         state.isWakeListeningEnabled = true
-        state.hasGeminiDecisionKey = false
+        // Other tests change it, and it stays saved for the next run.
+        state.wakeWord = env["BENSON_RIG_WAKE"] ?? "benson"
         state.hasJevKey = false
         state.parakeetModelChoice = .englishV2
         StatusPillController.shared.isDisplayEnabled = false
@@ -418,7 +504,9 @@ final class OpenMicRigTests: XCTestCase {
             .split(separator: ",").map(String.init))
         let limit = env["BENSON_RIG_LIMIT"].flatMap { Int($0) } ?? .max
         if env["BENSON_RIG_VOICE_ID"] == "1" { try await setUpVoiceID(dir: URL(fileURLWithPath: dirPath, isDirectory: true), scratch: scratch) }
+        let only = env["BENSON_RIG_ONLY"]?.split(separator: ",").map(String.init) ?? []
         let trials = try buildTrials(dir: URL(fileURLWithPath: dirPath, isDirectory: true), groups: groups, limit: limit, scratch: scratch)
+            .filter { trial in only.isEmpty || only.contains { trial.clip.contains($0) } }
 
         let manager = WakeAndSTTManager.shared
         let started = await manager.startWithoutMicrophone()
@@ -430,6 +518,8 @@ final class OpenMicRigTests: XCTestCase {
         try FileManager.default.createDirectory(at: URL(fileURLWithPath: outPath).deletingLastPathComponent(), withIntermediateDirectories: true)
         let writer = try JSONLWriter(path: outPath)
         print("rig: \(trials.count) trials, smart turn \(SmartTurnController.shared.isReadyForInference), silero \(SileroVADController.shared.isReadyForAudioTap)")
+        let standstill = Standstill(outPath)
+        defer { standstill.end() }
         for (i, trial) in trials.enumerated() {
             let record = await run(trial, manager: manager, sink: sink)
             writer.write(record)
@@ -461,9 +551,27 @@ final class OpenMicRigTests: XCTestCase {
         RefusingProtocol.calls.withLock { $0 = 0 }
         let begun = ContinuousClock.now
         func now() -> Double { Double(CommandTranscriber.milliseconds(since: begun)) / 1000 }
+        let answersAfter = env["BENSON_RIG_ANSWERS"].flatMap { Double($0) }
+        if let answersAfter {
+            // The model answers after this long, and its first step cannot be taken back.
+            JarvisOrchestrator.shared.carriesOutInTests = { text, id in
+                record.starts.append(Heard(at: now(), text: text, openMic: true))
+                state.phase = .thinking
+                try? await Task.sleep(for: .seconds(answersAfter))
+                await JarvisOrchestrator.shared.waitWhileVoiceHold(taskID: id)
+                guard !Task.isCancelled else { return }
+                JarvisOrchestrator.shared.noteActing(op: "open_app", taskID: id)
+                record.acts.append(now())
+                state.phase = .acting
+                try? await Task.sleep(for: .seconds(4))
+                if !Task.isCancelled { state.phase = .sleeping }
+            }
+        }
         manager.onCommandReady = { text, openMic in
+            if answersAfter != nil { JarvisOrchestrator.shared.handleUserCommand(text, fromOpenSession: openMic) }
             record.commands.append(Heard(at: now(), text: text, openMic: openMic,
-                                         sentence: manager.consumeLatestAddress()?.sentence(command: text)))
+                                         sentence: manager.consumeLatestAddress()?.sentence(command: text),
+                                         quietMs: Self.quietMs(before: now() - 0.1, in: trial)))
         }
         manager.onSteeringNote = { note, openMic, _ in record.steering.append(Heard(at: now(), text: note, openMic: openMic)) }
         manager.onSpeculativeDraftReady = { text, openMic in
@@ -480,6 +588,14 @@ final class OpenMicRigTests: XCTestCase {
                 try? await Task.sleep(nanoseconds: 20_000_000)
                 let heard = state.lastHeardPreview
                 if heard != last { record.live.append(Heard(at: now(), text: heard, openMic: true)); last = heard }
+            }
+        }
+        let phases = Task { @MainActor in
+            var last = ""
+            while !Task.isCancelled {
+                let phase = "\(state.phase)" + (state.isHoldingForVoice ? "+" : "")
+                if phase != last { record.phases.append(Heard(at: now(), text: phase, openMic: true)); last = phase }
+                try? await Task.sleep(nanoseconds: 20_000_000)
             }
         }
         var held = 0
@@ -521,7 +637,13 @@ final class OpenMicRigTests: XCTestCase {
         record.seconds = now()
         watcher.cancel()
         liveWords.cancel()
+        phases.cancel()
         holds.cancel()
+        if answersAfter != nil {
+            JarvisOrchestrator.shared.carriesOutInTests = { _, _ in }
+            JarvisOrchestrator.shared.handleUserCommand("over")
+            JarvisOrchestrator.shared.carriesOutInTests = nil
+        }
         if let work {
             record.heldMs = held
             JarvisOrchestrator.shared.voiceHoldHeardNothingForBenson()
@@ -539,6 +661,41 @@ final class OpenMicRigTests: XCTestCase {
             record.log = Array(state.recentLog[(start + 1)...])
         }
         return record
+    }
+
+    /// Writes down what everything hangs on when the main thread, or a task off it, does not answer for half a second.
+    private final class Standstill: @unchecked Sendable {
+        private let lock = NSLock()
+        private var isOver = false
+        private var answeredAt = CFAbsoluteTimeGetCurrent()
+        private var taskAnsweredAt = CFAbsoluteTimeGetCurrent()
+        private var lastAnswer: CFAbsoluteTime { lock.withLock { min(answeredAt, taskAnsweredAt) } }
+
+        init(_ outPath: String) {
+            Thread.detachNewThread { [self] in
+                var count = 0
+                while !lock.withLock({ isOver }) {
+                    let asked = CFAbsoluteTimeGetCurrent()
+                    DispatchQueue.main.async { [self] in lock.withLock { answeredAt = CFAbsoluteTimeGetCurrent() } }
+                    Task.detached(priority: .userInitiated) { [self] in lock.withLock { taskAnsweredAt = CFAbsoluteTimeGetCurrent() } }
+                    Thread.sleep(forTimeInterval: 0.5)
+                    guard lastAnswer < asked, count < 12 else { continue }
+                    let isMain = lock.withLock { answeredAt } < asked
+                    count += 1
+                    let sample = Process()
+                    sample.executableURL = URL(fileURLWithPath: "/usr/bin/sample")
+                    sample.arguments = ["\(getpid())", "1", "-mayDie", "-file", "\(outPath).still\(count).txt"]
+                    sample.standardOutput = FileHandle.nullDevice
+                    sample.standardError = FileHandle.nullDevice
+                    try? sample.run()
+                    sample.waitUntilExit()
+                    while lastAnswer < asked, !lock.withLock({ isOver }) { Thread.sleep(forTimeInterval: 0.02) }
+                    print(String(format: "rig: %@ stood still for %.1f s (%d)", isMain ? "the main thread" : "every task", CFAbsoluteTimeGetCurrent() - asked, count))
+                }
+            }
+        }
+
+        func end() { lock.withLock { isOver = true } }
     }
 
     /// 1,024-frame buffers at the pace a microphone delivers them, off the main actor.

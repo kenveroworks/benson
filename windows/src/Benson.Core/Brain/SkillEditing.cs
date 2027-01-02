@@ -13,7 +13,7 @@ public sealed class SkillEditing(SkillStore store, Func<string> browser, Func<st
 
     /// <summary>"vs code" as the app calls itself, so that its steps are recognised when it is in front.</summary>
     private string AppName(string said) => installedApp(said) ?? BrowserUrlHelpers.CanonicalAppName(said);
-    private bool HasApp(string name) => DesktopCommand.IsDesktopTarget(name) || installedApp(name) is not null;
+    private bool HasApp(string name) => SystemViews.Target(name) is not null || installedApp(name) is not null;
 
     /// <summary>Puts it in the store, or tells the first thing that has to be put right.</summary>
     public SkillDraftProblem? Save(SkillDraft draft) => draft.SaveTo(store, browser(), AppName, HasApp, WakeWord(), ShortcutTriggers());

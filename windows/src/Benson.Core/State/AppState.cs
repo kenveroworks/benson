@@ -290,7 +290,17 @@ public sealed partial class AppState : INotifyPropertyChanged
         _parakeetModelChoice = ResolveParakeetModelChoice();
         _monthlyUsageStats = RollingUsageLedger.Aggregate(_settings.MonthlyUsageBuckets);
         SensitiveSiteGuard.Shared.UpdateUserEntries(ExcludedEntries());
+        DropRetiredKeys();
         RefreshSecretStatus();
+    }
+
+    /// <summary>The key of the Google helper model, which is gone. Deleted once, without looking whether there is one.</summary>
+    private void DropRetiredKeys()
+    {
+        if (!_settings.HasRetiredKeys) return;
+        _settings.HasRetiredKeys = false;
+        _secrets.Delete(SecretAccount.GeminiDecision);
+        Persist();
     }
 
     public AppSettings SnapshotSettings() => _settings;
@@ -304,6 +314,7 @@ public sealed partial class AppState : INotifyPropertyChanged
         {
             var from = _phase;
             if (!SetField(ref _phase, value)) return;
+            CountTime(value);
             if (value != JarvisPhase.Acting) LiveStatusTarget = string.Empty;
             if (ScreenReaderWords.For(from, value) is { } words) Announce?.Invoke(words, value == JarvisPhase.Error);
         }
@@ -411,7 +422,16 @@ public sealed partial class AppState : INotifyPropertyChanged
     public Action? ReplyAction { get => _replyAction; set => SetField(ref _replyAction, value); }
 
     private string? _lastHeardCommand;
-    public string? LastHeardCommand { get => _lastHeardCommand; set => SetField(ref _lastHeardCommand, value); }
+    public string? LastHeardCommand
+    {
+        get => _lastHeardCommand;
+        set
+        {
+            LastHeardCommandAt = DateTimeOffset.UtcNow;
+            SetField(ref _lastHeardCommand, value);
+        }
+    }
+    public DateTimeOffset? LastHeardCommandAt { get; private set; }
 
     private string? _lastErrorMessage;
     public string? LastErrorMessage { get => _lastErrorMessage; private set => SetField(ref _lastErrorMessage, value); }
@@ -430,7 +450,7 @@ public sealed partial class AppState : INotifyPropertyChanged
     public string? ReplyCardText => IsReplyOnlySpoken ? null : ReplyText;
 
     private bool IsEnoughToHear(string reply, bool hasButton = false, bool isError = false, bool looksAtSound = true) =>
-        VoiceReplyChoice != DarianVoiceChoice.Off
+        HasVoice
         && !SpokenReplyPolicy.NeedsText(reply, hasButton, isError, looksAtSound && IsComputerSilent?.Invoke() == true);
 
     private string? _lastReplyText;
@@ -439,6 +459,8 @@ public sealed partial class AppState : INotifyPropertyChanged
 
     /// <summary>How many replies were shown so far, also the same one again.</summary>
     public int RepliesShown { get; private set; }
+    /// <summary>Called with every reply, and whether it is about something that went wrong.</summary>
+    public Action<string, bool>? Replied { get; set; }
 
     public void ClearLastReply() => LastReplyText = null;
 
@@ -492,11 +514,15 @@ public sealed partial class AppState : INotifyPropertyChanged
                     QuestionAnswer = QuestionAnswer.None;
                     CardTalk = CardTalkState.None;
                 }
+                if (value != _pendingConfirmation) Draft.Words = null;
                 if (!SetField(ref _pendingConfirmation, value) || value is null) return;
             }
             Announce?.Invoke(ScreenReaderWords.For(value), true);
         }
     }
+
+    /// <summary>The message on its card while the user changes it there.</summary>
+    public MessageDraft Draft { get; } = new();
 
     private CardTalkState _cardTalk = CardTalkState.None;
     /// <summary>What the user asked about the open card, and the answers. They stand below it.</summary>
@@ -538,16 +564,24 @@ public sealed partial class AppState : INotifyPropertyChanged
     }
     private long _greenSince;
 
+    /// <summary>The bar is on screen although there is nothing to do.</summary>
+    public bool BarRests => IsMuted || IsWakeListeningEnabled && (IsSessionAwake || AlwaysShowCommandBar);
+
     /// <summary>An answer said out loud is heard: the microphone is on.</summary>
     public bool HearsAnswers => IsWakeListeningEnabled && !IsMuted && !IsListeningPausedForLock;
 
     /// <summary>What the user answered. Call these before the question goes, so that its card never blinks.</summary>
     public void ShowYes() => Show(QuestionAnswer.Yes, QuestionAnswer.YesLeaving);
     public void ShowNo() => Show(QuestionAnswer.No, QuestionAnswer.NoLeaving);
-
-    private void Show(QuestionAnswer answer, QuestionAnswer leaving)
+    /// <summary>The card of this question comes back for the tick, unless another question is open.</summary>
+    public void ShowYesTo(PendingConfirmation question)
     {
-        if (PendingConfirmation is not { } question) return;
+        if (PendingConfirmation is null) Show(QuestionAnswer.Yes, QuestionAnswer.YesLeaving, question);
+    }
+
+    private void Show(QuestionAnswer answer, QuestionAnswer leaving, PendingConfirmation? about = null)
+    {
+        if ((about ?? PendingConfirmation) is not { } question) return;
         double rest;
         lock (_answerLock)
         {
@@ -742,9 +776,6 @@ public sealed partial class AppState : INotifyPropertyChanged
     private int _jevCallsCount;
     public int JevCallsCount { get => _jevCallsCount; set => SetField(ref _jevCallsCount, value); }
 
-    private int _geminiDecisionCallsCount;
-    public int GeminiDecisionCallsCount { get => _geminiDecisionCallsCount; set => SetField(ref _geminiDecisionCallsCount, value); }
-
     private bool _isParakeetInstalled;
     public bool IsParakeetInstalled { get => _isParakeetInstalled; set => SetField(ref _isParakeetInstalled, value); }
 
@@ -811,11 +842,40 @@ public sealed partial class AppState : INotifyPropertyChanged
             }
         }
     }
+    private bool _hasGeminiKey;
+    public bool HasGeminiKey
+    {
+        get => _hasGeminiKey;
+        set
+        {
+            if (SetField(ref _hasGeminiKey, value))
+            {
+                OnPropertyChanged(nameof(HasAnyPrimaryKey));
+                OnPropertyChanged(nameof(HasUsablePrimaryProvider));
+            }
+        }
+    }
+    private bool _hasPro;
+    /// <summary>Signed in to Benson Pro.</summary>
+    public bool HasPro { get => _hasPro; private set { if (SetField(ref _hasPro, value)) OnPropertyChanged(nameof(HasUsablePrimaryProvider)); } }
+    /// <summary>Benson works on the plan now.</summary>
+    public bool UsesPro => ProviderChoice == LLMProviderChoice.Pro && HasPro;
+    /// <summary>The server may move to a better model, and Benson has to know which one it talks to.</summary>
+    public string ProModelId
+    {
+        get => _settings.ProModelId is { Length: > 0 } told ? told : OpenRouterCatalog.DefaultModel;
+        set
+        {
+            if (value == ProModelId) return;
+            _settings.ProModelId = value;
+            Persist();
+            OnPropertyChanged();
+        }
+    }
     private bool _hasCustomKey; public bool HasCustomKey { get => _hasCustomKey; private set => SetField(ref _hasCustomKey, value); }
     private bool _hasJevKey; public bool HasJevKey { get => _hasJevKey; private set => SetField(ref _hasJevKey, value); }
-    private bool _hasGeminiDecisionKey; public bool HasGeminiDecisionKey { get => _hasGeminiDecisionKey; private set => SetField(ref _hasGeminiDecisionKey, value); }
 
-    public bool HasAnyPrimaryKey => HasAnthropicKey || HasOpenAIKey || HasOpenRouterKey || HasDeepSeekKey || HasCustomKey;
+    public bool HasAnyPrimaryKey => HasAnthropicKey || HasOpenAIKey || HasOpenRouterKey || HasDeepSeekKey || HasGeminiKey || HasCustomKey;
 
     public bool HasKeylessLocalCustomEndpoint =>
         !string.IsNullOrWhiteSpace(CustomModelId) &&
@@ -827,6 +887,8 @@ public sealed partial class AppState : INotifyPropertyChanged
         LLMProviderChoice.OpenRouter => HasOpenRouterKey,
         LLMProviderChoice.ChatGPT => HasChatGPTSignIn,
         LLMProviderChoice.DeepSeek => HasDeepSeekKey,
+        LLMProviderChoice.Gemini => HasGeminiKey,
+        LLMProviderChoice.Pro => HasPro,
         _ => HasAnthropicKey || HasOpenAIKey || HasCustomKey || HasKeylessLocalCustomEndpoint
     };
 
@@ -849,42 +911,21 @@ public sealed partial class AppState : INotifyPropertyChanged
         return null;
     }
 
-    /// <summary>
-    /// The helper model in use, and the only one that is ever asked (<see cref="HelperModels.InUse"/>).
-    /// </summary>
-    public HelperModelChoice HelperModel
-    {
-        get => HelperModels.InUse(_settings.HelperModel, HasGeminiDecisionKey, HasJevKey, ProviderChoice);
-        set
-        {
-            if (_settings.HelperModel == value) return;
-            _settings.HelperModel = value;
-            Persist();
-            OnPropertyChanged();
-        }
-    }
-
-    public bool UsesGoogleHelper => HasGeminiDecisionKey && HelperModel == HelperModelChoice.Google;
-    public bool UsesJevHelper => HasJevKey && HelperModel == HelperModelChoice.Jev;
-
-    /// <summary>The saved key of <paramref name="helper"/>, if that is the helper model in use.</summary>
-    public string? HelperKey(HelperModelChoice helper) =>
-        HelperModel == helper && _secrets.Load(helper.Account()) is { Length: > 0 } key
-            ? key
-            : null;
+    /// <summary>The key of Jev, the helper model, if one is saved.</summary>
+    public string? JevKey() => HasJevKey && _secrets.Load(SecretAccount.Jev) is { Length: > 0 } key ? key : null;
 
     /// <summary>
-    /// Who judges whether a sentence with Benson's name in it was said to Benson: the helper model, or else Jev on
+    /// Who judges whether a sentence with Benson's name in it was said to Benson: Jev with a key of its own, or else on
     /// OpenRouter. An OpenRouter key is used only while Benson's model runs on OpenRouter too, so the words go nowhere
     /// they were not going already.
     /// </summary>
-    public NameJudge? NameCheckAccess()
+    public JevAccess? NameCheckAccess()
     {
-        if (HelperKey(HelperModelChoice.Google) is { } googleKey) return new NameJudge(GoogleKey: googleKey);
-        if (HelperKey(HelperModelChoice.Jev) is { } jevKey) return new NameJudge(JevAccess.TypeSafe(jevKey));
+        if (JevKey() is { } jevKey) return JevAccess.TypeSafe(jevKey);
+        if (UsesPro) return _secrets.Load(SecretAccount.Pro) is { Length: > 0 } pro ? JevAccess.OpenRouter(pro) : null;
         if (ProviderChoice == LLMProviderChoice.OpenRouter && HasOpenRouterKey &&
             _secrets.Load(SecretAccount.OpenRouter) is { Length: > 0 } openRouterKey)
-            return new NameJudge(JevAccess.OpenRouter(openRouterKey));
+            return JevAccess.OpenRouter(openRouterKey);
         return null;
     }
 
@@ -895,9 +936,10 @@ public sealed partial class AppState : INotifyPropertyChanged
         HasOpenRouterKey = _secrets.Exists(SecretAccount.OpenRouter);
         HasChatGPTSignIn = _secrets.Exists(SecretAccount.ChatGPT);
         HasDeepSeekKey = _secrets.Exists(SecretAccount.DeepSeek);
+        HasGeminiKey = _secrets.Exists(SecretAccount.Gemini);
+        HasPro = _secrets.Exists(SecretAccount.Pro);
         HasCustomKey = _secrets.Exists(SecretAccount.Custom);
         HasJevKey = _secrets.Exists(SecretAccount.Jev);
-        HasGeminiDecisionKey = _secrets.Exists(SecretAccount.GeminiDecision);
         OnPropertyChanged(nameof(HasAnyPrimaryKey));
         OnPropertyChanged(nameof(HasUsablePrimaryProvider));
     }
@@ -924,7 +966,6 @@ public sealed partial class AppState : INotifyPropertyChanged
                 Persist();
                 OnPropertyChanged();
                 OnPropertyChanged(nameof(HasUsablePrimaryProvider));
-                OnPropertyChanged(nameof(HelperModel));
             }
         }
     }
@@ -978,7 +1019,6 @@ public sealed partial class AppState : INotifyPropertyChanged
         }
     }
     public ReplyVoiceSpeed ReplyVoiceSpeed { get => _settings.ReplyVoiceSpeed; set { if (_settings.ReplyVoiceSpeed != value) { _settings.ReplyVoiceSpeed = value; Persist(); OnPropertyChanged(); } } }
-    public bool BackgroundModeEnabled { get => _settings.BackgroundModeEnabled; set { if (_settings.BackgroundModeEnabled != value) { _settings.BackgroundModeEnabled = value; Persist(); OnPropertyChanged(); } } }
     /// <summary>The Hidden apps and sites list: app names and site hosts, comma separated. Privacy Shield is always
     /// on, so the list always applies; its sites are also hidden in the browser (see <see cref="SensitiveSiteGuard"/>).</summary>
     public string ExcludedPrivacyApps
@@ -994,14 +1034,6 @@ public sealed partial class AppState : INotifyPropertyChanged
             OnPropertyChanged();
         }
     }
-    public bool EnableBrowserCdp { get => _settings.EnableBrowserCdp; set { if (_settings.EnableBrowserCdp != value) { _settings.EnableBrowserCdp = value; Persist(); OnPropertyChanged(); } } }
-    /// <summary>
-    /// The browser's debugging port. Linux reads it from the browser (<see cref="CdpPortProvider"/>); Windows keeps
-    /// the port set under Advanced.
-    /// </summary>
-    public int CdpPort { get => CdpPortProvider?.Invoke() ?? _settings.CdpPort; set { var c = Math.Clamp(value, 1024, 65535); if (_settings.CdpPort != c) { _settings.CdpPort = c; Persist(); OnPropertyChanged(); } } }
-    /// <summary>When set, the debugging port comes from here instead of the saved one.</summary>
-    public Func<int>? CdpPortProvider { get; set; }
     /// <summary>Confirm before risky actions. Sending a message follows it (see <see cref="ConfirmSends"/>).</summary>
     public bool RequireVoiceConfirmation
     {
@@ -1015,11 +1047,26 @@ public sealed partial class AppState : INotifyPropertyChanged
             OnPropertyChanged(nameof(ConfirmSends));
         }
     }
+    /// <summary>Where messages go without a question at the moment. Only the user's own clicks change it.</summary>
+    public IReadOnlyList<SendPermission> SendPermissions => [.. _settings.SendPermissions.Where(p => p.Holds(DateTimeOffset.Now))];
+    public bool MaySendUnasked(SendPlace place) => SendPermissions.Any(p => p.Id == place.Id);
+    public void SendUnasked(SendPlace place, bool onlyToday) => KeepSendPermissions(
+        [.. SendPermissions.Where(p => p.Id != place.Id), new SendPermission(place.Id, place.Name, onlyToday ? SendPermission.EndOfDay(DateTimeOffset.Now) : null)]);
+    public void AskBeforeSendingTo(string id) => KeepSendPermissions([.. SendPermissions.Where(p => p.Id != id)]);
+    private void KeepSendPermissions(List<SendPermission> now)
+    {
+        _settings.SendPermissions = now;
+        Persist();
+        OnPropertyChanged(nameof(SendPermissions));
+    }
     public bool HasCompletedOnboarding { get => _settings.HasCompletedOnboarding; set { if (_settings.HasCompletedOnboarding != value) { _settings.HasCompletedOnboarding = value; Persist(); OnPropertyChanged(); } } }
     public bool VoicePackPendingFromSetup { get => _settings.VoicePackPendingFromSetup; set { if (_settings.VoicePackPendingFromSetup != value) { _settings.VoicePackPendingFromSetup = value; Persist(); OnPropertyChanged(); } } }
     public PushToTalkTrigger PushToTalkTrigger { get => _settings.PushToTalkTrigger; set { if (_settings.PushToTalkTrigger != value) { _settings.PushToTalkTrigger = value; Persist(); OnPropertyChanged(); } } }
+    public bool TakesNotesInCalls { get => _settings.TakesNotesInCalls; set { if (_settings.TakesNotesInCalls != value) { _settings.TakesNotesInCalls = value; Persist(); OnPropertyChanged(); } } }
+    public bool PhoneRemoteOn { get => _settings.PhoneRemoteOn; set { if (_settings.PhoneRemoteOn != value) { _settings.PhoneRemoteOn = value; Persist(); OnPropertyChanged(); } } }
+    public PhoneWay PhoneWay { get => _settings.PhoneWay; set { if (_settings.PhoneWay != value) { _settings.PhoneWay = value; Persist(); OnPropertyChanged(); } } }
+    public int PhonePort { get => _settings.PhonePort; set { if (_settings.PhonePort != value) { _settings.PhonePort = value; Persist(); } } }
     public PushToTalkMode PushToTalkMode { get => _settings.PushToTalkMode; set { if (_settings.PushToTalkMode != value) { _settings.PushToTalkMode = value; Persist(); OnPropertyChanged(); } } }
-    public bool EnableSystemAudioEar { get => _settings.EnableSystemAudioEar; set { if (_settings.EnableSystemAudioEar != value) { _settings.EnableSystemAudioEar = value; Persist(); OnPropertyChanged(); } } }
     public bool StealthOnScreenShare { get => _settings.StealthOnScreenShare; set { if (_settings.StealthOnScreenShare != value) { _settings.StealthOnScreenShare = value; Persist(); OnPropertyChanged(); } } }
     /// <summary>Keeps the conversation over a restart (<see cref="Brain.ConversationMemory"/>). Off deletes what was kept.</summary>
     /// <summary>Whether tasks can be saved as skills and run by their name.</summary>
@@ -1071,10 +1118,31 @@ public sealed partial class AppState : INotifyPropertyChanged
             OnPropertyChanged();
         }
     }
+    /// <summary>
+    /// Notes of one call. This key came later: until the user chooses, its usual one may be their own choice for something
+    /// else, and stays that.
+    /// </summary>
+    public KeyCombo? NotesKeys
+    {
+        get
+        {
+            var keys = KeyCombo.Saved(_settings.NotesHotkey, ShortcutUse.Notes);
+            return _settings.NotesHotkey is null && (keys == TalkKeys || keys == StopKeys || keys == OnOffKeys || keys == MuteKeys) ? null : keys;
+        }
+        set
+        {
+            if (NotesKeys == value) return;
+            _settings.NotesHotkey = value?.Text ?? KeyCombo.None;
+            Persist();
+            OnPropertyChanged();
+        }
+    }
     public KeyCombo? KeysFor(ShortcutUse use) => use switch
     {
         ShortcutUse.OnOff => OnOffKeys,
         ShortcutUse.Mute => MuteKeys,
+        ShortcutUse.Notes => NotesKeys,
+        ShortcutUse.VoiceId => VoiceIdKeys,
         ShortcutUse.Talk => TalkKeys,
         ShortcutUse.Stop => StopKeys,
         _ => PushToTalkTrigger == PushToTalkTrigger.F13Key ? KeyCombo.Of(KeyModifiers.None, "F13") : null
@@ -1083,12 +1151,14 @@ public sealed partial class AppState : INotifyPropertyChanged
     {
         if (use == ShortcutUse.OnOff) OnOffKeys = keys;
         else if (use == ShortcutUse.Mute) MuteKeys = keys;
+        else if (use == ShortcutUse.Notes) NotesKeys = keys;
+        else if (use == ShortcutUse.VoiceId) VoiceIdKeys = keys;
         else if (use == ShortcutUse.Talk) TalkKeys = keys;
         else if (use == ShortcutUse.Stop) StopKeys = keys;
     }
     /// <summary>Every shortcut that has a key.</summary>
     public IReadOnlyDictionary<ShortcutUse, KeyCombo> Shortcuts =>
-        Enum.GetValues<ShortcutUse>().Where(use => KeysFor(use) is not null).ToDictionary(use => use, use => KeysFor(use)!);
+        Enum.GetValues<ShortcutUse>().Where(use => KeysFor(use) is not null && (use != ShortcutUse.VoiceId || VoiceId.IsReady)).ToDictionary(use => use, use => KeysFor(use)!);
     public string OpenAIFastModel { get => _settings.OpenAIFastModel; set { if (_settings.OpenAIFastModel != value) { _settings.OpenAIFastModel = value; Persist(); OnPropertyChanged(); } } }
     public string OpenAIVisionModel { get => _settings.OpenAIVisionModel; set { if (_settings.OpenAIVisionModel != value) { _settings.OpenAIVisionModel = value; Persist(); OnPropertyChanged(); } } }
     public string AnthropicFastModel { get => _settings.AnthropicFastModel; set { if (_settings.AnthropicFastModel != value) { _settings.AnthropicFastModel = value; Persist(); OnPropertyChanged(); } } }
@@ -1122,7 +1192,6 @@ public sealed partial class AppState : INotifyPropertyChanged
             }
         }
     }
-    public ModelCoordinateSpace CustomCoordinateSpace { get => _settings.CustomCoordinateSpace; set { if (_settings.CustomCoordinateSpace != value) { _settings.CustomCoordinateSpace = value; Persist(); OnPropertyChanged(); } } }
 
     public string OpenRouterModelId
     {
@@ -1152,8 +1221,15 @@ public sealed partial class AppState : INotifyPropertyChanged
             if (_settings.DeepSeekModelId != v) { _settings.DeepSeekModelId = v; Persist(); OnPropertyChanged(); }
         }
     }
-    public bool UseOpenAITerraForVision { get => _settings.UseOpenAITerraForVision; set { if (_settings.UseOpenAITerraForVision != value) { _settings.UseOpenAITerraForVision = value; Persist(); OnPropertyChanged(); } } }
-    public bool EnableAnthropicWebSearch { get => _settings.EnableAnthropicWebSearch; set { if (_settings.EnableAnthropicWebSearch != value) { _settings.EnableAnthropicWebSearch = value; Persist(); OnPropertyChanged(); } } }
+    public string GeminiModelId
+    {
+        get => string.IsNullOrWhiteSpace(_settings.GeminiModelId) ? GeminiCatalog.DefaultModel : _settings.GeminiModelId;
+        set
+        {
+            var v = string.IsNullOrWhiteSpace(value) ? GeminiCatalog.DefaultModel : value.Trim();
+            if (_settings.GeminiModelId != v) { _settings.GeminiModelId = v; Persist(); OnPropertyChanged(); }
+        }
+    }
     public string? SelectedAudioInputDeviceId
     {
         get => _settings.SelectedAudioInputDeviceId;
@@ -1246,10 +1322,19 @@ public sealed partial class AppState : INotifyPropertyChanged
     public bool PauseListeningWhenLocked => true;
     /// <summary>Always on: while media plays through the speakers, follow-ups need the wake word.</summary>
     public bool RequireWakeWordDuringMedia => true;
-    /// <summary>Always on: follow-ups that sound like talk with someone else are dropped on this computer.</summary>
-    public bool UseLocalAddresseeFilter => true;
+    /// <summary>Follow-ups that sound like talk with someone else are dropped on this computer. Not while the user shows a task: "I always take the newest" is about it.</summary>
+    public bool UseLocalAddresseeFilter => Showing is null or { IsPaused: true };
+    /// <summary>Off: Benson keeps none of the computer's sound.</summary>
+    public bool EnableSystemAudioEar => false;
     /// <summary>The System Audio Ear keeps the last 90 seconds.</summary>
     public int SystemAudioBufferSeconds => 90;
+    /// <summary>Off: it clicks like a person does, with the pointer. "In the background" is something else (<c>Errands</c>). Tests turn it on.</summary>
+    public bool BackgroundModeEnabled { get; internal set; }
+    /// <summary>Off: pages are read from the screen, never through the browser's debugging port. Tests turn it on.</summary>
+    public bool EnableBrowserCdp { get; internal set; }
+    /// <summary>The browser's debugging port. Linux reads it from the browser.</summary>
+    public int CdpPort => CdpPortProvider?.Invoke() ?? 9222;
+    public Func<int>? CdpPortProvider { get; set; }
     /// <summary>The last 2 screenshots stay in the conversation.</summary>
     public int ScreenshotHistoryTurns => 2;
     /// <summary>Sending a message asks first exactly when risky actions do; content from the web or messages always asks.</summary>
@@ -1288,7 +1373,7 @@ public sealed partial class AppState : INotifyPropertyChanged
         }
     }
 
-    public SpeechLanguagePlan SpeechPlan => new(_preferredSpeechLanguages, _systemSpeechLanguages);
+    public SpeechLanguagePlan SpeechPlan => new(_preferredSpeechLanguages, _systemSpeechLanguages) { Picked = _spokenLanguageInUse };
 
     /// <summary>
     /// Earlybird hears the wake phrase and the voice pack transcribes commands; the system speech engine takes over
@@ -1402,25 +1487,22 @@ public sealed partial class AppState : INotifyPropertyChanged
     }
 
     /// <summary>What all the days that are kept cost.</summary>
-    public string CostOf90Days
+    public double CostOf90Days
     {
-        get { lock (_usageLock) return RollingUsageLedger.Aggregate(_settings.MonthlyUsageBuckets, maxDays: RollingUsageLedger.DaysKept).FormattedCost; }
+        get { lock (_usageLock) return RollingUsageLedger.Aggregate(_settings.MonthlyUsageBuckets, maxDays: RollingUsageLedger.DaysKept).TotalEstimatedUsd; }
     }
 
-    /// <summary>What each provider cost in the last 30 days, one per line. Empty when nothing is known.</summary>
-    public string CostByProvider
+    /// <summary>What each provider cost in the last 30 days, the most first. Empty when nothing is known.</summary>
+    public IReadOnlyList<(string Name, double Usd)> CostByProvider
     {
-        get
-        {
-            lock (_usageLock)
-                return string.Join('\n', RollingUsageLedger.ByProvider(_settings.MonthlyUsageBuckets)
-                    .Select(p => $"{p.Name} {new TokenUsageStats(TotalEstimatedUsd: p.Usd).FormattedCost}"));
-        }
+        get { lock (_usageLock) return RollingUsageLedger.ByProvider(_settings.MonthlyUsageBuckets); }
     }
 
     /// <param name="provider">Who is paid for it.</param>
     public void RecordUsage(int inputTokens, int cachedReadTokens, int outputTokens, double estimatedUsd, string provider)
     {
+        // The plan has paid for it already, whatever it may have cost.
+        if (provider == BensonPro.Name) estimatedUsd = 0;
         lock (_usageLock)
         {
             _usageStats = new TokenUsageStats(
@@ -1465,7 +1547,7 @@ public sealed partial class AppState : INotifyPropertyChanged
         ReplyAnchorPoint = anchor;
         Drop.Answered();
         ReplyText = clean;
-        if (VoiceReplyChoice != DarianVoiceChoice.Off) ReplySpeakRequested?.Invoke(clean, false);
+        if (SpeaksAloud) ReplySpeakRequested?.Invoke(clean, false);
     }
 
     public void RefreshReplySurfaceLuminance(RectD globalRect)
@@ -1525,7 +1607,10 @@ public sealed partial class AppState : INotifyPropertyChanged
     {
         var clean = PrivacyRedactor.RedactText(text).Trim();
         if (clean.Length == 0) return;
+        bool isHeard = speak;
+        speak = speak && LiveTells?.Invoke(clean, isError) != true;
         RepliesShown++;
+        Replied?.Invoke(clean, isError);
 
         bool invitesAnswer = ShortAnswerWindow.ReplyInvitesAnswer(clean);
         // Keep every reply card as one unified text block (what was heard stays in the log and tooltip).
@@ -1562,7 +1647,7 @@ public sealed partial class AppState : INotifyPropertyChanged
         ReplyAction = hasAction ? action : null;
         ReplyAnchorPoint = anchor;
         ReplyAvoidRect = avoidRect;
-        IsReplyOnlySpoken = speak && (IsReplyOnlySpoken || !continues) && IsEnoughToHear(clean, hasAction, isError);
+        IsReplyOnlySpoken = isHeard && (IsReplyOnlySpoken || !continues) && IsEnoughToHear(clean, hasAction, isError);
         Drop.Answered();
         ReplyText = display;
         LastReplyText = display;
@@ -1572,7 +1657,7 @@ public sealed partial class AppState : INotifyPropertyChanged
         else
             ShortAnswerWindow.Close();
 
-        if (speak && VoiceReplyChoice != DarianVoiceChoice.Off)
+        if (speak && SpokenVoice != DarianVoiceChoice.Off)
         {
             ReplySpeakRequested?.Invoke(clean, true);
         }

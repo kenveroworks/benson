@@ -652,7 +652,7 @@ public sealed class PortalAndShortcutTests
             [ShortcutUse.OnOff] = KeyCombo.Parse("Ctrl+Alt+J")!
         };
         Assert.That(GnomeShortcuts.Shortcuts.Select(s => GnomeShortcuts.Binding(keys, s.Use)),
-            Is.EqualTo(new[] { "<Control><Shift>space", "<Super>F4", "<Control><Alt>j", "" }), "and none for what has no key");
+            Is.EqualTo(new[] { "<Control><Shift>space", "<Super>F4", "<Control><Alt>j", "", "", "" }), "and none for what has no key");
         foreach (var shortcut in GnomeShortcuts.Shortcuts)
             Assert.That(Benson.Linux.App.InstanceChannel.CommandForArgs([shortcut.Flag]), Is.EqualTo(shortcut.Flag[2..]), "the running app knows it");
     }
@@ -664,8 +664,8 @@ public sealed class PortalAndShortcutTests
         var existing = GnomeShortcuts.ParseList("['/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom0/']");
         var list = GnomeShortcuts.WithBensonEntries(existing);
         Assert.That(list[0], Does.EndWith("custom0/"));
-        Assert.That(list, Has.Count.EqualTo(5));
-        Assert.That(GnomeShortcuts.WithBensonEntries(list), Has.Count.EqualTo(5));
+        Assert.That(list, Has.Count.EqualTo(1 + GnomeShortcuts.Shortcuts.Length));
+        Assert.That(GnomeShortcuts.WithBensonEntries(list), Has.Count.EqualTo(list.Count));
         string formatted = GnomeShortcuts.FormatList(list);
         Assert.That(GnomeShortcuts.ParseList(formatted), Is.EqualTo(list));
         Assert.That(formatted, Does.StartWith("['/org/gnome"));
@@ -679,7 +679,7 @@ public sealed class LinuxPromptTests
     public void LinuxPromptNamesLinuxKeysAndStaysLean()
     {
         string p = Benson.Core.Networking.JarvisPrompts.SystemPrompt;
-        Assert.That(p, Does.Contain("lives on this Linux computer"));
+        Assert.That(p, Does.Contain("on this Linux computer"));
         Assert.That(p, Does.Contain("Super"));
         Assert.That(p, Does.Contain("Ctrl+Shift+V"));
         Assert.That(p, Does.Contain("AT-SPI"));

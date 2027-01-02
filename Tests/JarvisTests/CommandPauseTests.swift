@@ -52,6 +52,22 @@ final class CommandPauseTests: XCTestCase {
         XCTAssertTrue(pass.includes(commit), "only the quiet at the end of speech came after it")
     }
 
+    /// The "ts" of "sheets" is as quiet as a pause, and comes when the pass has begun.
+    func testTheSoftEndOfAWordIsHeardToo() {
+        var pass = pass
+        XCTAssertFalse(pass.misses(softEnd: 80_000), "where it ends is not known")
+        pass.end = 72_000
+        XCTAssertFalse(pass.misses(softEnd: 0))
+        XCTAssertFalse(pass.misses(softEnd: 72_600))
+        XCTAssertTrue(pass.misses(softEnd: 73_600))
+        // For the length of a syllable. What is that quiet for longer is somebody else.
+        var voice = FrontVoice()
+        XCTAssertNil(voice.isSomebodyElse(rms: 0.1, isSpeech: true, pauseBelow: 0.02, now: 10))
+        XCTAssertEqual(voice.isSomebodyElse(rms: 0.01, isSpeech: true, pauseBelow: 0.02, now: 10.2), 10)
+        XCTAssertTrue(voice.maySoftlyEnd(now: 10.2))
+        XCTAssertFalse(voice.maySoftlyEnd(now: 10.4))
+    }
+
     /// "Mute" right behind a command counts at once, though the pass hears both together.
     func testWhatWasSaidBehindACommandIsKnown() {
         func mutes(_ heard: String, _ command: String) -> Bool {

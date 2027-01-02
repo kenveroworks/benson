@@ -20,7 +20,7 @@ public sealed partial class WakeAndSttController
 
     /// <summary>Whether anything may happen on the words so far. What plays may be what is heard.</summary>
     private bool MayActOnLiveWordsLocked(bool isHeld, bool isAnswering) =>
-        _capturedViaManualTrigger || _capturedViaPushToTalk || (!isHeld && (_capturedViaWakeWord || !isAnswering));
+        _capturedViaManualTrigger || _capturedViaPushToTalk || ((!isHeld || IsRestOfCommandLocked) && (_capturedViaWakeWord || !isAnswering));
 
     private void MuteOnceSaid()
     {

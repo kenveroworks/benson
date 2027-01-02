@@ -135,7 +135,7 @@ public sealed class DeepSeekTests
     {
         using var folder = new NameCheckTests.TempFolder();
         var state = folder.NewState(new InMemorySecretStore());
-        Assert.That(OpenRouterSignIn.FirstShown(state), Is.EqualTo(LLMProviderChoice.OpenRouter));
+        Assert.That(OpenRouterSignIn.FirstShown(state), Is.EqualTo(LLMProviderChoice.Pro));
         state.ProviderChoice = LLMProviderChoice.DeepSeek;
         Assert.That(OpenRouterSignIn.FirstShown(state), Is.EqualTo(LLMProviderChoice.DeepSeek));
     }

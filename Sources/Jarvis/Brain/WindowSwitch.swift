@@ -1,10 +1,15 @@
 import AppKit
 import Foundation
+import os
 
 /// "Switch back to Claude" while Claude runs in a terminal window: which open window is meant, by the names in its title.
-/// "Open" and "go to" ask for the app or the site itself first and are not looked at here.
+/// "Open" and "go to" ask for the app or the site itself first. "Go to" is only looked at here when a program of that name
+/// runs in a terminal at that moment: then it is there already, and the site would be something else.
 enum WindowSwitch {
     typealias Window = NativeOSTools.WindowSummary
+
+    /// What runs in terminals now (`TerminalPrograms`). Tests replace it.
+    static let programs = OSAllocatedUnfairLock<@Sendable () -> Set<String>>(initialState: { TerminalPrograms.names() })
 
     struct Match: Equatable, Sendable {
         let window: Window
@@ -35,16 +40,30 @@ enum WindowSwitch {
     private static let fewestLetters = 3
 
     /// The words that follow "switch to", "go back to", "take me back to" at the start of `words`. Nil when it starts with
-    /// anything else.
-    private static func following(_ words: [String]) -> (rest: [String], turns: Bool)? {
+    /// anything else. `runs`: it was "go to", and what follows runs in a terminal.
+    private static func following(_ words: [String]) -> (rest: [String], turns: Bool, runs: Bool)? {
         for count in stride(from: min(5, words.count - 1), through: 1, by: -1) {
             let way = Array(words.prefix(count)), turns = SwitchBackCommand.turning.contains(way[0])
-            guard turns || way.contains("back") || way[0] == "return", DesktopCommand.ways.contains(way.joined(separator: " ")) else { continue }
+            guard DesktopCommand.ways.contains(way.joined(separator: " ")) else { continue }
             var rest = Array(words.dropFirst(count))
             if rest.count > 1, ["the", "my", "that", "our"].contains(rest[0]) { rest.removeFirst() }
-            return (rest, turns)
+            if turns || way.contains("back") || way[0] == "return" { return (rest, turns, false) }
+            if runsInATerminal(rest) { return (rest, true, true) }
         }
         return nil
+    }
+
+    private static func runsInATerminal(_ rest: [String]) -> Bool {
+        let said = (1...3).filter { $0 <= rest.count }.map { NameMatcher.joined(rest.prefix($0).joined()) }.filter { $0.count >= fewestLetters }
+        guard !said.isEmpty else { return false }
+        return !programs.withLock { $0 }().isDisjoint(with: said)
+    }
+
+    /// The window as the model is told of it. A terminal rarely says which program runs in it, and the model then looks for the
+    /// site of that name although the right window is in front.
+    static func label(_ target: SpeculativeTarget) -> String {
+        guard case .window(_, let name, let app) = target, SafetyGate.isTerminalApp(app), runsInATerminal(name.split(separator: " ").map(String.init)) else { return target.displayLabel }
+        return "\(target.displayLabel), in which \(name.prefix(60)) is running (this is the one the user means, also when nothing on screen says its name)"
     }
 
     static func begins(_ command: String) -> Bool { following(DesktopCommand.withoutLeadIn(command)) != nil }
@@ -102,12 +121,15 @@ enum WindowSwitch {
     ///   once another word has begun that cannot belong to it.
     static func window(in command: String, open: [Window], front: pid_t?, isOver: Bool) -> Match? {
         let asked = DesktopCommand.withoutLeadIn(command), words = (isOver ? DesktopCommand.bareWords(of: command) : nil) ?? asked
-        guard let (rest, turns) = following(words) else { return nil }
+        guard let (rest, turns, runs) = following(words) else { return nil }
         let before = DesktopCommand.split(command).count - asked.count + words.count - rest.count
-        let windows = behind(open, front: front, turns: turns)
+        // Who is asked to go to it and is there already stays.
+        let windows = runs ? open.filter { SafetyGate.isTerminalApp($0.appName) } : behind(open, front: front, turns: turns)
         for length in stride(from: min(longestName, rest.count), through: 1, by: -1) {
             let said = NameMatcher.joined(rest.prefix(length).joined())
-            guard said.count >= fewestLetters, let window = windows.first(where: { goesBy(said, $0) }) else { continue }
+            guard said.count >= fewestLetters else { continue }
+            // Some terminals show only what the program is busy with: then it is the one that was used last.
+            guard let window = windows.first(where: { goesBy(said, $0) }) ?? (runs && runsInATerminal([said]) ? windows.first : nil) else { continue }
             // The browser was used after any such window, and shows a page of that name: that one is meant.
             let isApp = NameMatcher.joined(window.appName) == said
             // An app that is in front already stays as it is.
@@ -144,7 +166,7 @@ enum WindowSwitch {
     /// "Switch back to clone": the open window whose name clearly sounds like it. `known`: the apps and sites there are. One
     /// that has exactly that name, or sounds much more like it, is meant instead.
     static func closest(to command: String, open: [Window], front: pid_t?, known: [NamedThing]) -> Match? {
-        guard let step = SpokenPlaces.steps(of: command).first, let words = DesktopCommand.bareWords(of: step), let (rest, turns) = following(words),
+        guard let step = SpokenPlaces.steps(of: command).first, let words = DesktopCommand.bareWords(of: step), let (rest, turns, _) = following(words),
               rest.count <= 5, !rest.contains(where: pages.contains) else { return nil }
         let heard = SpokenPlaces.withoutKind(rest.joined(separator: " ")), said = NameMatcher.joined(heard)
         guard said.count >= fewestLetters, !SpokenPlaces.isKnownName(heard), !known.contains(where: { NameMatcher.joined($0.name) == said }) else { return nil }
@@ -181,7 +203,7 @@ enum WindowSwitch {
     /// that was in front later, and the tab when neither was: it is nearer. Its place among `tabs`, nil for the window.
     static func tab(in command: String, besides match: Match, tabs: [(title: String, isShown: Bool)], seen: SeenInFront) -> Int? {
         guard !match.isApp, let step = SpokenPlaces.steps(of: command).first,
-              let (rest, _) = following(DesktopCommand.bareWords(of: step) ?? DesktopCommand.withoutLeadIn(step)) else { return nil }
+              let (rest, _, runs) = following(DesktopCommand.bareWords(of: step) ?? DesktopCommand.withoutLeadIn(step)), !runs else { return nil }
         let heard = SpokenPlaces.withoutKind(rest.joined(separator: " ")), said = NameMatcher.joined(heard), called = NameMatcher.joined(match.name)
         let sounds = SoundMatch.pronunciations(of: heard)
         let enough = max(needed, NameMatcher.likeness(said, sounds, match.name))

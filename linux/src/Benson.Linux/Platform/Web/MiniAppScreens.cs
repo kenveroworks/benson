@@ -56,7 +56,7 @@ internal sealed class MiniAppScreens(string folder) : IMiniAppScreens
     public SealedPages Pages { get; } = new(folder);
     public string Engine => WebKit.Version;
     public IMiniAppScreen Make(MiniAppWindow window, int others) => new MiniAppScreen(window, Pages, others);
-    public async Task<ISealedPage?> MakeSealedPageAsync() => await Pages.MakeAsync(new SizeD(300, 330)).ConfigureAwait(false);
+    public async Task<ISealedPage?> MakeSealedPageAsync(string? saved = null) => await Pages.MakeAsync(new SizeD(480, 640), saved).ConfigureAwait(false);
 }
 
 /// <summary>One mini app in a window that floats above the others and takes the keyboard only when the user clicks in it.</summary>

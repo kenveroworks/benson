@@ -1,10 +1,51 @@
 import Foundation
+import os
 import XCTest
 @testable import JarvisCore
 
 /// The settings that became automatic or were removed: the migration of saved values, the fixed behaviour that
 /// replaced each switch, the speech language plan and the sensitive sites.
 final class SettingsSimplificationTests: XCTestCase {
+
+    func testOnlyTimeTogetherCounts() {
+        var time = TimeTogether()
+        XCTAssertEqual(time.turned(to: .listening, at: 1_000), 0, "it waited")
+        XCTAssertEqual(time.turned(to: .thinking, at: 1_004), 4)
+        XCTAssertEqual(time.turned(to: .acting, at: 1_006), 2)
+        XCTAssertEqual(time.turned(to: .confirming, at: 1_206), 200)
+        XCTAssertEqual(time.turned(to: .sleeping, at: 2_206), TimeTogether.longestWait, "nobody answered")
+        XCTAssertEqual(time.turned(to: .sleeping, at: 9_000), 0)
+        XCTAssertEqual([0, 20, 95, 3_600, 24_060].map(TimeTogether.text), ["0 min", "< 1 min", "2 min", "1 h", "6 h 41 min"])
+    }
+
+    func testTheTimeOfEachDayIsKeptBesideWhatItCost() throws {
+        let now = Date(timeIntervalSince1970: 1_780_000_000), day = 86_400.0
+        var buckets = RollingUsageLedger.recordTime(into: [], seconds: 60, commands: 1, now: now - 40 * day)
+        buckets = RollingUsageLedger.recordTime(into: buckets, seconds: 300, now: now - 3 * day)
+        buckets = RollingUsageLedger.record(into: buckets, inputTokens: 1, cachedReadTokens: 0, outputTokens: 1, estimatedUSD: 0.5, provider: "OpenRouter", now: now)
+        buckets = RollingUsageLedger.recordTime(into: buckets, seconds: 30, commands: 1, now: now)
+        buckets = RollingUsageLedger.recordTime(into: buckets, seconds: 30, commands: 1, now: now)
+        buckets = try JSONDecoder().decode([DailyUsageBucket].self, from: JSONEncoder().encode(buckets))
+        let today = RollingUsageLedger.time(in: buckets, days: 1, now: now), month = RollingUsageLedger.time(in: buckets, days: 30, now: now)
+        XCTAssertEqual([today.seconds, month.seconds], [60, 360])
+        XCTAssertEqual([today.commands, month.commands], [2, 2])
+        XCTAssertEqual(RollingUsageLedger.aggregate(buckets, now: now).totalEstimatedUSD, 0.5)
+        // What an earlier version kept has no time in it.
+        let old = try JSONDecoder().decode([DailyUsageBucket].self, from: JSONEncoder().encode([DailyUsageBucket(dayKey: "2026-05-28", stats: TokenUsageStats())]))
+        XCTAssertNil(old[0].seconds)
+    }
+
+    func testACostReadsLikeAPriceTag() {
+        XCTAssertEqual(CostParts(0).text, "$0.00")
+        XCTAssertEqual(CostParts(0.0002).text, "<0.1\u{00A2}")
+        XCTAssertEqual(CostParts(0.0047).text, "0.5\u{00A2}")
+        XCTAssertEqual(CostParts(0.0994).text, "9.9\u{00A2}")
+        XCTAssertEqual(CostParts(0.0996).text, "$0.10")
+        XCTAssertEqual(CostParts(1_204.5).text, "$1204.50")
+        XCTAssertEqual(CostParts(-.infinity).text, "$0.00")
+        let cost = CostParts(14.4651)
+        XCTAssertEqual([cost.sign, cost.whole, cost.rest], ["$", "14", ".47"])
+    }
 
     // MARK: - Migration
 
@@ -97,6 +138,22 @@ final class SettingsSimplificationTests: XCTestCase {
         XCTAssertEqual(defaults.object(forKey: "jarvis.enableChimes") as? Bool, true)
     }
 
+    /// Version 4: what someone had switched on goes, and so does the key of the Google helper model, once.
+    func testTheChoicesBensonMakesItselfAreForgottenAndTheGoogleKeyIsDeletedOnce() {
+        for version in [0, 3, 4] {
+            let defaults = freshDefaults(), deleted = OSAllocatedUnfairLock(initialState: [KeychainStore.Account]())
+            defaults.set(version, forKey: SettingsMigration.versionKey)
+            defaults.set(true, forKey: "jarvis.enableChimes")
+            for key in SettingsMigration.choicesBensonMakesKeys { defaults.set(true, forKey: key) }
+            for _ in 1...2 {
+                SettingsMigration.run(defaults) { account in deleted.withLock { $0.append(account) } }
+            }
+            for key in SettingsMigration.choicesBensonMakesKeys { XCTAssertEqual(defaults.object(forKey: key) == nil, version < 4, key) }
+            XCTAssertEqual(deleted.withLock { $0 }, version < 4 ? [.geminiDecision] : [])
+            if version == 3 { XCTAssertEqual(defaults.object(forKey: "jarvis.enableChimes") as? Bool, true) }
+        }
+    }
+
     func testTheLocalClickModelsDownloadAndLogsAreDeletedAndNothingElse() throws {
         let files = FileManager.default
         let root = files.temporaryDirectory.appendingPathComponent("benson-retired-\(UUID().uuidString)", isDirectory: true)
@@ -162,6 +219,12 @@ final class SettingsSimplificationTests: XCTestCase {
         XCTAssertFalse(state.preferActiveWindowCrop)
         XCTAssertEqual(state.screenshotHistoryTurns, 2)
         XCTAssertEqual(state.systemAudioBufferSeconds, 90)
+        XCTAssertFalse(state.backgroundModeEnabled)
+        XCTAssertFalse(state.enableBrowserCDP)
+        XCTAssertFalse(state.enableSystemAudioEar)
+        XCTAssertFalse(state.anthropicServerWebSearch)
+        XCTAssertFalse(state.numberedMarksForCustomModels)
+        XCTAssertEqual(state.customCoordinateSpace, .auto)
         XCTAssertTrue(LatencySettings.skipNavigationScreenshot)
         XCTAssertTrue(LatencySettings.dropEarlierCommandScreenshots)
         XCTAssertEqual(state.sttMode, state.isEarlybirdAvailable ? .earlybird : .appleLocal)
@@ -194,17 +257,10 @@ final class SettingsSimplificationTests: XCTestCase {
     @MainActor
     func testOpenMicOverlapNeedsAHelperKey() {
         let state = AppState.shared
-        let (jev, gemini) = (state.hasJevKey, state.hasGeminiDecisionKey)
-        defer {
-            state.hasJevKey = jev
-            state.hasGeminiDecisionKey = gemini
-        }
+        let jev = state.hasJevKey
+        defer { state.hasJevKey = jev }
         state.hasJevKey = false
-        state.hasGeminiDecisionKey = false
         XCTAssertFalse(state.useSpeculativeTriageOverlap)
-        state.hasGeminiDecisionKey = true
-        XCTAssertTrue(state.useSpeculativeTriageOverlap)
-        state.hasGeminiDecisionKey = false
         state.hasJevKey = true
         XCTAssertTrue(state.useSpeculativeTriageOverlap)
     }

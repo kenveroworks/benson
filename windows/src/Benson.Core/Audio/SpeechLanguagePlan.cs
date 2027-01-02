@@ -11,7 +11,7 @@ namespace Benson.Core.Audio;
 /// The Parakeet voice pack is English (v2) when the first preferred language is English and Multilingual (v3, the
 /// Mac's "Ultra") otherwise; a model already on disk that covers it is kept instead of downloading the other one. Commands in a language the voice pack does not cover are transcribed by the system
 /// speech engine when it has that language (Windows Speech; Linux has none), while Earlybird still hears the wake
-/// phrase.
+/// phrase. Who is not understood well that way picks their language in Settings, and then TinyASR transcribes the commands.
 /// </summary>
 public sealed record SpeechLanguagePlan(IReadOnlyList<string> PreferredLanguages, IReadOnlySet<string> SystemEngineLanguages)
 {
@@ -39,12 +39,28 @@ public sealed record SpeechLanguagePlan(IReadOnlyList<string> PreferredLanguages
 
     private IEnumerable<string> Codes => PreferredLanguages.Select(LanguageCode).Where(c => c.Length > 0);
 
-    /// <summary>The language the person most likely speaks: the first preferred one, or English.</summary>
-    public string PrimaryLanguage => Codes.FirstOrDefault() ?? "en";
+    /// <summary>The language picked in Settings, when its file is on this computer.</summary>
+    public SpokenLanguage? Picked { get; init; }
+
+    /// <summary>The first preferred language, or English. The voice pack goes by it, whatever was picked in Settings.</summary>
+    private string ComputerLanguage => Codes.FirstOrDefault() ?? "en";
+
+    /// <summary>"Japanese".</summary>
+    public string ComputerLanguageName
+    {
+        get
+        {
+            try { return CultureInfo.GetCultureInfo(ComputerLanguage).EnglishName; }
+            catch (CultureNotFoundException) { return ComputerLanguage; }
+        }
+    }
+
+    /// <summary>The language the person most likely speaks: the one they picked, else the first preferred one, or English.</summary>
+    public string PrimaryLanguage => Picked is { } picked ? LanguageCode(picked.Code) : ComputerLanguage;
 
     /// <summary>The first preferred language tag as written ("ja-JP"), for picking a system recognizer.</summary>
     public string PrimaryLanguageTag =>
-        PreferredLanguages.FirstOrDefault(t => LanguageCode(t).Length > 0)?.Trim().Replace('_', '-') ?? "en-US";
+        Picked?.Code ?? PreferredLanguages.FirstOrDefault(t => LanguageCode(t).Length > 0)?.Trim().Replace('_', '-') ?? "en-US";
 
     /// <summary>
     /// The live words come from a small English model. In any other language they are guesses that only show that somebody
@@ -56,10 +72,10 @@ public sealed record SpeechLanguagePlan(IReadOnlyList<string> PreferredLanguages
 
     /// <summary>
     /// Commands go to the system speech engine only for a primary language the voice pack does not cover and the
-    /// system engine does.
+    /// system engine does. TinyASR stands in for it in a language that was picked in Settings.
     /// </summary>
     public bool UsesSystemEngineForCommands =>
-        !ParakeetCoversPrimaryLanguage && SystemEngineLanguages.Contains(PrimaryLanguage);
+        Picked is not null || !ParakeetCoversPrimaryLanguage && SystemEngineLanguages.Contains(PrimaryLanguage);
 
     /// <summary>
     /// English (v2) when the first preferred language is English, whatever others follow: it hears English commands best.
@@ -67,7 +83,7 @@ public sealed record SpeechLanguagePlan(IReadOnlyList<string> PreferredLanguages
     /// </summary>
     public ParakeetModelChoice ParakeetChoice(bool hasV2Cached, bool hasV3Cached)
     {
-        if (PrimaryLanguage != "en") return ParakeetModelChoice.MultilingualV3;
+        if (ComputerLanguage != "en") return ParakeetModelChoice.MultilingualV3;
         if (hasV3Cached && !hasV2Cached) return ParakeetModelChoice.MultilingualV3;
         return ParakeetModelChoice.EnglishV2;
     }

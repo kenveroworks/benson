@@ -380,14 +380,10 @@ public sealed class JarvisMcpServer
         var excluded = PrivacyAppPolicy.ParseExcludedAppNames(s.ExcludedPrivacyApps);
         SensitiveSiteGuard.Shared.UpdateUserEntries(SensitiveSites.SplitEntries(s.ExcludedPrivacyApps));
         SensitiveSiteGuard.Shared.Refresh();
-        return (true, excluded, s.BackgroundModeEnabled);
+        return (true, excluded, DefaultBackground: false);
     }
 
-    private string? JevKeyIfInUse() =>
-        _secrets.Load(SecretAccount.Jev) is { Length: > 0 } key &&
-        HelperModels.InUse(SettingsStore.Load().HelperModel, _secrets.Exists(SecretAccount.GeminiDecision), hasJevKey: true, SettingsStore.Load().ProviderChoice) == HelperModelChoice.Jev
-            ? key
-            : null;
+    private string? JevKey() => _secrets.Load(SecretAccount.Jev) is { Length: > 0 } key ? key : null;
 
     private static (bool Enabled, HashSet<string> ExcludedApps, bool DefaultBackground) NormalizePrivacyPrefs(
         (bool Enabled, HashSet<string> ExcludedApps, bool DefaultBackground) raw)
@@ -612,7 +608,7 @@ public sealed class JarvisMcpServer
                     {
                         hitPt = hit.Center;
                     }
-                    else if (JevKeyIfInUse() is { } jevKey)
+                    else if (JevKey() is { } jevKey)
                     {
                         if (IsProtectedOrPrivacyBlocked(front.AppName, front.ProcessName, front.Pid, prefs))
                             return TextContent("Blocked by Benson SafetyGate: target app is protected by Privacy Shield", isError: true);

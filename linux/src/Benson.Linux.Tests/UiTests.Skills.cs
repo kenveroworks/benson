@@ -53,9 +53,10 @@ public sealed partial class UiTests
         var skills = new SkillEditing(new SkillStore(Path.Combine(_dir, "skills.json"), () => state.UsesSkills), static () => "Firefox", static app => app);
         var settings = new SettingsWindow(Host(state, secrets, skills));
         settings.Show();
-        Assert.That(PartsOf(settings).OfType<TabItem>().Select(static t => (t.Header as TextBlock)?.Text),
-            Is.EqualTo(new[] { "Setup", "Voice", "Shortcuts", "Skills", "Schedule", "Privacy & Safety", "About" }));
-        settings.ShowTab(3);
+        // Its card on the Features page opens it, and "Features" leads back.
+        settings.Go(SettingsTab.Features);
+        Dispatcher.UIThread.RunJobs();
+        PartsOf(settings).OfType<Button>().Single(static b => b.Name == "FeatureCard" && b.Tag is SettingsFeature.Skills).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Dispatcher.UIThread.RunJobs();
         var page = PartsOf(settings).OfType<SkillsPage>().Single();
         Assert.That(TextsOf(page), Does.Contain(SkillSettingsText.EmptyTitle).And.Contain(SkillSettingsText.Examples[0].Title));
@@ -122,10 +123,12 @@ public sealed partial class UiTests
             var signIn = new ChatGPTSignIn(state, url => { opened.Add(url); return Task.FromResult(false); }, new HttpClient(new Answers(models)));
             var window = new SettingsWindow(Host(state, secrets, chatGPT: signIn) with { OpenBrowser = url => { opened.Add(url); return Task.FromResult(true); } });
             window.Show();
+            window.Go(SettingsTab.Model, null, SettingsWindow.Part.Advanced);
             return window;
         }
         var settings = Open();
         ComboBox Combo(string name) => PartsOf(settings).OfType<ComboBox>().Single(c => c.Name == name);
+        void PickProvider(string name) => Combo("ProviderCombo").SelectedItem = Combo("ProviderCombo").Items.OfType<ComboBoxItem>().Single(i => Equals(i.Content, name));
         ChatGPTPanel? Panel() => PartsOf(settings).OfType<ChatGPTPanel>().SingleOrDefault();
         bool ShowsKey() => PartsOf(settings).OfType<TextBox>().Any(static b => b.Watermark == "Paste your API key" && b.IsEffectivelyVisible);
         void Wait(Func<bool> until)
@@ -139,7 +142,6 @@ public sealed partial class UiTests
         }
 
         // By key at first, and the rows of the plan only once that is chosen.
-        settings.ShowTab(0);
         Dispatcher.UIThread.RunJobs();
         Assert.That((Panel() is null, ShowsKey()), Is.EqualTo((true, true)));
         Combo("OpenAIAccessCombo").SelectedIndex = 1;
@@ -170,10 +172,10 @@ public sealed partial class UiTests
         Assert.That(opened[^1].AbsoluteUri, Is.EqualTo(ChatGPTOAuth.UsageUrl));
 
         // Another provider and back: OpenAI comes back the way it was used.
-        Combo("ProviderCombo").SelectedIndex = 1;
+        PickProvider("Anthropic");
         Dispatcher.UIThread.RunJobs();
         Assert.That((state.ProviderChoice, Panel() is null), Is.EqualTo((LLMProviderChoice.Anthropic, true)));
-        Combo("ProviderCombo").SelectedIndex = 2;
+        PickProvider("OpenAI");
         Dispatcher.UIThread.RunJobs();
         Assert.That((state.ProviderChoice, Panel() is null), Is.EqualTo((LLMProviderChoice.ChatGPT, false)));
 

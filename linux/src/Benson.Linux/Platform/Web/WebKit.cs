@@ -93,6 +93,7 @@ internal static class WebKit
     [DllImport(Lib)] public static extern void webkit_web_view_load_html(IntPtr view, [MarshalAs(UnmanagedType.LPUTF8Str)] string html, IntPtr address);
     [DllImport(Lib)] public static extern void webkit_web_view_reload(IntPtr view);
     [DllImport(Lib)] public static extern void webkit_web_view_stop_loading(IntPtr view);
+    [DllImport(Lib)] public static extern void webkit_web_view_terminate_web_process(IntPtr view);
     [DllImport(Lib)] public static extern int webkit_web_view_can_go_back(IntPtr view);
     [DllImport(Lib)] public static extern void webkit_web_view_go_back(IntPtr view);
     [DllImport(Lib)] private static extern void webkit_web_view_call_async_javascript_function(IntPtr view, [MarshalAs(UnmanagedType.LPUTF8Str)] string body, nint length, IntPtr arguments, [MarshalAs(UnmanagedType.LPUTF8Str)] string? world, IntPtr source, IntPtr cancellable, IntPtr callback, IntPtr data);

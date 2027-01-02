@@ -58,19 +58,19 @@ public sealed partial class WakeAndSttController
                             return;
                         case AnswerPause.Step.Hear or AnswerPause.Step.Count:
                             bool isHeld = IsHeldForMedia;
-                            string heard = await HearAnswerAsync(question, asked, live, wordSeconds, isHeld, token).ConfigureAwait(false);
+                            var (heard, isSecondHearing) = await HearAnswerAsync(question, asked, live, wordSeconds, isHeld, token).ConfigureAwait(false);
                             if (!IsStillAsked(question)) return;
                             bool isYes = IsClearYes(heard, question.IsMessage, isHeld, _appState.WakeWord, VoiceLexicon.Active, PlainYesNeedsName);
                             if (step == AnswerPause.Step.Hear)
                             {
-                                if (isYes) pause.IsYes();
+                                if (isYes) pause.IsYes(isSecondHearing && question.IsMessage ? AnswerPause.MessageMs : AnswerPause.CountMs);
                                 bool wentOn;
                                 lock (_audioLock) wentOn = LastSaidAtLocked > loudAt;
                                 if (!isYes || !wentOn) _appState.YesIsComing(isYes);
                             }
                             else if (question.IsMessage)
                             {
-                                if (!isYes) break;
+                                if (!isYes || isSecondHearing) break;
                                 TakeYes(question, token);
                                 return;
                             }
@@ -87,7 +87,7 @@ public sealed partial class WakeAndSttController
     private double LastSaidAtLocked => _vad.HasSpeech ? _vad.LastSpeechAtSeconds : 0;
 
     /// <summary>What was said since the question. <paramref name="wordSeconds"/>: how far back the last thing said reaches.</summary>
-    private async Task<string> HearAnswerAsync(
+    private async Task<(string Text, bool IsSecondHearing)> HearAnswerAsync(
         PendingConfirmation question, long asked, string live, double wordSeconds, bool isHeld, CancellationToken token)
     {
         short[] all, word;
@@ -99,13 +99,29 @@ public sealed partial class WakeAndSttController
             word = _ring.ReadRange(Math.Max(asked, end - (long)(wordSeconds * 16_000)), end, _muteEndCursor);
         }
         string? heard = await HearAgainAsync(all, token).ConfigureAwait(false);
-        // Without a speech engine for whole sentences, the live words are all there is.
-        if (question.IsMessage) return heard ?? live;
         var lexicon = VoiceLexicon.Active;
+        async Task<bool> IsAllow() => !_appState.UsesSystemSpeechForCommands && await SpokenLeadIn.IsAllowAsync(word, lexicon, clip => HearAgainAsync(clip, token)).ConfigureAwait(false);
+        (string, bool) Allow()
+        {
+            _appState.AppendLog($"Heard {VoiceTurnPolicy.AnswerForLog(heard ?? string.Empty)} at the question, and \"allow\" when it was heard again");
+            return ("Allow", true);
+        }
+        if (question.IsMessage)
+        {
+            // Without a speech engine for whole sentences, the live words are all there is.
+            if (heard is null) return (live, false);
+            // What else is said goes into the message or changes it, so only the strict way of hearing it again counts here. Where a
+            // yes needs Benson's name, it would not count.
+            return isHeld || PlainYesNeedsName || !IsStillAsked(question) || !SpokenLeadIn.MayBeAtAMessage(heard, word.Length / 16_000.0) ||
+                MessageAnswer.Read(heard, _appState.WakeWord, lexicon).Kind is MessageAnswerKind.Yes or MessageAnswerKind.No ||
+                !await IsAllow().ConfigureAwait(false) ? (heard, false) : Allow();
+        }
         if (isHeld || !_usingEarlybird || word.Length > (SpokenAnswer.LongestSeconds + 1) * 16_000 ||
             question.ButtonNamedIn(heard, _appState.WakeWord) is not null || VoiceTurnPolicy.ConfirmationAnswer(heard, lexicon) is not null ||
-            VoiceTurnPolicy.IsPlainYes(heard, _appState.WakeWord, lexicon) || _earlybird.SharedModel() is not { } model) return heard ?? string.Empty;
-        return SpokenAnswer.Hear(word, model, lexicon) ?? heard ?? string.Empty;
+            VoiceTurnPolicy.IsPlainYes(heard, _appState.WakeWord, lexicon) || _earlybird.SharedModel() is not { } model) return (heard ?? string.Empty, false);
+        (string text, bool isAnswer) = SpokenAnswer.Hear(word, model, lexicon);
+        if (isAnswer) return (text, false);
+        return !IsStillAsked(question) || SpokenLeadIn.Agree(text, heard ?? string.Empty) || !await IsAllow().ConfigureAwait(false) ? (heard ?? string.Empty, false) : Allow();
     }
 
     /// <summary>
@@ -130,7 +146,7 @@ public sealed partial class WakeAndSttController
             _lastProcessedTranscriptLength = 0;
             running = _isRunning;
         }
-        ConfirmationResolved?.Invoke(true);
+        ApproveAsHeard();
         if (running) BeginRecognitionSession();
     }
 

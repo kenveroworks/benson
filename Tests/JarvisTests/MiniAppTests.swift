@@ -36,6 +36,82 @@ final class MiniAppTests: XCTestCase {
         }
     }
 
+    /// 28 of 48 apps never got done on 31 December: the model had thought until there was no room left to write in.
+    func testItIsWrittenWithoutThinkingFirstAndWithRoomForABigOne() throws {
+        func body(_ route: SideRequest.Route) throws -> [String: Any] {
+            let request = MiniAppWriter.request(asked: "chess", changing: nil, route: route)
+            return request.body(url: try XCTUnwrap(SideRequest.url(route)))
+        }
+        let quick = try body(.init(api: .chat, modelID: OpenRouterCatalog.deepSeekFlashDecModel, key: "k", baseURL: OpenRouterCatalog.baseURL, routing: .init(denyDataCollection: true, zeroRetention: true, fastestFirst: true)))
+        XCTAssertEqual(quick["reasoning"] as? [String: String], ["effort": "none"])
+        XCTAssertNil(quick["reasoning_effort"])
+        XCTAssertEqual(quick["temperature"] as? Double, 0.2)
+        XCTAssertEqual(quick["max_tokens"] as? Int, 32_000)
+        let other = try body(.init(api: .chat, modelID: "some/model", key: "k", baseURL: OpenRouterCatalog.baseURL))
+        XCTAssertNil(other["temperature"], "not every model takes one")
+        let claude = try body(.init(api: .messages, modelID: "claude-haiku-5-5", key: "k"))
+        XCTAssertNil(claude["temperature"])
+        XCTAssertEqual(claude["max_tokens"] as? Int, 32_000)
+        XCTAssertEqual(try body(.init(api: .chat, modelID: "qwen", key: "", baseURL: "http://localhost:11434/v1"))["max_tokens"] as? Int, 16_000)
+    }
+
+    func testAPageThatDoesNotRunGoesBackWithItsError() async throws {
+        let route = SideRequest.Route(api: .messages, modelID: "m", key: "k")
+        var asked: [String] = [], answers: [SideRequest.Reply] = []
+        func write(_ slips: [String?]) async throws -> MiniApp {
+            asked = []
+            var slips = slips
+            return try await MiniAppWriter.write(asked: "a timer", changing: nil, name: "timer", route: route) { request in
+                asked.append(request.turns[0].text)
+                return answers.removeFirst()
+            } slips: { _ in slips.isEmpty ? nil : slips.removeFirst() }
+        }
+        answers = [.init(text: page(body: "one"))]
+        var app = try await write([nil])
+        XCTAssertTrue(app.html.contains("one"))
+        XCTAssertEqual(asked, ["a timer"])
+
+        answers = [.init(text: page(body: "one")), .init(text: page(body: "two"))]
+        app = try await write(["Can't find variable: letI (line 3)", nil])
+        XCTAssertTrue(app.html.contains("two"))
+        XCTAssertTrue(asked[1].contains("letI (line 3)") && asked[1].contains("a timer") && asked[1].contains("one"))
+
+        answers = (1...3).map { .init(text: page(body: "try \($0)")) }
+        app = try await write(["a", "b", "c"])
+        XCTAssertTrue(app.html.contains("try 3"), "after two times it is shown as it is")
+
+        answers = (1...3).map { .init(text: page(body: "try \($0)")) }
+        do {
+            _ = try await write(["a", "b", MiniAppSeal.endless])
+            XCTFail("one that never ends is not shown")
+        } catch { XCTAssertEqual(error as? MiniApp.Problem, .cutOff) }
+
+        answers = [.init(text: page(body: "one")), .init(text: "Sorry.")]
+        app = try await write(["a"])
+        XCTAssertTrue(app.html.contains("one"), "an answer without a page mends nothing")
+
+        answers = [.init(text: "<!doctype html><p>", wasCutOff: true), .init(text: page(body: "short"))]
+        app = try await write([nil])
+        XCTAssertTrue(asked[1].hasSuffix(MiniAppWriter.tooLong) && app.html.contains("short"))
+        answers = Array(repeating: .init(text: "<!doctype html><p>", wasCutOff: true), count: 2)
+        do { _ = try await write([nil]); XCTFail("broke off twice") } catch { XCTAssertEqual(error as? MiniApp.Problem, .cutOff) }
+    }
+
+    func testWhatStopsAPageIsFoundOutOfSight() async throws {
+        let fine = await MiniAppSeal.slips(in: page(body: "<p id=p></p><script>p.textContent = benson.saved; benson.save('x')</script>"), saved: "seven")
+        XCTAssertNil(fine)
+        let slip = await MiniAppSeal.slips(in: page(body: "<script>\nletI = I + 1</script>"))
+        XCTAssertTrue(slip?.contains("letI") == true && slip?.contains("In this line: letI = I + 1") == true, slip ?? "nil")
+        let broken = await MiniAppSeal.slips(in: page(body: "<script>const a = 1; const a = 2</script>"))
+        XCTAssertEqual(broken?.hasPrefix("SyntaxError"), true, broken ?? "nil")
+        let later = await MiniAppSeal.slips(in: page(body: "<script>addEventListener('load', () => { const a = 1; a = 2 })</script>"))
+        XCTAssertEqual(later?.hasPrefix("TypeError"), true, later ?? "nil")
+        let promise = await MiniAppSeal.slips(in: page(body: "<script>(async () => { null.x })()</script>"))
+        XCTAssertNotNil(promise)
+        let endless = await MiniAppSeal.slips(in: page(body: "<script>setTimeout(() => { for (;;) {} }, 10)</script>"))
+        XCTAssertEqual(endless?.contains("never ends"), true)
+    }
+
     func testEachProviderIsAskedInItsOwnWay() throws {
         func sent(_ route: SideRequest.Route, _ token: String = "test-token") throws -> (request: URLRequest, body: [String: Any]) {
             let request = try MiniAppWriter.request(asked: "a timer", changing: nil, route: route).request(token: token)

@@ -65,6 +65,19 @@ final class RestingTypeBarTests: XCTestCase {
             .hidden
         )
 
+        // The list the user asked for keeps the bar, also while Benson is off.
+        for (always, listening) in [(true, false), (false, true)] {
+            XCTAssertEqual(
+                StatusPillController.resolvedUnifiedBarMode(
+                    isTyping: false, isSteeringTyping: false, alwaysShowCommandBar: always,
+                    phase: .sleeping, isSessionAwake: false, isListeningEnabled: listening, isPausedForLock: false,
+                    hasPendingConfirmation: false, isScreenRecording: false, recordingCountdown: nil,
+                    canUndoLastTask: false, errorPillLabel: nil, pausedByUserTakeover: false, isGuideActive: false, isListAskedFor: true
+                ),
+                .ready(isOpenMic: false)
+            )
+        }
+
         // Open-mic shows ready(isOpenMic: true) even when alwaysShowCommandBar is off.
         XCTAssertEqual(
             StatusPillController.resolvedUnifiedBarMode(

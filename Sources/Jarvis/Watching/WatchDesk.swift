@@ -181,10 +181,12 @@ final class WatchDesk {
             }
             let answer: WatchQuestion.Answer?
             do {
-                let reply = try await means.ask(
-                    WatchQuestion.words(one.order, ownSteps: one.isBeforeOwnSteps ? one.ownSteps : nil, hasBefore: one.before != nil),
-                    (one.before.map { [SideRequest.Picture(name: "BEFORE", jpeg: $0)] } ?? []) + [SideRequest.Picture(name: "NOW", jpeg: shown)]
-                )
+                let reply = try await BensonPro.$together.withValue(id.uuidString.lowercased()) {
+                    try await means.ask(
+                        WatchQuestion.words(one.order, ownSteps: one.isBeforeOwnSteps ? one.ownSteps : nil, hasBefore: one.before != nil),
+                        (one.before.map { [SideRequest.Picture(name: "BEFORE", jpeg: $0)] } ?? []) + [SideRequest.Picture(name: "NOW", jpeg: shown)]
+                    )
+                }
                 self[id]?.order.spentUSD += reply.costUSD
                 answer = WatchQuestion.answer(in: reply.text)
             } catch {

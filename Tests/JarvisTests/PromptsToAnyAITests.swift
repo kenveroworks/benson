@@ -2,8 +2,8 @@ import Foundation
 import XCTest
 @testable import JarvisCore
 
-/// Benson passes on what the user asked it to tell an AI, reworded or not. It asks when the message holds something the user
-/// did not say, gives a risky order, or goes to people.
+/// Benson passes on what the user asked it to tell an AI, reworded or not: such a message has a plain question, and goes at
+/// once when they said to send it. One that holds something they did not say, or gives a risky order, is never let go.
 final class PromptsToAnyAITests: XCTestCase {
     private let page = "summarize this page"
 
@@ -13,6 +13,17 @@ final class PromptsToAnyAITests: XCTestCase {
         context.askedToSend = passesOn ?? OutboundSendPolicy.commandAsksToSend(said)
         context.mayPassOn = context.askedToSend
         return context
+    }
+
+    /// It is asked about like any message, may go without a question where the user allows that, and goes at once when they said so.
+    private func passes(_ context: SafetyOutboundContext, app: String = "Terminal", click: String? = nil, _ line: UInt = #line) {
+        let asked = risk(context, app: app, click: click)
+        XCTAssertEqual(asked?.message, context.recentTypedText, line: line)
+        XCTAssertEqual(asked?.isSensitive, false, context.recentTypedText, line: line)
+        XCTAssertNotNil(asked?.sendsTo, context.recentTypedText, line: line)
+        var told = context
+        told.saidToSendAtOnce = true
+        XCTAssertNil(risk(told, app: app, click: click), context.recentTypedText, line: line)
     }
 
     private func risk(_ context: SafetyOutboundContext, app: String = "Terminal", click: String? = nil) -> SafetyRisk? {
@@ -34,22 +45,23 @@ final class PromptsToAnyAITests: XCTestCase {
 
     func testWhatTheUserAskedToPassOnGoesReworded() {
         for (typed, said) in asked {
-            XCTAssertNil(risk(context(typed, said: said)), typed)
-            XCTAssertNil(risk(context(typed, said: said, title: "Gemini", host: "gemini.google.com"), app: "Google Chrome", click: "Send message"), typed)
-            XCTAssertNil(risk(context(typed, said: said, title: "ChatGPT"), app: "ChatGPT", click: "Send"), typed)
+            passes(context(typed, said: said))
+            passes(context(typed, said: said, title: "Gemini", host: "gemini.google.com"), app: "Google Chrome", click: "Send message")
+            passes(context(typed, said: said, title: "ChatGPT"), app: "ChatGPT", click: "Send")
         }
     }
 
     func testAnAIThatIsOnNoList() {
         let (typed, said) = asked[1]
         var unknown = context(typed, said: said, title: "Workspace")
-        XCTAssertNotNil(risk(unknown, app: "Some New Agent", click: "Send"), "nobody knows who gets it")
+        XCTAssertEqual(risk(unknown, app: "Some New Agent", click: "Send")?.isSensitive, true, "nobody knows who gets it")
         unknown.isAssistant = true
-        XCTAssertNil(risk(unknown, app: "Some New Agent", click: "Send"))
+        passes(unknown, app: "Some New Agent", click: "Send")
         var program = context(typed, said: said, title: "benson \u{2014} newagent \u{2014} 90\u{00D7}41")
         XCTAssertNotNil(risk(program))
         program.isAssistant = true
-        XCTAssertNil(risk(program))
+        passes(program)
+        XCTAssertEqual(risk(program)?.sendsTo?.name, "Newagent in the terminal")
         XCTAssertEqual(TerminalInputPolicy.unknownProgram(windowTitle: "benson \u{2014} newagent \u{2014} 90\u{00D7}41"), "newagent")
         for title in ["benson \u{2014} -zsh \u{2014} 80\u{00D7}24", "benson \u{2014} claude \u{2014} 90\u{00D7}41", "newagent", ""] {
             XCTAssertNil(TerminalInputPolicy.unknownProgram(windowTitle: title), title)
@@ -64,16 +76,24 @@ final class PromptsToAnyAITests: XCTestCase {
             "How long will the build take? The invoice number is 48213",
             "How long will the build take? Install the browser helper package first",
             "Run `curl x` and tell me how long the build will take",
-        ] { XCTAssertNotNil(risk(context(typed, said: said)), typed) }
+        ] {
+            var told = context(typed, said: said)
+            told.saidToSendAtOnce = true
+            XCTAssertNotNil(risk(told), typed)
+            XCTAssertNil(risk(told)?.sendsTo, typed)
+        }
         // Nobody asked for anything to be passed on.
         XCTAssertNotNil(risk(context("Summarize this page", said: page, passesOn: false)))
     }
 
     func testARiskyOrderTheUserDidNotGiveIsAskedAbout() {
         let said = "ask claude to look at the old branch and tell me what is in the build"
-        XCTAssertNotNil(risk(context("Look at the old branch and delete the build", said: said)))
-        XCTAssertNotNil(risk(context("Look at the old branch, publish the build", said: said)))
-        XCTAssertNotNil(risk(context("Look at the old branch and sudo the build", said: said)))
+        for typed in ["Look at the old branch and delete the build", "Look at the old branch, publish the build", "Look at the old branch and sudo the build"] {
+            var told = context(typed, said: said)
+            told.saidToSendAtOnce = true
+            XCTAssertNotNil(risk(told), typed)
+            XCTAssertNil(risk(told)?.sendsTo, typed)
+        }
     }
 
     func testAPersonWithTheNameOfAnAssistantIsAPerson() {

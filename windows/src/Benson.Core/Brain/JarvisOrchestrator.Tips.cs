@@ -8,8 +8,8 @@ namespace Benson.Core.Brain;
 
 public sealed partial class JarvisOrchestrator
 {
-    /// <summary>What the browser in front shows. Only for the tip about the background.</summary>
-    internal Func<RunningAppInfo, string?> PageIn { get; set; } = static browser => SensitiveSiteGuard.Shared.AddressOf(browser).Address;
+    /// <summary>What the browser in front shows, for the tip about the background and for where a message goes. Null while it does not tell.</summary>
+    internal Func<RunningAppInfo, string?> PageIn { get; set; } = static browser => SensitiveSiteGuard.Shared.AddressOf(browser) is { Known: true } page ? page.Address : null;
 
     internal Func<long, double> SecondsSince { get; set; } = static began => Stopwatch.GetElapsedTime(began).TotalSeconds;
 
@@ -22,6 +22,51 @@ public sealed partial class JarvisOrchestrator
         else if (address.Length > 0) run.Trail.Saw(address);
         // Asking the browser takes a while, and nothing waits for it.
         else _ = Task.Run(() => run.Trail.Saw(PageIn(_ax.GetFrontmostApp())));
+    }
+
+    /// <summary>Whoever has waited this long has time to read a line.</summary>
+    internal TimeSpan TimeForAnIdea { get; set; } = TimeSpan.FromSeconds(10);
+
+    /// <summary>Files can be dropped on the bar.</summary>
+    internal bool TakesFiles { get; set; } = !OperatingSystem.IsLinux();
+
+    /// <summary>One line about something else that Benson can do, while the user waits for this task. Rarely: see <see cref="Tips"/>.</summary>
+    private async Task ShowIdeaAsync(RunTracker run, CancellationToken ct)
+    {
+        try { await Task.Delay(TimeForAnIdea, ct).ConfigureAwait(false); }
+        catch (OperationCanceledException) { return; }
+        // Nobody may be there for what started by itself.
+        bool isTheirs() { lock (_lock) return _activeRun == run && run.Watched is null && _spokenCommand.Length > 0; }
+        if (!isTheirs() || _state is not { ShowsTips: true, HasCompletedOnboarding: true, IsMuted: false, PausedByUserTakeover: false, QuestionOnScreen: null, Showing: null, Notes: null, Live: null } ||
+            _guide.IsActive || !string.IsNullOrWhiteSpace(_state.ReplyCardText)) return;
+        var now = DateTimeOffset.UtcNow;
+        // In a call the others may be looking at the screen, and it is not the time to read.
+        if (_state.Tips.Idea(PossibleIdeas(), now) is not { } idea || _isInCall?.Invoke() == true || !isTheirs()) return;
+        _state.Tips.WasShown(idea, now);
+        _state.Idea = idea;
+        // The task may have ended in between.
+        if (!isTheirs()) _state.Idea = null;
+        else _state.AppendLog($"Tip: {idea}");
+    }
+
+    /// <summary>Only what works here, and what is there already needs no telling.</summary>
+    private HashSet<Tip> PossibleIdeas()
+    {
+        var ideas = new HashSet<Tip> { Tip.Guide, Tip.Wait };
+        void Add(Tip tip, bool works, bool isKnown = false)
+        {
+            if (isKnown) _state.Tips.WasUsed(tip);
+            else if (works) ideas.Add(tip);
+        }
+        Add(Tip.Ramble, CanTakeNotes);
+        Add(Tip.Drop, TakesFiles);
+        Add(Tip.ToDo, ToDos is not null, ToDos?.Tasks.Count > 0);
+        Add(Tip.Watch, Skills?.Store is { IsOn: true, IsFull: false } && _input.SeesHands);
+        Add(Tip.Image, Images?.Model is not null);
+        Add(Tip.MiniApp, HasMiniApps && SideRoute(ModelTier.Fast) is not null);
+        Add(Tip.Schedule, true, Scheduler.Items.Count > 0);
+        Add(Tip.Phone, _state.PhoneSetting is not null, _state.PhoneSetting?.IsOn() == true);
+        return ideas;
     }
 
     /// <summary>
@@ -48,6 +93,7 @@ public sealed partial class JarvisOrchestrator
     /// <summary>A hint about something that would have helped with the task that has just ended. Rarely: see <see cref="Tips"/>.</summary>
     private void OfferTip(HowTaskEnded how, double seconds = 0, bool wasOnTheWeb = false)
     {
+        if (how == HowTaskEnded.Stuck) Away.GotStuck();
         // Nobody may be there for what started by itself.
         lock (_lock) if (_spokenCommand.Length == 0 || _activeRun?.Watched is not null) return;
         bool isOnFast = _state.ReasoningEffort.ToSimpleEffort() == SimpleEffortLevel.Fast;

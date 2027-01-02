@@ -39,6 +39,25 @@ final class OpenMicMediaTests: XCTestCase {
         XCTAssertEqual(verdict(100, 102, [PlaybackInterval(start: 99.8, end: 101.6)]), .held, "longer than an alert")
     }
 
+    /// "Benson, write to Anna that ... [pause] and that ..." over a video: the rest of it needs no name. What the video says in
+    /// the pause, or after the last word, is never taken for it. Windows and Linux have the same test (SpeechLoudnessTests).
+    func testTheRestOfARequestNeedsNoNameOverAVideo() {
+        func voice(_ seconds: Double, _ level: Double) -> [Int16] { SpeechLoudnessTests.speech(seconds, 6_000 * level) }
+        let usual = SpeechLoudness.of(voice(2, 1)), video = SpeechLoudness.of(voice(4, 0.1))
+        func goesOn(_ after: [Int16], played: Float = video, within: Double = 1.5) -> Double? {
+            OpenMicMediaPolicy.whereUserGoesOn(after: after, played: played, usual: usual, withinSeconds: within).map { Double($0) / 16_000 }
+        }
+        XCTAssertEqual(try XCTUnwrap(goesOn(voice(0.6, 0.1) + voice(1, 1))), 0.4, accuracy: 0.05, "from a moment before the first word")
+        XCTAssertNotNil(goesOn(voice(0.1, 0.1) + voice(1, 0.8)), "hardly a pause, and a little softer")
+        XCTAssertNil(goesOn(voice(4, 0.1)), "only the video")
+        XCTAssertNil(goesOn(voice(2, 0.1) + voice(1, 1)), "too late to be the same sentence")
+        XCTAssertNotNil(goesOn(voice(2, 0.1) + voice(1, 1), within: .infinity), "but not when Benson waits for the rest")
+        XCTAssertNil(goesOn(voice(0.6, 0.1) + voice(1, 0.5)), "softer than the command: that may be the video")
+        XCTAssertNil(goesOn(voice(0.6, 0.4) + voice(1, 1)), "the video has become louder")
+        XCTAssertNil(goesOn(voice(0.6, 0.1) + voice(1, 1), played: usual - 10), "a video this loud cannot be told from the user")
+        XCTAssertNil(goesOn(voice(0.6, 0.1) + voice(1, 1), played: SpeechLoudness.nothing), "nobody knows how loud it is")
+    }
+
     private func heard(_ start: Double, _ end: Double? = nil, last: Double, seconds: Double) -> PlaybackInterval {
         PlaybackInterval(start: start, end: end, sound: .init(last: last, seconds: seconds))
     }
@@ -221,6 +240,15 @@ final class OpenMicMediaTests: XCTestCase {
 
     @MainActor
     func testThePassWithTheNameStandsWhenTheOneWithoutItLosesTheWords() {
+        let long = "Write a message to the group and say that I looked at the three houses today. The first one is too close to the road. You can hear the trucks in every room, and the second one"
+        let rest = "Is too close to the road. You can hear the trucks in every room, and the second one has a garden."
+        XCTAssertEqual(CommandTranscriber.withBeginning(rest, of: long), "Write a message to the group and say that I looked at the three houses today. The first one " + rest)
+        XCTAssertEqual(CommandTranscriber.withBeginning("Uh, " + rest, of: long), "Write a message to the group and say that I looked at the three houses today. The first one " + rest)
+        for whole in [long + " has a garden.", "Right a message to the group and say that I looked at the houses.", "Something else that nobody has said before in this room."] {
+            XCTAssertEqual(CommandTranscriber.withBeginning(whole, of: long), whole)
+        }
+        XCTAssertEqual(CommandTranscriber.withBeginning("Open the door to the garden and wait there.", of: "open the door no open the door to the garden"),
+                       "Open the door to the garden and wait there.", "short speech is heard in one piece")
         XCTAssertTrue(CommandTranscriber.losesWords("working again, but it comes tomorrow", comparedWith: "open WhatsApp and send Sam a message saying that working again but it comes tomorrow"))
         XCTAssertTrue(CommandTranscriber.losesWords("", comparedWith: "send a message to Priya"))
         XCTAssertTrue(CommandTranscriber.losesWords("Yeah.", comparedWith: "turn the volume up to 80%"))

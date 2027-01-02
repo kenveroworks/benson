@@ -74,6 +74,8 @@ public sealed class OrchestratorAndParsersTests
         Assert.That(WakeWordMatcher.ExtractAfterWakeWord("benson, open the benson doc", "benson"), Is.EqualTo("open the benson doc").IgnoreCase);
         Assert.That(WakeWordMatcher.LooksLikeAsrHallucinationLoop("the the the the"), Is.True);
         Assert.That(WakeWordMatcher.LooksLikeAsrHallucinationLoop("open youtube please"), Is.False);
+        // Somebody who gets stuck on a word in the middle of a sentence is no loop.
+        Assert.That(WakeWordMatcher.LooksLikeAsrHallucinationLoop("write that I am speaking for all the cooks in in in in all the kitchens here"), Is.False);
 
         var rec = VoiceCommandParsers.ParseScreenRecordingCommand("start screen recording in 5 seconds");
         Assert.That(rec, Is.EqualTo(new ScreenRecordingCommand(ScreenRecordingAction.Start, 5)));

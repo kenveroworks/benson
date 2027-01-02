@@ -54,6 +54,13 @@ public static class OpenRouterOAuth
     /// <summary>A code expires after 10 minutes, so waiting longer cannot work.</summary>
     public static readonly TimeSpan LongestWait = TimeSpan.FromMinutes(10);
 
+    /// <summary>Who is signed in to. Benson Pro is signed in to in the same way.</summary>
+    /// <param name="Extra">What its page is told as well.</param>
+    public sealed record Service(string Name, string AuthorizeUrl, string ExchangeUrl, IReadOnlyList<(string Name, string Value)> Extra)
+    {
+        public static readonly Service OpenRouter = new("OpenRouter", OpenRouterOAuth.AuthorizeUrl, OpenRouterOAuth.ExchangeUrl, [("key_label", KeyLabel)]);
+    }
+
     public sealed record Pkce(string Verifier, string Challenge, string State);
 
     public static Pkce MakePkce()
@@ -69,17 +76,18 @@ public static class OpenRouterOAuth
 
     private static string Base64Url(byte[] data) => Convert.ToBase64String(data).Replace('+', '-').Replace('/', '_').TrimEnd('=');
 
-    public static Uri AuthorizationUrl(int port, Pkce pkce)
+    public static Uri AuthorizationUrl(int port, Pkce pkce, Service? service = null)
     {
+        service ??= Service.OpenRouter;
         (string Name, string Value)[] query =
         [
             ("callback_url", $"http://localhost:{port}{CallbackPath}"),
             ("code_challenge", pkce.Challenge),
             ("code_challenge_method", "S256"),
             ("state", pkce.State),
-            ("key_label", KeyLabel)
+            .. service.Extra
         ];
-        return new Uri($"{AuthorizeUrl}?{string.Join('&', query.Select(q => $"{q.Name}={Uri.EscapeDataString(q.Value)}"))}");
+        return new Uri($"{service.AuthorizeUrl}?{string.Join('&', query.Select(q => $"{q.Name}={Uri.EscapeDataString(q.Value)}"))}");
     }
 
     // ---------------- callback ----------------
@@ -116,6 +124,10 @@ public static class OpenRouterOAuth
         return parts is ["GET", ['/', ..], var version] && version.StartsWith("HTTP/1.", StringComparison.Ordinal) ? parts[1] : null;
     }
 
+    /// <summary>The page in the browser stands on its own: nothing on it is loaded from anywhere.</summary>
+    private const string PageStyle = ":root{--back:#fff;--ink:#0b0c0f;--soft:#5f6470;color-scheme:light dark}@media(prefers-color-scheme:dark){:root{--back:#111214;--ink:#f2f3f5;--soft:#a2a7b3}}body{margin:0;min-height:100vh;box-sizing:border-box;padding:24px;display:grid;place-content:center;justify-items:center;text-align:center;font:16px/1.5 -apple-system,system-ui,sans-serif;background:var(--back);color:var(--ink)}h1{font-size:28px;line-height:1.2;letter-spacing:-.02em;margin:22px 0 8px}p{margin:0;max-width:24em;color:var(--soft)}";
+    private const string PageIcon = "<svg width='72' height='72' viewBox='0 0 26 26' aria-hidden='true'><clipPath id='c'><rect width='26' height='26' rx='6'/></clipPath><g clip-path='url(#c)'><rect width='26' height='26' fill='#0552D6'/><circle cx='8.6' cy='8.6' r='17.5' fill='#0F74F5'/><circle cx='8.6' cy='8.6' r='12' fill='#3A9BFF'/><circle cx='8.6' cy='8.6' r='7' fill='#7CC2FF'/><path d='M2.2 30V16.2C2.2 9 7 5 13 5s10.8 4 10.8 11.2V30Z' fill='#fff'/><rect x='7.6' y='11' width='3.2' height='7.2' rx='1.6' fill='#0A2A6B'/><rect x='15.2' y='11' width='3.2' height='7.2' rx='1.6' fill='#0A2A6B'/></g></svg>";
+
     internal static byte[] Page(CallbackKind kind)
     {
         var (status, title, text) = kind switch
@@ -126,8 +138,8 @@ public static class OpenRouterOAuth
             _ => ("404 Not Found", "Not found", "Nothing here.")
         };
         byte[] body = Encoding.UTF8.GetBytes(
-            $"<!doctype html><html><head><meta charset=\"utf-8\"><title>{title}</title></head>" +
-            $"<body style=\"font: 15px system-ui, sans-serif; margin: 3em;\"><h2>{title}</h2><p>{text}</p></body></html>");
+            $"<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>{title}</title>" +
+            $"<style>{PageStyle}</style></head><body>{PageIcon}<h1>{title}</h1><p>{text}</p></body></html>");
         string head = $"HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {body.Length}\r\n" +
                       "Cache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n";
         return [.. Encoding.ASCII.GetBytes(head), .. body];
@@ -140,10 +152,10 @@ public static class OpenRouterOAuth
         new(new SocketsHttpHandler { UseCookies = false, AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(20) };
 
     /// <summary>The key for a code. It is never logged, and what an error says is reduced to its status.</summary>
-    public static async Task<string> ExchangeAsync(string code, string verifier, HttpClient http, CancellationToken ct = default)
+    public static async Task<string> ExchangeAsync(string code, string verifier, HttpClient http, CancellationToken ct = default, Service? service = null)
     {
         string body = new JsonObject { ["code"] = code, ["code_verifier"] = verifier, ["code_challenge_method"] = "S256" }.ToJsonString();
-        using var request = new HttpRequestMessage(HttpMethod.Post, ExchangeUrl)
+        using var request = new HttpRequestMessage(HttpMethod.Post, (service ?? Service.OpenRouter).ExchangeUrl)
         {
             Content = new StringContent(body, Encoding.UTF8, new MediaTypeHeaderValue("application/json"))
         };
@@ -168,13 +180,13 @@ public static class OpenRouterOAuth
 
     /// <summary>Runs the sign-in and returns the new key.</summary>
     /// <param name="openUrl">Shows the page in the default browser, and returns false when it could not.</param>
-    public static async Task<string> SignInAsync(HttpClient http, Func<Uri, Task<bool>> openUrl, TimeSpan? timeout = null, CancellationToken ct = default)
+    public static async Task<string> SignInAsync(HttpClient http, Func<Uri, Task<bool>> openUrl, TimeSpan? timeout = null, CancellationToken ct = default, Service? service = null)
     {
         var pkce = MakePkce();
         using var callback = new OAuthCallback<string>(target => ReadCallback(target, pkce.State));
-        if (!await openUrl(AuthorizationUrl(callback.Port, pkce)).ConfigureAwait(false)) throw new SignInException(SignInProblem.BrowserUnavailable);
+        if (!await openUrl(AuthorizationUrl(callback.Port, pkce, service)).ConfigureAwait(false)) throw new SignInException(SignInProblem.BrowserUnavailable);
         string code = await callback.WaitForCodeAsync(timeout ?? LongestWait, ct).ConfigureAwait(false);
-        return await ExchangeAsync(code, pkce.Verifier, http, ct).ConfigureAwait(false);
+        return await ExchangeAsync(code, pkce.Verifier, http, ct, service).ConfigureAwait(false);
     }
 }
 

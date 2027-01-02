@@ -43,6 +43,13 @@ public struct JevInjectionCheck: Sendable, Equatable {
     public var isSuspicious: Bool { injectionProb >= 0.72 }
 }
 
+/// What the model says about something heard in Live.
+struct JevLiveAnswer: Sendable {
+    let needsDoing: Double, wantsWords: Double, isOver: Double
+    let inputTokens: Int, latencyMs: Int
+    let costUSD: Double?
+}
+
 /// Optional TypeSafe AI Jev ("System One") Turbo Accelerator (`POST https://api.typesafe.ai/v1/systemone`):
 /// - ~90–200 ms single-forward-pass structured decisions ($0.042 / 1M input, $0.00 output)
 /// - Completely optional: if no Jev API key is saved in Keychain, Jarvis works identically without calling it
@@ -67,7 +74,7 @@ public final class JevClient: @unchecked Sendable {
         static let ownKey = "Jev"
 
         var provider: String {
-            if case .openRouter = self { return "OpenRouter" }
+            if case .openRouter(let key) = self { return BensonPro.isKey(key) ? BensonPro.name : "OpenRouter" }
             return Self.ownKey
         }
 
@@ -80,7 +87,7 @@ public final class JevClient: @unchecked Sendable {
         var url: URL {
             switch self {
             case .typeSafe: return URL(string: "https://api.typesafe.ai/v1/systemone")!
-            case .openRouter: return URL(string: OpenRouterCatalog.baseURL + "/decisions")!
+            case .openRouter(let key): return URL(string: OpenRouterCatalog.baseURL(for: key) + "/decisions")!
             }
         }
     }
@@ -162,6 +169,64 @@ public final class JevClient: @unchecked Sendable {
             "questions": addresseeQuestions,
             "provider": ["data_collection": "deny", "zdr": true] as [String: Any]
         ]
+    }
+
+    /// Right on 55 of 55 sentences made up for it, in three languages, for the first question, and on 54 for the second.
+    static let liveQuestions: [String: [String: String]] = [
+        "needs_doing": [
+            "type": "noul",
+            "instructions": "The speaker is in a live talk with an assistant on their computer. Determine whether the assistant now has to do something on the computer for them: open, close, click, type, scroll, play, change, find, save, send, set, remind, draw on the screen (circle, underline, highlight or point at something there), or look something up on the web or in their files, mail, calendar or apps. It is false when talking is enough: a question that general knowledge or a look at what is on the screen answers, an opinion, small talk, thinking aloud, or something they only might do later."
+        ],
+        "wants_words": [
+            "type": "noul",
+            "instructions": "The speaker is in a live talk with an assistant on their computer. Determine whether they expect to hear something back: they ask a question, want an opinion, an explanation or an idea, or are chatting. It is false when they only give an order whose result they will see on the screen, or are talking to somebody else."
+        ],
+        "is_over": [
+            "type": "noul",
+            "instructions": "The speaker is in a live talk with an assistant on their computer. Determine whether they now want the assistant itself to stop listening and this talk to end: they tell it to sleep, to go away, to switch itself off or to end the talk, or say goodbye to it, also when they stumble over the words. It is false when something else is to stop, close, pause or end, such as a video, a timer, an app, a call or what it is doing just now, when it is only to be quiet, when they only thank it, and when they say goodbye to somebody else."
+        ]
+    ]
+
+    static func liveBody(_ said: String, before: String?, reply: String?, name: String, frontmostApp: String, access: Access) -> [String: Any] {
+        var state = "Assistant name: \(name)\nActive macOS app: \(frontmostApp)\n"
+        if let before { state += "What the speaker asked the assistant just before: \(before.prefix(300))\n" }
+        if let reply { state += "What the assistant said last: \(reply.suffix(300))\n" }
+        var body: [String: Any] = ["state": state + "Transcript: \(said)", "questions": liveQuestions]
+        switch access {
+        case .typeSafe: body["model"] = "jev-latest"
+        case .openRouter:
+            // Only a place that stores nothing may answer.
+            body["model"] = openRouterModelID
+            body["provider"] = ["data_collection": "deny", "zdr": true] as [String: Any]
+        }
+        return body
+    }
+
+    func decideLive(_ said: String, before: String?, reply: String?, name: String, frontmostApp: String, access: Access) async -> JevLiveAnswer? {
+        let body = Self.liveBody(said, before: before, reply: reply, name: name, frontmostApp: frontmostApp, access: access)
+        guard let came = await sendRawBody(body, includeVisionHeader: false, access: access), let needsDoing = Self.extractNoul(from: came.answers, key: "needs_doing"),
+              let wantsWords = Self.extractNoul(from: came.answers, key: "wants_words") else { return nil }
+        return JevLiveAnswer(needsDoing: needsDoing, wantsWords: wantsWords, isOver: Self.extractNoul(from: came.answers, key: "is_over") ?? 0, inputTokens: came.inputTokens, latencyMs: came.latencyMs, costUSD: came.costUSD)
+    }
+
+    private static let partMissing = "part_missing"
+
+    /// The question of `PartCheck`, through OpenRouter. Only a place that stores nothing may answer.
+    static func partBody(_ question: String, about words: String) -> [String: Any] {
+        [
+            "model": openRouterModelID,
+            "state": words,
+            "questions": [partMissing: ["type": "noul", "instructions": question]],
+            "provider": ["data_collection": "deny", "zdr": true] as [String: Any]
+        ]
+    }
+
+    /// How likely it is that a part of the request was never done, from 0 to 1. Nil when no answer came.
+    func partMissing(_ question: String, about words: String, openRouterKey: String) async -> (likelihood: Double, inputTokens: Int, costUSD: Double?)? {
+        guard !openRouterKey.isEmpty,
+              let came = await sendRawBody(Self.partBody(question, about: words), includeVisionHeader: false, access: .openRouter(key: openRouterKey)),
+              let likelihood = Self.extractNoul(from: came.answers, key: Self.partMissing) else { return nil }
+        return (likelihood, came.inputTokens, came.costUSD)
     }
 
     // MARK: - 2. Semantic Prompt-Injection Guard (~90 ms)

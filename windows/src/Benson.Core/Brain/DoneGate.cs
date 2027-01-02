@@ -18,6 +18,8 @@ public sealed class DoneGate
 
     /// <summary>What the steps of the last reply have pressed or written into.</summary>
     private List<AXNodeSnapshot> _used = [];
+    /// <summary>What any step of this task has pressed or written into, by name.</summary>
+    private readonly HashSet<string> _everUsed = new(StringComparer.Ordinal);
     /// <summary>What the steps of this task have written, whole and line by line.</summary>
     private readonly HashSet<string> _written = new(StringComparer.Ordinal);
 
@@ -45,6 +47,7 @@ public sealed class DoneGate
     public void Pressed(IEnumerable<AXNodeSnapshot> controls)
     {
         _used = [.. controls];
+        _everUsed.UnionWith(_used.Select(c => c.Title));
         _unpressed.RemoveAll(_used.Select(c => c.Title).ToHashSet(StringComparer.Ordinal).Contains);
         _known.UnionWith(_used.Select(ScreenChange.NameOf));
     }
@@ -66,6 +69,10 @@ public sealed class DoneGate
             : $"NOT DONE YET: your steps have brought a screen with {string.Join(", ", left.Take(4).Select(t => $"'{Short(t, 60)}'"))}, which nobody has pressed, and you ended without a word. " +
               "Press it only if the request needs it. If the request is already complete, reply more_steps:false with no actions.";
     }
+
+    /// <summary>The controls with a name that the last steps have brought and that no step of this task has used. To be asked after <see cref="Pressed"/>.</summary>
+    internal IReadOnlyList<AXNodeSnapshot> Brought(AccessibilitySnapshot seen, AccessibilitySnapshot now) =>
+        now.IsPrivacyBlocked ? [] : [.. ScreenChange.Between(seen, now).Appeared.Where(n => n.Title.Trim().Length > 0 && n.Title != "(unlabeled)" && n.IsEnabled != false && !_everUsed.Contains(n.Title))];
 
     /// <summary>Why the task is not finished, in words for the model, or null when nothing speaks against it.</summary>
     /// <param name="seen">The screen the model had when it wrote its steps.</param>
@@ -173,7 +180,7 @@ public sealed class DoneGate
     private static bool SameDialog(OpenDialog a, OpenDialog b) =>
         a.Name == b.Name && (a.Frame.Contains(b.Frame.Center) || b.Frame.Contains(a.Frame.Center) || a.Frame.IsEmpty || b.Frame.IsEmpty);
 
-    private static bool IsButton(AXNodeSnapshot n) => TargetResolver.NormalizedRole(n.Role).Contains("button", StringComparison.Ordinal) && !TargetResolver.NormalizedRole(n.Role).StartsWith("radio", StringComparison.Ordinal);
+    internal static bool IsButton(AXNodeSnapshot n) => TargetResolver.NormalizedRole(n.Role).Contains("button", StringComparison.Ordinal) && !TargetResolver.NormalizedRole(n.Role).StartsWith("radio", StringComparison.Ordinal);
 
     /// <summary>
     /// Something that answers a question stands with it: beside it or below it. A post in a feed or a heading ends in a

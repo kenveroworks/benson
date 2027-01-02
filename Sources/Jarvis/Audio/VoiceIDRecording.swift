@@ -65,7 +65,7 @@ enum VoiceIDRecording {
         return sentences[max(0, index) % sentences.count]
     }
 
-    /// Extra recordings help most when they sound different from the first three.
+    /// The later recordings help most when they sound different from the first three.
     static func hint(_ index: Int) -> String {
         let hints = [
             "Say this one a little quieter than usual.",
@@ -76,7 +76,7 @@ enum VoiceIDRecording {
             "Speak up for this one, as if the room is noisy.",
             "Stand a step away for this one."
         ]
-        let extra = index - SpeakerVerifierController.requiredEnrollmentPhrases
+        let extra = index - SpeakerVerifierController.fewestRecordings
         return hints.indices.contains(extra) ? hints[extra] : "Read this out loud in your normal voice. Take your time."
     }
 }

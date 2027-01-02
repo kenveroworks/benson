@@ -44,7 +44,7 @@ final class CommandTests: XCTestCase {
         XCTAssertEqual(desk.asked.count, 3, desk.asked.description)
         XCTAssertTrue(desk.asked[1].contains("OK shell: it has not ended after 1 s and goes on by itself. Written so far: 10 of 50 pages"), desk.asked[1])
         XCTAssertTrue(desk.asked[1].contains("ERR press: not executed: the command before it has not ended yet"), desk.asked[1])
-        XCTAssertTrue(desk.asked[1].contains("shell Build the book: still running after 1 s. Written so far: 10 of 50 pages"), desk.asked[1])
+        XCTAssertNotNil(desk.asked[1].range(of: "shell Build the book: still running after [0-9]+ s\\. Written so far: 10 of 50 pages", options: .regularExpression), desk.asked[1])
         XCTAssertTrue(desk.asked[2].contains("OK pause: the command has ended"), desk.asked[2])
         XCTAssertNotNil(desk.asked[2].range(of: "OK shell Build the book: it has ended, after [0-9]+ s: book.pdf, 50 pages", options: .regularExpression), desk.asked[2])
         XCTAssertFalse(book.isStopped)

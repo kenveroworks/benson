@@ -21,7 +21,7 @@ internal sealed class UnsentText(TimeProvider? clock = null)
         public Draft(Draft of) : this(of.App)
         {
             Parts.AddRange(of.Parts);
-            (IsOnEarlierPage, WentWithBreak, WasThereWhenTheySpoke, TypedAt) = (of.IsOnEarlierPage, of.WentWithBreak, of.WasThereWhenTheySpoke, of.TypedAt);
+            (IsOnEarlierPage, WentWithBreak, WasThereWhenTheySpoke, TypedAt, End) = (of.IsOnEarlierPage, of.WentWithBreak, of.WasThereWhenTheySpoke, of.TypedAt, of.End);
         }
 
         public readonly string App = app;
@@ -30,8 +30,11 @@ internal sealed class UnsentText(TimeProvider? clock = null)
         public readonly List<string> InField = [];
         /// <summary>The field that was read last, and its name.</summary>
         public string Field = string.Empty, FieldName = string.Empty;
-        /// <summary>The user asked for other words, so what is typed next takes the place of what was in the field.</summary>
+        /// <summary>The user said more about it: what is typed next goes on with it, or takes its place when the field was emptied first.</summary>
         public bool IsBeingReworded;
+        public bool WasEmptied;
+        /// <summary>The space behind the last part.</summary>
+        public string End = string.Empty;
         /// <summary>Another page was opened since.</summary>
         public bool IsOnEarlierPage;
         public bool WentWithBreak;
@@ -57,28 +60,71 @@ internal sealed class UnsentText(TimeProvider? clock = null)
     }
 
     /// <param name="isPasted">A terminal can hold back the line break at the end of what is pasted.</param>
-    public void Add(string app, string? text, bool isPasted = false)
+    /// <param name="replaces">It took the place of what stood in the field.</param>
+    public void Add(string app, string? text, bool isPasted = false, bool replaces = false)
     {
         string part = (text ?? string.Empty).Trim();
         if (part.Length == 0) return;
         var draft = _drafts.Find(d => d.App == app) ?? new Draft(app);
+        bool goesOn = false;
         if (draft.Parts.Count > 0 && !IsCurrent(draft)) draft.Parts.Clear();
         else if (draft.IsBeingReworded)
         {
-            if (draft.InField.Count > 0) draft.Parts.RemoveAll(draft.InField.Contains);
+            if (!replaces && !draft.WasEmptied) goesOn = draft.Parts.Count > 0;
+            else if (draft.InField.Count > 0) draft.Parts.RemoveAll(draft.InField.Contains);
             else if (draft.Parts.Count > 0) draft.Parts.RemoveAt(draft.Parts.Count - 1);
         }
-        draft.Parts.Add(part);
+        // One text in one field: what is shown has to be what stands there.
+        if (goesOn) draft.Parts[^1] += draft.End + text!.TrimEnd();
+        else draft.Parts.Add(part);
+        draft.End = text![text.TrimEnd().Length..];
         draft.InField.Clear();
-        draft.IsBeingReworded = false;
+        draft.IsBeingReworded = draft.WasEmptied = false;
         draft.IsOnEarlierPage = false;
-        draft.WentWithBreak = !isPasted && text![^1] is '\n' or '\r';
+        draft.WentWithBreak = !isPasted && text[^1] is '\n' or '\r';
         draft.WasThereWhenTheySpoke = false;
         draft.TypedAt = _clock.GetTimestamp();
         _drafts.Remove(draft);
         _drafts.Add(draft);
         if (_drafts.Count > MaxApps) _drafts.RemoveAt(0);
         _latest = draft;
+    }
+
+    /// <summary>The user said more about the text that waits here, and nobody emptied its field since: what is typed next goes on with it.</summary>
+    public bool GoesOn(string app) => Here(app) is { IsBeingReworded: true, WasEmptied: false, Parts.Count: > 0 } draft && IsCurrent(draft);
+
+    /// <summary>
+    /// The model is asked to type only what is new, and now and then writes the whole text again. This says what of that is
+    /// new, and how much at the end of the old text has to go first. Null when it is not the same text.
+    /// </summary>
+    /// <param name="field">What the field shows, when it can be read.</param>
+    public (int Erase, string Added)? NewIn(string app, string text, string? field)
+    {
+        if (!GoesOn(app) || Here(app) is not { WentWithBreak: false, Parts: [.., { Length: > 1 } last] } draft || last == Pasted) return null;
+        if (!string.IsNullOrWhiteSpace(field) && !Flat(field).Contains(Flat(last), StringComparison.Ordinal)) return null;
+        string old = last + draft.End;
+        int same = 0;
+        while (same < old.Length && same < text.Length && char.ToLowerInvariant(old[same]) == char.ToLowerInvariant(text[same])) same++;
+        // Only the sign at its end may be another one: "the page." goes on as "the page, and".
+        if (same < last.Length && (same < last.Length - 1 || char.IsLetterOrDigit(last[^1]) || char.IsSurrogate(last[^1]))) return null;
+        // "Check the page" is not where "Check the pages" begins.
+        if (same < text.Length && char.IsLetterOrDigit(text[same]) && char.IsLetterOrDigit(text[same - 1])) return null;
+        return (old.Length - same, text[same..]);
+    }
+
+    /// <summary>So much was deleted at the end of what was typed last.</summary>
+    public void Erased(string app, int count)
+    {
+        if (count == 0 || Here(app) is not { } draft) return;
+        string left = (draft.Parts[^1] + draft.End)[..^count];
+        draft.Parts[^1] = left.TrimEnd();
+        draft.End = left[draft.Parts[^1].Length..];
+    }
+
+    /// <summary>What was typed last had been added to a text that it was meant to replace, and is all of it now.</summary>
+    public void IsAll(string app, string text)
+    {
+        if (Here(app) is { } draft && text.Trim() is { Length: > 0 } part) draft.Parts[^1] = part;
     }
 
     /// <summary>What waits to be sent in this app. Empty when nothing does.</summary>
@@ -118,13 +164,19 @@ internal sealed class UnsentText(TimeProvider? clock = null)
         return Joined([.. draft.Parts.Except(draft.InField), shown]);
     }
 
-    /// <summary>The user answered the question about this message with other words.</summary>
+    /// <summary>The user said something else before this message went: more of it, or how it should be.</summary>
     public void Reword(string app)
     {
         if (For(app) is not { } draft) return;
-        draft.IsBeingReworded = true;
+        (draft.IsBeingReworded, draft.WasEmptied) = (true, false);
         // The question may have been open for long. It is still the same message.
         draft.TypedAt = _clock.GetTimestamp();
+    }
+
+    /// <summary>What stands in the field was selected or deleted, so what is typed next is the whole text.</summary>
+    public void Emptied(string app)
+    {
+        if (For(app) is { } draft) draft.WasEmptied = true;
     }
 
     /// <summary>Enter picked what was typed into the search field. A message that waits elsewhere in the app stays.</summary>

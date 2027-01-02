@@ -11,7 +11,7 @@ struct SettingsRootView: View {
         NavigationSplitView {
             SettingsSidebar(
                 navigator: navigator,
-                entries: SettingsIndex.visibleEntries(provider: appState.providerChoice, openRouterModelID: appState.openRouterModelID)
+                entries: SettingsIndex.visibleEntries(provider: appState.providerChoice, openRouterModelID: appState.openRouterModelID, hasJevKey: appState.hasJevKey)
             )
             .navigationSplitViewColumnWidth(min: 200, ideal: 218, max: 280)
         } detail: {
@@ -53,16 +53,12 @@ struct SettingsRootView: View {
     private func page(_ page: SettingsPage) -> some View {
         switch page {
         case .general: GeneralSettingsPage(appState: appState, onRerunSetup: onRerunSetup)
+        case .features: FeaturesSettingsPage(appState: appState)
         case .voice: VoiceSettingsPage(appState: appState)
-        case .skills: SkillsSettingsPage(appState: appState)
-        case .miniApps: MiniAppsSettingsPage()
-        case .schedule: ScheduleSettingsPage()
         case .modelAndKeys: ModelKeysSettingsPage(appState: appState)
-        case .permissions: PermissionsSettingsPage(appState: appState)
         case .privacy: PrivacySettingsPage(appState: appState)
-        case .localModels: LocalModelsSettingsPage(appState: appState)
         case .activity: ActivitySettingsPage(appState: appState)
-        case .about: AboutSettingsPage()
+        case .about: AboutSettingsPage(appState: appState)
         }
     }
 }
@@ -108,21 +104,50 @@ struct SettingsSidebar: View {
                     }
                 }
             } else {
-                Section {
-                    ForEach(SettingsPage.allCases.filter { $0 != .about && $0 != .activity }) { page in
-                        SidebarPageRow(page: page)
-                            .tag(SettingsNavigator.SidebarItem.page(page))
-                    }
-                }
-                Section {
-                    ForEach([SettingsPage.activity, .about]) { page in
-                        SidebarPageRow(page: page)
-                            .tag(SettingsNavigator.SidebarItem.page(page))
-                    }
+                ForEach(SettingsPage.inSidebar) { page in
+                    SidebarPageRow(page: page)
+                        .tag(SettingsNavigator.SidebarItem.page(page))
                 }
             }
         }
         .listStyle(.sidebar)
+        .safeAreaInset(edge: .bottom, spacing: 0) { SidebarVersion(appState: .shared) { navigator.show(.about) } }
+    }
+}
+
+/// The version, and whether there is a newer one. Opens About.
+private struct SidebarVersion: View {
+    @ObservedObject var appState: AppState
+    let onOpen: () -> Void
+
+    private var news: String? {
+        if appState.availableUpdateTag != nil { return "Update available" }
+        switch appState.updateStatus {
+        case .downloading: return "Updating\u{2026}"
+        case .ready: return "Update ready"
+        case .installing: return "Restarting\u{2026}"
+        case .refused: return "Update refused"
+        case .idle, .manual: return UpdateChecker.lastCheckedAt == nil ? nil : "Up to date"
+        }
+    }
+
+    private var words: String {
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
+        return "Benson \(version)" + (news.map { " \u{00B7} \($0)" } ?? "")
+    }
+
+    var body: some View {
+        Button(action: onOpen) {
+            Text(words)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 12)
+        .help("Version, links and licences")
     }
 }
 
@@ -133,7 +158,7 @@ private struct SidebarPageRow: View {
         Label {
             Text(page.title)
         } icon: {
-            SettingsIconTile(symbol: page.symbol, tint: page.tint, size: 20)
+            SettingsIcon(id: page.lookID)
         }
         .accessibilityLabel(page.title)
     }
@@ -147,14 +172,14 @@ private struct SidebarResultRow: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(entry.title)
                     .lineLimit(2)
-                Text(entry.page.title)
+                Text(entry.feature?.title ?? entry.page.title)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
         } icon: {
-            SettingsIconTile(symbol: entry.page.symbol, tint: entry.page.tint, size: 20)
+            SettingsIcon(id: entry.feature?.id ?? entry.page.lookID)
         }
-        .accessibilityLabel("\(entry.title), in \(entry.page.title)")
+        .accessibilityLabel("\(entry.title), in \(entry.feature?.title ?? entry.page.title)")
     }
 }

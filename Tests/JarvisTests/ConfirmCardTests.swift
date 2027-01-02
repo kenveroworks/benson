@@ -59,15 +59,18 @@ final class ConfirmCardTests: XCTestCase {
         XCTAssertTrue(hidden.message.contains("Benson can’t tell everything this does."), hidden.message)
     }
 
-    func testAnOrdinaryMessageIsAQuestionAndASensitiveOneIsACard() {
-        let light = ConfirmCopy(summary: "Send in Messages: Anna", reason: "Sends this message.", preview: "Lunch?", isMessage: true, question: "Shall it be shorter?")
-        XCTAssertTrue(light.isLight)
-        XCTAssertEqual(light.title, "Shall it be shorter?")
-        XCTAssertEqual(light.spoken, ConfirmCopy.messageQuestion)
+    func testEveryMessageHasSendAndDeny() {
+        let own = ConfirmCopy(summary: "Send in Messages: Anna", reason: "Sends this message.", preview: "Lunch?", isMessage: true, question: "Shall it be shorter?")
+        XCTAssertEqual([own.title, own.allow, own.deny], ["Shall it be shorter?", "Send", "Deny"])
+        XCTAssertEqual(own.message, "Messages: Anna")
+        XCTAssertEqual(own.spoken, ConfirmCopy.messageQuestion)
+        XCTAssertEqual(own.hint, "Say “send”, or keep talking to add to it.")
+        XCTAssertEqual(ConfirmCopy(summary: "Send in Messages: Anna", reason: "Sends this message.", preview: "Lunch?", isMessage: true).title, "Send this?")
         let sensitive = ConfirmCopy(summary: "Send in Messages: Anna", reason: "Everyone can read it once it is posted.", preview: "Lunch?", isMessage: true,
                                     isSensitive: true, question: "Do you like it?")
-        XCTAssertFalse(sensitive.isLight)
-        XCTAssertEqual([sensitive.title, sensitive.allow, sensitive.deny], ["Send this?", "Allow", "Deny"])
+        XCTAssertEqual([sensitive.title, sensitive.allow, sensitive.deny], ["Send this?", "Send", "Deny"])
+        let post = ConfirmCopy(summary: "Post in Google Chrome: Home / X", reason: "", preview: "Hi", isMessage: true)
+        XCTAssertEqual([post.title, post.allow, post.deny, post.hint], ["Post this?", "Post", "Deny", "Say “post”, or keep talking to add to it."])
         XCTAssertEqual(sensitive.message, "Messages: Anna\nEveryone can read it once it is posted.")
         XCTAssertEqual(ConfirmCopy.ownQuestion(from: " Does that\nsound right? "), "Does that sound right?")
         XCTAssertNil(ConfirmCopy.ownQuestion(from: "Sent."))
@@ -305,6 +308,63 @@ final class ConfirmCardTests: XCTestCase {
         XCTAssertTrue(isAnswer("Deny", 0.004), "a guess may well refuse")
         XCTAssertTrue(SpokenAnswer.words(english).isSuperset(of: ["allow", "deny", "confirm", "cancel"]))
         XCTAssertTrue(SpokenAnswer.words(english).isDisjoint(with: ["yes", "no", "go ahead", "never mind"]))
+    }
+
+    /// "Allow" on its own is heard again behind a spoken "deny or". Only that word, and nothing with it, is a yes.
+    func testBehindALeadInOnlyAllowIsAnApproval() {
+        for heard in ["Deny or allow.", "Deny, or allow it.", "deny or allow, allow", "Or allow.", "Allow."] {
+            XCTAssertTrue(SpokenLeadIn.saysAllow(heard), heard)
+        }
+        for heard in ["Deny or hello.", "Deny or along.", "Deny or alone.", "Deny or below.", "Deny or a low.", "Deny or wow.", "Deny or allowed.", "Deny or allow me.",
+                      "Deny or allow my kids to play.", "Deny or not allow.", "Deny or don't allow.", "Deny or.", "Deny.", "", "Deny or deny.", "Deny or confirm."] {
+            XCTAssertFalse(SpokenLeadIn.saysAllow(heard), heard)
+        }
+    }
+
+    /// A message takes what else is said, so there only a word by itself is heard again.
+    func testAtAMessageOnlyAWordByItselfIsHeardAgain() {
+        for heard in ["Along.", "Hello.", "A lot.", ""] { XCTAssertTrue(SpokenLeadIn.mayBeAtAMessage(heard, seconds: 1.2), heard) }
+        for heard in ["Along with the invoice.", "And also Ben"] { XCTAssertFalse(SpokenLeadIn.mayBeAtAMessage(heard, seconds: 1.2), heard) }
+        XCTAssertFalse(SpokenLeadIn.mayBeAtAMessage("Along.", seconds: 3))
+    }
+
+    func testWhatBothRecognizersHearIsWhatWasSaid() {
+        XCTAssertTrue(SpokenLeadIn.agree("And now?", "and now"))
+        XCTAssertFalse(SpokenLeadIn.agree("Along.", "Hello"))
+        XCTAssertFalse(SpokenLeadIn.agree("", ""), "nothing was made out")
+        XCTAssertFalse(SpokenLeadIn.agree("Hello.", ""))
+    }
+
+    func testAWordIsAllowOnlyWhenItIsHeardSoBehindBothLeadIns() async {
+        let english = VoiceLexicon.Resolved(.builtIn, preferredLanguages: ["en-US"])
+        let leadIns: [[Int16]] = [[Int16](repeating: 4_000, count: 320), [Int16](repeating: -8_000, count: 480)]
+        // Quiet, a word of 0.2 s, quiet.
+        var word = [Int16](repeating: 0, count: 16_000)
+        for i in 6_400..<9_600 { word[i] = 1_000 }
+        let said = word
+        func isAllow(_ first: String?, _ second: String?, leadIns: [[Int16]]) async -> Bool {
+            await SpokenLeadIn.isAllow(said, leadIns: leadIns, lexicon: english) { clip in clip.contains(-8_000) ? second : first }
+        }
+        let both = await isAllow("Deny or allow.", "Deny or allow", leadIns: leadIns)
+        let one = await isAllow("Deny or allow.", "Deny or hello.", leadIns: leadIns)
+        let other = await isAllow("Deny or along.", "Deny or allow.", leadIns: leadIns)
+        XCTAssertTrue(both)
+        XCTAssertFalse(one)
+        XCTAssertFalse(other)
+        let deaf = await isAllow(nil, nil, leadIns: leadIns)
+        let without = await isAllow("Deny or allow.", "Deny or allow.", leadIns: [])
+        XCTAssertFalse(deaf, "without the voice pack nothing is heard again")
+        XCTAssertFalse(without, "a missing file approves nothing")
+        let silence = await SpokenLeadIn.isAllow([Int16](repeating: 0, count: 6_400), leadIns: leadIns, lexicon: english) { $0.isEmpty ? nil : "Deny or allow." }
+        XCTAssertFalse(silence)
+
+        let clip = SpokenLeadIn.clip(said, behind: leadIns[0])
+        // Quiet, the lead-in, a short pause, the word with a tenth of a second around it, quiet.
+        XCTAssertEqual(clip.count, 24_320, "the long quiet around the word is left out")
+        XCTAssertEqual(clip[11_520], 4_000, "the word is as loud as what is in front of it")
+        XCTAssertEqual(SpokenLeadIn.bundled.count, 2, "the lead-ins come with the app")
+        XCTAssertTrue(SpokenLeadIn.bundled.allSatisfy { (4_800...16_000).contains($0.count) })
+        XCTAssertEqual(SpokenLeadIn.read(Data("{}".utf8)), [])
     }
 
     /// Whose voice a yes is in is judged by the words of the yes alone, wherever they are in what was kept.

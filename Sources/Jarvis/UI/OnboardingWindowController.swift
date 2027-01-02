@@ -266,11 +266,35 @@ struct OnboardingPalette {
     var replyCardShadow: Color { isDark ? Color.black.opacity(0.45) : Color.black.opacity(0.09) }
 }
 
+/// Choices side by side, all equally wide as long as every name fits. With more of them each gets the room its name needs.
+private struct SegmentRow: Layout {
+    let spacing: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let ideal = subviews.map { $0.sizeThatFits(.unspecified) }
+        return CGSize(width: proposal.width ?? ideal.reduce(-spacing) { $0 + $1.width + spacing }, height: ideal.map(\.height).max() ?? 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard !subviews.isEmpty else { return }
+        let count = CGFloat(subviews.count), ideal = subviews.map { $0.sizeThatFits(.unspecified).width }
+        let room = bounds.width - spacing * (count - 1), equal = room / count
+        let isRoomy = ideal.allSatisfy { $0 + 8 <= equal }, extra = (room - ideal.reduce(0, +)) / count
+        var x = bounds.minX
+        for (view, width) in zip(subviews, ideal.map { isRoomy ? equal : max(0, $0 + extra) }) {
+            view.place(at: CGPoint(x: x, y: bounds.minY), proposal: ProposedViewSize(width: width, height: bounds.height))
+            x += width + spacing
+        }
+    }
+}
+
 private enum OnboardingProvider: String, CaseIterable, Identifiable {
+    case pro = "Pro"
     case openRouter = "OpenRouter"
     case anthropic = "Anthropic"
     case openAI = "OpenAI"
     case deepSeek = "DeepSeek"
+    case gemini = "Gemini"
     case local = "Local"
     var id: String { rawValue }
 }
@@ -311,6 +335,7 @@ struct OnboardingRootView: View {
     @State private var lastRejectedKey: String? = nil
     @State private var keyValidationGeneration: Int = 0
     @StateObject private var openRouterSignIn = OpenRouterSignInController()
+    @ObservedObject private var pro = BensonProAccount.shared
     @StateObject private var chatGPTSignIn = ChatGPTSignInController()
 
     // Voice pack step
@@ -340,12 +365,14 @@ struct OnboardingRootView: View {
             switch appState.providerChoice {
             case .openAI, .chatGPT: return .openAI
             case .openRouter: return .openRouter
+            case .pro: return .pro
             case .deepSeek: return .deepSeek
+            case .gemini: return .gemini
             case .custom: return .local
             case .anthropic, .auto:
-                // With no key saved yet, start on OpenRouter: signing in takes one browser approval.
+                // With no key saved yet, start on what takes one browser approval: the plan, or OpenRouter where it is not offered.
                 let anyCloudKey = appState.hasAnthropicKey || appState.hasOpenAIKey || appState.hasOpenRouterKey
-                return anyCloudKey ? .anthropic : .openRouter
+                return anyCloudKey ? .anthropic : BensonPro.isOffered ? .pro : .openRouter
             }
         }()
         self._provider = State(initialValue: initialProv)
@@ -364,7 +391,9 @@ struct OnboardingRootView: View {
         case .anthropic: return appState.hasAnthropicKey
         case .openAI: return appState.hasOpenAIKey || usesChatGPTPlan
         case .openRouter: return appState.hasOpenRouterKey
+        case .pro: return appState.hasPro
         case .deepSeek: return appState.hasDeepSeekKey
+        case .gemini: return appState.hasGeminiKey
         case .local:
             let modelOK = !localModelInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             let endpointOK = CustomOpenAIClient.resolvedEndpointURL(from: localHostInput).map(CustomOpenAIClient.isLocalEndpoint) ?? false
@@ -379,14 +408,20 @@ struct OnboardingRootView: View {
 
     /// A key from DeepSeek itself is for Settings. Next to the recommended DeepSeek on OpenRouter it would be mistaken for it.
     private var providers: [OnboardingProvider] {
-        OnboardingProvider.allCases.filter { $0 != .deepSeek || appState.providerChoice == .deepSeek || provider == .deepSeek }
+        OnboardingProvider.allCases.filter {
+            switch $0 {
+            case .deepSeek: appState.providerChoice == .deepSeek || provider == .deepSeek
+            case .pro: BensonPro.isOffered || provider == .pro
+            default: true
+            }
+        }
     }
 
-    private var isWaitingForBrowser: Bool { openRouterSignIn.isWaiting || chatGPTSignIn.isWaiting }
+    private var isWaitingForBrowser: Bool { openRouterSignIn.isWaiting || chatGPTSignIn.isWaiting || pro.isWaiting }
 
     private var hasKeyOrLocalReady: Bool {
         if selectedKeySaved { return true }
-        if provider == .local { return false }
+        if provider == .local || provider == .pro { return false }
         return apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).count >= 6
     }
 
@@ -637,11 +672,13 @@ struct OnboardingRootView: View {
         VStack(alignment: .leading, spacing: 0) {
             stepHeader(
                 title: "Connect a model",
-                subtitle: "Recommended: OpenRouter with DeepSeek V4.1 Flash. Local models are experimental."
+                subtitle: BensonPro.isOffered
+                    ? "With Benson Pro the AI is included. Or use your own key: we recommend OpenRouter with DeepSeek V4.1 Flash."
+                    : "Recommended: OpenRouter with DeepSeek V4.1 Flash. Local models are experimental."
             )
             .padding(.top, 22)
 
-            HStack(spacing: 3) {
+            SegmentRow(spacing: 3) {
                 ForEach(providers) { item in
                     let selected = provider == item
                     Button {
@@ -650,6 +687,7 @@ struct OnboardingRootView: View {
                             isCheckingKey = false
                             openRouterSignIn.cancel()
                             chatGPTSignIn.cancel()
+                            pro.cancel()
                             provider = item
                             apiKeyInput = ""
                             keyError = nil
@@ -658,6 +696,7 @@ struct OnboardingRootView: View {
                         }
                     } label: {
                         Text(item.rawValue)
+                            .lineLimit(1)
                             .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
                             .foregroundStyle(selected ? p.segmentSelectedFg : p.textSecondary)
                             .frame(maxWidth: .infinity)
@@ -696,6 +735,24 @@ struct OnboardingRootView: View {
                     }
                 }
                 .padding(.top, 20)
+            } else if provider == .pro {
+                Group {
+                    if appState.hasPro {
+                        connectedField("Signed in to Benson Pro")
+                    } else {
+                        signInBlock(
+                            title: "Continue with Benson Pro",
+                            hint: "The AI is included: no API key, nothing to set up. $20 a month.",
+                            accessibilityHint: "Opens your browser to sign in",
+                            isWaiting: pro.isWaiting,
+                            waitingHint: "Go on in your browser, then come back here.",
+                            failure: pro.failure,
+                            onStart: { pro.signIn() },
+                            onCancel: { pro.cancel() }
+                        )
+                    }
+                }
+                .padding(.top, 22)
             } else if provider == .openAI, usesChatGPTPlan {
                 chatGPTConnected
                     .padding(.top, 22)
@@ -746,6 +803,11 @@ struct OnboardingRootView: View {
                         .font(.system(size: 12))
                         .foregroundStyle(p.textTertiary)
                         .padding(.top, 2)
+                    if provider == .gemini, !selectedKeySaved, let url = URL(string: GeminiCatalog.keyURL) {
+                        Link("Get a Gemini key", destination: url)
+                            .font(.system(size: 12))
+                            .padding(.top, 2)
+                    }
                 }
                 .padding(.top, 22)
             }
@@ -922,17 +984,21 @@ struct OnboardingRootView: View {
         case .openAI: return ("sk-proj-...", "Uses GPT-6 Luna.")
         case .openRouter: return ("sk-or-v1-...", "Uses \(MenuBarPanelContent.displayName(forModelID: appState.openRouterModelID)). Change models from the \(AssistantName.current) menu.")
         case .deepSeek: return ("sk-...", "Uses \(DeepSeekCatalog.displayName(appState.deepSeekModelID)). \(DeepSeekCatalog.note)")
-        case .local: return ("", "")
+        case .gemini: return ("From Google AI Studio", "Uses \(GeminiCatalog.displayName(appState.geminiModelID)). \(GeminiCatalog.note)")
+        case .local, .pro: return ("", "")
         }
     }
 
     private func commitProviderAndContinue() {
         keyError = nil
         switch provider {
+        case .pro:
+            if appState.hasPro { appState.providerChoice = .pro }
+            go(to: 2)
         case .openAI where usesChatGPTPlan:
             appState.providerChoice = .chatGPT
             go(to: 2)
-        case .anthropic, .openAI, .openRouter, .deepSeek:
+        case .anthropic, .openAI, .openRouter, .deepSeek, .gemini:
             let account: KeychainStore.Account
             let choice: LLMProviderChoice
             let validatorProvider: APIKeyValidator.Provider
@@ -953,7 +1019,11 @@ struct OnboardingRootView: View {
                 account = .deepSeek
                 choice = .deepSeek
                 validatorProvider = .deepSeek
-            case .local:
+            case .gemini:
+                account = .gemini
+                choice = .gemini
+                validatorProvider = .gemini
+            case .local, .pro:
                 return
             }
 

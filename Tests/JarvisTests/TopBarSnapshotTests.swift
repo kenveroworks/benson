@@ -200,6 +200,16 @@ final class TopBarSnapshotTests: XCTestCase {
                 s.liveStatusText = "Waiting"
             },
             Scenario(name: "moved-watching", spot: lowerRight, expectedForm: .full) { s in s.activeWatcherSummary = "Watching until the download is done" },
+            Scenario(name: "notes", expectedForm: .full) { s in s.notes = NoteSign() },
+            Scenario(name: "notes-muted", expectedForm: .full) { s in (s.notes, s.isMuted) = (NoteSign(), true) },
+            Scenario(name: "notes-no-notch", display: .plain, expectedForm: .full) { s in s.notes = NoteSign() },
+            Scenario(name: "live-connecting", expectedForm: .full) { s in s.live = LiveSign() },
+            Scenario(name: "live", expectedForm: .full) { s in s.live = LiveSign(phase: .listening) },
+            Scenario(name: "live-no-notch", display: .plain, expectedForm: .full) { s in s.live = LiveSign(phase: .speaking) },
+            Scenario(name: "live-working", expectedForm: .full) { s in
+                s.live = LiveSign(phase: .listening, isWorking: true)
+                s.liveStatusText = "Opening Calendar"
+            },
             Scenario(name: "paused", expectedForm: .full) { s in
                 s.pausedByUserTakeover = true
                 s.liveStatusText = PausePolicy.pausedStatusLabel
@@ -258,6 +268,14 @@ final class TopBarSnapshotTests: XCTestCase {
                     summary: "Send in Messages: Anna", reason: "", commandPreview: "Hi Anna, I'm running ten minutes late. Start without me and save me a seat?",
                     isMessage: true, question: "Does that sound like you?"
                 )
+            },
+            Scenario(name: "message-edit", barOnly: false, expectedForm: .full) { s in
+                s.phase = .confirming
+                s.pendingConfirmation = PendingConfirmation(
+                    summary: "Send in Messages: Anna", reason: "", commandPreview: "Hi Anna, I'm running ten minutes late. Start without me and save me a seat?",
+                    isMessage: true, question: "Does that sound like you?"
+                )
+                MessageDraft.shared.words = "Hi Anna, I'm running ten minutes late. Start without me and save me a seat next to you? I'll bring the cake."
             },
             Scenario(name: "message-sensitive", barOnly: false, expectedForm: .full) { s in
                 s.phase = .confirming
@@ -410,6 +428,7 @@ final class TopBarSnapshotTests: XCTestCase {
         state.undoChipStartedAt = nil
         state.pausedByUserTakeover = false
         state.errorPillLabel = nil
+        (state.live, state.notes) = (nil, nil)
         state.liveStatusText = ""
         state.isSessionAwake = false
         state.isScreenRecording = false

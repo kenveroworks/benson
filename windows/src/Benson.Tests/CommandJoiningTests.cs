@@ -34,7 +34,7 @@ public sealed class CommandJoiningTests
     }
 
     /// <summary>A whole Benson without microphone, screen or network: words go in, what it typed comes out.</summary>
-    private sealed class Rig : IDisposable
+    internal sealed class Rig : IDisposable
     {
         public readonly HeadlessRunTests.StubInput Input = new();
         public readonly HeadlessRunTests.FakeModelServer Model;
@@ -63,7 +63,7 @@ public sealed class CommandJoiningTests
                 new GuideModeController(State, vision, cues, overlay),
                 new HeadlessRunTests.StubAx(), Input, vision, new UnavailableScreenRecorder(), new HeadlessRunTests.StubTools(),
                 new UnavailableParakeetStt(), _earlybird, new SilentTtsPlayer(), cues, overlay,
-                consumeLatestWav: () => null, resetSttForConfirmation: () => { }, markEmergencyStop: () => { },
+                resetSttForConfirmation: () => { }, markEmergencyStop: () => { },
                 openMicStillInUse: () => { }, forceSleepStt: () => { }, setMicMuted: _ => { });
             Voice = new WakeAndSttController(State, new VoiceTurnPolicyTests.FakeAudioCaptureService(), _earlybird,
                 new UnavailableParakeetStt(), _silero, _speech, cues, hasRunningTask: () => Brain.HasRunningTask)
@@ -199,6 +199,34 @@ public sealed class CommandJoiningTests
     }
 
     /// <summary>
+    /// The "ts" of "sheets" is as quiet as a pause, and comes when the pass at the pause has begun: one more hears all of it.
+    /// </summary>
+    [TestCase(true)]
+    [TestCase(false)]
+    [CancelAfter(60_000)]
+    public async Task TheSoftEndOfTheLastWordIsHeardToo(bool endsSoftly)
+    {
+        using var ears = new NameCheckTests.Ears(withVoicePack: true) { Awake = true };
+        ears.Pack.Hears = "Cancel, I meant the garden, not the sheets.";
+        ears.Hear(SpeechLoudnessTests.Speech(1.6, 6_000));
+        ears.Partial("cancel I meant the garden not the sheets");
+        var began = Environment.TickCount64;
+        // Sound comes as fast as it is made.
+        for (int at = 0; at < 1_200 && ears.Heard.Count == 0; at += 20)
+        {
+            ears.Hear(endsSoftly && at < 260 ? SpeechLoudnessTests.Speech(0.02, 850) : new short[320]);
+            int ahead = (int)(at + 20 - (Environment.TickCount64 - began));
+            if (ahead > 0) await Task.Delay(ahead);
+        }
+        Assert.That(await Until(() => ears.Heard.Count == 1), Is.True);
+        int[] passes;
+        lock (ears.Pack.Samples) passes = [.. ears.Pack.Samples];
+        const int fifthOfASecondLater = 25_600 + 3_840;
+        Assert.That(passes[^1], endsSoftly ? Is.GreaterThanOrEqualTo(fifthOfASecondLater) : Is.LessThan(fifthOfASecondLater),
+            "when only quiet follows, nothing waits for more: " + string.Join(", ", passes));
+    }
+
+    /// <summary>
     /// Late live words of the command itself, and then a sound: the recognizer has started over since, so they are not taken for
     /// something that was said after it. With the name in front, the command would otherwise be carried out twice in one.
     /// </summary>
@@ -222,6 +250,87 @@ public sealed class CommandJoiningTests
         await Task.Delay(2_500);
         Assert.That(ears.Heard, Has.Count.EqualTo(1));
         Assert.That(ears.Notes, Is.Empty);
+    }
+
+    /// <summary>
+    /// The live words had more in them than was said ("Yeah."), and nothing comes of it. Benson listens again, instead of staying
+    /// on "Thinking" until somebody says its name.
+    /// </summary>
+    [Test]
+    [CancelAfter(60_000)]
+    public async Task WhenNothingComesOfItBensonListensAgain()
+    {
+        using var ears = new NameCheckTests.Ears(withVoicePack: true) { Awake = true };
+        ears.Pack.Hears = "Yeah.";
+        ears.Hum();
+        ears.Say("we should do that");
+        Assert.That(await Until(() => ears.Heard.Count == 1), Is.True);
+        Assert.That(await Until(() => ears.State.Phase == JarvisPhase.Sleeping, 2_000), Is.True, "not stuck");
+        ears.Pack.Hears = "Open the calendar.";
+        ears.Hum();
+        ears.Say("open the calendar");
+        Assert.That(await Until(() => ears.Heard.Count == 2), Is.True);
+        Assert.That(ears.Heard[1].Command, Is.EqualTo("Open the calendar."));
+    }
+
+    /// <summary>The live words made something else of the name, and the last pass hears nothing but it: Benson was called.</summary>
+    [Test]
+    [CancelAfter(60_000)]
+    public async Task TheNameTheLiveWordsMissedIsACall()
+    {
+        using var ears = new NameCheckTests.Ears(withVoicePack: true) { Awake = true };
+        ears.Pack.Hears = "Benson.";
+        ears.Hum();
+        ears.Say("vincent");
+        Assert.That(await Until(() => ears.State.Phase == JarvisPhase.Listening), Is.True);
+        Assert.That(ears.Heard, Is.Empty, "a name is no command");
+        ears.Pack.Hears = "Open the calendar.";
+        ears.Hum();
+        ears.Say("open the calendar");
+        Assert.That(await Until(() => ears.Heard.Count == 1), Is.True);
+        Assert.That(ears.Heard[0].Command, Is.EqualTo("Open the calendar."));
+        Assert.That(ears.Heard[0].FromOpenMic, Is.False, "it was called for this");
+    }
+
+    /// <summary>"Benson, um ... [pause] ... open the calendar": it listens on, and what comes next needs no name.</summary>
+    [Test]
+    [CancelAfter(60_000)]
+    public async Task WhoeverCallsAndThinksFirstIsStillHeard()
+    {
+        using var ears = new NameCheckTests.Ears(withVoicePack: true) { Awake = true };
+        ears.Pack.Hears = "Benson, um.";
+        for (int i = 1; i <= 2; i++)
+        {
+            ears.Hum();
+            ears.Say(i == 1 ? "benson um" : "um");
+            Assert.That(await Until(() => ears.State.GetRecentLog().Count(line => line.Contains("still listening")) == i), Is.True, $"round {i}");
+            Assert.That(ears.State.Phase, Is.EqualTo(JarvisPhase.Listening));
+        }
+        Assert.That(ears.Heard, Is.Empty, "an \"um\" is no command");
+        ears.Pack.Hears = "Open the calendar.";
+        ears.Hum();
+        ears.Say("open the calendar");
+        Assert.That(await Until(() => ears.Heard.Count == 1), Is.True);
+        Assert.That(ears.Heard[0].Command, Is.EqualTo("Open the calendar."));
+        Assert.That(ears.Heard[0].FromOpenMic, Is.False, "it was called for this");
+    }
+
+    /// <summary>But not for ever: a room full of noise cannot keep it open.</summary>
+    [Test]
+    [CancelAfter(60_000)]
+    public async Task ACallWithNothingBehindItEnds()
+    {
+        using var ears = new NameCheckTests.Ears(withVoicePack: true) { Awake = true };
+        ears.Pack.Hears = "Um.";
+        int rounds = 0;
+        for (; rounds < 8; rounds++)
+        {
+            ears.Hum();
+            ears.Say(rounds == 0 ? "benson um" : "um");
+            int now = rounds + 1;
+            if (!await Until(() => ears.State.GetRecentLog().Count(line => line.Contains("still listening")) == now, ms: 3_000)) break;
+        }
+        Assert.That(rounds, Is.EqualTo(3));
     }
 
     /// <summary>
@@ -346,6 +455,45 @@ public sealed class CommandJoiningTests
         Assert.That(await Until(() => held is null), Is.True, "and goes on afterwards");
     }
 
+    /// <summary>
+    /// While a video plays, speech needs the name, but not in the middle of a sentence that began with it. In a call it always
+    /// does, and a video as loud as the user cannot be told from them.
+    /// </summary>
+    [TestCase(0.05, 1.0, false, true, TestName = "TheRestOfARequestIsHeardOverAVideo")]
+    [TestCase(0.05, 0.05, false, false, TestName = "WhatTheVideoSaysNextIsNoRestOfARequest")]
+    [TestCase(0.6, 1.0, false, false, TestName = "OverALoudVideoTheRestNeedsTheName")]
+    [TestCase(0.05, 1.0, true, false, TestName = "InACallTheRestNeedsTheName")]
+    [CancelAfter(60_000)]
+    public async Task TheRestOverAVideo(double video, double next, bool isInCall, bool joins)
+    {
+        static short[] Voice(double seconds, double level) => SpeechLoudnessTests.Speech(seconds, 8_000 * level);
+        using var ears = new NameCheckTests.Ears(withVoicePack: true) { Awake = true };
+        var task = Guid.NewGuid();
+        var joined = new List<string>();
+        int looks = 0;
+        ears.Voice.IsOpenMicHeldForMedia = () => Interlocked.Increment(ref looks) > 0;
+        ears.Voice.IsInCall = () => isInCall;
+        ears.Voice.Joining = new CommandJoining(() => ears.IsWorking ? task : null, id => id == task, _ => { }, () => { },
+            (_, words, _, _) => { lock (joined) joined.Add(words); return task; });
+        ears.Voice.CommandCommitted += (_, _) => ears.IsWorking = true;
+        ears.Hear(Voice(9, video));
+        Assert.That(await Until(() => looks >= 8), Is.True);
+        await Task.Delay(50);
+        ears.Pack.Hears = "Send a note to my";
+        ears.Hear(Voice(1.5, 1));
+        ears.Say("benson send a note to my");
+        Assert.That(await Until(() => ears.Heard.Count == 1), Is.True);
+
+        ears.Pack.Hears = "Send a note to my brother about the boat";
+        ears.Hear([.. Voice(0.4, video), .. Voice(1.2, next)]);
+        ears.Partial("brother about the");
+        ears.Say("brother about the boat");
+        Assert.That(await Until(() => joined.Count == 1, joins ? 15_000 : 700), Is.EqualTo(joins));
+        Assert.That(joined, Is.EqualTo(joins ? new[] { "Send a note to my brother about the boat" } : []));
+        Assert.That(ears.Heard, Has.Count.EqualTo(1));
+        Assert.That(ears.Notes, Is.Empty);
+    }
+
     /// <summary>The live words are English guesses in any other language: they decide nothing and are never carried out.</summary>
     [Test]
     [CancelAfter(60_000)]
@@ -406,10 +554,11 @@ public sealed class CommandJoiningTests
 
     [TestCase(1.0, "until the soup is done", "whole", TestName = "The user goes on: one sentence")]
     [TestCase(0.55, "until the soup is done", "maybe", TestName = "Perhaps somebody nearby: the model decides")]
+    [TestCase(0.55, "until the soup is done", "maybe", 5.0, TestName = "Perhaps somebody nearby, for longer: it is still the model that decides")]
     [TestCase(0.55, "Benson, until the soup is done", "whole", TestName = "Perhaps somebody nearby, but with the name: it is for Benson")]
     [TestCase(0.2, "until the soup is done", "first", TestName = "Somebody across the room: the command carries on alone")]
     [CancelAfter(60_000)]
-    public async Task WhoSpeaksRightAfterACommandIsKnownByHowLoudTheyAre(double times, string goesOn, string typed)
+    public async Task WhoSpeaksRightAfterACommandIsKnownByHowLoudTheyAre(double times, string goesOn, string typed, double seconds = 1.3)
     {
         using var answer = new ManualResetEventSlim();
         Rig? made = null;
@@ -425,7 +574,7 @@ public sealed class CommandJoiningTests
         rig.Voice.HandleTranscriptForTest("Benson, remind me", isFinal: true);
         Assert.That(await Until(() => rig.Model.Turns == 1), Is.True);
         Hear(rig, 0.4, 0);
-        Hear(rig, 1.3, 6_000 * times);
+        Hear(rig, seconds, 6_000 * times);
         rig.Voice.HandleTranscriptForTest(goesOn, isFinal: false);
         rig.Voice.HandleTranscriptForTest(goesOn, isFinal: true);
         await Task.Delay(300);

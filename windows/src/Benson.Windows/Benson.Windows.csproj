@@ -19,7 +19,7 @@
     <NoWarn>$(NoWarn);WFO0003</NoWarn>
     <ApplicationIcon Condition="Exists('../../resources/AppIcon.ico')">../../resources/AppIcon.ico</ApplicationIcon>
     <StartupObject>Benson.Windows.Program</StartupObject>
-    <Version>2.1.1</Version>
+    <Version>3.0.0</Version>
     <Product>Benson</Product>
     <Company>Kenvero Works</Company>
     <Description>Native Windows voice and vision desktop agent</Description>
@@ -60,6 +60,15 @@
     <PackageReference Include="Microsoft.ML.OnnxRuntime.Managed" Version="1.17.1" />
     <!-- The web view of the background browser and the mini apps. The runtime for it is part of Windows, and Benson installs none. -->
     <PackageReference Include="Microsoft.Web.WebView2" Version="[1.0.4443.33]" />
+  </ItemGroup>
+
+  <!-- Understands the languages picked in Settings. The build scripts make it with Rust; without it the setting is not there. -->
+  <ItemGroup Condition="Exists('../../../third_party/tinyasr/target/benson/$(RuntimeIdentifier)/tinyasr.dll')">
+    <Content Include="../../../third_party/tinyasr/target/benson/$(RuntimeIdentifier)/tinyasr.dll">
+      <Link>tinyasr.dll</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </Content>
   </ItemGroup>
 
   <ItemGroup>

@@ -1,70 +1,51 @@
 import Foundation
 
-/// The pages of the Settings window, in sidebar order: what matters most comes first.
+/// The pages of the Settings window, in sidebar order. About is not in the sidebar: the version at its foot opens it.
 public enum SettingsPage: String, CaseIterable, Identifiable, Sendable {
+    case general
+    case features
     case modelAndKeys
     case voice
-    case general
-    case skills
-    case miniApps
-    case schedule
-    case permissions
     case privacy
-    case localModels
     case activity
     case about
 
+    static let inSidebar = allCases.filter { $0 != .about }
+
     public var id: String { rawValue }
 
-    public var title: String {
+    /// Its name in `settings.json`, for the words and the icon.
+    var lookID: String {
         switch self {
-        case .general: return "General"
-        case .voice: return "Voice"
-        case .skills: return "Skills"
-        case .miniApps: return "Mini Apps"
-        case .schedule: return "Schedule"
-        case .modelAndKeys: return "Model & Keys"
-        case .permissions: return "Permissions"
-        case .privacy: return "Privacy & Safety"
-        case .localModels: return "Local Models"
-        case .activity: return "Activity"
-        case .about: return "About"
+        case .modelAndKeys: return "model"
+        case .activity: return "usage"
+        default: return rawValue
         }
     }
 
-    /// SF Symbol shown in the sidebar tile and the page header.
-    public var symbol: String {
-        switch self {
-        case .general: return "gearshape.fill"
-        case .voice: return "waveform"
-        case .skills: return "square.stack.3d.up.fill"
-        case .miniApps: return "macwindow"
-        case .schedule: return "clock.fill"
-        case .modelAndKeys: return "key.fill"
-        case .permissions: return "hand.raised.fill"
-        case .privacy: return "lock.shield.fill"
-        case .localModels: return "internaldrive.fill"
-        case .activity: return "chart.bar.fill"
-        case .about: return "info.circle.fill"
-        }
-    }
+    private var words: SettingsLook.Words? { SettingsLook.shared.pages.first { $0.id == lookID } }
+
+    public var title: String { self == .about ? "About" : words?.title ?? lookID.capitalized }
 
     /// One plain line under the page title.
     public var summary: String {
-        switch self {
-        case .general: return "Startup, shortcuts, updates and memory."
-        case .voice: return "How \(AssistantName.current) hears you and how it answers."
-        case .skills: return "Tasks you teach \(AssistantName.current) once and get back by their name."
-        case .miniApps: return "Small apps that \(AssistantName.current) makes for you."
-        case .schedule: return "What \(AssistantName.current) does by itself at a time you chose."
-        case .modelAndKeys: return "The model \(AssistantName.current) thinks with and the keys it uses."
-        case .permissions: return "What macOS lets \(AssistantName.current) do, and the browser extension."
-        case .privacy: return "What \(AssistantName.current) can see, and when it asks first."
-        case .localModels: return "Models stored on this Mac, and the space they use."
-        case .activity: return "Spending, the activity log and diagnostics."
-        case .about: return "Version, links, credits and licences."
-        }
+        self == .about ? "Version, links, credits and licences." : AssistantName.said(words?.summary ?? "")
     }
+
+    /// What is behind its Advanced card. Empty for a page without one.
+    var advanced: String { AssistantName.said(words?.advanced ?? "") }
+}
+
+/// What Benson can do. Each has a card on the Features page, and a page of its own behind it.
+public enum SettingsFeature: String, CaseIterable, Identifiable, Sendable {
+    case phone, callNotes, live, voiceID, memory, toDo, ramble, skills, schedule, images, miniApps, guide, background
+
+    public var id: String { rawValue }
+    private var words: SettingsLook.Words? { SettingsLook.shared.features.first { $0.id == rawValue } }
+    var title: String { words?.title ?? rawValue }
+    var summary: String { AssistantName.said(words?.summary ?? "") }
+    /// What to say to use it.
+    var say: String? { words?.say.flatMap { $0.isEmpty ? nil : $0 } }
 }
 
 /// One searchable setting: its name, the page it lives on, and other words people might type.
@@ -72,23 +53,26 @@ public struct SettingsSearchEntry: Identifiable, Hashable, Sendable {
     /// Stable anchor used to scroll to the row on its page.
     public let id: String
     private let words: String
-    public var title: String { words.replacingOccurrences(of: AssistantName.standard, with: AssistantName.current) }
+    public var title: String { AssistantName.said(words) }
     public let page: SettingsPage
+    /// The feature whose own page holds the row. Nil for a row on the page itself.
+    public let feature: SettingsFeature?
     public let keywords: [String]
-    /// True when the row sits under the page's "Show advanced" section.
+    /// True when the row is behind the page's Advanced card.
     public let isAdvanced: Bool
 
-    public init(id: String, title: String, page: SettingsPage, keywords: [String] = [], isAdvanced: Bool = false) {
+    public init(id: String, title: String, page: SettingsPage, feature: SettingsFeature? = nil, keywords: [String] = [], isAdvanced: Bool = false) {
         self.id = id
         words = title
         self.page = page
+        self.feature = feature
         self.keywords = keywords
         self.isAdvanced = isAdvanced
     }
 }
 
 /// Every searchable setting. Pages tag their rows with these entries so a search result can
-/// scroll to the right row (and open "Show advanced" first when it is needed).
+/// scroll to the right row (and open what is behind the Advanced card first when it is needed).
 public enum SettingsIndex {
     private static func entry(
         _ id: String,
@@ -100,42 +84,54 @@ public enum SettingsIndex {
         SettingsSearchEntry(id: id, title: title, page: page, keywords: keywords, isAdvanced: advanced)
     }
 
+    private static func entry(_ id: String, _ title: String, _ feature: SettingsFeature, _ keywords: [String] = []) -> SettingsSearchEntry {
+        SettingsSearchEntry(id: id, title: title, page: .features, feature: feature, keywords: keywords)
+    }
+
     // MARK: General
-    public static let launchAtLogin = entry("general.launchAtLogin", "Launch at login", .general, ["startup", "login items", "start automatically", "open at login"])
+    public static let launchAtLogin = entry("general.launchAtLogin", "Open at login", .general, ["startup", "login items", "start automatically", "launch at login"])
     public static let onOffShortcut = entry("general.onOffShortcut", "Turn Benson on or off shortcut", .general, ["hotkey", "keyboard", "on", "off", "listening", "microphone", "option b"])
-    public static let muteShortcut = entry("general.muteShortcut", "Mute shortcut", .general, ["hotkey", "keyboard", "mute", "microphone", "option m"])
+    public static let voiceIDShortcut = entry("general.voiceIDShortcut", "Voice ID shortcut", .voiceID, ["hotkey", "keyboard", "voice id", "my voice", "option v"])
+    public static let muteShortcut = entry("general.muteShortcut", "Mute shortcut", .general, ["hotkey", "keyboard", "mute", "microphone", "option m"], advanced: true)
     public static let commandBarShortcut = entry("general.commandBarShortcut", "Talk to Benson shortcut", .general, ["hotkey", "talk", "listen", "microphone", "command bar", "notch bar", "keyboard", "option space", "type a command"])
-    public static let alwaysShowCommandBar = entry("general.alwaysShowCommandBar", "Always show command bar", .general, ["type bar", "resting bar", "idle", "top bar", "position", "drag", "move", "status pill"])
+    public static let alwaysShowCommandBar = entry("general.alwaysShowCommandBar", "Show the bar", .general, ["always show command bar", "type bar", "resting bar", "idle", "top bar", "position", "drag", "move", "status pill"])
     public static let mascot = entry("general.mascot", MascotSettings.title, .general, ["face", "avatar", "character", "pointer", "arrow", "icon", "look"])
-    public static let pushToTalk = entry("general.pushToTalk", "Push to talk", .general, ["hold to talk", "ptt", "fn", "globe", "right option", "key"])
-    public static let pushToTalkMode = entry("general.pushToTalkMode", "Push-to-talk mode", .general, ["smart dictation", "voice command", "ptt"])
-    public static let updateAutomatically = entry("general.updateAutomatically", "Update automatically", .general, ["auto update", "automatic updates", "install updates", "upgrade"])
-    public static let updates = entry("general.updates", "Updates", .general, ["version", "release", "download", "new version", "github"])
+    public static let pushToTalk = entry("general.pushToTalk", "Push to talk", .general, ["hold to talk", "ptt", "fn", "globe", "right option", "key"], advanced: true)
+    public static let pushToTalkMode = entry("general.pushToTalkMode", "Push-to-talk mode", .general, ["smart dictation", "voice command", "ptt"], advanced: true)
+    public static let updateAutomatically = entry("general.updateAutomatically", "Update itself", .general, ["update automatically", "auto update", "automatic updates", "install updates", "upgrade"])
+    public static let updates = entry("general.updates", "Updates", .about, ["version", "release", "download", "new version", "github"])
     public static let skills = entry("skills.useSkills", "Use skills", .skills, ["saved skills", "teach", "routine", "steps", "macros", "repeat a task", "automation", "new skill", "edit", "rename", "delete", "automatic", "turn off"])
     public static let suggestsSkills = entry("skills.suggestSkills", "Suggest skills", .skills, ["offer", "automatic", "auto", "habits", "again", "repeat"])
     public static let callMe = entry("general.callMe", "What Benson calls you", .general, ["name", "sir", "ma'am", "boss", "nickname", "call me"])
     public static let persona = entry("general.persona", "Personality", .general, ["persona.md", "butler", "cheerful", "blunt", "character", "tone", "style", "jarvis"])
-    public static let personalMemory = entry("general.personalMemory", "Personal memory", .general, ["memory.md", "remember", "instructions", "preferences", "clear", "turn off"])
-    public static let learnsFacts = entry("general.learnsFacts", "Remember things by itself", .general, ["memory", "automatic memory", "learn", "facts", "auto"])
-    public static let voiceShortcuts = entry("general.voiceShortcuts", "Voice shortcuts", .general, ["shortcuts.md", "when i say", "macros", "clear"])
-    public static let thingsToTry = entry("general.thingsToTry", "Things to try", .general, ["examples", "help", "tips", "how to stop", "commands", "demo"])
-    public static let stopShortcut = entry("general.stopShortcut", "Stop shortcut", .general, ["abort", "escape", "esc twice", "halt", "cancel", "hotkey"], advanced: true)
+    public static let personalMemory = entry("general.personalMemory", "Personal memory", .memory, ["memory.md", "remember", "instructions", "preferences", "clear", "turn off"])
+    public static let learnsFacts = entry("general.learnsFacts", "Remember things by itself", .memory, ["memory", "automatic memory", "learn", "facts", "auto"])
+    public static let voiceShortcuts = entry("general.voiceShortcuts", "Voice shortcuts", .memory, ["shortcuts.md", "when i say", "macros", "clear"])
+    static let live = entry("general.live", "Live", .live, ["gemini", "talk", "conversation", "voice", "realtime", "video", "watch", "screen share", "openrouter", "live mode"])
+    static let liveModel = entry("general.liveModel", "Live voice", .live, ["model", "no voice", "silent", "gemini live 1", "gpt-realtime", "openai", "microsoft", "nothing kept", "private", "privacy", "cheaper", "price", "cost"])
+    public static let callNotes = entry("general.callNotes", NotesDesk.title, .callNotes, ["meeting", "zoom", "teams", "facetime", "summary", "transcript", "minutes", "ramble mode", "record"])
+    public static let callOffer = entry("general.callOffer", CallOffer.title, .callNotes, ["meeting", "zoom", "teams", "never again", "offer", "ask", "notes"])
+    static let notesShortcut = entry("general.notesShortcut", "Call notes shortcut", .callNotes, ["hotkey", "keyboard", "take notes", "one call", "this call", "ramble mode", "option shift n"])
+    public static let tips = entry("general.tips", Tips.title, .general, ["hint", "suggestion", "idea", "no more tips", "popup", "feature", "discover"])
+    public static let toDoList = entry("general.toDoList", "To-do list", .toDo, ["tasks", "todo", "to do", "reminders", "checklist", "bar", "show", "hide"])
+    public static let phone = entry("general.phone", "Use Benson from your phone", .phone, ["remote", "iphone", "android", "mobile", "qr code", "pair", "tailscale", "wifi", "away"])
+    public static let stopShortcut = entry("general.stopShortcut", "Stop shortcut", .general, ["abort", "escape", "esc twice", "halt", "cancel", "hotkey"])
     public static let rerunSetup = entry("general.rerunSetup", "Run setup again", .general, ["onboarding", "welcome", "first run", "voice pack", "demo"], advanced: true)
     public static let mcpServer = entry("general.mcpServer", "MCP server", .general, ["claude code", "cursor", "codex", "config", "integration", "--mcp"], advanced: true)
 
     // MARK: Voice
-    public static let wakePhrase = entry("voice.wakePhrase", "Wake phrase", .voice, ["wake word", "hey benson", "name", "trigger", "custom"])
+    public static let wakePhrase = entry("voice.wakePhrase", "Its name", .voice, ["wake phrase", "wake word", "hey benson", "name", "trigger", "custom"])
     public static let keepListening = entry("voice.keepListening", "Keep listening for", .voice, ["open mic", "follow-up", "how long", "minutes", "timeout", "standby", "sleep", "always listening", "wake word"])
-    public static let voiceID = entry("voice.voiceID", "Voice ID", .voice, ["speaker verification", "speaker recognition", "my voice", "enroll", "record", "fingerprint"])
-    public static let voicePack = entry("voice.voicePack", "Voice pack", .voice, ["speech recognition", "speech engine", "parakeet", "earlybird", "apple speech", "language", "languages", "download", "accuracy", "transcription", "speech detection", "silero"])
-    public static let transcription = entry("voice.transcription", "Transcription", .voice, ["cloud", "hybrid", "on this mac", "openrouter", "elevenlabs", "scribe", "speech to text", "accuracy", "accurate", "private"])
-    public static let ownWords = entry("voice.ownWords", "Your names", .voice, ["vocabulary", "dictionary", "custom words", "misheard", "spelling", "pronunciation", "learn"])
+    public static let voiceID = entry("voice.voiceID", "Voice ID", .voiceID, ["speaker verification", "speaker recognition", "my voice", "enroll", "record", "fingerprint"])
+    public static let voicePack = entry("voice.voicePack", "Voice pack", .voice, ["speech recognition", "speech engine", "parakeet", "earlybird", "apple speech", "language", "languages", "download", "accuracy", "transcription", "speech detection", "silero", "smart turn", "delete", "disk", "speech model"], advanced: true)
+    public static let spokenLanguage = entry("voice.spokenLanguage", "Language you speak", .voice, ["language", "languages", "not understood", "misheard", "accent", "tinyasr", "speech recognition", "japanese", "chinese", "korean", "arabic", "hindi", "turkish", "vietnamese"], advanced: true)
+    public static let transcription = entry("voice.transcription", "Transcription", .voice, ["cloud", "hybrid", "on this mac", "openrouter", "elevenlabs", "scribe", "speech to text", "accuracy", "accurate", "private"], advanced: true)
+    public static let ownWords = entry("voice.ownWords", "Names to know", .voice, ["your names", "vocabulary", "dictionary", "custom words", "misheard", "spelling", "pronunciation", "learn"])
     public static let replyVoice = entry("voice.replyVoice", "Reply voice", .voice, ["speak replies", "talk back", "voices", "spoken replies", "tts", "text to speech", "system voice", "paradee", "darian", "speak"])
     public static let voiceSpeed = entry("voice.voiceSpeed", "Voice speed", .voice, ["speaking rate", "talk faster", "slower", "pace", "reply voice", "quick"])
-    public static let soundChimes = entry("voice.chimes", "Sound chimes", .voice, ["sounds", "chime", "beep", "audio cues"])
+    public static let soundChimes = entry("voice.chimes", "Chimes", .voice, ["sound chimes", "sounds", "chime", "beep", "audio cues"])
     public static let microphone = entry("voice.microphone", "Microphone", .voice, ["input device", "mic", "audio input", "airpods", "bluetooth", "headset", "built-in mic", "call mode"])
     public static let echoCancellation = entry("voice.echoCancellation", "Echo cancellation", .voice, ["speech enhancer", "localvqe", "speakers", "music", "media", "aec"], advanced: true)
-    public static let rememberMacAudio = entry("voice.rememberMacAudio", "Remember recent Mac audio", .voice, ["system audio", "buffer", "what did they say", "transcribe"], advanced: true)
 
     // MARK: Mini Apps
     public static let miniApps = entry("miniApps.kept", "Your mini apps", .miniApps, ["rename", "delete", "mini app", "small app", "widget", "calculator", "tool", "generate", "build an app"])
@@ -144,54 +140,53 @@ public enum SettingsIndex {
     public static let timedCommands = entry("schedule.timedCommands", "Timed commands and reminders", .schedule, ["cron", "cron job", "schedule", "scheduled", "timer", "every day", "repeat", "daily", "weekly", "later", "automation", "remind me"])
 
     // MARK: Model & Keys
-    public static let provider = entry("model.provider", "Provider", .modelAndKeys, ["anthropic", "openai", "openrouter", "deepseek", "chatgpt", "plus", "pro", "subscription", "local", "custom", "claude", "gpt", "api", "model", "ollama", "lm studio"])
-    public static let apiKey = entry("model.apiKey", "API key", .modelAndKeys, ["key", "keychain", "token", "secret", "verify", "sk-"])
+    public static let provider = entry("model.provider", "Provider", .modelAndKeys, ["anthropic", "openai", "openrouter", "deepseek", "gemini", "google", "chatgpt", "plus", "pro", "subscription", "local", "custom", "claude", "gpt", "api", "model", "ollama", "lm studio"], advanced: true)
+    public static let apiKey = entry("model.apiKey", "API key", .modelAndKeys, ["key", "keychain", "token", "secret", "verify", "sk-"], advanced: true)
     public static let openRouterModel = entry("model.openRouterModel", "OpenRouter model", .modelAndKeys, ["model picker", "price", "models", "catalog"])
-    public static let deepSeekModel = entry("model.deepSeekModel", "DeepSeek model", .modelAndKeys, ["model picker", "models", "flash", "pro", "china"])
-    public static let openRouterSignIn = entry("model.openRouterSignIn", "Sign in with OpenRouter", .modelAndKeys, ["openrouter", "log in", "login", "oauth", "account", "key"])
-    public static let chatGPTSignIn = entry("model.chatGPTSignIn", "Use OpenAI with an API key or ChatGPT plan", .modelAndKeys, ["sign in", "log in", "login", "sign out", "account", "plus", "pro", "subscription", "usage", "limit", "openai"])
-    public static let chatGPTModel = entry("model.chatGPTModel", "ChatGPT model", .modelAndKeys, ["model picker", "models", "gpt"])
+    public static let deepSeekModel = entry("model.deepSeekModel", "DeepSeek model", .modelAndKeys, ["model picker", "models", "flash", "pro", "china"], advanced: true)
+    public static let geminiModel = entry("model.geminiModel", "Gemini model", .modelAndKeys, ["model picker", "models", "flash", "helium", "google"], advanced: true)
+    public static let openRouterSignIn = entry("model.openRouterSignIn", "Sign in with OpenRouter", .modelAndKeys, ["openrouter", "log in", "login", "oauth", "account", "key"], advanced: true)
+    static let proAccount = entry("model.proAccount", "Benson Pro", .modelAndKeys, ["plan", "account", "subscription", "sign in", "log in", "sign out", "included", "usage", "invoice", "cancel"], advanced: true)
+    public static let chatGPTSignIn = entry("model.chatGPTSignIn", "Use OpenAI with an API key or ChatGPT plan", .modelAndKeys, ["sign in", "log in", "login", "sign out", "account", "plus", "pro", "subscription", "usage", "limit", "openai"], advanced: true)
+    public static let chatGPTModel = entry("model.chatGPTModel", "ChatGPT model", .modelAndKeys, ["model picker", "models", "gpt"], advanced: true)
     public static let chatGPTFastMode = entry("model.chatGPTFastMode", "Fast mode", .modelAndKeys, ["chatgpt", "speed", "priority", "quick"], advanced: true)
-    public static let customEndpoint = entry("model.customEndpoint", "Local or custom endpoint", .modelAndKeys, ["ollama", "lm studio", "mlx", "omlx", "vllm", "vercel", "base url", "model id", "local model", "self-hosted"])
-    public static let effort = entry("model.effort", "Effort", .modelAndKeys, ["reasoning", "thinking", "fast", "balanced", "thorough", "speed", "deep model", "sonnet", "sol", "boost"])
-    static let imageModel = entry("model.imageModel", "Image model", .modelAndKeys, ["picture", "photo", "generate", "nano banana", "gpt image", "art"])
-    static let imageQuality = entry("model.imageQuality", "Image quality", .modelAndKeys, ["pictures", "resolution", "detail", "size", "4k", "fast", "best"])
-    static let keepImages = entry("model.keepImages", "Keep images", .modelAndKeys, ["pictures", "delete", "storage", "saved", "downloads"])
-    public static let clickCoordinates = entry("model.clickCoordinates", "Click coordinates", .modelAndKeys, ["pixels", "0-1000", "normalized", "custom model", "grounding"], advanced: true)
-    public static let numberedMarks = entry("model.numberedMarks", "Numbered marks", .modelAndKeys, ["set of marks", "labels", "custom model", "click by number"], advanced: true)
-    public static let openAITerra = entry("model.openAITerra", "GPT-6.1 Terra for screenshots", .modelAndKeys, ["openai", "vision", "terra"], advanced: true)
-    public static let serverWebSearch = entry("model.serverWebSearch", "Server-side web search", .modelAndKeys, ["search", "web", "anthropic"], advanced: true)
-    public static let helperKeys = entry("model.helperKeys", "Helper keys", .modelAndKeys, ["gemini", "google ai studio", "speed", "accuracy"], advanced: true)
+    public static let customEndpoint = entry("model.customEndpoint", "Local or custom endpoint", .modelAndKeys, ["ollama", "lm studio", "mlx", "omlx", "vllm", "vercel", "base url", "model id", "local model", "self-hosted"], advanced: true)
+    public static let effort = entry("model.effort", "How hard it thinks", .modelAndKeys, ["effort", "reasoning", "thinking", "fast", "balanced", "thorough", "speed", "deep model", "sonnet", "sol", "boost"])
+    static let imageModel = entry("model.imageModel", "Image model", .images, ["picture", "photo", "generate", "nano banana", "gpt image", "art"])
+    static let imageQuality = entry("model.imageQuality", "Image quality", .images, ["pictures", "resolution", "detail", "size", "4k", "fast", "best"])
+    static let keepImages = entry("model.keepImages", "Delete unsaved images after", .images, ["pictures", "keep images", "storage", "saved", "downloads", "folder"])
     public static let jevKey = entry("model.jevKey", "Jev key", .modelAndKeys, ["jev turbo", "typesafe", "side talk", "other people talking", "helper key"], advanced: true)
 
     // MARK: Permissions
-    public static let micPermission = entry("permissions.microphone", "Microphone access", .permissions, ["permission", "mic", "privacy", "allow"])
-    public static let accessibilityPermission = entry("permissions.accessibility", "Accessibility access", .permissions, ["permission", "click", "type", "control", "allow", "override", "protection"])
-    public static let screenRecordingPermission = entry("permissions.screenRecording", "Screen Recording access", .permissions, ["permission", "screen capture", "see the screen", "allow"])
-    public static let speechPermission = entry("permissions.speech", "Speech Recognition access", .permissions, ["permission", "apple speech", "dictation", "language", "allow"])
-    public static let inputMonitoringPermission = entry("permissions.inputMonitoring", "Keyboard shortcuts access", .permissions, ["input monitoring", "esc twice", "push to talk", "event tap", "allow"])
-    public static let browserExtension = entry("permissions.browserExtension", "Browser extension", .permissions, ["chrome", "brave", "edge", "arc", "vivaldi", "web pages", "extension", "connected"])
+    public static let micPermission = entry("permissions.microphone", "Microphone access", .privacy, ["permission", "mic", "privacy", "allow"])
+    public static let accessibilityPermission = entry("permissions.accessibility", "Accessibility access", .privacy, ["permission", "click", "type", "control", "allow", "override", "protection"])
+    public static let screenRecordingPermission = entry("permissions.screenRecording", "Screen Recording access", .privacy, ["permission", "screen capture", "see the screen", "allow"])
+    public static let speechPermission = entry("permissions.speech", "Speech Recognition access", .privacy, ["permission", "apple speech", "dictation", "language", "allow"])
+    public static let inputMonitoringPermission = entry("permissions.inputMonitoring", "Keyboard shortcuts access", .privacy, ["input monitoring", "esc twice", "push to talk", "event tap", "allow"])
 
     // MARK: Privacy & Safety
     public static let hiddenApps = entry("privacy.hiddenApps", "Hidden apps and sites", .privacy, ["privacy shield", "blocked apps", "exclude", "1password", "bank", "banking", "password manager", "websites", "domains", "redact", "mask", "privacy"])
-    public static let stealthOnScreenShare = entry("privacy.stealth", "Hide Benson when sharing your screen", .privacy, ["stealth", "zoom", "meet", "discord", "screen share"])
-    public static let ownBrowser = entry("privacy.ownBrowser", "Benson\u{2019}s own browser", .privacy, ["background", "background task", "cookies", "sign out", "clear", "second browser"])
-    public static let remembersConversation = entry("privacy.conversation", "Remember conversations after a restart", .privacy, ["memory", "history", "forget", "remember", "restart", "session", "chat"])
-    public static let confirmRiskyActions = entry("privacy.confirmRisky", "Confirm before risky actions", .privacy, ["confirmation", "delete", "send", "safety", "message", "always allow", "deny"])
-    public static let terminalCommands = entry("privacy.terminal", "Terminal and AppleScript commands", .privacy, ["shell", "scripts", "applescript", "terminal"], advanced: true)
-    public static let backgroundMode = entry("privacy.backgroundMode", "Background mode", .privacy, ["cursor", "mouse", "accessibility", "scripts"], advanced: true)
-    public static let browserCDP = entry("privacy.browserCDP", "Background browser control", .privacy, ["cdp", "chrome", "brave", "arc", "debug port", "devtools"], advanced: true)
+    public static let stealthOnScreenShare = entry("privacy.stealth", "Hide in screen shares", .privacy, ["hide benson when sharing your screen", "stealth", "zoom", "meet", "discord", "screen share"])
+    public static let ownBrowser = entry("privacy.ownBrowser", "Benson\u{2019}s own browser", .background, ["background", "background task", "cookies", "sign out", "clear", "second browser"])
+    public static let remembersConversation = entry("privacy.conversation", "Remember our talks", .privacy, ["remember conversations", "memory", "history", "forget", "remember", "restart", "session", "chat"])
+    public static let confirmRiskyActions = entry("privacy.confirmRisky", "Ask me first", .privacy, ["confirm before risky actions", "confirmation", "delete", "send", "safety", "message", "always allow", "deny"])
+    public static let terminalCommands = entry("privacy.terminal", "Terminal and AppleScript commands", .general, ["shell", "scripts", "applescript", "terminal"], advanced: true)
 
-    // MARK: Local Models
-    public static let localVoicePack = entry("models.voicePack", "Voice pack", .localModels, ["parakeet", "speech detection", "silero", "smart turn", "download", "delete", "disk", "storage", "speech model"])
-    public static let localVoiceID = entry("models.voiceID", "Voice ID model", .localModels, ["speaker", "wespeaker", "delete", "disk"])
-    public static let localEchoCancellation = entry("models.echoCancellation", "Echo cancellation model", .localModels, ["localvqe", "delete", "disk"])
+    // MARK: Features without a setting
+    static let ramble = entry("features.ramble", "Ramble mode", .ramble, ["think aloud", "out loud", "brainstorm", "notes", "summary", "listen"])
+    static let guide = entry("features.guide", "Guide", .guide, ["guide me", "show me how", "step by step", "teach", "learn", "where to click"])
+    static let inBackground = entry("features.background", "In the background", .background, ["background task", "browser", "own window", "meanwhile"])
+
+    // MARK: Downloads
+    public static let downloads = entry("models.downloads", "Downloads on this Mac", .voice, ["local models", "voice id model", "echo cancellation model", "speaker", "wespeaker", "localvqe", "delete", "disk", "storage", "space"], advanced: true)
 
     // MARK: Activity
     public static let spending = entry("activity.spending", "Spending", .activity, ["cost", "usd", "price", "tokens", "30 days", "90 days", "provider", "money", "usage", "cache"])
-    public static let dailySpendingLimit = entry("activity.dailyLimit", "Daily spending limit", .activity, ["budget", "cost", "limit", "money", "spend", "cap", "runaway"])
+    static let planUsage = entry("activity.plan", "Benson Pro this month", .activity, ["commands left", "images", "live", "plan", "limit", "used", "extra commands", "usage"])
+    public static let dailySpendingLimit = entry("activity.dailyLimit", "Daily limit", .activity, ["daily spending limit", "budget", "cost", "limit", "money", "spend", "cap", "runaway"])
+    public static let timeTogether = entry("activity.time", "Time with Benson", .activity, ["time", "hours", "minutes", "today", "30 days", "commands", "how long", "screen time", "activity"])
     public static let activityLog = entry("activity.log", "Activity log", .activity, ["log", "history", "recent", "events", "clear"])
-    public static let diagnostics = entry("activity.diagnostics", "Copy diagnostics", .activity, ["report", "bug", "github issue", "timings", "debug", "memory", "ram"])
+    public static let diagnostics = entry("activity.diagnostics", "Copy a report", .activity, ["copy diagnostics", "report", "bug", "github issue", "timings", "debug", "memory", "ram"])
 
     // MARK: About
     public static let version = entry("about.version", "Version", .about, ["about", "build", "release"])
@@ -200,44 +195,54 @@ public enum SettingsIndex {
 
     /// Every entry, in page order. Settings added by other features append their own entries here.
     public static let all: [SettingsSearchEntry] = [
-        provider, apiKey, openRouterSignIn, openRouterModel, deepSeekModel, chatGPTSignIn, chatGPTModel, customEndpoint, effort, imageModel, imageQuality, keepImages, clickCoordinates,
-        numberedMarks, openAITerra, chatGPTFastMode, serverWebSearch, helperKeys, jevKey,
+        launchAtLogin, updateAutomatically, alwaysShowCommandBar, mascot, tips, callMe, persona, commandBarShortcut, onOffShortcut, stopShortcut,
+        muteShortcut, pushToTalk, pushToTalkMode, terminalCommands, mcpServer, rerunSetup,
 
-        wakePhrase, keepListening, voiceID, voicePack, transcription, ownWords, replyVoice, voiceSpeed, soundChimes, microphone, echoCancellation, rememberMacAudio,
-
-        launchAtLogin, onOffShortcut, muteShortcut, commandBarShortcut, alwaysShowCommandBar, mascot, pushToTalk, pushToTalkMode,
-        updateAutomatically, updates, callMe, persona, personalMemory, learnsFacts, voiceShortcuts, thingsToTry, stopShortcut, rerunSetup, mcpServer,
-
+        phone,
+        callNotes, notesShortcut, callOffer, live, liveModel,
+        voiceID, voiceIDShortcut,
+        personalMemory, learnsFacts, voiceShortcuts,
+        toDoList,
+        ramble,
         skills, suggestsSkills,
-
-        miniApps,
         timedCommands,
+        imageModel, imageQuality, keepImages,
+        miniApps,
+        guide,
+        inBackground, ownBrowser,
 
-        micPermission, accessibilityPermission, screenRecordingPermission, speechPermission,
-        inputMonitoringPermission, browserExtension,
+        provider, proAccount, apiKey, openRouterSignIn, openRouterModel, deepSeekModel, geminiModel, chatGPTSignIn, chatGPTModel, customEndpoint, effort,
+        chatGPTFastMode, jevKey,
 
-        hiddenApps, stealthOnScreenShare, remembersConversation, ownBrowser, confirmRiskyActions, terminalCommands, backgroundMode, browserCDP,
+        wakePhrase, keepListening, microphone, replyVoice, voiceSpeed, soundChimes, ownWords, spokenLanguage, transcription, voicePack, echoCancellation, downloads,
 
-        localVoicePack, localVoiceID, localEchoCancellation,
+        micPermission, accessibilityPermission, screenRecordingPermission, inputMonitoringPermission, speechPermission,
+        hiddenApps, stealthOnScreenShare, remembersConversation, confirmRiskyActions,
 
-        spending, dailySpendingLimit, activityLog, diagnostics,
+        spending, planUsage, dailySpendingLimit, timeTogether, activityLog, diagnostics,
 
-        version, links, credits,
+        version, updates, links, credits,
     ]
 
     /// The entries whose rows the current provider shows. Rows for one provider (the OpenRouter model, the
-    /// custom endpoint, GPT-6.1 Terra, server-side web search, numbered marks) are left out for the others, so a
-    /// search never points at a row that is not there.
+    /// custom endpoint) are left out for the others, so a search never points at a row that is not there.
     public static func visibleEntries(
         provider: LLMProviderChoice,
         openRouterModelID: String,
+        hasJevKey: Bool = false,
         in entries: [SettingsSearchEntry] = all
     ) -> [SettingsSearchEntry] {
-        entries.filter { isVisible($0, provider: provider, openRouterModelID: openRouterModelID) }
+        entries.filter { isVisible($0, provider: provider, openRouterModelID: openRouterModelID, hasJevKey: hasJevKey) }
     }
 
-    public static func isVisible(_ entry: SettingsSearchEntry, provider: LLMProviderChoice, openRouterModelID: String) -> Bool {
+    public static func isVisible(_ entry: SettingsSearchEntry, provider: LLMProviderChoice, openRouterModelID: String, hasJevKey: Bool = false) -> Bool {
         switch entry.id {
+        case jevKey.id:
+            // With OpenRouter the same small model is asked with the key that is there already, so nobody needs one more.
+            // A key that was saved stays in sight, so that it can be removed.
+            return hasJevKey || provider != .openRouter && provider != .pro
+        case proAccount.id, planUsage.id:
+            return provider == .pro
         case openRouterModel.id, openRouterSignIn.id:
             return provider == .openRouter
         case chatGPTSignIn.id:
@@ -246,29 +251,15 @@ public enum SettingsIndex {
             return provider == .chatGPT
         case deepSeekModel.id:
             return provider == .deepSeek
+        case geminiModel.id:
+            return provider == .gemini
         case apiKey.id:
             // A ChatGPT plan is signed in to and has no key.
-            return provider != .chatGPT
-        case customEndpoint.id, clickCoordinates.id:
+            return provider != .chatGPT && provider != .pro
+        case customEndpoint.id:
             return provider == .custom
-        case openAITerra.id:
-            return provider == .openAI
-        case serverWebSearch.id:
-            return provider == .anthropic || provider == .auto
-        case numberedMarks.id:
-            return usesNonClaudeModel(provider: provider, openRouterModelID: openRouterModelID)
         default:
             return true
-        }
-    }
-
-    /// True for a local or custom model, or a model on OpenRouter that is not Claude: the routes that can draw
-    /// numbered marks on screenshots.
-    public static func usesNonClaudeModel(provider: LLMProviderChoice, openRouterModelID: String) -> Bool {
-        switch provider {
-        case .custom: return true
-        case .openRouter: return !OpenRouterCatalog.usesAnthropicMessagesAPI(modelID: openRouterModelID)
-        case .anthropic, .openAI, .chatGPT, .deepSeek, .auto: return false
         }
     }
 

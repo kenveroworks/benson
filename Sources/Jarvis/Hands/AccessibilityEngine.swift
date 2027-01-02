@@ -3429,6 +3429,18 @@ public final class AccessibilityEngine: @unchecked Sendable {
         return SensitiveFields.suggests(firstNonEmpty([stringAttr(el, kAXTitleAttribute), stringAttr(el, kAXDescriptionAttribute), snap?.title]) ?? "")
     }
 
+    /// Whether the keyboard is in a field for a password or a code. Also when that cannot be read and macOS guards the keyboard.
+    func isFocusInSecureField() -> Bool {
+        if IsSecureEventInputEnabled() { return true }
+        guard isTrusted(prompt: false), let front = NSWorkspace.shared.frontmostApplication else { return false }
+        let app = AXUIElementCreateApplication(front.processIdentifier)
+        AXUIElementSetMessagingTimeout(app, 0.10)
+        var focused: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &focused) == .success, let field = Self.asAXElement(focused) else { return false }
+        AXUIElementSetMessagingTimeout(field, 0.10)
+        return isSecureField(field, snap: nil)
+    }
+
     private func focusedSecureFieldRect(in appEl: AXUIElement) -> CGRect? {
         guard IsSecureEventInputEnabled() else { return nil }
         var focusedObj: CFTypeRef?

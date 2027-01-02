@@ -30,7 +30,6 @@ internal sealed class ScheduleCard : WpfControls.StackPanel
         Children.Add(_editor);
         var footer = Small(ScheduleText.Footer);
         footer.Margin = new Wpf.Thickness(0, 6, 0, 0);
-        footer.ToolTip = string.Join("\n", ScheduleText.Examples.Select(e => $"{e.Title}: {e.Example}"));
         Children.Add(footer);
         ShowList();
         ShowEditor();
@@ -40,13 +39,13 @@ internal sealed class ScheduleCard : WpfControls.StackPanel
         IsVisibleChanged += (_, _) => { if (IsVisible) ShowList(); };
     }
 
-    internal static WpfControls.TextBlock Small(string text, System.Windows.Media.Brush? color = null) => new()
+    internal static WpfControls.TextBlock Small(string text, System.Windows.Media.Brush? color = null) => new SettingWords()
     {
-        Text = text, FontSize = 10, Foreground = color ?? WpfHelpers.TextMutedBrush, TextWrapping = Wpf.TextWrapping.Wrap
+        Text = text, FontSize = 11.5, Foreground = color ?? WpfHelpers.TextSecondaryBrush, TextWrapping = Wpf.TextWrapping.Wrap
     };
 
     internal static WpfControls.Button Button(string label, Action onClick, bool isDestructive = false) =>
-        WpfHelpers.MakeModernButton(label, onClick, cornerRadius: 6, padding: new Wpf.Thickness(8, 3, 8, 3), fontSize: 11, isDestructive: isDestructive);
+        WpfHelpers.MakeModernButton(label, onClick, cornerRadius: 6, padding: new Wpf.Thickness(10, 4, 10, 4), fontSize: 12, isDestructive: isDestructive);
 
     /// <summary>Words on the left, and what goes with them on the right.</summary>
     internal static WpfControls.Grid Pair(Wpf.UIElement left, Wpf.UIElement right, bool isLabel = false)
@@ -61,13 +60,13 @@ internal sealed class ScheduleCard : WpfControls.StackPanel
     }
 
     private static WpfControls.Grid Labelled(string label, Wpf.UIElement control) =>
-        Pair(new WpfControls.TextBlock { Text = label, FontSize = 11.5, VerticalAlignment = Wpf.VerticalAlignment.Center }, control, isLabel: true);
+        Pair(new SettingWords { Text = label, FontSize = 12.5, VerticalAlignment = Wpf.VerticalAlignment.Center }, control, isLabel: true);
 
     internal static WpfControls.StackPanel Lines(string title, string detail) => new()
     {
         Margin = new Wpf.Thickness(0, 0, 10, 0),
         VerticalAlignment = Wpf.VerticalAlignment.Center,
-        Children = { new WpfControls.TextBlock { Text = title, FontSize = 11.8, TextWrapping = Wpf.TextWrapping.Wrap }, Small(detail) }
+        Children = { new SettingWords { Text = title, FontSize = 12.5, TextWrapping = Wpf.TextWrapping.Wrap }, Small(detail) }
     };
 
     private void ShowList()
@@ -135,7 +134,7 @@ internal sealed class ScheduleCard : WpfControls.StackPanel
         {
             if (draft.Often == ScheduleOften.Once)
             {
-                var day = new WpfControls.DatePicker { SelectedDate = draft.Date, FontSize = 11.5 };
+                var day = new WpfControls.DatePicker { SelectedDate = draft.Date, FontSize = 12.5 };
                 WpfAutomation.AutomationProperties.SetName(day, "Day");
                 day.SelectedDateChanged += (_, _) =>
                 {
@@ -172,7 +171,7 @@ internal sealed class ScheduleCard : WpfControls.StackPanel
 
     internal static WpfControls.Grid Field(string text, string hint, string name, Action<string> onChange)
     {
-        var (container, box, _) = WpfHelpers.MakeDarkTextBox(hint, text, fontSize: 11.5);
+        var (container, box, _) = WpfHelpers.MakeDarkTextBox(hint, text, fontSize: 12);
         WpfAutomation.AutomationProperties.SetName(box, name);
         box.TextChanged += (_, _) => onChange(box.Text ?? string.Empty);
         return container;
@@ -186,7 +185,7 @@ internal sealed class ScheduleCard : WpfControls.StackPanel
             int bit = ScheduleRepeat.Bit(day);
             var toggle = new WpfControls.Primitives.ToggleButton
             {
-                Content = name, FontSize = 10.5, Padding = new Wpf.Thickness(5, 2, 5, 2), Margin = new Wpf.Thickness(0, 0, 3, 3), IsChecked = (draft.Days & bit) != 0
+                Content = name, FontSize = 11.5, Padding = new Wpf.Thickness(5, 2, 5, 2), Margin = new Wpf.Thickness(0, 0, 3, 3), IsChecked = (draft.Days & bit) != 0
             };
             WpfAutomation.AutomationProperties.SetName(toggle, day.ToString());
             toggle.Click += (_, _) =>

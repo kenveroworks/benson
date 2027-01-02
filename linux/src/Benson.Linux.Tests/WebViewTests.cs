@@ -362,7 +362,7 @@ public sealed class WebViewTests
     {
         public List<string> Opened { get; } = [];
         public string Engine => "none";
-        public Task<ISealedPage?> MakeSealedPageAsync() => Task.FromResult<ISealedPage?>(null);
+        public Task<ISealedPage?> MakeSealedPageAsync(string? saved = null) => Task.FromResult<ISealedPage?>(null);
         public IMiniAppScreen Make(MiniAppWindow window, int others)
         {
             Opened.Add(window.Name);

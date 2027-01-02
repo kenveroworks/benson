@@ -40,11 +40,11 @@ public static class ImageLayout
             return new ImagePlace(Rounded(work.MidX - wide / 2, work.MidY - high / 2, wide, high), large);
         }
         // A bar that was dragged down leaves less room.
-        double room = (at.OpensAbove ? at.Bar.Top - work.Top : work.Bottom - at.Bar.Bottom) / scale - Gap - TopBarGeometry.EdgeMargin - Header - Footer;
+        double room = (at.OpensAbove ? at.WithList.Top - work.Top : work.Bottom - at.WithList.Bottom) / scale - Gap - TopBarGeometry.EdgeMargin - Header - Footer;
         var small = Fit(size, new SizeD(Width - 2 * Inset, Math.Clamp(room, Lowest, Highest)));
         double width = Width * scale, height = (Header + small.Height + Footer) * scale, edge = TopBarGeometry.EdgeMargin * scale;
         double x = Math.Max(work.Left + edge, Math.Min(at.Bar.MidX - width / 2, work.Right - edge - width));
-        double y = at.OpensAbove ? at.Bar.Top - Gap * scale - height : at.Bar.Bottom + Gap * scale;
+        double y = at.OpensAbove ? at.WithList.Top - Gap * scale - height : at.WithList.Bottom + Gap * scale;
         return new ImagePlace(Rounded(x, y, width, height), small);
     }
 

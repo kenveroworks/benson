@@ -564,6 +564,8 @@ public struct LocalCommandPass: Sendable, Equatable {
     public var windowSamples: Int
     /// Open-mic speech in which only this pass heard Benson's name: how the name was said.
     public var address: SpokenAddress?
+    /// Benson's name was all it could make out, at most with an "um" behind it: somebody called and has not said yet what for.
+    public var isNameAlone = false
 
     public static func unavailable(windowSamples: Int, audio: [Int16]) -> LocalCommandPass {
         LocalCommandPass(status: .unavailable, text: "", minConfidence: nil, latencyMs: 0, engine: "", audio: audio,
@@ -603,6 +605,17 @@ public enum CommandTranscriber {
         !text.lowercased().trimmingCharacters(in: CharacterSet.punctuationCharacters.union(.whitespaces)).isEmpty
     }
 
+    /// Nothing, or no more than an "um".
+    static func isOnlyHesitation(_ text: String) -> Bool {
+        VoiceHoldPolicy.words(text).allSatisfy(VoiceHoldPolicy.fillers.contains)
+    }
+
+    /// `heard`: all of it, with the name where it was said. `cleaned`: without the name. In a wake-word capture the live words had
+    /// the name for certain, so it may be spelled in any way here.
+    private static func isNameAlone(_ heard: String, cleaned: String, wakeWord: String, viaWakeWord: Bool) -> Bool {
+        isOnlyHesitation(cleaned) && (viaWakeWord ? hasWords(heard) : SpokenAddress(openMic: heard, wakeWord: wakeWord) != nil)
+    }
+
     /// True when a pass without the wake word has under six tenths of the words the pass with it had, or starts at a
     /// later word of it: starting right on a word, the voice pack now and then leaves that word out ("Is this?" for
     /// "what is this").
@@ -622,6 +635,21 @@ public enum CommandTranscriber {
         }
     }
 
+    /// Long speech goes through the voice pack in pieces, and now and then the first sentence of it gets lost there. What was
+    /// heard before says how the command began: `text` starts further on in it, so what is missing goes in front.
+    nonisolated static func withBeginning(_ text: String, of before: String) -> String {
+        func plain(_ word: Substring) -> String { word.lowercased().filter { $0.isLetter || $0.isNumber } }
+        let heard = text.split(whereSeparator: \.isWhitespace), expected = before.split(whereSeparator: \.isWhitespace)
+        let same = 4, least = 3
+        guard expected.count >= 30, heard.count >= 2 * same else { return text }
+        let now = heard.prefix(2 * same).map(plain), then = expected.map(plain)
+        for skipped in 0..<same {
+            guard let at = (0...(then.count - same)).first(where: { then[$0..<($0 + same)] == now[skipped..<(skipped + same)] }) else { continue }
+            return at - skipped < least ? text : (expected[..<at] + heard[skipped...]).joined(separator: " ")
+        }
+        return text
+    }
+
     /// This Mac's pass over the command window. With the wake word in it, the voice pack first finds where the wake
     /// word ends (`knownWakeCut` saves that pass when an earlier one over the same command found it), then hears the
     /// rest again on its own.
@@ -631,24 +659,32 @@ public enum CommandTranscriber {
         wakeWord: String,
         knownWakeCut: KnownWakeCut?,
         appleLocale: String?,
-        appleTerms: [String]
+        appleTerms: [String],
+        picked: SpokenLanguages.Language? = nil
     ) async -> LocalCommandPass {
-        if let appleLocale {
-            let heard = await AppleSpeechCommandTranscriber.transcribeWithConfidence(
-                pcm16k: window,
-                localeIdentifier: appleLocale,
-                contextualStrings: appleTerms
-            )
+        if picked != nil || appleLocale != nil {
+            let heard: (outcome: TranscriptionOutcome, minConfidence: Float?)
+            if let picked {
+                heard = (await TinySpeech.shared.transcribe(pcm16k: window, in: picked), nil)
+            } else {
+                heard = await AppleSpeechCommandTranscriber.transcribeWithConfidence(
+                    pcm16k: window,
+                    localeIdentifier: appleLocale ?? "",
+                    contextualStrings: appleTerms
+                )
+            }
+            let engine = picked == nil ? AppleSpeechCommandTranscriber.label : TinySpeech.label
             switch heard.outcome {
             case .text(let text, let ms):
                 let cleaned = clean(text, wakeWord: wakeWord, viaWakeWord: viaWakeWord)
                 return LocalCommandPass(status: hasWords(cleaned) ? .text : .silence, text: cleaned,
                                         minConfidence: heard.minConfidence, latencyMs: ms,
-                                        engine: AppleSpeechCommandTranscriber.label, audio: window,
-                                        wakeCutSamples: nil, windowSamples: window.count)
+                                        engine: engine, audio: window,
+                                        wakeCutSamples: nil, windowSamples: window.count,
+                                        isNameAlone: isNameAlone(text, cleaned: cleaned, wakeWord: wakeWord, viaWakeWord: viaWakeWord))
             case .emptySilence(let ms):
                 return LocalCommandPass(status: .silence, text: "", minConfidence: nil, latencyMs: ms,
-                                        engine: AppleSpeechCommandTranscriber.label, audio: window,
+                                        engine: engine, audio: window,
                                         wakeCutSamples: nil, windowSamples: window.count)
             case .unavailable:
                 return .unavailable(windowSamples: window.count, audio: window)
@@ -666,7 +702,7 @@ public enum CommandTranscriber {
                 return LocalCommandPass(status: .text, text: cleaned,
                                         minConfidence: pass.minTokenConfidence, latencyMs: pass.latencyMs,
                                         engine: pass.engine, audio: rest, wakeCutSamples: known.samples, windowSamples: window.count,
-                                        address: known.address)
+                                        address: known.address, isNameAlone: isOnlyHesitation(cleaned))
             }
             // Nothing in it on its own, or a word is missing that was heard before: heard whole below.
         }
@@ -694,14 +730,15 @@ public enum CommandTranscriber {
                 return LocalCommandPass(status: hasWords(cleaned) ? .text : .silence, text: cleaned,
                                         minConfidence: second.minTokenConfidence,
                                         latencyMs: first.latencyMs + second.latencyMs, engine: second.engine,
-                                        audio: rest, wakeCutSamples: cut, windowSamples: window.count, address: address)
+                                        audio: rest, wakeCutSamples: cut, windowSamples: window.count, address: address,
+                                        isNameAlone: isOnlyHesitation(cleaned))
             }
         }
         let cleaned = clean(first.text, wakeWord: wakeWord, viaWakeWord: viaWakeWord)
         return LocalCommandPass(status: hasWords(cleaned) ? .text : .silence, text: cleaned,
                                 minConfidence: first.minTokenConfidence, latencyMs: first.latencyMs,
                                 engine: first.engine, audio: window, wakeCutSamples: nil, windowSamples: window.count,
-                                address: address)
+                                address: address, isNameAlone: isNameAlone(first.text, cleaned: cleaned, wakeWord: wakeWord, viaWakeWord: viaWakeWord))
     }
 
     /// The last pass heard no words in what had some while the user was speaking (`live`): the voice pack listens once more.
@@ -721,6 +758,7 @@ public enum CommandTranscriber {
         heard.latencyMs += again.latencyMs
         heard.engine = again.engine + (again.latencyMs == 0 ? ", as heard live" : ", second try")
         if !viaWakeWord { heard.address = SpokenAddress(openMic: again.text, wakeWord: wakeWord) }
+        heard.isNameAlone = pass.isNameAlone && isOnlyHesitation(heard.text)
         return heard
     }
 
@@ -737,7 +775,7 @@ public enum CommandTranscriber {
     ) async -> FinalCommandTranscript {
         let state = AppState.shared
         let localAvailable = local.status != .unavailable
-        let localText = localAvailable ? local.text : fallbackText
+        let localText = localAvailable ? withBeginning(local.text, of: fallbackText) : fallbackText
         let localLabel = localAvailable ? local.engine : fallbackLabel
         let localIsSilence = local.status == .silence
         let base = FinalCommandTranscript(text: localIsSilence ? "" : localText, label: localLabel,

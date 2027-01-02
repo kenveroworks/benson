@@ -219,6 +219,19 @@ final class MenuBarPanelTests: XCTestCase {
         XCTAssertFalse(MenuBarPanelContent.isKeyProblem("Your Anthropic account is out of credits. Add credits, then try again."))
     }
 
+    /// It stayed on the card of the new key until the next command.
+    func testANewKeyIsNotBlamedForTheOldOne() {
+        let state = AppState.shared
+        defer { state.clearLastError() }
+        state.recordError("You're offline.")
+        state.forgetKeyProblem()
+        XCTAssertNotNil(state.lastErrorSummary)
+        state.recordError("Anthropic rejected your API key.")
+        state.forgetKeyProblem()
+        XCTAssertNil(state.lastErrorSummary)
+        XCTAssertNil(state.lastErrorAt)
+    }
+
     func testModelMenuChoices() {
         let anthropic = model()
         XCTAssertEqual(anthropic.choices, [.init(id: "claude-haiku-5-5", name: "Claude Haiku 5.5", isCurrent: true)])
@@ -321,11 +334,23 @@ final class MenuBarPanelTests: XCTestCase {
         XCTAssertNotNil(content { $0.isSetupNeeded = true; $0.phase = .acting }.session)
     }
 
+    // MARK: - Voice ID
+
+    func testVoiceIDIsThereWhereMacOSHasIt() {
+        XCTAssertNil(content().voiceID, "before macOS 15")
+        XCTAssertNil(content { $0.isVoiceIDSupported = true; $0.isSetupNeeded = true }.voiceID, "first things first")
+        let new = content { $0.isVoiceIDSupported = true; $0.isVoiceIDOn = true; $0.voiceIDShortcut = "\u{2325}V" }
+        XCTAssertEqual(new.voiceID, .init(isReady: false, isOn: false, shortcut: nil), "nothing to switch, and the key does nothing yet")
+        let ready = content { $0.isVoiceIDSupported = true; $0.isVoiceIDReady = true; $0.isVoiceIDOn = true; $0.voiceIDShortcut = "\u{2325}V" }
+        XCTAssertEqual(ready.voiceID, .init(isReady: true, isOn: true, shortcut: "\u{2325}V"))
+        XCTAssertEqual(ready.interactiveRows, [.newSession, .effort, .model, .voiceID, .commandBar, .features, .activity, .settings, .quit])
+    }
+
     // MARK: - Keyboard order
 
     func testRowsInDisplayOrder() {
         let idle = content()
-        XCTAssertEqual(idle.interactiveRows, [.newSession, .effort, .model, .commandBar, .activity, .settings, .quit])
+        XCTAssertEqual(idle.interactiveRows, [.newSession, .effort, .model, .commandBar, .features, .activity, .settings, .quit])
 
         let busy = content {
             $0.phase = .acting
@@ -336,7 +361,7 @@ final class MenuBarPanelTests: XCTestCase {
         }
         XCTAssertEqual(busy.interactiveRows, [
             .alert(.update(tag: "v1")), .stop, .newSession, .clearDrawings, .cancelWatcher,
-            .effort, .model, .commandBar, .activity, .settings, .quit
+            .effort, .model, .commandBar, .features, .activity, .settings, .quit
         ])
         XCTAssertEqual(content { $0.hasCommandBar = false }.interactiveRows.first, .newSession)
         XCTAssertFalse(content { $0.hasCommandBar = false }.interactiveRows.contains(.commandBar))
@@ -352,7 +377,7 @@ final class MenuBarPanelTests: XCTestCase {
         }
         XCTAssertEqual(setup.interactiveRows, [
             .setupModel, .setupScreenRecording, .continueSetup, .tryDemo,
-            .commandBar, .activity, .settings, .quit
+            .commandBar, .features, .activity, .settings, .quit
         ])
         let blocked = content {
             $0.isSetupNeeded = true

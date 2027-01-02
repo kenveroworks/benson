@@ -181,7 +181,7 @@ final class UXUpgradeTests: XCTestCase {
             XCTAssertEqual(VoiceIntentClassifier.classify("Benson, \(talk)", context: .dormant, wakeWord: "benson").intent, .none, talk)
         }
         XCTAssertEqual(VoiceIntentClassifier.classify("when I say go, open the door", context: .dormant, wakeWord: "benson").intent, .none, "nobody was asked by name")
-        XCTAssertTrue(ThingsToTry.examples.contains { JarvisShortcutStore.isOrder($0.phrase, wakeWord: "benson") }, "what we suggest is understood")
+        XCTAssertTrue(ThingsToTry.commandBarPlaceholders(name: "Benson").contains { JarvisShortcutStore.isOrder($0.replacingOccurrences(of: "Try: ", with: ""), wakeWord: "benson") }, "what we suggest is understood")
     }
 
     // MARK: - Safe Inline Markdown (No Clickable Links)

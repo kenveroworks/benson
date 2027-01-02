@@ -58,6 +58,7 @@ public sealed record HUDDrawing(
 /// <param name="Question">What Benson itself asks about the message, in the words of the model.</param>
 /// <param name="Leaves">The button this is about, when it leaves or closes something. Its name is a yes too: "leave".</param>
 /// <param name="Stays">The button that stays, when an app's own question is on the card.</param>
+/// <param name="SendsTo">Where the message goes, when the user may say here that messages to it need no question any more.</param>
 public sealed record PendingConfirmation(
     string Summary,
     string Reason,
@@ -70,26 +71,34 @@ public sealed record PendingConfirmation(
     bool IsSensitive = false,
     PlainWords? Plain = null,
     string? Leaves = null,
-    string? Stays = null)
+    string? Stays = null,
+    SendPlace? SendsTo = null)
 {
+    /// <summary>See <see cref="SafetyRisk.Goes"/>.</summary>
+    public string? Goes { get; init; }
+    /// <summary>A yes opens or reads a page, and nothing is sent, changed or run.</summary>
+    public bool OnlyOpens { get; init; }
+    /// <summary>See <see cref="SafetyRisk.IsMinor"/>.</summary>
+    public bool IsMinor { get; init; }
+
     /// <summary>
     /// One of its buttons by its name and nothing else, as "leave" or "yes, leave please": true for the one that goes on,
     /// false for the one that stays.
     /// </summary>
     internal bool? ButtonNamedIn(string? heard, string wakeWord)
     {
-        if (Leaves is null && Stays is null) return null;
+        if (Leaves is null && Goes is null && Stays is null) return null;
         var said = DialogConsequencePolicy.Words(heard);
         var name = DialogConsequencePolicy.Words(wakeWord);
         bool IsNamed(string? button) => button is not null && DialogConsequencePolicy.IsName(said, DialogConsequencePolicy.Words(button), name);
-        return IsNamed(Leaves) ? true : IsNamed(Stays) ? false : null;
+        return IsNamed(Leaves ?? Goes) ? true : IsNamed(Stays) ? false : null;
     }
 
     /// <summary>Whether Benson may say this out loud while the card is open: the microphone may hear it, so no button is named in it.</summary>
     internal bool NamesNoButton(string text)
     {
         var said = DialogConsequencePolicy.Words(text);
-        return new[] { Leaves, Stays }.All(button => button is null || !DialogConsequencePolicy.Words(button).Any(said.Contains));
+        return new[] { Leaves ?? Goes, Stays }.All(button => button is null || !DialogConsequencePolicy.Words(button).Any(said.Contains));
     }
 }
 
@@ -150,13 +159,38 @@ public sealed record TokenUsageStats(
         }
     }
 
-    public string FormattedCost => TotalEstimatedUsd is > 0 and < 0.001
-        ? string.Format(CultureInfo.InvariantCulture, "${0:F4}", TotalEstimatedUsd)
-        : string.Format(CultureInfo.InvariantCulture, "${0:F3}", TotalEstimatedUsd);
+    public string FormattedCost => CostParts.Of(TotalEstimatedUsd).Text;
+}
+
+/// <summary>
+/// A cost the way a price tag shows it: the whole dollars large, the rest beside them. Most commands cost less than a cent, so
+/// what is below ten cents is told in cents.
+/// </summary>
+public readonly record struct CostParts(string Sign, string Whole, string Rest)
+{
+    private const string Cent = "\u00A2";
+
+    public string Text => Sign + Whole + Rest;
+
+    /// <summary>In pieces: the whole dollars or cents stand large.</summary>
+    public IEnumerable<(string Text, bool IsLarge)> Parts => ((string Text, bool IsLarge)[])[(Sign, false), (Whole, true), (Rest, false)];
+
+    public static CostParts Of(double usd)
+    {
+        usd = double.IsFinite(usd) ? Math.Max(0, usd) : 0;
+        string cents = (usd * 100).ToString("F1", CultureInfo.InvariantCulture);
+        if (usd > 0 && cents == "0.0") return new("<", "0.1", Cent);
+        if (usd > 0 && usd * 100 < 9.95) return new(string.Empty, cents, Cent);
+        string dollars = usd.ToString("F2", CultureInfo.InvariantCulture);
+        return new("$", dollars[..^3], dollars[^3..]);
+    }
 }
 
 /// <param name="UsdByProvider">What each provider cost that day. Days that an earlier version kept have none.</param>
-public sealed record DailyUsageBucket(string DayKey, TokenUsageStats Stats, IReadOnlyDictionary<string, double>? UsdByProvider = null);
+/// <param name="Seconds">How long Benson was talked to or at work that day. Null before that was counted.</param>
+/// <param name="Commands">How many commands it got. Null before that was counted.</param>
+public sealed record DailyUsageBucket(
+    string DayKey, TokenUsageStats Stats, IReadOnlyDictionary<string, double>? UsdByProvider = null, double? Seconds = null, int? Commands = null);
 
 public static class RollingUsageLedger
 {
@@ -202,17 +236,41 @@ public static class RollingUsageLedger
         if (idx >= 0)
         {
             var prev = next[idx].Stats;
-            next[idx] = new DailyUsageBucket(today, new TokenUsageStats(
-                prev.TotalInputTokens + inputTokens,
-                prev.TotalCachedReadTokens + cachedReadTokens,
-                prev.TotalOutputTokens + outputTokens,
-                prev.TotalEstimatedUsd + estimatedUsd), paid);
+            next[idx] = next[idx] with
+            {
+                Stats = new TokenUsageStats(
+                    prev.TotalInputTokens + inputTokens,
+                    prev.TotalCachedReadTokens + cachedReadTokens,
+                    prev.TotalOutputTokens + outputTokens,
+                    prev.TotalEstimatedUsd + estimatedUsd),
+                UsdByProvider = paid
+            };
         }
         else
         {
             next.Add(new DailyUsageBucket(today, new TokenUsageStats(inputTokens, cachedReadTokens, outputTokens, estimatedUsd), paid));
         }
         return next;
+    }
+
+    public static List<DailyUsageBucket> RecordTime(IEnumerable<DailyUsageBucket> buckets, double seconds = 0, int commands = 0, DateTimeOffset? now = null)
+    {
+        var next = Pruned(buckets, now);
+        string today = DayKey(now ?? DateTimeOffset.Now);
+        int at = next.FindIndex(b => b.DayKey == today);
+        if (at < 0)
+        {
+            at = next.Count;
+            next.Add(new DailyUsageBucket(today, new TokenUsageStats()));
+        }
+        next[at] = next[at] with { Seconds = (next[at].Seconds ?? 0) + seconds, Commands = (next[at].Commands ?? 0) + commands };
+        return next;
+    }
+
+    public static (double Seconds, int Commands) Time(IEnumerable<DailyUsageBucket> buckets, int days, DateTimeOffset? now = null)
+    {
+        var counted = Pruned(buckets, now, days);
+        return (counted.Sum(b => b.Seconds ?? 0), counted.Sum(b => b.Commands ?? 0));
     }
 
     /// <summary>Anthropic and OpenAI stand in for each other when one of them is overloaded: the model that answered says who is paid.</summary>
@@ -278,8 +336,14 @@ public sealed record SafetyRisk(
 {
     /// <summary>A message that gets the full card with Allow and Deny, and that only a clear yes sends. See <see cref="SafetyGate"/>.</summary>
     public bool IsSensitive { get; init; }
+    /// <summary>Where the message goes, when it is one the user may let go there without a question.</summary>
+    public SendPlace? SendsTo { get; init; }
     /// <summary>The step met one of Benson's own windows. It is never done, but the task is not unsafe and goes on.</summary>
     public bool IsOwnWindow { get; init; }
+    /// <summary>Easy to take back: a window or an app that closes or comes forward. With Voice ID on, a quick "yes" will do.</summary>
+    public bool IsMinor { get; init; }
+    /// <summary>A question of Benson's own whose yes has a better name than "Allow". <see cref="Stays"/> is then the name of its no.</summary>
+    public string? Goes { get; init; }
     /// <summary>What a command or script is for, in the model's words. Shown to the user, never used to judge the step.</summary>
     public string? Purpose { get; init; }
     /// <summary>What Benson's own code reads in that command or script. A page can change the model's words, and not these.</summary>

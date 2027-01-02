@@ -155,6 +155,12 @@ final class TalkOverTests: XCTestCase {
             XCTAssertEqual(judge(text, over: false), .hush, text)
             XCTAssertEqual(judge(text), .quiet, text)
         }
+        for text in ["sleep", "go to sleep", "mute", "mute yourself"] {
+            XCTAssertEqual(judge(text, over: false), .wait, text)
+            XCTAssertEqual(judge(text), .takeOver, text)
+            XCTAssertEqual(judge(text, level: -44), .ignore, text)
+            XCTAssertEqual(judge(text) { $0.needsWakeWord = true }, .ignore, text)
+        }
     }
 
     func testOtherPeopleAndLeftoversDoNot() {

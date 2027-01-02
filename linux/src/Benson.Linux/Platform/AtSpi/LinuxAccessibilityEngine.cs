@@ -6,7 +6,9 @@ using Benson.Core.Brain;
 using Benson.Core.Models;
 using Benson.Core.Security;
 using Benson.Linux.Platform.Apps;
+using Benson.Linux.Platform.DBus;
 using Benson.Linux.Platform.X11;
+using Tmds.DBus.Protocol;
 
 namespace Benson.Linux.Platform.AtSpi;
 
@@ -1462,6 +1464,39 @@ internal sealed partial class LinuxAccessibilityEngine : IAccessibilityEngine, I
     }
 
     public bool ShowDesktop() => _desktop?.ShowDesktop() == true;
+
+    // GNOME's overview. What other desktops have in its place cannot be asked for in a way they share.
+    private const string Shell = "org.gnome.Shell", ShellPath = "/org/gnome/Shell", IsInOverview = "OverviewActive";
+    private static readonly TimeSpan ShellAnswers = TimeSpan.FromMilliseconds(700);
+
+    public bool ShowAllWindows() => PutOverview(true);
+
+    public bool LeaveAllWindows() => PutOverview(false);
+
+    private static bool PutOverview(bool isOn) => AskShell(async bus =>
+    {
+        await bus.SetBoolPropertyAsync(Shell, ShellPath, Shell, IsInOverview, isOn, ShellAnswers).ConfigureAwait(false);
+        return true;
+    }) == true;
+
+    public bool? IsShowingAllWindows() => AskShell(async bus =>
+        await bus.GetPropertyAsync(Shell, ShellPath, Shell, IsInOverview, ShellAnswers).ConfigureAwait(false) is { Type: VariantValueType.Bool } on ? on.GetBool() : null);
+
+    private static bool? AskShell(Func<DBusConnection, Task<bool?>> ask)
+    {
+        try
+        {
+            return Task.Run(async () =>
+            {
+                using var bus = await DBusConnection.ConnectSessionAsync().ConfigureAwait(false);
+                return bus is null || !await bus.NameHasOwnerAsync(Shell, ShellAnswers).ConfigureAwait(false) ? null : await ask(bus).ConfigureAwait(false);
+            }).GetAwaiter().GetResult();
+        }
+        catch
+        {
+            return null;
+        }
+    }
 
     public bool MinimizeWindows()
     {

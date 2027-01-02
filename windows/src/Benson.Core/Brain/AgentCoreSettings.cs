@@ -23,12 +23,6 @@ public static class AgentCoreSettings
     /// <summary>Always on.</summary>
     public static bool ScreenshotEveryTurn(AppSettings settings) => true;
 
-    public static bool UseOpenAITerraForVision(AppSettings settings) =>
-        settings?.UseOpenAITerraForVision ?? false;
-
-    public static bool EnableAnthropicWebSearch(AppSettings settings) =>
-        settings?.EnableAnthropicWebSearch ?? false;
-
     /// <summary>Off: numbered marks are never drawn on screenshots.</summary>
     public static bool NumberedMarksForCustomModels(AppSettings settings) => false;
 

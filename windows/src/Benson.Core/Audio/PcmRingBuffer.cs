@@ -281,6 +281,7 @@ public sealed class RmsHysteresisVad
     private bool _hasSpeech;
     private double _lastLoudAtSeconds;
     private double _lastInFrontAtSeconds;
+    private bool _isQuietSinceHandOver;
 
     /// <summary>What is heard is speech, but too quiet to be the command under way.</summary>
     public bool IsSomebodyElse { get; private set; }
@@ -331,6 +332,12 @@ public sealed class RmsHysteresisVad
         return silero.Probability < SttAudioHelpers.SileroDefaultThreshold || blockStart < lastLoudAtSeconds + 0.1;
     }
 
+    /// <summary>
+    /// A command was handed over. The next sound begins something, however short the pause before it was: it is most often the
+    /// rest of that command, and the last beginning is from before it.
+    /// </summary>
+    public void NoteHandOver() => _isQuietSinceHandOver = true;
+
     /// <param name="pauseBelow">In a command, sound below this level is a pause whoever makes it. 0: not known yet.</param>
     public (bool IsActive, bool SpeechOnset, double SilenceDurationMs) Update(
         float rms, VadSnapshot? silero, double nowSeconds, bool commandActive = false, float pauseBelow = 0)
@@ -377,7 +384,8 @@ public sealed class RmsHysteresisVad
         if (isSpeech)
         {
             double silentGap = _hasSpeech ? Math.Max(0.0, nowSeconds - LastSpeechAtSeconds) : 10.0;
-            bool speechOnset = !IsSpeechActive || silentGap >= 0.85;
+            bool speechOnset = !IsSpeechActive || silentGap >= 0.85 || (_isQuietSinceHandOver && rms > hold);
+            if (speechOnset) _isQuietSinceHandOver = false;
             LastSilentGapSeconds = silentGap;
             IsSpeechActive = true;
             _hasSpeech = true;

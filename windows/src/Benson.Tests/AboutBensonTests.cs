@@ -6,14 +6,13 @@ using NUnit.Framework;
 
 namespace Benson.Tests;
 
-/// <summary>What Settings says about Benson: examples, links, and the licences of what is in it.</summary>
+/// <summary>What Settings and the bar say about Benson: examples, links, and the licences of what is in it.</summary>
 [TestFixture]
 public sealed class AboutBensonTests
 {
     [Test]
     public void ThePlaceholdersGoRound()
     {
-        Assert.That(ThingsToTry.Examples, Has.Count.GreaterThanOrEqualTo(5));
         Assert.That(ThingsToTry.Placeholder(0, "Benson"), Is.EqualTo("Ask Benson anything\u2026"));
         int length = Enumerable.Range(1, 100).First(i => ThingsToTry.Placeholder(i, "Benson") == ThingsToTry.Placeholder(0, "Benson"));
         Assert.That(length, Is.GreaterThan(1));
@@ -37,17 +36,8 @@ public sealed class AboutBensonTests
     [Test]
     public void TheExampleOfAShortcutMakesOne()
     {
-        string said = ThingsToTry.Examples.Single(e => e.Note == "Creates a voice shortcut").Phrase;
-        Assert.That(VoiceShortcutStore.ParseVoiceCommand(said), Is.EqualTo(new ShortcutVoiceCommand("good morning", "open Mail; open Calendar")));
         string typed = Enumerable.Range(0, 10).Select(i => ThingsToTry.Placeholder(i, "Benson")).First(p => p.Contains("when I say"));
         Assert.That(VoiceShortcutStore.ParseVoiceCommand(typed["Try: ".Length..]), Is.EqualTo(new ShortcutVoiceCommand("good morning", "open Mail")));
-    }
-
-    [Test]
-    public void StoppingIsToldAsItWorksHere()
-    {
-        Assert.That(ThingsToTry.HowToStop(seesInput: true), Does.Contain("Esc twice").And.Contain("say \"stop\""));
-        Assert.That(ThingsToTry.HowToStop(seesInput: false), Does.Not.Contain("Esc").And.Contain("say \"stop\""), "Wayland shows an app neither keys nor mouse");
     }
 
     /// <summary>A form names the version, the system and the model, and nothing of what they said or own.</summary>

@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// Which page the Settings window shows, the sidebar search, and which pages have "Show advanced"
-/// open. Kept outside the window's views so the page survives closing and reopening the window.
+/// Which page the Settings window shows, the sidebar search, and which pages show what is behind their
+/// Advanced card. Kept outside the window's views so the page survives closing and reopening the window.
 @MainActor
 final class SettingsNavigator: ObservableObject {
     enum SidebarItem: Hashable {
@@ -9,8 +9,10 @@ final class SettingsNavigator: ObservableObject {
         case result(String)
     }
 
-    @Published var page: SettingsPage = .modelAndKeys
-    @Published var sidebarSelection: SidebarItem? = .page(.modelAndKeys)
+    @Published var page: SettingsPage = .general
+    /// The feature whose own page is open, on top of the cards.
+    @Published private(set) var feature: SettingsFeature?
+    @Published var sidebarSelection: SidebarItem? = .page(.general)
     @Published var searchText: String = ""
     @Published private(set) var expandedPages: Set<SettingsPage> = []
     /// The row a search result points at; the page scrolls to it once and clears it.
@@ -18,19 +20,34 @@ final class SettingsNavigator: ObservableObject {
     /// The row briefly tinted after a search result opens it.
     @Published private(set) var highlightedID: String?
 
+    /// The row whose own window is to open too. The page does that once and clears it.
+    @Published var opensID: String?
+
     private var highlightTask: Task<Void, Never>?
 
     func show(_ page: SettingsPage) {
         self.page = page
-        sidebarSelection = .page(page)
+        feature = nil
+        expandedPages.remove(page)
+        // About is not in the sidebar.
+        sidebarSelection = page == .about ? nil : .page(page)
     }
 
-    /// Opens the page that holds `entry`, opens "Show advanced" when the row lives there, and
+    func open(_ feature: SettingsFeature) {
+        show(.features)
+        self.feature = feature
+    }
+
+    /// Opens the page that holds `entry`, or what is behind its Advanced card when the row lives there, and
     /// scrolls to and briefly highlights the row.
-    func reveal(_ entry: SettingsSearchEntry) {
+    func reveal(_ entry: SettingsSearchEntry, opens: Bool = false) {
         page = entry.page
+        feature = entry.feature
+        opensID = opens ? entry.id : nil
         if entry.isAdvanced {
             expandedPages.insert(entry.page)
+        } else {
+            expandedPages.remove(entry.page)
         }
         sidebarSelection = .result(entry.id)
         scrollTarget = entry.id
@@ -71,7 +88,7 @@ final class SettingsNavigator: ObservableObject {
 
     func searchChanged() {
         if SettingsSearch.tokens(searchText).isEmpty {
-            sidebarSelection = .page(page)
+            sidebarSelection = page == .about ? nil : .page(page)
         }
     }
 }

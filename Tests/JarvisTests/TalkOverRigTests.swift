@@ -322,7 +322,6 @@ final class TalkOverRigTests: XCTestCase {
         let state = AppState.shared, manager = WakeAndSTTManager.shared, monitor = TalkOverMonitor.shared
         state.enableChimes = false
         state.isWakeListeningEnabled = true
-        state.hasGeminiDecisionKey = false
         state.hasJevKey = false
         state.transcriptionMode = .local
         state.parakeetModelChoice = .englishV2

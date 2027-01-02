@@ -20,12 +20,12 @@ public sealed record ConfirmCopy(string Title, string Message, string Detail, bo
 
     /// <summary>What Benson says out loud.</summary>
     public string Spoken { get; private init; } = Title;
-    public string Allow { get; private init; } = "Allow";
+    /// <summary>"Allow" on its own is easily heard as "hello", so the button has the words that are always heard. Both count.</summary>
+    public const string UsualYes = "Go ahead";
+    public string Allow { get; private init; } = UsualYes;
     public string Deny { get; private init; } = "Deny";
     /// <summary>A message that is typed and waits: any answer will do.</summary>
     public bool IsMessage { get; private init; }
-    /// <summary>An ordinary message: Benson just asks, in its own words, and there is no card with Allow and Deny.</summary>
-    public bool IsLight { get; private init; }
     /// <summary>An app's own question: the names of its buttons, as they are said.</summary>
     private (string Goes, string Stays)? Said { get; init; }
     /// <summary>Nothing on the card is folded away: a command is there to see, or the card does not have it.</summary>
@@ -58,14 +58,12 @@ public sealed record ConfirmCopy(string Title, string Message, string Detail, bo
     }
 
     /// <summary>
-    /// What can be said instead of a click. <paramref name="name"/>: a yes only counts after Benson's name. Without that,
-    /// an ordinary message needs no such line: it is a question like any other.
+    /// What can be said instead of a click. <paramref name="name"/>: a yes only counts after Benson's name.
     /// </summary>
     public string SpokenAnswers(string? name = null) =>
-        IsLight && string.IsNullOrWhiteSpace(name) ? string.Empty
-        : Said is { } said ? OrAsk($"Say \u201C{Called(name)}{said.Goes}\u201D or \u201C{said.Stays}\u201D")
-        : !IsMessage ? "Say \u201Callow\u201D or \u201Cgo ahead\u201D, or ask me about it."
-        : $"Say \u201C{Called(name)}yes\u201D, or tell me what to change.";
+        Said is { } said ? OrAsk($"Say \u201C{Called(name)}{said.Goes}\u201D or \u201C{said.Stays}\u201D")
+        : !IsMessage ? "Say \u201Cgo ahead\u201D or \u201Callow\u201D, or ask me about it."
+        : $"Say \u201C{Called(name)}{Allow.ToLowerInvariant()}\u201D, or keep talking{(string.IsNullOrWhiteSpace(name) ? " to add to it" : string.Empty)}.";
 
     private static string Called(string? name) =>
         string.IsNullOrWhiteSpace(name) ? string.Empty : $"{CultureInfo.InvariantCulture.TextInfo.ToTitleCase(name.Trim())}, ";
@@ -79,6 +77,8 @@ public sealed record ConfirmCopy(string Title, string Message, string Detail, bo
         if (pending.IsMessage) return ForMessage((pending.Summary ?? string.Empty).Trim(), preview, pending);
         string summary = (pending.Summary ?? string.Empty).Trim();
         if (pending is { Leaves: { } goes, Stays: { } stays }) return ForApp(summary, preview, goes, stays);
+        if (pending is { Goes: { } yes, Stays: { } no })
+            return new ConfirmCopy(summary, pending.Reason ?? string.Empty, preview, DetailIsCode: false) { Allow = yes, Deny = no, Said = (yes.ToLowerInvariant(), no.ToLowerInvariant()) };
         var (title, isCode, names) = Question(summary, preview);
         string message = Explanation(pending.Reason ?? string.Empty);
         if (isCode)
@@ -119,7 +119,7 @@ public sealed record ConfirmCopy(string Title, string Message, string Detail, bo
     {
         // Longer names have no room on the buttons.
         bool fits = Math.Max(goes.Length, stays.Length) <= 17;
-        string[] lines = [Curly(more), fits ? string.Empty : $"\u201CAllow\u201D presses \u201C{goes}\u201D."];
+        string[] lines = [Curly(more), fits ? string.Empty : $"\u201C{UsualYes}\u201D presses \u201C{goes}\u201D."];
         var copy = new ConfirmCopy(question.Length == 0 ? "Go on?" : Curly(question), string.Join('\n', lines.Where(line => line.Length > 0)), string.Empty, DetailIsCode: false)
         {
             Spoken = DialogConsequencePolicy.AnnouncementIn($"{question}\n{more}") is { } told && told.Acts.HasFlag(DialogAct.Lose)
@@ -142,22 +142,14 @@ public sealed record ConfirmCopy(string Title, string Message, string Detail, bo
         // Where it goes. The usual reason says nothing the question does not.
         int at = new[] { " in ", " to " }.Select(word => summary.IndexOf(word, StringComparison.Ordinal)).Where(static i => i >= 0).DefaultIfEmpty(-1).Min();
         string place = at < 0 ? string.Empty : summary[(at + 4)..].Trim();
-        if (pending.IsSensitive)
-        {
-            string[] lines = [place, Explanation(pending.Reason ?? string.Empty)];
-            return new ConfirmCopy(isPost ? "Post this?" : "Send this?", string.Join('\n', lines.Where(line => line.Length > 0)), text, DetailIsCode: false)
-            {
-                Spoken = MessageQuestion,
-                IsMessage = true
-            };
-        }
-        return new ConfirmCopy(pending.Question ?? MessageQuestion, place, text, DetailIsCode: false)
+        // Why it asks is only said where there is a reason besides its being a message.
+        string[] lines = [place, pending.IsSensitive ? Explanation(pending.Reason ?? string.Empty) : string.Empty];
+        return new ConfirmCopy((pending.IsSensitive ? null : pending.Question) ?? (isPost ? "Post this?" : "Send this?"), string.Join('\n', lines.Where(line => line.Length > 0)), text, DetailIsCode: false)
         {
             Spoken = MessageQuestion,
+            // What a yes does, and what can be said for it.
             Allow = isPost ? "Post" : "Send",
-            Deny = "Not now",
-            IsMessage = true,
-            IsLight = true
+            IsMessage = true
         };
     }
 

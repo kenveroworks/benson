@@ -53,7 +53,7 @@ On X11 there is nothing to grant. On Wayland your desktop asks once to share the
 
 ## The API key and what it costs
 
-Benson uses your own key, so you pay the model provider directly for what you use and nothing to Benson.
+Benson is free with your own key: you pay the model provider directly for what you use, and nothing to Benson. If you don't want to deal with a key, [Benson Pro](#benson-pro-instead-of-a-key) has the AI included.
 
 - **Recommended: DeepSeek V4.1 Flash through OpenRouter.** It is the fastest. Sign in from Benson with your browser, or get a key at [openrouter.ai/settings/keys](https://openrouter.ai/settings/keys). New setups start with this model. If yours is older, choose it next to "Quick pick" in Settings.
 - With it, Benson lets OpenRouter pass what you send only to American companies that OpenRouter lists as zero data retention: they do not store it once they have answered, and do not train on it (Fireworks, Baseten, Inference.net, Modal and Morph). It never goes to DeepSeek itself. To answer faster, such a company may cache what it has worked out from your request. At [Fireworks](https://fireworks.ai/blog/what-zero-data-retention-means-at-fireworks) that cache holds no raw text and is deleted within 24 hours. OpenRouter does not store what you send either, unless you switch on logging in your OpenRouter account. This goes for the quick pick, not for another DeepSeek model you search for.
@@ -61,7 +61,16 @@ Benson uses your own key, so you pay the model provider directly for what you us
 - Opening apps and sites, scrolling, tab and window commands, dictation and your own shortcuts run on your computer and cost nothing.
 - Benson asks before paid models cost more than your daily limit ($5 unless you change it in Settings). It also asks when a single command has cost 25 cents, and again each time that cost doubles.
 - **Anthropic** (`Claude Haiku 5.5`, key at [console.anthropic.com/settings/keys](https://console.anthropic.com/settings/keys)) is the second best choice, and **OpenAI** (`GPT-6 Luna`) works too. OpenRouter has a live model picker too, which lists models with image input and tool calling and shows their prices. Local and custom models are experimental.
+- **Gemini** (key at [aistudio.google.com/apikey](https://aistudio.google.com/apikey)) is under Provider in Settings. Your requests and screenshots go straight to Google. A key is free there, but then Google [may use what you send](https://aistudio.google.com/docs/terms) to improve its products, people may read it, and only so many requests a day are answered. With billing turned on at Google it is not used for that.
 - **DeepSeek with its own key** (key at [platform.deepseek.com/api_keys](https://platform.deepseek.com/api_keys)) is under Provider in Settings. This is not the recommended DeepSeek above: your requests and screenshots go straight to DeepSeek. Its [privacy policy](https://cdn.deepseek.com/policies/en-US/deepseek-privacy-policy.html) says that data is stored in China and may be used to train its models. The fastest mode only comes through OpenRouter, and with a key from DeepSeek the model answers without thinking first, so Effort changes little. Benson never goes to DeepSeek unless you choose this.
+
+### Benson Pro instead of a key
+
+[Benson Pro](https://usebenson.com/account/) is the same Benson with the AI included: no API key, nothing to set up. It costs $20 a month, plus tax where it applies, and you can cancel any time. Every feature is in the free version too.
+
+- **Sign in** in setup, or under **Settings > Model**. Your browser opens, and Benson is ready when you come back.
+- **Each month:** 1,500 AI commands, 25 images and 1 hour of Live. What needs no AI, like opening an app, does not count. **Settings > Usage** shows what is left, and you can buy extra commands on your account page. They stay until you've used them.
+- **What you say and show** goes through our server to the AI company and back. We don't store it, and it only goes to American companies that OpenRouter lists as zero data retention. Live is the exception: it is off until you turn it on, and goes through Google, which keeps it for up to 55 days and does not train on it.
 
 ### Using your ChatGPT plan instead of a key (beta)
 
@@ -95,6 +104,24 @@ Once you have said it, Benson keeps listening, so you do not have to repeat the 
 
 Then say its name again. You also need its name while you are in a call or a meeting: when another app uses your microphone and plays sound, Benson reacts to nothing else.
 
+### Live (Beta)
+
+Turn on **Live** in **Settings > Features**, then say "live mode". You talk back and forth without saying its name, while it sees your screen. Benson does what you ask for, answers what you ask, and still checks with you before anything risky. Say "live mode off" to end it. It also ends by itself when nobody has talked for a while, and it does not start in a call.
+
+Live needs Benson Pro or an OpenRouter key. With a key you can choose the voice, and Settings shows what each one costs and what becomes of your voice and the pictures of your screen. The recommended one goes through Google, which keeps it for up to 55 days and does not train on it. With the others, nothing is kept.
+
+### From your phone
+
+Open **Phone** in **Settings > Features** and scan the code with your phone's camera. Benson opens in your phone's browser, and you can tell it what to do on your computer. The computer has to be on and unlocked, and both have to be on the same wifi, one you trust. From anywhere else it works through [Tailscale](https://tailscale.com). Sending, paying and deleting are allowed at the computer.
+
+### Other languages
+
+If Benson does not understand your language well, pick it next to **Language you speak** in **Settings > Voice**. There are 88. Each is a download of about 35 MB, and your voice stays on your computer.
+
+### Voice ID (experimental)
+
+With **Voice ID** in **Settings > Features**, Benson reacts only to your voice. You read a few sentences aloud to set it up, and everything stays on your computer. It can miss you, or let someone else through, most of all in a noisy room. Don't rely on it to keep others out.
+
 ### Files and pictures (Mac and Windows)
 
 Drag a file, a picture or some marked text onto the bar. It shows below the bar as a small attachment, up to five at a time, and you ask about it: "what's this?", "make this shorter". The ✕ on it takes it away again. Nothing of it goes to your AI model until you ask, and it stays there until the answer comes. A file with a name like "Passwords" or "API keys" is only read after you say yes.
@@ -115,13 +142,23 @@ This changes only how replies are worded. It never changes what Benson does, or 
 
 ### Messages
 
-Before Benson sends a message to a person, in an app or on a page, it shows it to you with Allow and Deny, also when the words are your own. Say "Benson, yes" to send it, "Benson, no" to leave it, or say what to change, for example "make it friendlier". What you have Benson tell an AI goes out at once, as long as the words are yours.
+Before Benson sends a message to a person, in an app or on a page, it shows it to you with Send and Deny, also when the words are your own. Say "Benson, yes" to send it, "Benson, no" to leave it, or say what to change, for example "make it friendlier". What you have Benson tell an AI goes out at once, as long as the words are yours.
 
 ### Memory
 
 Say "remember that I use Notion" and Benson keeps it in `memory.md`, a text file on your computer that goes to your AI model with your requests. "Forget that I use Notion" takes it out again.
 
 Turn on **Remember things by itself** in Settings, below **Personal memory**, and Benson also keeps lasting facts you mention, like where you work. It learns only from what you say, never from your screen. The bar shows each one, with a way to undo it. With **Personal memory** off, nothing is kept and nothing kept is sent.
+
+### To-do list and ramble mode
+
+Say "add invoices to my list", and a small list shows under the bar. Tick things off there, or tell Benson to do one of them. The list is kept on your computer and goes to your AI model with each request.
+
+Say "ramble mode" and think out loud. Benson only listens and takes notes. Say "ramble mode off" and it shows you a summary, which you can copy or save as a PDF.
+
+### Call notes
+
+Turn on **Call notes** in **Settings > Features**. During a call Benson writes down what you and the others say, then shows a summary and puts your tasks on your list. It listens on your computer and keeps no sound. Only the text goes to your AI model. Tell the others about it: in many places they have to agree.
 
 ### Drawings
 
@@ -146,9 +183,10 @@ Say "make an image of a red boat at sea" and it comes out under the bar. Click i
 A skill is a few steps under one name. Say "Benson, morning setup" and Benson does them all. There are three ways to make one:
 
 - **Describe it:** say "make a skill called morning setup". Benson asks what it should do, and you tell it the steps.
+- **Let it watch:** say "watch me do this" and do the task yourself. Tell Benson what matters, and say "done" at the end. You see its notes before they go to your AI model, which makes the skill.
 - **Show it once:** do the task by voice, then say "save that as a skill called morning setup".
-- **Let Benson ask:** turn on **Suggest skills** in Settings > Skills. Once you have done the same thing three times, Benson asks if it should be a skill.
-- **Write it:** in Settings, under Skills, click New Skill. The same page shows every step of the skills you have, and Edit changes, adds, moves or removes them.
+- **Let Benson ask:** turn on **Suggest skills** in **Settings > Features > Skills**. Once you have done the same thing three times, Benson asks if it should be a skill.
+- **Write it:** in **Settings > Features > Skills**, click New Skill. The same page shows every step of the skills you have, and Edit changes, adds, moves or removes them.
 
 Benson saves a skill only when you ask, and it still asks before anything risky.
 
@@ -180,7 +218,7 @@ Say "in the background, find the cheapest flight to Lisbon on Friday". Benson do
 - **Put it where you like:** drag the small window anywhere, and pull at an edge or at the marked corner to make it larger or smaller. Its buttons turn it into a thin line, or let it fill the screen until you press Esc. It comes back where you left it.
 - **Click the small page** to open it in full size. Benson waits while you sign in or do something yourself, and goes on when you close it.
 - **Yes and No** come up on the card before it buys, books, sends, posts or signs up for anything. Only the button counts, not something that was said.
-- **Its own cookies:** it is signed in only where you signed in there, and it never types passwords. **Clear** in Settings, under Privacy & Safety, signs it out everywhere.
+- **Its own cookies:** it is signed in only where you signed in there, and it never types passwords. **Clear** in **Settings > Features > In the background** signs it out everywhere.
 - **On Windows and Linux** it is new. Windows 11 has all it needs, and Windows 10 may need Microsoft's WebView2. Linux needs WebKitGTK 4.1 (`libwebkit2gtk-4.1-0`). Settings says so when it is missing.
 
 It suits anything that takes a few web pages. For something in an app or in your own browser, just ask Benson as usual.
@@ -210,16 +248,18 @@ Benson asks before destructive actions such as deleting files and before it send
 Your speech is recognized on your computer, and the recording stays there. There are three exceptions:
 
 - **Hybrid transcription**, if you choose it in Settings (Mac). It sends only what was unclear.
-- **A Google helper key**, if you add one yourself. Google then gets a recording of what you say while Benson is listening, to judge whether it was meant for Benson.
+- **Live**, if you turn it on and start it. While it is on, your voice and pictures of your screen go to the company whose voice you chose. Hidden apps and password fields are left out.
 - **Some languages on the Mac.** When the voice pack does not cover yours, Apple recognizes your speech: on your Mac where Apple offers that, otherwise on Apple's servers.
 
 Asleep, Benson only waits for its name, and nothing you say leaves your computer until it hears it. While the microphone on the bar is on, what it hears can go to your AI model as text, so that the model can tell whether it was meant for Benson.
 
-Screenshots go only to the model provider whose key you entered, only when a task needs them, with passwords, keys and card numbers masked first. On Linux, keys and card numbers are masked only when `tesseract-ocr` is installed.
+Screenshots go only to the model provider whose key you entered, or through Benson Pro if you use it, only when a task needs them, with passwords, keys and card numbers masked first. On Linux, keys and card numbers are masked only when `tesseract-ocr` is installed.
 
 When you use OpenRouter and say Benson's name, Benson checks whether you were talking to it or only about it. That sentence, up to 12 words you said just before the name, and the name of the app in front go to a small model on OpenRouter that is not allowed to keep them. On the Mac, the start of your previous request goes along (up to 300 characters), and while Benson works it also checks a sentence without its name when it is not clear whom you meant. With your own Jev key, the check goes to TypeSafe instead. Without either, nothing is checked and nothing extra is sent.
 
-Your last 200 requests and Benson's answers are kept in a file on your computer, so that a restart does not lose them. Screenshots are never in it, and keys and card numbers are masked first. **New Session** in the menu deletes it, and **Settings > Privacy & Safety** turns it off.
+When you use OpenRouter, Benson also checks before it says "Done" whether it left out a part of what you asked for. Your request and the steps it took, with the text it typed and the names of the buttons it used, go to the same small model, with keys and card numbers masked. With the recommended model they go to that model once more as well. Neither is allowed to keep them, and no picture of your screen is sent for this.
+
+Your last 200 requests and Benson's answers are kept in a file on your computer, so that a restart does not lose them. Screenshots are never in it, and keys and card numbers are masked first. **New Session** in the menu deletes it, and **Settings > Privacy** turns it off.
 
 A task in the background sends your AI the text of the pages it opens, and no picture of your screen. What it reads on a site where you signed in is not carried to another site. It asks you before it sends, posts, pays, books, deletes or signs up for anything, also when your request already said so. Sending is any press that would send text on a page, whatever the button says, and the card names the site it goes to. Where you are signed in, and where it has sent something already, it also asks before a button hands in a form with nothing typed, once for the same button. It never asks about searching, opening a page or filling something in: what may be private is left out, unless you give it when it asks. What you answer then is typed only on the site that the card names.
 
@@ -243,4 +283,4 @@ On a Mac, releases from v0.5.12 on are signed with Benson's Apple Developer ID e
 - **The shortcut does nothing.** Another app may own it (ChatGPT also uses Option + Space on a Mac). Pick a different one in Settings.
 - **It wakes when people only mention its name.** With OpenRouter, Benson checks for this by itself. With another key, switch the wake phrase to "Hey Benson" in Settings.
 - **Linux: clicks or the screen do not work.** Run `benson --self-test` in a terminal: it checks capture, input, the accessibility bus and the keyring in your session and says what is missing.
-- **Reporting a problem.** **Copy Diagnostics** in Settings (under Advanced on a Mac) puts a summary on the clipboard. It contains no keys, and what you said is reduced to word counts. Then choose **Report a Bug** in the Benson menu or the tray menu, which opens a form on GitHub.
+- **Reporting a problem.** **Copy Diagnostics** in **Settings > Usage** puts a summary on the clipboard. It contains no keys, and what you said is reduced to word counts. Then choose **Report a Bug** in the Benson menu or the tray menu, which opens a form on GitHub.

@@ -5,7 +5,7 @@ import Foundation
 /// runs once; a developer can still set an experiment's key again with `defaults write` afterwards.
 public enum SettingsMigration {
     public static let versionKey = "jarvis.settingsMigrationVersion"
-    public static let currentVersion = 3
+    public static let currentVersion = 4
 
     /// Keys whose saved value means nothing any more (version 1).
     public static let retiredKeys: [String] = [
@@ -27,16 +27,30 @@ public enum SettingsMigration {
     /// Keys of the local click model, which is gone (version 3).
     public static let localClickModelKeys: [String] = ["jarvis.localClickModel", "jarvis.localClickAllClicks"]
 
+    /// Settings that are gone since version 4: Benson picks these itself, or no longer does them.
+    public static let choicesBensonMakesKeys: [String] = [
+        "jarvis.backgroundMode", "jarvis.enableCDP", "jarvis.enableSystemAudioEar", "jarvis.custom.coordinateSpace",
+        "jarvis.anthropicServerWebSearch", "jarvis.openAIUseTerraForVision", "jarvis.numberedMarksForCustomModels"
+    ]
+
     /// Applies what is new since the last run. Safe to call on every launch.
-    public static func run(_ defaults: UserDefaults) {
+    /// - Parameter deleteKey: How a saved key goes. Not on the main thread: the Keychain may take its time.
+    public static func run(
+        _ defaults: UserDefaults,
+        deleteKey: @Sendable @escaping (KeychainStore.Account) -> Void = { account in
+            DispatchQueue.global(qos: .utility).async { KeychainStore.delete(account) }
+        }
+    ) {
         let done = defaults.integer(forKey: versionKey)
         guard done < currentVersion else { return }
         if done < 1 { simplify(defaults) }
         // Chimes were on until someone turned them off. They are off now, for everyone once: whoever likes them turns them on.
         if done < 2 { defaults.removeObject(forKey: "jarvis.enableChimes") }
-        for key in localClickModelKeys {
+        for key in localClickModelKeys + choicesBensonMakesKeys {
             defaults.removeObject(forKey: key)
         }
+        // The key of the Google helper model. Deleted without looking whether there is one.
+        if done < 4 { deleteKey(.geminiDecision) }
         defaults.set(currentVersion, forKey: versionKey)
     }
 

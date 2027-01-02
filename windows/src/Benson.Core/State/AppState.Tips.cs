@@ -8,12 +8,42 @@ public sealed partial class AppState
 {
     private Tips? _tips;
     private string? _replyTip;
+    private Tip? _idea;
 
     public Tips Tips => LazyInitializer.EnsureInitialized(ref _tips, () => new(() => _settings.Tips, kept =>
     {
         _settings.Tips = kept;
         Persist();
-    }));
+    }, () => ShowsTips, () => CallNotesOfferedAt));
+
+    /// <summary>Off once the user has said "No more tips".</summary>
+    public bool ShowsTips
+    {
+        get => _settings.ShowsTips;
+        set
+        {
+            if (_settings.ShowsTips == value) return;
+            _settings.ShowsTips = value;
+            Persist();
+            if (!value) Idea = null;
+            OnPropertyChanged();
+        }
+    }
+
+    /// <summary>The line under the bar while Benson works. It goes when the task ends, and is never spoken.</summary>
+    public Tip? Idea { get => _idea; set => SetField(ref _idea, value); }
+
+    /// <summary>Whether phones may use Benson, and what opens that place in Settings. The app gives it.</summary>
+    public (Func<bool> IsOn, Action Show)? PhoneSetting { get; set; }
+
+    /// <summary>The button on the line under the bar.</summary>
+    public void FollowIdea()
+    {
+        if (Idea is not { } idea || idea.Button() is null) return;
+        Idea = null;
+        Tips.WasUsed(idea);
+        if (idea == Tip.Phone) PhoneSetting?.Show();
+    }
 
     /// <summary>What stands small under the reply, and goes with it.</summary>
     public string? ReplyTip { get => _replyTip; private set => SetField(ref _replyTip, value); }

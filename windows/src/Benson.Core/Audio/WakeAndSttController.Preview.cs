@@ -4,6 +4,8 @@ namespace Benson.Core.Audio;
 public sealed partial class WakeAndSttController
 {
     private CancellationTokenSource? _previewCts;
+    /// <summary>When the words in the bar changed last. The voice pack hears words that the engine that listens all the time misses.</summary>
+    private double _packHeardAt = double.NegativeInfinity;
 
     private void StartLivePreviewLocked()
     {
@@ -26,6 +28,7 @@ public sealed partial class WakeAndSttController
     {
         CancelAndDispose(ref _previewCts);
         _packHeard = string.Empty;
+        _packHeardAt = double.NegativeInfinity;
         _appState.LiveCaption.Clear();
     }
 
@@ -88,11 +91,13 @@ public sealed partial class WakeAndSttController
             }
             double seconds = clip.Length / 16_000.0;
             var said = pass.Text.Length == 0 ? null : WordsWithoutName(pass, wakeWord, viaName, foundName);
+            string before = text.Said;
             var shown = said is null ? (LivePreviewText.Display?)null : text.Add(said, seconds);
             lock (_stateLock)
             {
                 if (token.IsCancellationRequested || !_isCommandActive) return;
                 if (said is not null) _packHeard = string.Join(' ', said.Select(w => w.Text));
+                if (text.Said != before) _packHeardAt = NowSeconds();
                 if (shown is { } words && (mayShow || foundName)) _appState.LiveCaption.Update(words.Confirmed, words.Uncertain);
             }
             if (mayShow) ActEarly(text.Said);

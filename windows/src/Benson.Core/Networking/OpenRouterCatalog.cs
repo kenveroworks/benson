@@ -11,6 +11,8 @@ namespace Benson.Core.Networking;
 public static class OpenRouterCatalog
 {
     public const string BaseUrl = "https://openrouter.ai/api/v1";
+    /// <summary>Where a request with this key goes: one of Benson Pro only ever to our own server, any other only to OpenRouter.</summary>
+    public static string BaseUrlFor(string? key) => Security.BensonPro.IsKey(key) ? Security.BensonPro.Where.Api : BaseUrl;
     /// <summary>For everybody who sets up OpenRouter: the fastest, and only at services that keep nothing. Until 1.1.1 it was
     /// Haiku. Settings from then name it and keep it: another model costs something else and sends what they say somewhere else.</summary>
     public const string DefaultModel = DeepSeekFlashModel;
@@ -31,17 +33,22 @@ public static class OpenRouterCatalog
     private const int MaxCatalogBytes = 16 * 1024 * 1024;
 
     /// <summary>A model that Settings offers with one press.</summary>
+    /// <param name="Badge">What it is best at, in one word.</param>
+    /// <param name="Note">The same in a sentence, for Settings.</param>
     /// <param name="OnFastestService">OpenRouter is asked for the fastest service that runs the model, which costs more, and only among those that keep no data.</param>
     /// <param name="FastestPrice">What that service takes. OpenRouter's list of models has the price of the cheapest one.</param>
-    public sealed record QuickPick(string Id, string Title, bool OnFastestService = false, Pricing? FastestPrice = null);
+    public sealed record QuickPick(string Id, string Name, string Badge, string Note, bool OnFastestService = false, Pricing? FastestPrice = null)
+    {
+        public string Title => $"{Name} ({Badge.ToLowerInvariant()})";
+    }
 
-    /// <summary>Stands above the choice of the model, whatever is chosen.</summary>
+    /// <summary>Stands above the choice of the model while another provider is in use. With OpenRouter the choices say it themselves.</summary>
     public const string BestInOurTests = "Recommended: DeepSeek V4.1 Flash through OpenRouter. It is ultrafast and got the most right in our tests, ahead of Claude Haiku 5.5.";
 
     public static IReadOnlyList<QuickPick> QuickPicks { get; } =
     [
-        new(DeepSeekFlashModel, "DeepSeek V4.1 Flash (recommended)", OnFastestService: true, FastestPrice: new(0.375e-6, 1.50e-6)),
-        new(HaikuModel, "Claude Haiku 5.5 (cheapest)")
+        new(DeepSeekFlashModel, "DeepSeek V4.1 Flash", "Recommended", "Ultrafast, and got the most right in our tests.", OnFastestService: true, FastestPrice: new(0.375e-6, 1.50e-6)),
+        new(HaikuModel, "Claude Haiku 5.5", "Cheapest", "Came second in our tests.")
     ];
 
     /// <summary>The only companies that may run the DeepSeek quick pick. OpenRouter's lists of 25 December 2026 (GET /providers,
@@ -49,12 +56,12 @@ public static class OpenRouterCatalog
     /// and neither is Together: in November 2026 it reported that stored prompts of its customers had been taken.</summary>
     public static IReadOnlyList<string> FastestServices { get; } = ["fireworks", "baseten", "inference-net", "modal", "morph"];
 
-    public const string QuickPickNote = "DeepSeek runs on OpenRouter’s ultrafast tier, so it is the fastest and costs a little more per task. It runs only at American companies that OpenRouter lists as zero data retention, never at DeepSeek itself.";
+    public const string QuickPickNote = "DeepSeek runs only at American companies that OpenRouter lists as zero data retention, never at DeepSeek itself. Its ultrafast tier costs a little more per task.";
 
     /// <summary>A readable name for a model ID: "claude-haiku-5-5" is "Claude Haiku 5.5", "openai/gpt-6.1-terra" is "GPT-6.1 Terra".</summary>
     public static string DisplayName(string modelId)
     {
-        if (QuickPicks.FirstOrDefault(p => p.Id.Equals(modelId.Trim(), StringComparison.OrdinalIgnoreCase)) is { } pick) return pick.Title.Split(" (")[0];
+        if (QuickPicks.FirstOrDefault(p => p.Id.Equals(modelId.Trim(), StringComparison.OrdinalIgnoreCase)) is { } pick) return pick.Name;
         string id = modelId.Trim();
         id = id[(id.LastIndexOf('/') + 1)..].Split(':')[0];
         var words = new List<string>();
@@ -74,7 +81,9 @@ public static class OpenRouterCatalog
         return words.Count == 0 ? modelId : string.Join(' ', words);
     }
 
+    /// <summary>OpenRouter, or Benson Pro's server, which takes the same words and passes them on there.</summary>
     public static bool IsOpenRouter(Uri? endpointUri) =>
+        Security.BensonPro.IsServer(endpointUri) ||
         endpointUri is { IsAbsoluteUri: true } uri &&
         uri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase) &&
         uri.Host.Equals("openrouter.ai", StringComparison.OrdinalIgnoreCase);
@@ -86,6 +95,8 @@ public static class OpenRouterCatalog
     /// </summary>
     public static double? ReportedCostUsd(JsonElement usage, Uri? endpointUri)
     {
+        // The plan has paid for it.
+        if (Security.BensonPro.IsServer(endpointUri)) return 0;
         if (!IsOpenRouter(endpointUri)) return null;
 
         if (usage.ValueKind != JsonValueKind.Object ||

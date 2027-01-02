@@ -323,12 +323,11 @@ public enum JarvisMCPServer {
         let excluded = enabled
             ? Set(rawApps.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { !$0.isEmpty })
             : Set<String>()
-        let bg = d.object(forKey: "jarvis.backgroundMode") as? Bool ?? false
         let allowShellAppleScript = d.object(forKey: "jarvis.enableShell") as? Bool ?? true
         return MCPPreferences(
             enabled: enabled,
             excludedApps: excluded,
-            defaultBackground: bg,
+            defaultBackground: false,
             enableShellAndAppleScript: allowShellAppleScript
         )
     }

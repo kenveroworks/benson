@@ -31,6 +31,110 @@ public sealed partial class JarvisOrchestrator
         return outcome;
     }
 
+    /// <summary>How long the system may take to show all windows, and how often it is asked.</summary>
+    private const int AllWindowsMs = 1_300, AllWindowsEveryMs = 60;
+
+    /// <summary>Mission Control, Task View, Activities: whichever this system has.</summary>
+    private async Task<(bool Worked, string Detail)> ShowAllWindowsAsync(CancellationToken ct)
+    {
+        long began = Stopwatch.GetTimestamp();
+        string detail = "this computer has no view of all open windows";
+        bool worked = _ax.IsShowingAllWindows() == true;
+        if (worked) detail = "all open windows were showing already";
+        else
+        {
+            _vision.InvalidateBuffer();
+            bool isAsked = _ax.ShowAllWindows();
+            if (!isAsked && _ax.KeysForAllWindows is { } keys)
+            {
+                _input.PressHotkey(keys);
+                isAsked = true;
+            }
+            if (isAsked)
+            {
+                bool? isShowing = null;
+                for (int waited = 0; waited < AllWindowsMs; waited += AllWindowsEveryMs)
+                {
+                    if ((isShowing = _ax.IsShowingAllWindows()) != false) break;
+                    await Task.Delay(AllWindowsEveryMs, ct).ConfigureAwait(false);
+                }
+                worked = isShowing != false;
+                detail = isShowing switch { true => "all open windows are showing now (checked)", null => "asked the system to show all open windows", _ => "the view of all open windows did not come" };
+            }
+            _vision.InvalidateBuffer();
+        }
+        _state.AppendLog($"All windows: {detail}, {Stopwatch.GetElapsedTime(began).TotalMilliseconds:0} ms");
+        return (worked, detail);
+    }
+
+    /// <summary>1 after the user had all windows shown while a task is at work, until the task goes on.</summary>
+    private int _isInAllWindows;
+
+    /// <summary>
+    /// Closes the view of all windows where it is on screen. Benson's bar and its questions lie behind it on Windows and in GNOME,
+    /// and so does the app that a task works in.
+    /// </summary>
+    /// <returns>Whether it was on screen.</returns>
+    public bool LeaveAllWindows()
+    {
+        if (_ax.IsShowingAllWindows() != true) return false;
+        if (!_ax.LeaveAllWindows()) _input.PressKey("escape");
+        _vision.InvalidateBuffer();
+        _state.AppendLog("All windows: closed again");
+        return true;
+    }
+
+    /// <summary>"Show desktop", "Mission Control". Null when it is none of these, or this computer has no such view, and the model takes it.</summary>
+    /// <returns>What was done, with its step. No step: the user was told that it did not work.</returns>
+    private async Task<(string Detail, ActionStep? Step)?> WentToSystemViewAsync(string command, CancellationToken ct)
+    {
+        var view = SystemViews.Asked(command);
+        if (view is null && SystemViews.SoundsLike(command) is { } guess && (guess.IsSure || await WasHeardWrongAsync(guess.Words, command).ConfigureAwait(false)))
+        {
+            _state.AppendLog($"\"{command}\" was taken for \"{guess.Words}\"");
+            view = guess.View;
+        }
+        switch (view)
+        {
+            case SystemView.Desktop:
+                var desktop = await GoToDesktopAsync(ct).ConfigureAwait(false);
+                if (desktop.Worked) return ($"desktop: {desktop.Detail}", new() { Op = "open_app", Target = "desktop" });
+                _state.ShowReply(desktop.Reply, 4.0);
+                return (desktop.Detail, null);
+            case SystemView.AllWindows:
+                var all = await ShowAllWindowsAsync(ct).ConfigureAwait(false);
+                return all.Worked ? (all.Detail, new() { Op = "open_app", Target = "Mission Control" }) : null;
+            default:
+                return null;
+        }
+    }
+
+    /// <summary>A small question to the model in use, about half a second. A no where it cannot be asked.</summary>
+    private async Task<bool> WasHeardWrongAsync(string meant, string said)
+    {
+        const EarlyQuestion question = EarlyQuestion.WasHeardWrong;
+        return await AskEarly(question.Instructions(), question.Words(meant, said), EarlyQuestionClient.YesOrNoTokens).ConfigureAwait(false) is { } reply && EarlyQuestions.IsYes(reply.Text);
+    }
+
+    /// <summary>
+    /// "Show desktop" or "Mission Control", said while a task is at work: done at once, and the task goes on. A task that
+    /// only waits for its last step to settle would hold them up for seconds.
+    /// </summary>
+    private bool GoesToSystemView(string said)
+    {
+        if (SystemViews.Asked(said) is null && SystemViews.SoundsLike(said) is not { IsSure: true }) return false;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                if (await WentToSystemViewAsync(said, CancellationToken.None).ConfigureAwait(false) is { Step.Target: "Mission Control" }) Volatile.Write(ref _isInAllWindows, 1);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException) { _state.AppendLog($"\"{said}\" did not work: {ex.Message}"); }
+        });
+        EndVoiceHold("carried on (went there)");
+        return true;
+    }
+
     /// <summary>Called before Benson opens a page, while the app that was in front still is.</summary>
     private void WillOpenPage()
     {

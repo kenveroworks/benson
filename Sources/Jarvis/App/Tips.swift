@@ -1,21 +1,54 @@
 import Foundation
 
-/// A hint about something Benson can do, shown small under a reply at the moment when it would have helped.
+/// A hint about something Benson can do. The first two stand small under a reply, at the moment when they would have helped. The
+/// others are one line under the bar while the user waits for a task (`Tips.idea`).
 enum Tip: String, CaseIterable, Sendable {
     /// The browser in the corner, which leaves the screen to its user.
     case background
     /// Balanced instead of Fast.
     case balanced
+    case ramble
+    /// A file on the bar.
+    case drop
+    case toDo
+    /// "Watch me do this".
+    case watch
+    case guide
+    case image
+    case miniApp
+    case schedule
+    /// Benson says when something has happened.
+    case wait
+    case phone
 
     var text: String {
         switch self {
-        case .background: return "Tip: start with \u{201C}in the background\u{201D} next time, and I\u{2019}ll do it in the corner while you carry on."
+        case .background: return "Tip: say \u{201C}in the background\u{201D} and keep working."
         case .balanced: return "Tip: you\u{2019}re on Fast. Balanced thinks a little before each step and gets more right."
+        case .ramble: return "Say \u{201C}ramble mode\u{201D} and think out loud. I\u{2019}ll sum it up."
+        case .drop: return "Drop a file on my bar, then ask about it."
+        case .toDo: return "Say \u{201C}add invoices to my list\u{201D}."
+        case .watch: return "Say \u{201C}watch me do this\u{201D} once. Next time, I\u{2019}ll do it."
+        case .guide: return "Say \u{201C}guide me through this\u{201D}. I\u{2019}ll show you where to click."
+        case .image: return "Say \u{201C}make an image of...\u{201D} and then what you want."
+        case .miniApp: return "Say \u{201C}make me a timer\u{201D}. You get your own little app."
+        case .schedule: return "Say \u{201C}every weekday at 9, open my mail\u{201D}."
+        case .wait: return "Say \u{201C}tell me when this download is done\u{201D}."
+        case .phone: return "Use me from your phone."
         }
     }
 
     /// Its button, when it can be followed on the spot.
-    var button: String? { self == .balanced ? "Switch to Balanced" : nil }
+    var button: String? {
+        switch self {
+        case .balanced: return "Switch to Balanced"
+        case .phone: return "Show me"
+        default: return nil
+        }
+    }
+
+    /// It stands under the bar while Benson works, and not under a reply.
+    var isIdea: Bool { self != .background && self != .balanced }
 }
 
 /// How a task ended, as far as a tip depends on it.
@@ -63,6 +96,9 @@ struct WebTrail: Equatable, Sendable {
 @MainActor
 final class Tips {
     static let shared = Tips(memory: .standard)
+    nonisolated static let title = "Tips", detail = "One line under the bar while I work, at most once a day.", stopAll = "No more tips"
+    /// False once the user wants no more of them.
+    nonisolated static let isOnKey = "jarvis.showsTips"
 
     static let most = 2
     static let day = 86_400.0
@@ -96,10 +132,20 @@ final class Tips {
     }
 
     func mayShow(_ tip: Tip, at now: Date = Date(), inMuchTrouble: Bool = false) -> Bool {
-        guard !memory.bool(forKey: Self.usedKey(tip)) else { return false }
+        guard !memory.bool(forKey: Self.usedKey(tip)), memory.object(forKey: Self.isOnKey) as? Bool ?? true else { return false }
+        // Notes that were offered in a call count as the tip of that day.
+        if let offered = memory.object(forKey: NotesDesk.offeredKey) as? Date, now.timeIntervalSince(offered) < Self.day { return false }
         let times = shown(tip), apart = inMuchTrouble ? Self.apartInMuchTrouble : Self.apart
         guard times.count < (inMuchTrouble ? Self.mostInMuchTrouble : Self.most), times.allSatisfy({ now.timeIntervalSince($0) >= apart }) else { return false }
         return Tip.allCases.flatMap(shown).allSatisfy { now.timeIntervalSince($0) >= Self.day }
+    }
+
+    /// What the user reads while they wait: something they have not used yet, and what they were shown least comes first.
+    /// - Parameter possible: What works on this Mac right now.
+    func idea(of possible: Set<Tip>, at now: Date = Date()) -> Tip? {
+        let ideas = Tip.allCases.filter { $0.isIdea && possible.contains($0) && mayShow($0, at: now) }
+        let least = ideas.map { shown($0).count }.min()
+        return ideas.first { shown($0).count == least }
     }
 
     func wasShown(_ tip: Tip, at now: Date = Date()) {

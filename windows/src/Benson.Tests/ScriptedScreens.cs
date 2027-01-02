@@ -19,7 +19,7 @@ internal sealed partial class ScriptedScreens : IMiniAppScreens
 
     /// <summary>The page for the trial of the seal. Null: a part of the seal is missing.</summary>
     public Func<ISealedPage?> Sealed { get; init; } = static () => null;
-    public Task<ISealedPage?> MakeSealedPageAsync() => Task.FromResult(Sealed());
+    public Task<ISealedPage?> MakeSealedPageAsync(string? saved = null) => Task.FromResult(Sealed());
 
     public sealed partial class Screen(MiniAppWindow window, bool canSeal) : IMiniAppScreen
     {

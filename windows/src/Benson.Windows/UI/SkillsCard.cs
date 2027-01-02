@@ -35,7 +35,7 @@ internal sealed class SkillsCard : WpfControls.StackPanel
         Children.Add(Pair(new WpfControls.StackPanel
         {
             Margin = new Wpf.Thickness(0, 0, 10, 0),
-            Children = { new WpfControls.TextBlock { Text = SkillSettingsText.Switch, FontSize = 11.8 }, _detail }
+            Children = { new SettingWords { Text = SkillSettingsText.Switch, FontSize = 12.5 }, _detail }
         }, _isOn));
         _suggests = WpfHelpers.MakeDarkToggle(state.SuggestsSkills, on => _state.SuggestsSkills = on);
         WpfAutomation.AutomationProperties.SetName(_suggests, SkillSettingsText.Suggests);
@@ -141,8 +141,8 @@ internal sealed class SkillsCard : WpfControls.StackPanel
         _new.Visibility = _draft is null ? Wpf.Visibility.Visible : Wpf.Visibility.Collapsed;
         if (_draft is not { } draft) return;
 
-        _editor.Children.Add(new WpfControls.TextBlock { Text = draft.Title, FontSize = 11.8, FontWeight = Wpf.FontWeights.SemiBold, Margin = new Wpf.Thickness(0, 0, 0, 6) });
-        _editor.Children.Add(Pair(new WpfControls.TextBlock { Text = "Name", FontSize = 11.5, VerticalAlignment = Wpf.VerticalAlignment.Center },
+        _editor.Children.Add(new SettingWords { Text = draft.Title, FontSize = 12.5, FontWeight = Wpf.FontWeights.SemiBold, Margin = new Wpf.Thickness(0, 0, 0, 6) });
+        _editor.Children.Add(Pair(new SettingWords { Text = "Name", FontSize = 12.5, VerticalAlignment = Wpf.VerticalAlignment.Center },
             Field(draft.Name, SkillSettingsText.NameExample, "Name", v => draft.Name = v), isLabel: true));
         var elsewhere = _skills.Elsewhere(draft);
         for (int i = 0; i < draft.Steps.Count; i++) _editor.Children.Add(StepRow(draft, i, elsewhere.GetValueOrDefault(draft.Steps[i].Id)));
@@ -184,7 +184,7 @@ internal sealed class SkillsCard : WpfControls.StackPanel
         var step = draft.Steps[index];
         int number = index + 1;
         var what = new WpfControls.StackPanel { Margin = new Wpf.Thickness(0, 0, 6, 0) };
-        if (step.Kind == SkillStepKind.Fixed && step.Saved is { } saved) what.Children.Add(new WpfControls.TextBlock { Text = SkillText.Describe(saved), FontSize = 11.5, TextWrapping = Wpf.TextWrapping.Wrap });
+        if (step.Kind == SkillStepKind.Fixed && step.Saved is { } saved) what.Children.Add(new SettingWords { Text = SkillText.Describe(saved), FontSize = 12.5, TextWrapping = Wpf.TextWrapping.Wrap });
         else
         {
             var kind = Choice([.. step.Kinds.Select(static k => (k, k.Title()))], step.Kind, v => Change(() => step.Become(v)));
@@ -227,7 +227,7 @@ internal sealed class SkillsCard : WpfControls.StackPanel
                 Sign("\u2212", $"Remove step {number}", () => Change(() => draft.Steps.RemoveAll(s => s.Id == step.Id)))
             }
         };
-        var label = new WpfControls.TextBlock { Text = $"{number}", FontSize = 11.5, Width = 20, Margin = new Wpf.Thickness(0, 4, 0, 0) };
+        var label = new SettingWords { Text = $"{number}", FontSize = 12.5, Width = 20, Margin = new Wpf.Thickness(0, 4, 0, 0) };
         label.Foreground = _problem?.Step == step.Id ? WpfHelpers.AccentAmberBrush : WpfHelpers.TextMutedBrush;
         var row = new WpfControls.DockPanel();
         WpfControls.DockPanel.SetDock(label, WpfControls.Dock.Left);

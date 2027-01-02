@@ -48,6 +48,7 @@ struct DroppedThing: Identifiable, Equatable, Sendable {
 
     func add(_ new: [DroppedThing]) {
         guard !new.isEmpty else { return }
+        Tips.shared.wasUsed(.drop)
         let known = Set(items.compactMap(\.url))
         items = Array((items + new.filter { $0.url.map { !known.contains($0) } ?? true }).suffix(Self.most))
         inUse = []

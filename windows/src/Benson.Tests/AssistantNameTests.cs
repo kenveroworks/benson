@@ -45,10 +45,9 @@ public sealed class AssistantNameTests
         var question = new PendingConfirmation("Run shell: rm a b c", "Potentially destructive, privileged, or data-exfiltrating shell", "rm a b c");
         string[] texts =
         [
-            ThingsToTry.Detail, ThingsToTry.HowToStop(seesInput: true), ThingsToTry.HowToStop(seesInput: false), string.Join('\n', ThingsToTry.Examples.Select(e => $"{e.Phrase} {e.Note}")),
             SensitiveSites.BuiltInRefusal, SensitiveSites.HiddenByUserRefusal, KeyCombo.Label(ShortcutUse.Talk), KeyCombo.Label(ShortcutUse.OnOff),
             ScheduleText.Footer, ScheduleText.EmptyDetail, ScheduleText.Of(ScheduleProblem.NothingToDo), ConversationMemory.Detail, JarvisMemoryStore.Detail(isOn: true),
-            HelperModels.Detail(LLMProviderChoice.Anthropic), HelperModels.Detail(LLMProviderChoice.OpenRouter), HelperModelChoice.Jev.Note(), HelperModelChoice.Google.Note(),
+            HelperModels.Detail(LLMProviderChoice.Anthropic), HelperModels.Detail(LLMProviderChoice.OpenRouter), HelperModels.Note,
             SpendingGuard.CheckpointReason, SpendingGuard.DailyLimitReply(5), ScreenReaderWords.For(JarvisPhase.Sleeping, JarvisPhase.Listening)!, ScreenReaderWords.For(question),
             StatusPillPolicy.MicrophoneHint(isOpenMic: false, isMuted: false, isListeningEnabled: true, isPausedForLock: false),
             DiagnosticsReport.TrayAccessibilityLabel(JarvisPhase.Listening, listening: true, isMuted: false)
@@ -59,7 +58,7 @@ public sealed class AssistantNameTests
             Assert.That(text, Does.Not.Contain("Benson"));
         }
         AssistantName.Follow("benson");
-        Assert.That(ThingsToTry.HowToStop(seesInput: true), Does.Contain("Benson"), "it is not written down once and for all");
+        Assert.That(HelperModels.Note, Does.Contain("Benson"), "it is not written down once and for all");
     }
 
     [Test]

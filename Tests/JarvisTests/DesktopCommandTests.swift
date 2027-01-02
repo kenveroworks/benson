@@ -151,6 +151,13 @@ final class DesktopCommandTests: XCTestCase {
         XCTAssertEqual(SpaceProbe.coveredShare(windows: [], screen: screen), 0)
         XCTAssertNil(SpaceProbe.coveredShare(windows: [left], screen: .zero))
     }
+
+    func testAClearSheetOverTheWholeScreenHidesNoDesktop() {
+        let screen = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let sheet = SpaceProbe.Window(pid: 1, layer: 0, frame: screen), page = SpaceProbe.Window(pid: 2, layer: 0, frame: screen)
+        let note = SpaceProbe.Window(pid: 1, layer: 0, frame: CGRect(x: 100, y: 100, width: 400, height: 300))
+        XCTAssertEqual(SpaceProbe.withoutSheets([sheet, page, note], screen: screen) { $0 == 2 }, [page, note], "An app's own page and a small window still count")
+    }
 }
 
 @MainActor

@@ -310,7 +310,7 @@ public sealed class VoiceShortcutsTests
     public void OnlyTheNameMakesItOneAndWhatWeSuggestIsUnderstood()
     {
         Assert.That(VoiceIntentClassifier.Classify("when I say go, open the door", VoiceIntentClassifier.Context.Dormant, "benson").Intent, Is.EqualTo(VoiceIntentClassifier.Intent.None), "nobody was asked by name");
-        Assert.That(Benson.Core.State.ThingsToTry.Examples.Any(e => VoiceShortcutStore.IsOrder(e.Phrase, "benson")), Is.True);
+        Assert.That(Enumerable.Range(0, 10).Select(static i => Benson.Core.State.ThingsToTry.Placeholder(i, "Benson").Replace("Try: ", "")).Any(static p => VoiceShortcutStore.IsOrder(p, "benson")), Is.True);
     }
 
     [TestCase(false)]

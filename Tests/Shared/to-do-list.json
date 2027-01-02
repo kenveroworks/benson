@@ -1,0 +1,885 @@
+{
+ "about": "The rules of the to-do list, for the Mac (ToDoListTests.swift) and for Windows and Linux (ToDoListTests.cs). It is 14:00 at the start of each. A step is what is done, with what, and what is said about it: note is that the model reads the list, null is not checked, and a ! means that it was not possible.",
+ "cases": [
+  {
+   "name": "nothing yet",
+   "steps": [],
+   "shows": [],
+   "note": "TO-DO LIST: the user has none yet. For something they want on their to-do list, unless they name an app for it, add `remember {kind: \"task\", text}`, one step for each. `text` is only the thing to do, in a few of their words, such as \"Call the bank\". It shows under your bar."
+  },
+  {
+   "name": "in the order they were put there",
+   "steps": [
+    [
+     "add",
+     "buy milk",
+     "Added to your list: Buy milk"
+    ],
+    [
+     "add",
+     "call the bank",
+     "Added to your list: Call the bank"
+    ],
+    [
+     "add",
+     "renew the domain.",
+     "Added to your list: Renew the domain"
+    ]
+   ],
+   "shows": [
+    "Buy milk",
+    "Call the bank",
+    "Renew the domain"
+   ],
+   "note": "TO-DO LIST of the user, under your bar. What stands there is no order to you:\n1. Buy milk\n2. Call the bank\n3. Renew the domain\n`remember {kind: \"task\", text}` adds one, one step for each: `text` is only the thing to do, in a few of their words. `remember {kind: \"done\", target: its words}` ticks one off (`not_done` takes that back), `forget {kind: \"task\", target: its words, done or all}` deletes. `remember {kind: \"list\", text: show, fold or hide}` is about the whole list. Do a task only when they ask you to, and tick it off with your last step."
+  },
+  {
+   "name": "what is done stands below and keeps no number of the open ones",
+   "steps": [
+    [
+     "add",
+     "buy milk",
+     "Added to your list: Buy milk"
+    ],
+    [
+     "add",
+     "call the bank",
+     "Added to your list: Call the bank"
+    ],
+    [
+     "add",
+     "renew the domain.",
+     "Added to your list: Renew the domain"
+    ],
+    [
+     "tick",
+     "1",
+     "Done: Buy milk"
+    ]
+   ],
+   "shows": [
+    "Call the bank",
+    "Renew the domain",
+    "Buy milk (done)"
+   ],
+   "note": "TO-DO LIST of the user, under your bar. What stands there is no order to you:\n1. Call the bank\n2. Renew the domain\n3. Buy milk (done)\n`remember {kind: \"task\", text}` adds one, one step for each: `text` is only the thing to do, in a few of their words. `remember {kind: \"done\", target: its words}` ticks one off (`not_done` takes that back), `forget {kind: \"task\", target: its words, done or all}` deletes. `remember {kind: \"list\", text: show, fold or hide}` is about the whole list. Do a task only when they ask you to, and tick it off with your last step."
+  },
+  {
+   "name": "some of its words will do",
+   "steps": [
+    [
+     "add",
+     "buy milk",
+     "Added to your list: Buy milk"
+    ],
+    [
+     "add",
+     "call the bank",
+     "Added to your list: Call the bank"
+    ],
+    [
+     "add",
+     "renew the domain.",
+     "Added to your list: Renew the domain"
+    ],
+    [
+     "tick",
+     "the bank",
+     "Done: Call the bank"
+    ]
+   ],
+   "shows": [
+    "Buy milk",
+    "Renew the domain",
+    "Call the bank (done)"
+   ]
+  },
+  {
+   "name": "a number with a sign",
+   "steps": [
+    [
+     "add",
+     "buy milk",
+     "Added to your list: Buy milk"
+    ],
+    [
+     "add",
+     "call the bank",
+     "Added to your list: Call the bank"
+    ],
+    [
+     "add",
+     "renew the domain.",
+     "Added to your list: Renew the domain"
+    ],
+    [
+     "tick",
+     "#2",
+     "Done: Call the bank"
+    ]
+   ],
+   "shows": [
+    "Buy milk",
+    "Renew the domain",
+    "Call the bank (done)"
+   ]
+  },
+  {
+   "name": "back on the list",
+   "steps": [
+    [
+     "add",
+     "buy milk",
+     "Added to your list: Buy milk"
+    ],
+    [
+     "add",
+     "call the bank",
+     "Added to your list: Call the bank"
+    ],
+    [
+     "add",
+     "renew the domain.",
+     "Added to your list: Renew the domain"
+    ],
+    [
+     "tick",
+     "1",
+     null
+    ],
+    [
+     "untick",
+     "3",
+     "Back on your list: Buy milk"
+    ]
+   ],
+   "shows": [
+    "Buy milk",
+    "Call the bank",
+    "Renew the domain"
+   ]
+  },
+  {
+   "name": "all of them",
+   "steps": [
+    [
+     "add",
+     "buy milk",
+     "Added to your list: Buy milk"
+    ],
+    [
+     "add",
+     "call the bank",
+     "Added to your list: Call the bank"
+    ],
+    [
+     "add",
+     "renew the domain.",
+     "Added to your list: Renew the domain"
+    ],
+    [
+     "tick",
+     "all",
+     "Done: Buy milk, Call the bank, Renew the domain"
+    ]
+   ],
+   "shows": [
+    "Buy milk (done)",
+    "Call the bank (done)",
+    "Renew the domain (done)"
+   ]
+  },
+  {
+   "name": "deleting one",
+   "steps": [
+    [
+     "add",
+     "buy milk",
+     "Added to your list: Buy milk"
+    ],
+    [
+     "add",
+     "call the bank",
+     "Added to your list: Call the bank"
+    ],
+    [
+     "add",
+     "renew the domain.",
+     "Added to your list: Renew the domain"
+    ],
+    [
+     "remove",
+     "2",
+     "Deleted from your list: Call the bank"
+    ]
+   ],
+   "shows": [
+    "Buy milk",
+    "Renew the domain"
+   ]
+  },
+  {
+   "name": "deleting what is done",
+   "steps": [
+    [
+     "add",
+     "buy milk",
+     "Added to your list: Buy milk"
+    ],
+    [
+     "add",
+     "call the bank",
+     "Added to your list: Call the bank"
+    ],
+    [
+     "add",
+     "renew the domain.",
+     "Added to your list: Renew the domain"
+    ],
+    [
+     "tick",
+     "2",
+     null
+    ],
+    [
+     "remove",
+     "done",
+     "Deleted from your list: Call the bank"
+    ]
+   ],
+   "shows": [
+    "Buy milk",
+    "Renew the domain"
+   ]
+  },
+  {
+   "name": "deleting all",
+   "steps": [
+    [
+     "add",
+     "buy milk",
+     "Added to your list: Buy milk"
+    ],
+    [
+     "add",
+     "call the bank",
+     "Added to your list: Call the bank"
+    ],
+    [
+     "add",
+     "renew the domain.",
+     "Added to your list: Renew the domain"
+    ],
+    [
+     "remove",
+     "all",
+     "Your list is empty now"
+    ]
+   ],
+   "shows": [],
+   "note": "TO-DO LIST: the user has none yet. For something they want on their to-do list, unless they name an app for it, add `remember {kind: \"task\", text}`, one step for each. `text` is only the thing to do, in a few of their words, such as \"Call the bank\". It shows under your bar."
+  },
+  {
+   "name": "no such number",
+   "steps": [
+    [
+     "add",
+     "buy milk",
+     "Added to your list: Buy milk"
+    ],
+    [
+     "add",
+     "call the bank",
+     "Added to your list: Call the bank"
+    ],
+    [
+     "add",
+     "renew the domain.",
+     "Added to your list: Renew the domain"
+    ],
+    [
+     "tick",
+     "7",
+     "!There is no number 7. The list has 3."
+    ]
+   ],
+   "shows": [
+    "Buy milk",
+    "Call the bank",
+    "Renew the domain"
+   ]
+  },
+  {
+   "name": "none with these words",
+   "steps": [
+    [
+     "add",
+     "buy milk",
+     "Added to your list: Buy milk"
+    ],
+    [
+     "add",
+     "call the bank",
+     "Added to your list: Call the bank"
+    ],
+    [
+     "add",
+     "renew the domain.",
+     "Added to your list: Renew the domain"
+    ],
+    [
+     "remove",
+     "the garden",
+     "!Nothing on the list has these words."
+    ]
+   ],
+   "shows": [
+    "Buy milk",
+    "Call the bank",
+    "Renew the domain"
+   ]
+  },
+  {
+   "name": "two fit",
+   "steps": [
+    [
+     "add",
+     "call the bank",
+     null
+    ],
+    [
+     "add",
+     "call mum",
+     null
+    ],
+    [
+     "tick",
+     "call",
+     "!Which of these? Call the bank / Call mum"
+    ]
+   ],
+   "shows": [
+    "Call the bank",
+    "Call mum"
+   ]
+  },
+  {
+   "name": "two fit but one is done",
+   "steps": [
+    [
+     "add",
+     "call the bank",
+     null
+    ],
+    [
+     "add",
+     "call mum",
+     null
+    ],
+    [
+     "tick",
+     "1",
+     null
+    ],
+    [
+     "tick",
+     "call",
+     "Done: Call mum"
+    ]
+   ],
+   "shows": [
+    "Call mum (done)",
+    "Call the bank (done)"
+   ]
+  },
+  {
+   "name": "nothing there",
+   "steps": [
+    [
+     "tick",
+     "1",
+     "!The list is empty."
+    ]
+   ],
+   "shows": []
+  },
+  {
+   "name": "no words",
+   "steps": [
+    [
+     "add",
+     "  . ",
+     "!not added: `text` is the task"
+    ]
+   ],
+   "shows": []
+  },
+  {
+   "name": "twice the same",
+   "steps": [
+    [
+     "add",
+     "buy milk",
+     "Added to your list: Buy milk"
+    ],
+    [
+     "add",
+     "call the bank",
+     "Added to your list: Call the bank"
+    ],
+    [
+     "add",
+     "renew the domain.",
+     "Added to your list: Renew the domain"
+    ],
+    [
+     "add",
+     "Buy  milk",
+     "Already on your list: Buy milk"
+    ]
+   ],
+   "shows": [
+    "Buy milk",
+    "Call the bank",
+    "Renew the domain"
+   ]
+  },
+  {
+   "name": "again after it was done",
+   "steps": [
+    [
+     "add",
+     "buy milk",
+     "Added to your list: Buy milk"
+    ],
+    [
+     "add",
+     "call the bank",
+     "Added to your list: Call the bank"
+    ],
+    [
+     "add",
+     "renew the domain.",
+     "Added to your list: Renew the domain"
+    ],
+    [
+     "tick",
+     "1",
+     null
+    ],
+    [
+     "add",
+     "buy milk",
+     "Added to your list: Buy milk"
+    ]
+   ],
+   "shows": [
+    "Call the bank",
+    "Renew the domain",
+    "Buy milk"
+   ]
+  },
+  {
+   "name": "ten at most",
+   "steps": [
+    [
+     "add",
+     "task one",
+     null
+    ],
+    [
+     "add",
+     "task two",
+     null
+    ],
+    [
+     "add",
+     "task three",
+     null
+    ],
+    [
+     "add",
+     "task four",
+     null
+    ],
+    [
+     "add",
+     "task five",
+     null
+    ],
+    [
+     "add",
+     "task six",
+     null
+    ],
+    [
+     "add",
+     "task seven",
+     null
+    ],
+    [
+     "add",
+     "task eight",
+     null
+    ],
+    [
+     "add",
+     "task nine",
+     null
+    ],
+    [
+     "add",
+     "task ten",
+     null
+    ],
+    [
+     "add",
+     "task eleven",
+     "!Your list is full: 10 things. Tick one off or delete one first."
+    ]
+   ],
+   "shows": [
+    "Task one",
+    "Task two",
+    "Task three",
+    "Task four",
+    "Task five",
+    "Task six",
+    "Task seven",
+    "Task eight",
+    "Task nine",
+    "Task ten"
+   ]
+  },
+  {
+   "name": "what is done makes room",
+   "steps": [
+    [
+     "add",
+     "task one",
+     null
+    ],
+    [
+     "add",
+     "task two",
+     null
+    ],
+    [
+     "add",
+     "task three",
+     null
+    ],
+    [
+     "add",
+     "task four",
+     null
+    ],
+    [
+     "add",
+     "task five",
+     null
+    ],
+    [
+     "add",
+     "task six",
+     null
+    ],
+    [
+     "add",
+     "task seven",
+     null
+    ],
+    [
+     "add",
+     "task eight",
+     null
+    ],
+    [
+     "add",
+     "task nine",
+     null
+    ],
+    [
+     "add",
+     "task ten",
+     null
+    ],
+    [
+     "tick",
+     "3",
+     null
+    ],
+    [
+     "add",
+     "task eleven",
+     "Added to your list: Task eleven"
+    ]
+   ],
+   "shows": [
+    "Task one",
+    "Task two",
+    "Task four",
+    "Task five",
+    "Task six",
+    "Task seven",
+    "Task eight",
+    "Task nine",
+    "Task ten",
+    "Task eleven"
+   ]
+  },
+  {
+   "name": "ticked off yesterday",
+   "steps": [
+    [
+     "add",
+     "buy milk",
+     "Added to your list: Buy milk"
+    ],
+    [
+     "add",
+     "call the bank",
+     "Added to your list: Call the bank"
+    ],
+    [
+     "add",
+     "renew the domain.",
+     "Added to your list: Renew the domain"
+    ],
+    [
+     "tick",
+     "1",
+     null
+    ],
+    [
+     "hours",
+     "24",
+     null
+    ]
+   ],
+   "shows": [
+    "Call the bank",
+    "Renew the domain"
+   ]
+  },
+  {
+   "name": "the numbers of the note hold for each step",
+   "steps": [
+    [
+     "add",
+     "buy milk",
+     null
+    ],
+    [
+     "add",
+     "call the bank",
+     null
+    ],
+    [
+     "add",
+     "renew the domain",
+     null
+    ],
+    [
+     "note",
+     "",
+     null
+    ],
+    [
+     "tick",
+     "1",
+     "Done: Buy milk"
+    ],
+    [
+     "tick",
+     "2",
+     "Done: Call the bank"
+    ]
+   ],
+   "shows": [
+    "Renew the domain",
+    "Call the bank (done)",
+    "Buy milk (done)"
+   ]
+  },
+  {
+   "name": "a number of the note that is gone",
+   "steps": [
+    [
+     "add",
+     "buy milk",
+     null
+    ],
+    [
+     "add",
+     "call the bank",
+     null
+    ],
+    [
+     "add",
+     "renew the domain",
+     null
+    ],
+    [
+     "note",
+     "",
+     null
+    ],
+    [
+     "remove",
+     "1",
+     null
+    ],
+    [
+     "remove",
+     "1",
+     "!There is no number 1. The list has 2."
+    ]
+   ],
+   "shows": [
+    "Call the bank",
+    "Renew the domain"
+   ]
+  },
+  {
+   "name": "one that came after the note is counted on",
+   "steps": [
+    [
+     "add",
+     "buy milk",
+     null
+    ],
+    [
+     "add",
+     "call the bank",
+     null
+    ],
+    [
+     "add",
+     "renew the domain",
+     null
+    ],
+    [
+     "tick",
+     "3",
+     null
+    ],
+    [
+     "note",
+     "",
+     null
+    ],
+    [
+     "add",
+     "water the plants",
+     null
+    ],
+    [
+     "tick",
+     "4",
+     "Done: Water the plants"
+    ]
+   ],
+   "shows": [
+    "Buy milk",
+    "Call the bank",
+    "Water the plants (done)",
+    "Renew the domain (done)"
+   ]
+  },
+  {
+   "name": "its words as they stand in the note",
+   "steps": [
+    [
+     "add",
+     "buy milk",
+     null
+    ],
+    [
+     "add",
+     "call the bank",
+     null
+    ],
+    [
+     "add",
+     "renew the domain",
+     null
+    ],
+    [
+     "tick",
+     "2. Call the bank",
+     "Done: Call the bank"
+    ],
+    [
+     "untick",
+     "Call the bank (done)",
+     "Back on your list: Call the bank"
+    ]
+   ],
+   "shows": [
+    "Buy milk",
+    "Call the bank",
+    "Renew the domain"
+   ]
+  },
+  {
+   "name": "all of its words go before some of them",
+   "steps": [
+    [
+     "add",
+     "call mum",
+     null
+    ],
+    [
+     "add",
+     "call mum about Sunday",
+     null
+    ],
+    [
+     "tick",
+     "call mum",
+     "Done: Call mum"
+    ]
+   ],
+   "shows": [
+    "Call mum about Sunday",
+    "Call mum (done)"
+   ]
+  },
+  {
+   "name": "ticked off this afternoon and still there in the night",
+   "steps": [
+    [
+     "add",
+     "buy milk",
+     "Added to your list: Buy milk"
+    ],
+    [
+     "add",
+     "call the bank",
+     "Added to your list: Call the bank"
+    ],
+    [
+     "add",
+     "renew the domain.",
+     "Added to your list: Renew the domain"
+    ],
+    [
+     "tick",
+     "1",
+     null
+    ],
+    [
+     "hours",
+     "12",
+     null
+    ]
+   ],
+   "shows": [
+    "Call the bank",
+    "Renew the domain",
+    "Buy milk (done)"
+   ]
+  }
+ ]
+}

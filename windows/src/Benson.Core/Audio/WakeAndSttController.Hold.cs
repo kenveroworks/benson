@@ -30,7 +30,8 @@ public sealed partial class WakeAndSttController
         lock (_stateLock)
         {
             if (_isCommandActive && !_capturedViaWakeWord && !_capturedViaManualTrigger && !_capturedViaPushToTalk &&
-                (mayBeVideo || IsSomebodyElseTalkingLocked())) return false;
+                ((mayBeVideo && !IsRestOfCommandLocked) || !IsVoiceIdOn && IsSomebodyElseTalkingLocked())) return false;
+            if (TalkingByVoiceIdLocked == RoomVoices.Voice.SomeoneElse) return false;
         }
         return IsStillHearingWords();
     }
@@ -88,18 +89,21 @@ public sealed partial class WakeAndSttController
         }
 
         bool isWorking = brain.HasRunningTask && _appState.Phase != JarvisPhase.Confirming && IsTtsSpeaking?.Invoke() != true;
-        bool needsName = !_appState.IsSessionAwake || IsHeldForMedia;
+        bool isHeld = IsHeldForMedia;
         string heard;
         bool continues;
         lock (_stateLock)
         {
             _writtenLength = written.Length;
             if (!isWorking || _freshSpeech is not { } speech) return;
+            bool needsName = !_appState.IsSessionAwake || (isHeld && !IsRestOfCommandLocked);
             int from = speech.WrittenBefore <= written.Length ? speech.WrittenBefore : 0;
             heard = written[from..];
             continues = !_isSomebodyElse && (_continues ?? CommandStillOpenLocked()) is not null;
             int? msAfterCommand = double.IsFinite(_lastCommitAt) ? (int)Math.Round((speech.At - _lastCommitAt) * 1000) : null;
             if (!VoiceHoldPolicy.ShouldStartHold(heard, msAfterCommand, _appState.WakeWord, needsName, continues)) return;
+            // In a busy room the words wait until it is clear whose they are.
+            if (MayBeTheRoomLocked) return;
             _freshSpeech = null;
             _heldFrom = from;
         }

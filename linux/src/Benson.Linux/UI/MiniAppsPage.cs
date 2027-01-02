@@ -21,7 +21,7 @@ internal sealed class MiniAppsPage : StackPanel
         _windows = windows;
         _editorCard = UiKit.Section(MiniAppsText.RenameTitle, _editor);
         _editorCard.IsVisible = false;
-        Children.Add(UiKit.Section(MiniAppsText.Title, _list, UiKit.Text(MiniAppsText.Footer, 11, UiKit.Muted, wrap: true)));
+        Children.Add(UiKit.Section(MiniAppsText.Title, _list, UiKit.Words(MiniAppsText.Footer, 11, UiKit.Muted, wrap: true)));
         Children.Add(_editorCard);
         Children.Add(UiKit.Section(MiniAppsText.SayItTitle, [.. MiniAppsText.Examples.Select(static e => Line(e.Title, e.Example))]));
         ShowList();
@@ -46,7 +46,7 @@ internal sealed class MiniAppsPage : StackPanel
     private static Control Line(string title, string detail) => new StackPanel
     {
         Spacing = 2,
-        Children = { UiKit.Text(title), UiKit.Text(detail, 11, UiKit.Muted, wrap: true) }
+        Children = { UiKit.Words(title), UiKit.Words(detail, 11, UiKit.Muted, wrap: true) }
     };
 
     private void ShowList()
@@ -81,7 +81,7 @@ internal sealed class MiniAppsPage : StackPanel
         _editor.Children.Clear();
         _editor.Children.AddRange(
         [
-            name, UiKit.Text(MiniAppsText.RenameHint, 11, UiKit.Muted, wrap: true),
+            name, UiKit.Words(MiniAppsText.RenameHint, 11, UiKit.Muted, wrap: true),
             new StackPanel
             {
                 Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right,

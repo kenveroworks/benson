@@ -120,7 +120,18 @@ final class RequestedSiteAndSendTests: XCTestCase {
         )
     }
 
-    func testSendingTheUsersOwnFollowUpToGeminiNeedsNoConfirmation() {
+    /// The user's own words have the plain question every message has, and none once they said to send it.
+    func testSendingTheUsersOwnFollowUpToGeminiIsAPlainQuestion() {
+        func passes(_ context: SafetyOutboundContext, _ line: UInt = #line) {
+            func risk(_ context: SafetyOutboundContext) -> SafetyRisk? {
+                SafetyGate.evaluateRisk(for: press("Send message"), frontmostApp: "Google Chrome", targetElementTitle: "Send message", webTainted: true, outbound: context)
+            }
+            XCTAssertEqual(risk(context)?.message, context.recentTypedText, line: line)
+            XCTAssertEqual(risk(context)?.isSensitive, false, line: line)
+            var told = context
+            told.saidToSendAtOnce = true
+            XCTAssertNil(risk(told), line: line)
+        }
         let dictation = """
         Can you ask it um to explain the importance of history, why one should learn history?
         And the main benefits of doing so.
@@ -133,13 +144,7 @@ final class RequestedSiteAndSendTests: XCTestCase {
             requested: true,
             pageHost: "gemini.google.com"
         )
-        XCTAssertNil(SafetyGate.evaluateRisk(
-            for: press("Send message"),
-            frontmostApp: "Google Chrome",
-            targetElementTitle: "Send message",
-            webTainted: true,
-            outbound: context
-        ))
+        passes(context)
         // Asking an assistant something is enough; no explicit "send" needed.
         let ask = outbound(
             typed: "Explain the importance of history. Why should one learn history?",
@@ -147,13 +152,7 @@ final class RequestedSiteAndSendTests: XCTestCase {
             dictation: dictation,
             requested: true
         )
-        XCTAssertNil(SafetyGate.evaluateRisk(
-            for: press("Send message"),
-            frontmostApp: "Google Chrome",
-            targetElementTitle: "Send message",
-            webTainted: true,
-            outbound: ask
-        ))
+        passes(ask)
     }
 
     func testInjectedTypeAndSendFromPageContentIsConfirmed() {

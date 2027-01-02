@@ -9,11 +9,13 @@ import SwiftUI
 /// appear is decided in `MenuBarPanelContent`.
 public struct MenuBarPanelView: View {
     @ObservedObject var appState: AppState
+    @ObservedObject private var pro = BensonProAccount.shared
     @StateObject private var keyboard = MenuBarPanelKeyboard()
     @AppStorage(ImageSettings.modelKey) private var imageModel = ""
     @AppStorage(ImageSettings.qualityKey) private var imageQuality = ""
     private let onOpenNotchBar: (() -> Void)?
     private let onOpenSettings: ((SettingsPage?) -> Void)?
+    private let onReveal: ((SettingsSearchEntry) -> Void)?
     private let onRerunSetup: (() -> Void)?
     private let onQuit: (() -> Void)?
 
@@ -21,12 +23,14 @@ public struct MenuBarPanelView: View {
         appState: AppState = .shared,
         onOpenNotchBar: (() -> Void)? = nil,
         onOpenSettings: ((SettingsPage?) -> Void)? = nil,
+        onReveal: ((SettingsSearchEntry) -> Void)? = nil,
         onRerunSetup: (() -> Void)? = nil,
         onQuit: (() -> Void)? = nil
     ) {
         self.appState = appState
         self.onOpenNotchBar = onOpenNotchBar
         self.onOpenSettings = onOpenSettings
+        self.onReveal = onReveal
         self.onRerunSetup = onRerunSetup
         self.onQuit = onQuit
     }
@@ -65,6 +69,16 @@ public struct MenuBarPanelView: View {
                 modelSection(controls)
             }
 
+            if let isLive = content.isLive {
+                PanelSeparator()
+                liveRow(isLive)
+            }
+
+            if let voiceID = content.voiceID {
+                if content.isLive == nil { PanelSeparator() }
+                voiceIDRow(voiceID)
+            }
+
             PanelSeparator()
             menuItems(content)
         }
@@ -84,6 +98,7 @@ public struct MenuBarPanelView: View {
                 keyboard.highlighted = Self.snapshotHighlight
             }
             SettingsActions.refreshOnOpen(appState)
+            if appState.usesPro, !SettingsActions.isRenderingSnapshot { pro.refresh() }
         }
         .onChange(of: content.interactiveRows) { _, rows in
             keyboard.rows = rows
@@ -143,14 +158,23 @@ public struct MenuBarPanelView: View {
         let monthly = appState.monthlyUsageStats
         input.hasMonthlyUsage = monthly.totalInputTokens > 0 || monthly.totalCachedReadTokens > 0 || monthly.totalEstimatedUSD > 0
         input.monthlySpendUSD = monthly.totalEstimatedUSD
+        input.proPlan = pro.plan
         input.sessionSpendUSD = appState.usageStats.totalEstimatedUSD
         input.commandBarShortcut = appState.commandShortcut.name == nil ? nil : appState.notchBarHotkey?.glyphs
         input.hasCommandBar = onOpenNotchBar != nil
+        input.isVoiceIDSupported = SpeakerVerifierController.isSupportedOnThisOS
+        input.isVoiceIDReady = VoiceIDSwitch.isReady
+        input.isVoiceIDOn = appState.useSpeakerVerification
+        input.voiceIDShortcut = appState.failedHotkeys.contains(.voiceID) ? nil : appState.voiceIDHotkey?.glyphs
+        input.usesLive = appState.usesLive
+        input.isLive = appState.live != nil
         input.effort = SimpleEffortLevel(effort: appState.reasoningEffort)
         input.providerChoice = appState.providerChoice
         input.hasAnthropicKey = appState.hasAnthropicKey
         input.hasOpenAIKey = appState.hasOpenAIKey
         input.hasOpenRouterKey = appState.hasOpenRouterKey
+        input.hasPro = appState.hasPro
+        input.proModelID = BensonPro.modelID
         input.hasCustomKey = appState.hasCustomKey
         input.anthropicModelID = appState.anthropicFastModel
         input.openAIModelID = appState.openAIFastModel
@@ -160,6 +184,8 @@ public struct MenuBarPanelView: View {
         input.chatGPTModels = appState.chatGPTModels
         input.hasDeepSeekKey = appState.hasDeepSeekKey
         input.deepSeekModelID = appState.deepSeekModelID
+        input.hasGeminiKey = appState.hasGeminiKey
+        input.geminiModelID = appState.geminiModelID
         input.customBaseURL = appState.customBaseURL
         input.customModelID = appState.customModelID
         input.imageModelID = imageModel
@@ -181,7 +207,7 @@ public struct MenuBarPanelView: View {
             case .micFailed:
                 WakeAndSTTManager.shared.retryMicrophone()
             case .permissionsStale:
-                onOpenSettings?(.permissions)
+                onOpenSettings?(.privacy)
             case .update(let tag):
                 Task { await UpdateNews.shared.showWhatIsOut(tag) }
             case .updateReady:
@@ -218,8 +244,15 @@ public struct MenuBarPanelView: View {
             }
         case .images:
             if let images = MenuBarPanelContent(inputs).controls?.images { showImageMenu(images) }
+        case .voiceID:
+            if VoiceIDSwitch.isReady { VoiceIDSwitch.toggle(appState) } else { onReveal?(SettingsIndex.voiceID) }
+        case .live:
+            LiveDesk.shared.toggle()
+            PopoverMetricsState.shared.onRequestCloseSettingsPopover?()
         case .commandBar:
             onOpenNotchBar?()
+        case .features:
+            onOpenSettings?(.features)
         case .activity:
             onOpenSettings?(.activity)
         case .settings:
@@ -229,7 +262,7 @@ public struct MenuBarPanelView: View {
         }
     }
 
-    /// The same binding as the Effort control on Settings > Model & Keys.
+    /// The same binding as the Effort control on Settings > Model.
     private var effortBinding: Binding<SimpleEffortLevel> {
         Binding(
             get: { SimpleEffortLevel(effort: appState.reasoningEffort) },
@@ -263,6 +296,7 @@ public struct MenuBarPanelView: View {
                 case .openRouter: appState.openRouterModelID = choice.id
                 case .chatGPT: appState.chatGPTModelID = choice.id
                 case .deepSeek: appState.deepSeekModelID = choice.id
+                case .gemini: appState.geminiModelID = choice.id
                 default: break
                 }
             }
@@ -272,18 +306,20 @@ public struct MenuBarPanelView: View {
         menu.addItem(.separator())
         if model.provider == .chatGPT {
             menu.addItem(actions.item("Manage Usage\u{2026}") { NSWorkspace.shared.open(ChatGPTOAuth.usageURL) })
+        } else if model.provider == .pro {
+            menu.addItem(actions.item("Your Account\u{2026}") { BensonProAccount.shared.openAccount() })
         }
-        menu.addItem(actions.item([.chatGPT, .deepSeek].contains(model.provider) ? "Model Settings\u{2026}" : "More Models\u{2026}") { [onOpenSettings] in
+        menu.addItem(actions.item([.chatGPT, .deepSeek, .gemini, .pro].contains(model.provider) ? "Model Settings\u{2026}" : "More Models\u{2026}") { [onOpenSettings] in
             onOpenSettings?(.modelAndKeys)
         })
         keyboard.menuActions = actions
         menu.popUp(positioning: nil, at: NSPoint(x: PanelMetrics.highlightInset, y: -4), in: anchor)
     }
 
-    /// The same two choices as under Images on Settings > Model & Keys.
+    /// The same two choices as under Images on Settings > Model.
     private func showImageMenu(_ images: MenuBarPanelContent.Images) {
         guard let anchor = keyboard.imageAnchor else {
-            onOpenSettings?(.modelAndKeys)
+            onReveal?(SettingsIndex.imageModel)
             return
         }
         let actions = PanelMenuActions()
@@ -296,7 +332,7 @@ public struct MenuBarPanelView: View {
             }
         }
         menu.addItem(.separator())
-        menu.addItem(actions.item("Image Settings\u{2026}") { [onOpenSettings] in onOpenSettings?(.modelAndKeys) })
+        menu.addItem(actions.item("Image Settings\u{2026}") { [onReveal] in onReveal?(SettingsIndex.imageModel) })
         keyboard.menuActions = actions
         menu.popUp(positioning: nil, at: NSPoint(x: PanelMetrics.highlightInset, y: -4), in: anchor)
     }
@@ -467,10 +503,10 @@ public struct MenuBarPanelView: View {
                 title: model.title,
                 subtitle: model.statusLabel,
                 trailing: model.actionTitle.map { .text($0) } ?? .popUp,
-                help: model.status == .ready ? "Choose a model" : "Open Model & Keys in Settings",
+                help: model.status == .ready ? "Choose a model" : "Open Model in Settings",
                 accessibilityLabel: "Model",
                 accessibilityValue: [model.title, model.statusLabel].compactMap { $0 }.joined(separator: ", "),
-                accessibilityHint: model.status == .ready ? "Shows the models you can switch to" : "Opens Model & Keys in Settings"
+                accessibilityHint: model.status == .ready ? "Shows the models you can switch to" : "Opens Model in Settings"
             ) { perform(.model) }
             .background(PanelAnchorReader(keyboard: keyboard, anchor: \.modelAnchor))
             if let images = controls.images {
@@ -487,6 +523,33 @@ public struct MenuBarPanelView: View {
         }
     }
 
+    // MARK: - Voice ID
+
+    private func liveRow(_ isLive: Bool) -> some View {
+        PanelActionRow(
+            row: .live,
+            icon: PanelIcon(symbol: "dot.radiowaves.left.and.right", tone: isLive ? .accent : .neutral),
+            title: "Live",
+            subtitle: isLive ? "It hears you and sees your screen" : "Talk while it sees your screen",
+            trailing: .text(isLive ? "End" : "Start"),
+            help: isLive ? "Ends the live talk." : "Starts a live talk. \(AppState.shared.liveOffer.price())",
+            accessibilityHint: isLive ? "Ends the live talk" : "Starts a live talk"
+        ) { perform(.live) }
+    }
+
+    private func voiceIDRow(_ voiceID: MenuBarPanelContent.VoiceID) -> some View {
+        PanelActionRow(
+            row: .voiceID,
+            icon: PanelIcon(symbol: "person.wave.2.fill", tone: voiceID.isOn ? .accent : .neutral),
+            title: "Voice ID",
+            subtitle: MenuBarPanelContent.VoiceID.detail,
+            trailing: voiceID.isReady ? .toggle(isOn: voiceID.isOn, shortcut: voiceID.shortcut) : .text("Set Up"),
+            help: (voiceID.isReady ? "Turn Voice ID on or off. " : "Set up Voice ID in Settings. ") + MenuBarPanelContent.VoiceID.limits,
+            accessibilityValue: voiceID.isReady ? (voiceID.isOn ? "On" : "Off") : "Not set up",
+            accessibilityHint: voiceID.isReady ? "Turns Voice ID on or off" : "Opens Voice ID in Settings"
+        ) { perform(.voiceID) }
+    }
+
     // MARK: - Menu items
 
     private func menuItems(_ content: MenuBarPanelContent) -> some View {
@@ -501,12 +564,18 @@ public struct MenuBarPanelView: View {
                 ) { perform(.commandBar) }
             }
             PanelActionRow(
+                row: .features,
+                title: "Features\u{2026}",
+                help: "What \(AssistantName.current) can do",
+                accessibilityHint: "Opens Features in Settings"
+            ) { perform(.features) }
+            PanelActionRow(
                 row: .activity,
-                title: "Activity\u{2026}",
+                title: "Usage\u{2026}",
                 trailing: content.spendLabel.map { .text($0) } ?? .none,
-                help: content.spendHelp ?? "Open the activity log in Settings",
-                accessibilityValue: content.spendLabel.map { "Spent \($0)" },
-                accessibilityHint: "Opens the activity log in Settings"
+                help: content.spendHelp ?? "Open Usage in Settings",
+                accessibilityValue: content.spendLabel.map { appState.usesPro ? $0 : "Spent \($0)" },
+                accessibilityHint: "Opens Usage in Settings"
             ) { perform(.activity) }
             PanelActionRow(
                 row: .settings,
@@ -751,6 +820,8 @@ private enum PanelTrailing: Equatable {
     /// Opens a menu of choices, like a pop-up button.
     case popUp
     case checkmark
+    /// A switch. The whole row turns it.
+    case toggle(isOn: Bool, shortcut: String?)
 }
 
 /// The rounded fill behind a highlighted row.
@@ -842,6 +913,21 @@ private struct PanelRowLabel: View {
             Image(systemName: "checkmark")
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(Color.accentColor)
+        case .toggle(let isOn, let shortcut):
+            HStack(spacing: 8) {
+                if let shortcut {
+                    Text(shortcut)
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                }
+                Toggle("", isOn: .constant(isOn))
+                    .toggleStyle(BensonSwitchStyle())
+                    .labelsHidden()
+                    .controlSize(.small)
+                    .allowsHitTesting(false)
+            }
+            .fixedSize()
+            .accessibilityHidden(true)
         }
     }
 }

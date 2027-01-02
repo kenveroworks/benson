@@ -54,7 +54,7 @@ Benson asks during setup whether it may update itself after this. On Wayland it 
 ## Features
 
 - **Voice, typing and push to talk:** Earlybird-29M speech recognition is bundled and runs on this computer. The Parakeet voice pack (sherpa-onnx, downloaded on request) is more accurate; it picks English or Multilingual from your language. Microphone capture works with PulseAudio and PipeWire.
-- **The agent loop:** the same brain as the Mac and Windows apps (Anthropic, OpenAI with a key or a ChatGPT Plus or Pro plan (beta), OpenRouter, DeepSeek or a custom endpoint), the same SafetyGate confirmations and hard blocks, the same Privacy Shield (always on; a browser tab on a bank, payment or password manager site, or a site you hide, is treated like a hidden app).
+- **The agent loop:** the same brain as the Mac and Windows apps (Anthropic, OpenAI with a key or a ChatGPT Plus or Pro plan (beta), OpenRouter, Gemini, DeepSeek or a custom endpoint), the same SafetyGate confirmations and hard blocks, the same Privacy Shield (always on; a browser tab on a bank, payment or password manager site, or a site you hide, is treated like a hidden app).
 - **Reading and pressing app controls:** through AT-SPI, the accessibility interface GTK, Qt, LibreOffice, Firefox, Chromium and Electron apps publish. Benson turns on the desktop's accessibility flag and asks each window for its details, which makes browsers and Electron apps publish their pages without starting a screen reader. In a spreadsheet it reads the visible cells, and a cell can be pressed by its address.
 - **Clicking and typing:** XTest on X11, with every character typed through your keyboard layout (and characters it lacks typed anyway). In chat apps newlines become Shift + Enter. Typing is blocked in password fields.
 - **The floating top bar:** "Ask Benson", inline typing and steering, the working status with Stop, Pause and Resume, the Undo chip, guide steps and the confirmation card, with reply cards below it. On-screen drawings and the agent cursor need a compositor (every major desktop has one).
@@ -71,6 +71,7 @@ Benson asks during setup whether it may update itself after this. On Wayland it 
 | Stop | `Esc` twice or `Ctrl + Esc` (X11) | Any keys, or none |
 | Turn Benson on or off | `Ctrl + Alt + B` | Any keys, or none |
 | Mute the microphone while Benson is on | `Ctrl + Alt + M` | Any keys, or none |
+| Take notes of this call, and again for the summary | `Alt + Shift + N` | Any keys, or none |
 | Push to talk | Off | `Right Alt`, `Right Ctrl + Alt`, `F13` |
 
 `Alt + Space` opens the window menu in GNOME, Xfce and Cinnamon, which is why Linux uses `Ctrl + Shift + Space`. If another app already owns a shortcut, Settings says so. On Wayland the desktop holds the shortcuts: it asks you once for each, and may keep the keys it has until you change them in its keyboard settings.
@@ -80,6 +81,8 @@ The running app also takes commands, which you can bind to keys in your desktop'
 ```bash
 benson --on-off             # turn Benson on or off
 benson --mute               # mute the microphone, and again to listen
+benson --notes              # take notes of this call, and again for the summary
+benson --voice-id           # turn Voice ID on or off
 benson --talk               # talk; again to stop, twice quickly to type
 benson --command-bar        # open the command bar
 benson --stop               # stop the current task
@@ -94,7 +97,7 @@ For scripts and benchmarks, `benson --run` carries out one instruction with the 
 
 ```bash
 export BENSON_API_KEY=sk-or-...           # required (except for a local custom endpoint)
-export BENSON_PROVIDER=openrouter         # openrouter, anthropic, openai, deepseek or custom
+export BENSON_PROVIDER=openrouter         # openrouter, anthropic, openai, gemini, deepseek or custom
 export BENSON_MODEL=deepseek/deepseek-v4.1-flash-1214   # DeepSeek V4.1 Flash, the best choice overall
 benson --run "Open the Downloads folder and rename report.pdf to q4.pdf" --max-turns 80 --json
 ```
@@ -141,6 +144,7 @@ dotnet test src/Benson.Linux.Tests/Benson.Linux.Tests.csproj   # also runs on ma
 - **Earlybird-29M / Moonshine:** MIT License (`windows/resources/LICENSES/EARLYBIRD-LICENSE.txt`)
 - **Paradee-8M** reply voices, by Sahil Mahendrakar: Apache License 2.0 (`windows/resources/LICENSES/PARADEE-LICENSE.txt`)
 - **ONNX Runtime:** MIT License (`windows/resources/LICENSES/ONNXRUNTIME-LICENSE.txt`)
+- **TinyASR** (`../third_party/tinyasr`) and its language files: Apache License 2.0 (`windows/resources/LICENSES/TINYASR-LICENSE.txt`)
 - **sherpa-onnx:** Apache License 2.0 (`windows/resources/LICENSES/SHERPA-ONNX-LICENSE.txt`)
 - **Avalonia:** MIT License (`resources/LICENSES/AVALONIA-LICENSE.txt`)
 - **SkiaSharp:** MIT License (`resources/LICENSES/SKIASHARP-LICENSE.txt`); **HarfBuzz:** Old MIT License (`resources/LICENSES/HARFBUZZ-LICENSE.txt`)

@@ -2,6 +2,8 @@ import Foundation
 
 public enum OpenRouterCatalog {
     public static let baseURL = "https://openrouter.ai/api/v1"
+    /// Where a request with this key goes: one of Benson Pro only ever to our own server, any other only to OpenRouter.
+    static func baseURL(for key: String) -> String { BensonPro.isKey(key) ? BensonPro.place.api : baseURL }
     /// For everybody who sets up OpenRouter: the fastest, and only at services that keep nothing.
     public static let defaultModel = deepSeekFlashDecModel
     public static let haikuModel = "anthropic/claude-haiku-5.5"
@@ -14,16 +16,24 @@ public enum OpenRouterCatalog {
     /// A one-click model choice in Settings.
     public struct QuickPick: Identifiable, Equatable, Sendable {
         public let id: String
-        public let title: String
+        public let name: String
+        /// What it is best at, in one word.
+        public let badge: String
+        /// The same in a sentence, for Settings.
+        public let note: String
         /// OpenRouter is asked for the fastest service that runs the model, which costs more, and only among those that
         /// keep no data.
         public let prefersFastestProvider: Bool
         /// What that service takes. OpenRouter's list of models has the price of the cheapest one.
         public let fastestPrice: Pricing?
 
-        public init(id: String, title: String, prefersFastestProvider: Bool = false, fastestPrice: Pricing? = nil) {
+        public var title: String { "\(name) (\(badge.lowercased()))" }
+
+        public init(id: String, name: String, badge: String, note: String, prefersFastestProvider: Bool = false, fastestPrice: Pricing? = nil) {
             self.id = id
-            self.title = title
+            self.name = name
+            self.badge = badge
+            self.note = note
             self.prefersFastestProvider = prefersFastestProvider
             self.fastestPrice = fastestPrice
         }
@@ -35,12 +45,13 @@ public enum OpenRouterCatalog {
     public static let quickPicks: [QuickPick] = [
         QuickPick(
             id: deepSeekFlashDecModel,
-            title: "DeepSeek V4.1 Flash (recommended)",
+            name: "DeepSeek V4.1 Flash", badge: "Recommended", note: "Ultrafast, and got the most right in our tests.",
             prefersFastestProvider: true,
             fastestPrice: Pricing(promptPerToken: 0.375e-6, completionPerToken: 1.50e-6)
         ),
-        QuickPick(id: haikuModel, title: "Claude Haiku 5.5 (cheapest)")
+        QuickPick(id: haikuModel, name: "Claude Haiku 5.5", badge: "Cheapest", note: "Came second in our tests.")
     ]
+    static let quickPickNote = "DeepSeek runs only at American companies that OpenRouter lists as zero data retention, never at DeepSeek itself. Its ultrafast tier costs a little more per task."
 
     /// The model at the start. Haiku was the default until 1.1.1, and whoever worked with it without ever choosing keeps it:
     /// another model costs something else and sends what they say somewhere else.

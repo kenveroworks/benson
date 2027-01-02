@@ -243,6 +243,24 @@ public sealed class EndCheckTests
         Assert.That(desk.Model.Asked(3).Contains("WHAT THEY SAID BEFORE IT (over by now):\n- the red one is nicer than the green one"), Is.EqualTo(!wasSideTalk), desk.Model.Asked(3));
     }
 
+    [TestCase("", false, TestName = "Nothing was said at the end, and the fresh eyes hear of nothing")]
+    [TestCase("Two are on now.", true, TestName = "The fresh eyes learn that the user was given an answer, and not which")]
+    [CancelAfter(30_000)]
+    public async Task WhetherTheUserWasToldSomething(string say, bool told)
+    {
+        using var desk = Colours(n => n switch
+        {
+            1 => [new(0, $$"""{"plan":"","actions":[{{Press("Red")}}],"more_steps":true}""")],
+            2 => Says(say),
+            _ => NoGap()
+        });
+        await desk.Do("switch red on and tell me how many are on");
+        string asked = desk.Model.Asked(3);
+        Assert.That(asked, Does.StartWith("THE REQUEST, in the person's own words:\nswitch red on and"));
+        Assert.That(asked.Contains("the assistant has told the person something"), Is.EqualTo(told), asked);
+        Assert.That(asked, Does.Not.Contain("Two are on now"));
+    }
+
     [TestCase(false, false, true, null, ExpectedResult = false, TestName = "nothing was done on screen")]
     [TestCase(true, true, false, null, ExpectedResult = false, TestName = "only an app or a page was opened")]
     [TestCase(true, true, true, null, ExpectedResult = true, TestName = "it was opened, and there was more to it")]

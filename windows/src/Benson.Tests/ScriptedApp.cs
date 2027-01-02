@@ -264,6 +264,21 @@ internal sealed class ScriptedApp(ITestClock clock) : IAccessibilityEngine
         WhenDesktopShown?.Invoke();
         return true;
     }
+    /// <summary>Whether the view of all windows is on screen. Null: this system does not say.</summary>
+    public bool? AllWindows { get; set; } = false;
+    public int AllWindowsAsked { get; private set; }
+    public bool ShowAllWindows()
+    {
+        AllWindowsAsked++;
+        AllWindows = true;
+        return true;
+    }
+    public bool? IsShowingAllWindows() => AllWindows;
+    public bool LeaveAllWindows()
+    {
+        AllWindows = false;
+        return true;
+    }
     public DialogFacts? DialogAt(PointD globalPoint) => DialogUnder?.Invoke(globalPoint);
     /// <summary>What the app asks before it goes on, until one of its buttons is pressed.</summary>
     public AppQuestion? Asks { get; set; }

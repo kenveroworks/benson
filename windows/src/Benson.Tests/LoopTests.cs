@@ -328,15 +328,18 @@ public sealed partial class LoopTests
     [Test, CancelAfter(30_000)]
     public async Task AControlThatComesWhileTheModelIsAskedAboutIt_IsPressed_AndTheStepsGoOn()
     {
-        using var desk = new Desk(n => n == 1 ? Plan($"{Press("Publish")},{Press("Everyone")},{Press("Share")}", done: true) : Plan(Press("Cancel"), done: true, afterMs: 4000));
+        Action asked = () => { };
+        using var desk = new Desk(n =>
+        {
+            if (n == 1) return Plan($"{Press("Publish")},{Press("Everyone")},{Press("Share")}", done: true);
+            asked();
+            return Plan(Press("Cancel"), done: true, afterMs: 4000);
+        });
+        asked = () => desk.App.In(300, () => desk.App.Add(Button("Everyone", 100, 240)));
         desk.App.Set(Button("Publish", 100, 100), Button("Share", 500, 100), Button("Cancel", 300, 100));
         desk.App.WhenPressed = n =>
         {
-            if (n.Title == "Publish")
-            {
-                desk.App.Add(Text("One moment", 100, 200));
-                desk.App.In(1500, () => desk.App.Add(Button("Everyone", 100, 240)));
-            }
+            if (n.Title == "Publish") desk.App.Add(Text("One moment", 100, 200));
             else if (n.Title == "Share") desk.App.Set(Text("It is out", 100, 100));
             else desk.App.Add(Text("For everyone", 100, 300));
         };
@@ -3381,6 +3384,20 @@ public sealed partial class LoopTests
 
     private static AXNodeSnapshot Option(string name, int y) => new(0, "MenuItem", name, null, 100, y, 120, 18, IsEnabled: true) { Key = $"option {name}", InPopup = true };
 
+    /// <summary>No windows. The user may be writing to Benson all the same.</summary>
+    internal sealed class TextBar : IOverlayHost
+    {
+        public bool IsTyping { get; set; }
+        public void CloseSettingsPopover() { }
+        public void RecordCommandHistory(string command) { }
+        public Task<T> WithStatusPillDodgeAsync<T>(PointD globalPoint, Func<Task<T>> action) => action();
+        public void SyncStatusPillNow() { }
+        public void RunOnUiThread(Action action) => action();
+        public void ShowSettingsWindow() { }
+        public void ToggleCommandBar() { }
+        public void RequestQuit() { }
+    }
+
     /// <summary>A desk with one app on it, Benson, and a model that answers by a script. Every question to the user gets a no, unless told otherwise.</summary>
     internal sealed class Desk : IDisposable
     {
@@ -3399,14 +3416,14 @@ public sealed partial class LoopTests
             HeadlessTaskRunner.ApplyHeadlessSettings(State, new HeadlessProviderConfig(LLMProviderChoice.Custom, string.Empty, $"writes-claude-haiku-5-{Guid.NewGuid():N}", Model.BaseUrl));
             State.RefreshSecretStatus();
             var cues = new SilentSoundCuePlayer();
-            var overlay = new HeadlessOverlayHost();
+            var overlay = Bar;
             var safety = _safety;
             _guide = new GuideModeController(State, Vision, cues, overlay);
             Brain = new JarvisOrchestrator(
                 State, secrets, safety, new ActionJournal(), Memory = new JarvisMemoryStore(Path.Combine(_folder, "memory.md")) { IsOn = () => State.UsesMemory }, _guide,
                 App, Input, Vision, new UnavailableScreenRecorder(), Tools, new UnavailableParakeetStt(), EarlybirdLocalStt.Shared,
                 new SilentTtsPlayer(), cues, overlay,
-                consumeLatestWav: () => null, resetSttForConfirmation: () => { }, markEmergencyStop: () => { },
+                resetSttForConfirmation: () => { }, markEmergencyStop: () => { },
                 openMicStillInUse: () => { }, forceSleepStt: () => { }, setMicMuted: _ => { });
             Brain.LooksAtTheEnd = false;
             Brain.Shortcuts = Shortcuts = new VoiceShortcutStore(Path.Combine(_folder, "shortcuts.md"));
@@ -3418,7 +3435,7 @@ public sealed partial class LoopTests
                 Questions.Enqueue(question.Summary);
                 Shown.Enqueue(question.CommandPreview);
                 if (WhenAsked is { } answer) answer(this);
-                else _ = Task.Run(() => Answer(SaysYes));
+                else _ = Task.Run(() => Answer(_answers.FirstOrDefault(a => question.Summary.StartsWith(a.Question, StringComparison.Ordinal)) is { Question: not null } own ? own.Yes : SaysYes));
             };
         }
 
@@ -3437,6 +3454,10 @@ public sealed partial class LoopTests
         /// <summary>The text on each question.</summary>
         public ConcurrentQueue<string> Shown { get; } = new();
         public bool SaysYes { get; init; }
+        public TextBar Bar { get; } = new();
+        private readonly ConcurrentQueue<(string Question, bool Yes)> _answers = new();
+        /// <summary>The answer to a question that begins like this.</summary>
+        public void WhenQuestion(string begins, bool yes) => _answers.Enqueue((begins, yes));
         /// <summary>What happens at a question instead of an answer at once.</summary>
         public Action<Desk>? WhenAsked { get; init; }
         public void Answer(bool yes) => _safety.ResolveConfirmation(yes, p => State.PendingConfirmation = p);
@@ -3483,6 +3504,10 @@ public sealed partial class LoopTests
 
     internal sealed class Hands(ScriptedApp app) : HeadlessRunTests.StubInput, IInputInjector
     {
+        /// <summary>What a person does is told here while Benson watches.</summary>
+        public Action<HandMove>? Watched { get; private set; }
+        public bool SeesHands => true;
+        public void WatchHands(Action<HandMove>? tell) => Watched = tell;
         public long LastHumanInputAt { get; set; }
         public PointD? ClickedAt { get; private set; }
         public long TypedAt { get; private set; }

@@ -77,6 +77,65 @@ final class KeyComboTests: XCTestCase {
         XCTAssertEqual(AppState.standardHotkey(for: .mute).keyLabel(), "M")
     }
 
+    @MainActor
+    func testTheKeyForVoiceIDLeavesAloneWhatSomebodyChose() throws {
+        let name = "KeyComboTests.voiceID", defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let usual = AppState.standardHotkey(for: .voiceID)
+        XCTAssertEqual(usual.keyLabel(), "V")
+        XCTAssertEqual(AppState.savedLaterHotkey(.voiceID, in: defaults, others: [.optionSpace, nil]), usual)
+        XCTAssertNil(AppState.savedLaterHotkey(.voiceID, in: defaults, others: [.optionSpace, usual]), "that is their key for something else")
+        defaults.set(KeyCombo.none, forKey: AppState.hotkeyDefaultsKey(.voiceID))
+        XCTAssertNil(AppState.savedLaterHotkey(.voiceID, in: defaults, others: []))
+    }
+
+    @MainActor
+    func testTheKeyForNotesLeavesTheLettersPeopleTypeWithOption() throws {
+        let name = "KeyComboTests.notes", defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let usual = AppState.standardHotkey(for: .notes)
+        XCTAssertEqual(usual.keyLabel(), "N")
+        XCTAssertEqual(usual.modifiers, [.option, .shift], "Option + N alone begins a \u{F1}")
+        XCTAssertEqual(AppState.savedLaterHotkey(.notes, in: defaults, others: [.optionSpace]), usual)
+        XCTAssertNil(AppState.savedLaterHotkey(.notes, in: defaults, others: [usual]))
+        XCTAssertTrue(InputInjector.chosenUses.contains(.notes), "or it is never asked for")
+    }
+
+    /// One switch for its key, the menu bar and Settings, and the bar says which it is now.
+    @MainActor
+    func testVoiceIDIsSwitchedAndSaid() {
+        XCTAssertTrue(VoiceIDSwitch.isReady(isSupported: true, hasModel: true, hasVoice: true))
+        XCTAssertFalse(VoiceIDSwitch.isReady(isSupported: true, hasModel: true, hasVoice: false))
+        XCTAssertFalse(VoiceIDSwitch.isReady(isSupported: true, hasModel: false, hasVoice: true))
+        let state = AppState.shared, before = state.useSpeakerVerification
+        defer {
+            state.useSpeakerVerification = before
+            state.barNote = nil
+        }
+        state.useSpeakerVerification = false
+        VoiceIDSwitch.toggle(state)
+        XCTAssertTrue(state.useSpeakerVerification)
+        XCTAssertEqual(state.barNote, "Voice ID on")
+        VoiceIDSwitch.toggle(state)
+        XCTAssertFalse(state.useSpeakerVerification)
+        XCTAssertEqual(state.barNote, "Voice ID off")
+    }
+
+    /// On without a voice to tell apart would be a switch that does nothing.
+    @MainActor
+    func testTurningVoiceIDOnWithoutAVoiceStartsItsSetup() {
+        let state = AppState.shared, before = state.useSpeakerVerification
+        defer { state.useSpeakerVerification = before }
+        state.useSpeakerVerification = false
+        var setups = 0
+        VoiceIDSwitch.turn(true, state, isReady: false) { setups += 1 }
+        XCTAssertEqual([setups, state.useSpeakerVerification ? 1 : 0], [1, 0])
+        VoiceIDSwitch.turn(true, state, isReady: true) { setups += 1 }
+        XCTAssertEqual([setups, state.useSpeakerVerification ? 1 : 0], [1, 1])
+        VoiceIDSwitch.turn(false, state, isReady: false) { setups += 1 }
+        XCTAssertEqual([setups, state.useSpeakerVerification ? 1 : 0], [1, 0])
+    }
+
     func testKeysThatBensonPressesAreNotForBenson() {
         let mute = KeyCombo(.option, kVK_ANSI_M), other = KeyCombo(.option, kVK_ANSI_B)
         var presses = [(combo: mute, at: 100.0)]

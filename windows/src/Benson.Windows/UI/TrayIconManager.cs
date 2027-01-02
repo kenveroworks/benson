@@ -1,3 +1,5 @@
+using Benson.Core.Audio;
+using Benson.Core.Live;
 using Benson.Core.Models;
 using Benson.Core.State;
 using Benson.Core.Updates;
@@ -20,9 +22,11 @@ public sealed class TrayIconManager : IDisposable
     private readonly Forms.NotifyIcon _notifyIcon;
     private readonly Forms.ContextMenuStrip _menu;
     private readonly Forms.ToolStripMenuItem _commandBarItem;
+    private readonly Forms.ToolStripMenuItem _liveItem;
     private readonly Forms.ToolStripMenuItem _stopItem;
     private readonly Forms.ToolStripMenuItem _quitItem;
     private readonly Forms.ToolStripMenuItem _stopWatchingItem;
+    private readonly Forms.ToolStripMenuItem _voiceIdItem;
     private readonly Forms.ToolStripMenuItem _updateItem;
     private readonly Forms.ToolStripMenuItem _restartItem;
     private readonly Forms.ToolStripSeparator _updateSeparator = new();
@@ -39,9 +43,11 @@ public sealed class TrayIconManager : IDisposable
         Action onToggleSettings,
         Action onShowSettings,
         Action onShowCommandBar,
+        Action onToggleLive,
         Action onEmergencyStop,
         Action onNewSession,
         Action onStopWatching,
+        Action onVoiceId,
         Action<string> onShowUpdate,
         Action onRestartToUpdate,
         Action<string> onCopy,
@@ -62,9 +68,11 @@ public sealed class TrayIconManager : IDisposable
         };
 
         _commandBarItem = new Forms.ToolStripMenuItem(string.Empty, null, (_, _) => onShowCommandBar());
+        _liveItem = new Forms.ToolStripMenuItem(string.Empty, null, (_, _) => onToggleLive());
         _stopItem = new Forms.ToolStripMenuItem(string.Empty, null, (_, _) => onEmergencyStop());
         var newSessionItem = new Forms.ToolStripMenuItem("New Session", null, (_, _) => onNewSession());
         _stopWatchingItem = new Forms.ToolStripMenuItem("Stop Watching", null, (_, _) => onStopWatching());
+        _voiceIdItem = new Forms.ToolStripMenuItem(string.Empty, null, (_, _) => onVoiceId());
         var settingsItem = new Forms.ToolStripMenuItem("Settings", null, (_, _) => onShowSettings());
         _quitItem = new Forms.ToolStripMenuItem(string.Empty, null, (_, _) => onQuit());
 
@@ -72,6 +80,7 @@ public sealed class TrayIconManager : IDisposable
         _restartItem = new Forms.ToolStripMenuItem(string.Empty, null, (_, _) => onRestartToUpdate());
         _menu.Items.AddRange(new Forms.ToolStripItem[] { _updateItem, _restartItem, _updateSeparator });
         _menu.Items.Add(_commandBarItem);
+        _menu.Items.Add(_liveItem);
         _menu.Items.Add(_stopItem);
         _menu.Items.Add(newSessionItem);
         _menu.Items.Add(_stopWatchingItem);
@@ -83,6 +92,7 @@ public sealed class TrayIconManager : IDisposable
         ];
         _menu.Items.AddRange(_lastReplyItems);
         _menu.Items.Add(new Forms.ToolStripSeparator());
+        _menu.Items.Add(_voiceIdItem);
         _menu.Items.Add(settingsItem);
         _menu.Items.Add(new Forms.ToolStripMenuItem("Report a Bug\u2026", null, (_, _) => WpfHelpers.OpenInBrowser(AboutBenson.Bug, _appState)));
         _menu.Items.Add(new Forms.ToolStripMenuItem("Send Feedback\u2026", null, (_, _) => WpfHelpers.OpenInBrowser(AboutBenson.Feedback, _appState)));
@@ -99,6 +109,7 @@ public sealed class TrayIconManager : IDisposable
             if (e.Button == Forms.MouseButtons.Left)
                 onToggleSettings();
         };
+        _notifyIcon.BalloonTipClicked += (_, _) => NotificationClicked?.Invoke();
         _menu.Opening += (_, _) => RefreshMenuLabelsCore();
 
         RefreshMenuLabelsCore();
@@ -120,7 +131,10 @@ public sealed class TrayIconManager : IDisposable
     {
         if (_disposed) return;
         _commandBarItem.Text = _appState.TalkKeys is { } keys ? $"Command Bar ({keys.Name} twice)" : "Command Bar";
+        string? live = LiveText.InMenu(_appState);
+        (_liveItem.Visible, _liveItem.Text, _liveItem.ToolTipText) = (live is not null, live ?? string.Empty, LiveText.MenuHelp(_appState));
         _stopItem.Text = $"Stop ({KeyCombo.StopName(_appState.StopKeys)})";
+        _voiceIdItem.Text = VoiceIdText.InMenu(_appState);
         _quitItem.Text = $"Quit {AssistantName.Current}";
         string? newTag = _appState.AvailableUpdateTag, ready = _appState.UpdateStatus is { State: UpdateState.Ready } update ? update.Version : null;
         _updateItem.Visible = newTag is not null;
@@ -252,6 +266,16 @@ public sealed class TrayIconManager : IDisposable
         catch { }
         return null;
     }
+
+    public event Action? NotificationClicked;
+
+    /// <summary>Windows shows it as one of its own notifications, and keeps it in the list of them.</summary>
+    public void Notify(string title, string text) => RunOnUi(() =>
+    {
+        // Without a text Windows takes none.
+        try { _notifyIcon.ShowBalloonTip(10_000, title, text.Length > 0 ? text : "Unlock to read it.", Forms.ToolTipIcon.None); }
+        catch { }
+    });
 
     private void RunOnUi(Action action)
     {

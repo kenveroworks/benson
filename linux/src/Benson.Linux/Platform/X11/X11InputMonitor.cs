@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using Benson.Core.Brain;
 using Benson.Core.Models;
 using Benson.Linux.Platform.Input;
 
@@ -41,6 +42,12 @@ internal sealed unsafe class X11InputMonitor : IInputMonitor
     public long LastInputAt => Volatile.Read(ref _lastInputAt);
     public long? ClipboardChanges => _running && _clipboardEvent >= 0 ? Volatile.Read(ref _clipboardChanges) : null;
     public event Action<ShortcutUse>? HotkeyPressed;
+    private volatile HandTeller? _hands;
+    public bool WatchHands(Action<HandMove>? tell)
+    {
+        _hands = tell is null ? null : new HandTeller(tell);
+        return true;
+    }
 
     public void Start()
     {
@@ -192,6 +199,7 @@ internal sealed unsafe class X11InputMonitor : IInputMonitor
             SetBit(mask, Xlib.XI_RawKeyPress);
             SetBit(mask, Xlib.XI_RawKeyRelease);
             SetBit(mask, Xlib.XI_RawButtonPress);
+            SetBit(mask, Xlib.XI_RawButtonRelease);
             SetBit(mask, Xlib.XI_RawMotion);
             var em = new Xlib.XIEventMask { deviceid = Xlib.XIAllMasterDevices, mask_len = 4, mask = mask };
             Xlib.XISelectEvents(conn.Display, conn.Root, &em, 1);
@@ -323,6 +331,7 @@ internal sealed unsafe class X11InputMonitor : IInputMonitor
                     var role = _keycodeRoles.TryGetValue((byte)code, out var r) ? r : MonitorKey.Other;
                     Dispatch(() => KeyChanged?.Invoke(role, down));
                     if (down) CheckPassiveHotkeys(conn, code);
+                    if (down && role is MonitorKey.Other or MonitorKey.Escape or MonitorKey.F13 && _hands is { } hands) TellKey(conn, hands, code);
                     break;
                 }
                 case Xlib.XI_RawButtonPress:
@@ -332,10 +341,20 @@ internal sealed unsafe class X11InputMonitor : IInputMonitor
                     if (button is 1 or 2 or 3)
                     {
                         var pt = conn.PointerPosition(out _);
+                        if (button is 1 or 3) _hands?.Down(pt, button == 3, Environment.TickCount64);
                         Dispatch(() => HumanButtonPressed?.Invoke(pt));
                     }
                     // Four to seven are the wheel, turned up, down, left and right.
-                    else if (button is >= 4 and <= 7) HumanWheelTurned?.Invoke();
+                    else if (button is >= 4 and <= 7)
+                    {
+                        HumanWheelTurned?.Invoke();
+                        if (button is 4 or 5) _hands?.Wheel(button == 4 ? 1 : -1, Environment.TickCount64);
+                    }
+                    break;
+                }
+                case Xlib.XI_RawButtonRelease:
+                {
+                    if (!synthetic && raw->detail == 1) _hands?.Up(conn.PointerPosition(out _), Environment.TickCount64);
                     break;
                 }
                 case Xlib.XI_RawMotion:
@@ -351,6 +370,40 @@ internal sealed unsafe class X11InputMonitor : IInputMonitor
         {
             lock (conn.Sync) Xlib.XFreeEventData(conn.Display, ref cookie);
         }
+    }
+
+    /// <summary>A key that a person pressed, without telling what it writes. Benson's own shortcuts are no part of a task.</summary>
+    private void TellKey(X11Connection conn, HandTeller hands, int keycode)
+    {
+        var (ctrl, alt, shift, super) = HeldModifiers(out bool isThird);
+        uint mods = (ctrl ? Xlib.ControlMask : 0) | (alt ? Xlib.Mod1Mask : 0) | (shift ? Xlib.ShiftMask : 0) | (super ? Xlib.Mod4Mask : 0);
+        if (_grabbed.Any(g => g.Keycode == keycode && (g.Mods & (Xlib.ControlMask | Xlib.Mod1Mask | Xlib.ShiftMask | Xlib.Mod4Mask)) == mods)) return;
+        nuint sym;
+        lock (conn.Sync) sym = Xlib.XkbKeycodeToKeysym(conn.Display, (byte)keycode, 0, 0);
+        conn.PointerPosition(out uint state);
+        if (KeySyms.Meaning((uint)sym, (state & Xlib.Mod2Mask) != 0) is not { } key) return;
+        List<string> command = [];
+        if (ctrl) command.Add("ctrl");
+        // On many keyboards the right Alt key writes the third sign of a key.
+        if (alt && !(isThird && key.Writes)) command.Add("alt");
+        if (super) command.Add("win");
+        hands.Tell(HandMove.OfKey(key.Name, key.Writes, command, shift, Environment.TickCount64));
+    }
+
+    private (bool Ctrl, bool Alt, bool Shift, bool Super) HeldModifiers(out bool isRightAlt)
+    {
+        bool ctrl = false, shift = false, super = false, right = false, left = false;
+        foreach (int code in _downKeycodes)
+        {
+            if (!_keycodeRoles.TryGetValue((byte)code, out var role)) continue;
+            ctrl |= role is MonitorKey.ControlLeft or MonitorKey.ControlRight;
+            left |= role is MonitorKey.AltLeft;
+            right |= role is MonitorKey.AltRight;
+            shift |= role is MonitorKey.ShiftLeft or MonitorKey.ShiftRight;
+            super |= role is MonitorKey.SuperLeft or MonitorKey.SuperRight;
+        }
+        isRightAlt = right && !left;
+        return (ctrl, left || right, shift, super);
     }
 
     private void CheckPassiveHotkeys(X11Connection conn, int keycode)

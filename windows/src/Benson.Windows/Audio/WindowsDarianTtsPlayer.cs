@@ -3,6 +3,7 @@ using System.Globalization;
 using System.IO;
 using Benson.Core.Abstractions;
 using Benson.Core.Audio;
+using Benson.Core.Live;
 using Benson.Core.Models;
 using SapiTts = System.Speech.Synthesis;
 using WinTts = Windows.Media.SpeechSynthesis;
@@ -13,7 +14,7 @@ namespace Benson.Windows.Audio;
 /// Local zero-idle-RAM TTS player with sentence-by-sentence streaming:
 /// - Splits full or streaming replies at sentence boundaries via <see cref="StreamingSentenceChunker"/>
 ///   so speech starts immediately on the first sentence without waiting for the whole reply.
-/// - Speaks with the four voices that come with Benson (<see cref="ParadeeVoice"/>).
+/// - Speaks with the four voices that come with Benson (<see cref="ParadeeVoice"/>), or with Voxtral (<see cref="VoxtralVoice"/>).
 /// - Otherwise prefers bundled standalone <c>Helpers\darian-{pico,nano,clear}.exe</c> (<c>--raw -- &lt;text&gt;</c>,
 ///   24 kHz mono PCM, 8 s watchdog, 2,880,000-byte cap).
 /// - Falls back seamlessly to Windows OneCore <see cref="WinTts.SpeechSynthesizer"/>, then
@@ -72,9 +73,17 @@ public sealed class WindowsDarianTtsPlayer : ITtsPlayer
     }
 
     public bool IsDarianBinaryAvailable(DarianVoiceChoice voice) =>
-        voice.IsParadee() ? _paradee.IsInstalled : ResolveHelperPath(voice) is not null;
+        voice.IsVoxtral() || (voice.IsParadee() ? _paradee.IsInstalled : ResolveHelperPath(voice) is not null);
 
-    public void WarmUp(DarianVoiceChoice voice) => _paradee.WarmUp(voice);
+    public VoxtralVoice? Voxtral { get; set; }
+
+    public IPiecePlayer MakePiecePlayer(IReplyListener listener) => new ReplySpeaker(() => listener, PlaybackVolume);
+
+    public void WarmUp(DarianVoiceChoice voice)
+    {
+        _paradee.WarmUp(voice);
+        Voxtral?.WarmUp(voice);
+    }
 
     /// <summary>
     /// Speaks a full reply sentence by sentence, interrupting any prior speech cleanly.
@@ -299,6 +308,16 @@ public sealed class WindowsDarianTtsPlayer : ITtsPlayer
                     _isPlaying = false;
                 }
 
+                if (voice.IsVoxtral() && Voxtral is { } voxtral)
+                {
+                    using var sound = voxtral.Render(sentence, voice);
+                    if (await sound.Pieces.WaitToReadAsync(ct).ConfigureAwait(false))
+                    {
+                        if (await PlayAsync(() => PlayVoxtralAsync(voxtral, sound, voice, gen, ct), sentence, gen, ct).ConfigureAwait(false)) playedAnyAudio = true;
+                        continue;
+                    }
+                }
+
                 byte[]? wav = await SynthesizeSentenceWavAsync(sentence, voice, forceSystem, gen, ct).ConfigureAwait(false);
                 if (ct.IsCancellationRequested) return;
 
@@ -312,7 +331,7 @@ public sealed class WindowsDarianTtsPlayer : ITtsPlayer
                     continue;
                 }
 
-                bool played = await PlayWavBufferAsync(wav, sentence, gen, ct).ConfigureAwait(false);
+                bool played = await PlayAsync(() => _speaker.PlayAsync(wav), sentence, gen, ct).ConfigureAwait(false);
                 if (played) playedAnyAudio = true;
                 if (ct.IsCancellationRequested) return;
             }
@@ -359,7 +378,7 @@ public sealed class WindowsDarianTtsPlayer : ITtsPlayer
                 return DarianTextSanitizer.WrapPcm24kMonoInWav(System.Runtime.InteropServices.MemoryMarshal.AsBytes(said.AsSpan()).ToArray());
             }
 
-            if (!forceSystemVoice && !voice.IsParadee())
+            if (!forceSystemVoice && !voice.IsParadee() && !voice.IsVoxtral())
             {
                 string? helperPath = ResolveHelperPath(voice);
                 if (helperPath is not null)
@@ -399,7 +418,21 @@ public sealed class WindowsDarianTtsPlayer : ITtsPlayer
         }
     }
 
-    private async Task<bool> PlayWavBufferAsync(byte[] wav, string sentence, int gen, CancellationToken ct)
+    /// <summary>The next sentence is made while this one is heard.</summary>
+    private async Task<bool> PlayVoxtralAsync(VoxtralVoice voxtral, VoxtralSound sound, DarianVoiceChoice voice, int gen, CancellationToken ct)
+    {
+        var playing = _speaker.PlayAsync(sound.Pieces, ct);
+        while (!playing.IsCompleted)
+        {
+            string? next = null;
+            lock (_lock) if (_generation == gen) _pendingSentences.TryPeek(out next);
+            if (next is not null) voxtral.GetReady(next, voice);
+            await Task.WhenAny(playing, Task.Delay(50, CancellationToken.None)).ConfigureAwait(false);
+        }
+        return await playing.ConfigureAwait(false);
+    }
+
+    private async Task<bool> PlayAsync(Func<Task<bool>> play, string sentence, int gen, CancellationToken ct)
     {
         try
         {
@@ -410,7 +443,7 @@ public sealed class WindowsDarianTtsPlayer : ITtsPlayer
                 _isPlaying = true;
             }
             try { Listener?.Speaking(sentence); } catch { }
-            var playing = _speaker.PlayAsync(wav);
+            var playing = play();
             lock (_lock)
             {
                 // Stopped between the two: StopInternal has silenced the speaker already, or does so now.
@@ -481,6 +514,7 @@ public sealed class WindowsDarianTtsPlayer : ITtsPlayer
         try { unmuteCts?.Cancel(); } catch { }
         try { unmuteCts?.Dispose(); } catch { }
         KillProcessQuietly(proc);
+        Voxtral?.Forget();
         _speaker.Stop();
 
         if (unmuteImmediately)

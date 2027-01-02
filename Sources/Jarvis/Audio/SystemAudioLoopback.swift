@@ -103,8 +103,10 @@ public final class SystemAudioLoopback: @unchecked Sendable {
         var outputScratch: AVAudioPCMBuffer?
         let onceFlag = LoopbackOnceFlag()
         let ringLock: OSAllocatedUnfairLock<RingState>
+        let hears: (@Sendable ([Float]) -> Void)?
 
-        init?(asbd: AudioStreamBasicDescription, ringLock: OSAllocatedUnfairLock<RingState>) {
+        init?(asbd: AudioStreamBasicDescription, ringLock: OSAllocatedUnfairLock<RingState>, hears: (@Sendable ([Float]) -> Void)?) {
+            self.hears = hears
             var mutableASBD = asbd
             let resolvedInput: AVAudioFormat?
             if let direct = withUnsafePointer(to: &mutableASBD, { AVAudioFormat(streamDescription: $0) }) {
@@ -215,9 +217,11 @@ public final class SystemAudioLoopback: @unchecked Sendable {
                 let outCount = Int(outBuf.frameLength)
                 let box = SendableFloatPtr(ptr: monoPtr)
                 ringLock.withLock { $0.write(box.ptr, count: outCount) }
+                hears?(Array(UnsafeBufferPointer(start: monoPtr, count: outCount)))
             } else if let monoPtr = inputScratch.floatChannelData?[0] {
                 let box = SendableFloatPtr(ptr: monoPtr)
                 ringLock.withLock { $0.write(box.ptr, count: frameCount) }
+                hears?(Array(UnsafeBufferPointer(start: monoPtr, count: frameCount)))
             }
         }
     }
@@ -231,7 +235,10 @@ public final class SystemAudioLoopback: @unchecked Sendable {
     private var ioProcID: AudioDeviceIOProcID?
     private var running: Bool = false
 
-    public init() {}
+    /// Gets all of it, piece by piece, and not only the last second.
+    private let hears: (@Sendable ([Float]) -> Void)?
+
+    public init(hears: (@Sendable ([Float]) -> Void)? = nil) { self.hears = hears }
 
     deinit {
         stop()
@@ -391,7 +398,7 @@ public final class SystemAudioLoopback: @unchecked Sendable {
             return fail("Failed to read process tap stream format (OSStatus \(fmtStatus)).")
         }
 
-        guard let converterCtx = TapConverterContext(asbd: asbd, ringLock: ringLock) else {
+        guard let converterCtx = TapConverterContext(asbd: asbd, ringLock: ringLock, hears: hears) else {
             return fail("Failed to initialize AVAudioConverter for process tap (\(asbd.mSampleRate) Hz).")
         }
 

@@ -3,6 +3,7 @@ using Benson.Core.MiniApps;
 using Benson.Core.Models;
 using Benson.Core.Networking;
 using Benson.Core.Security;
+using Benson.Core.State;
 
 namespace Benson.Core.Brain;
 
@@ -55,6 +56,7 @@ public sealed partial class JarvisOrchestrator
             }
         }
         if (SideRoute(ModelTier.Fast) is null) return new(false, "no model is set up");
+        _state.Tips.WasUsed(Tip.MiniApp);
         string said = WhatTheySaid(), words = said.Length == 0 || said == asked ? asked : $"{asked}\n\nIn the user's own words: {said}";
         return windows.Make(name, (before, ct) => WriteMiniAppAsync(name, words, before, ct)) switch
         {
@@ -68,12 +70,20 @@ public sealed partial class JarvisOrchestrator
     private async Task<MiniApp> WriteMiniAppAsync(string? name, string words, MiniApp? before, CancellationToken ct)
     {
         if (SideRoute(ModelTier.Fast) is not { } route) throw LLMClientException.MissingApiKey();
-        if (SpendingGuard.IsOverDailyLimit(_state.TodaySpendUsd, _state.SpendLimitTodayUsd)) throw new MiniAppException(MiniAppProblem.DailyLimit);
-        long began = Stopwatch.GetTimestamp();
-        var reply = await AskAside(MiniAppWriter.Request(RedactIfEnabled(words), before, route), ct).ConfigureAwait(false);
-        Paid(reply, route);
-        _state.AppendLog($"Mini app: {reply.Text.Length} characters in {Stopwatch.GetElapsedTime(began).TotalSeconds:0} s, {SpendingGuard.FormatUsd(reply.Usage?.EstimatedUsd ?? 0)}{(reply.WasCutOff ? ", cut off" : string.Empty)}");
-        return Core.MiniApps.MiniApp.Read(reply.Text, reply.WasCutOff, name);
+        return await MiniAppWriter.WriteAsync(RedactIfEnabled(words), before, name, route, async request =>
+        {
+            if (SpendingGuard.IsOverDailyLimit(_state.TodaySpendUsd, _state.SpendLimitTodayUsd)) throw new MiniAppException(MiniAppProblem.DailyLimit);
+            long began = Stopwatch.GetTimestamp();
+            var reply = await AskAside(request, ct).ConfigureAwait(false);
+            Paid(reply, route);
+            _state.AppendLog($"Mini app: {reply.Text.Length} characters in {Stopwatch.GetElapsedTime(began).TotalSeconds:0} s, {SpendingGuard.FormatUsd(reply.Usage?.EstimatedUsd ?? 0)}{(reply.WasCutOff ? ", cut off" : string.Empty)}");
+            return reply;
+        }, async app =>
+        {
+            string? found = MiniApps is { } windows ? await windows.SlipsAsync(app, before?.Saved, ct).ConfigureAwait(false) : null;
+            if (found is not null) _state.AppendLog($"Mini app: does not run yet, {found[..Math.Min(160, found.Length)]}");
+            return found;
+        }, ct).ConfigureAwait(false);
     }
 
     private void Paid(SideRequest.Reply reply, SideRequest.Route route)

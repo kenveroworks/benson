@@ -152,7 +152,6 @@ public static class HeadlessTaskRunner
             tts,
             cues,
             overlay,
-            consumeLatestWav: () => null,
             resetSttForConfirmation: () => { },
             markEmergencyStop: () => { },
             openMicStillInUse: () => { },
@@ -304,6 +303,9 @@ public static class HeadlessTaskRunner
                 case LLMProviderChoice.DeepSeek:
                     state.DeepSeekModelId = model;
                     break;
+                case LLMProviderChoice.Gemini:
+                    state.GeminiModelId = model;
+                    break;
                 case LLMProviderChoice.Custom:
                     state.CustomModelId = model;
                     break;
@@ -318,6 +320,7 @@ public static class HeadlessTaskRunner
         LLMProviderChoice.OpenAI => state.OpenAIFastModel,
         LLMProviderChoice.OpenRouter => state.OpenRouterModelId,
         LLMProviderChoice.DeepSeek => state.DeepSeekModelId,
+        LLMProviderChoice.Gemini => state.GeminiModelId,
         LLMProviderChoice.Custom => state.CustomModelId,
         _ => state.AnthropicFastModel
     };

@@ -100,6 +100,8 @@ final class EarlyOpener {
     var named: @MainActor (String, Int) -> Void = { _, _ in }
 
     private static func startInBackground(_ name: String) {
+        // Mission Control shows as soon as it starts, and closes when it is started again.
+        guard SystemViews.target(name) == nil else { return }
         let state = AppState.shared, privacy = state.enablePrivacyShield, hidden = privacy ? state.excludedAppNameSet() : []
         state.appendLog("Starting \(name) in the background while listening")
         Task { await SystemToolsEngine.shared.startInBackground(name, excludedAppNames: hidden, privacyShieldEnabled: privacy) }

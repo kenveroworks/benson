@@ -63,6 +63,7 @@ public sealed class MiniAppException(MiniAppProblem problem) : Exception(TextOf(
     {
         MiniAppProblem.NoPage => "The AI did not write an app.",
         MiniAppProblem.DailyLimit => "Today\u2019s spending limit is reached.",
+        MiniAppProblem.CutOff => "The AI did not get the app finished. Try again, or ask for something smaller.",
         _ => "The app got too big. Ask for something smaller."
     };
 }

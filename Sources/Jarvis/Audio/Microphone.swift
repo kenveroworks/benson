@@ -43,6 +43,15 @@ final class Microphone {
     /// A piece of sound, and when its first sample was heard, on the host clock.
     typealias Hear = @Sendable (AVAudioPCMBuffer, Double) -> Void
 
+    /// The notes hear the same sound (`NotesDesk`). In a struct: a bare closure is wrapped once more each time the lock hands
+    /// it out.
+    private struct Also: Sendable { var hear: Hear? }
+    private nonisolated static let also = OSAllocatedUnfairLock(initialState: Also())
+
+    nonisolated static func alsoHear(_ hear: Hear?) { also.withLock { $0.hear = hear } }
+
+    nonisolated static func passOn(_ sound: AVAudioPCMBuffer, _ seconds: Double) { also.withLock { $0 }.hear?(sound, seconds) }
+
     enum Answer: Equatable, Sendable {
         case opened(MicrophoneDevice)
         /// It was open already, on the right microphone, and sound comes in.
@@ -244,7 +253,9 @@ private final class MicrophoneWorker: @unchecked Sendable {
             closeRecording()
             before()
             let new = try hardware.open(device, hear: { [isLeftAlone] sound, seconds in
-                if wish.isOpen, !isLeftAlone.withLock({ $0 }) { hear(sound, seconds) }
+                guard wish.isOpen, !isLeftAlone.withLock({ $0 }) else { return }
+                hear(sound, seconds)
+                Microphone.passOn(sound, seconds)
             }, changed: changed)
             recording = new
             guard wish.isWanted else {

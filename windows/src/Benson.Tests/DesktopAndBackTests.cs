@@ -1,4 +1,5 @@
 using Benson.Core.Accessibility;
+using Benson.Core.Audio;
 using Benson.Core.Brain;
 using Benson.Core.Models;
 using NUnit.Framework;
@@ -295,6 +296,164 @@ public sealed class DesktopAndBackTests
         await desk.Do("switch back to my desktop");
         Assert.That(desk.App.DesktopShown, Is.EqualTo(1));
         Assert.That(desk.Model.Requests, Is.Zero);
+    }
+
+    // ---------------- all windows at once ----------------
+
+    [TestCase("Mission control.", true)]
+    [TestCase("mission control", true)]
+    [TestCase("Benson, open Mission Control please", true)]
+    [TestCase("show me mission control", true)]
+    [TestCase("go to the task view", true)]
+    [TestCase("task view", true)]
+    [TestCase("open activities", true)]
+    [TestCase("activities", false)]
+    [TestCase("show my activities on Strava", false)]
+    [TestCase("what is mission control", false)]
+    [TestCase("close mission control", false)]
+    [TestCase("open mission control settings", false)]
+    [TestCase("a mission control room on YouTube", false)]
+    public void AllWindowsAreAskedForByName(string said, bool isIt) =>
+        Assert.That(SystemViews.Asked(said), Is.EqualTo(isIt ? SystemView.AllWindows : (SystemView?)null));
+
+    [TestCase("Mission controls", SystemView.AllWindows, true)]
+    [TestCase("missing control", SystemView.AllWindows, true)]
+    [TestCase("emission control", SystemView.AllWindows, true)]
+    [TestCase("mission can troll", SystemView.AllWindows, true)]
+    [TestCase("Shroud desktop.", SystemView.Desktop, false)]
+    [TestCase("shrewd desktop", SystemView.Desktop, false)]
+    [TestCase("sure desktop", SystemView.Desktop, false)]
+    [TestCase("share desktop", SystemView.Desktop, false)]
+    [TestCase("version control", null, false)]
+    [TestCase("permission control", null, false)]
+    [TestCase("vision control", null, false)]
+    [TestCase("volume control", null, false)]
+    [TestCase("remote control", null, false)]
+    [TestCase("open docker desktop", null, false)]
+    [TestCase("open notes", null, false)]
+    [TestCase("show desktop", null, false)]
+    public void AWordHeardWrongStillSoundsLikeIt(string said, object? view, bool isSure)
+    {
+        var guess = SystemViews.SoundsLike(said);
+        Assert.That((guess?.View, guess?.IsSure ?? false), Is.EqualTo(((SystemView?)view, isSure)));
+    }
+
+    [TestCase("show desktop")]
+    [TestCase("mission control")]
+    [TestCase("open mission control")]
+    public void TheyAreTakenAsSoonAsTheyAreSaid(string said)
+    {
+        Assert.That(VoiceEndpointPolicy.IsCompleteInstantCommand(said), Is.True);
+        Assert.That(VoiceCommandParsers.ShouldSkipCloudRefine(said), Is.True);
+    }
+
+    [TestCase(false, 1)]
+    [TestCase(true, 0)]
+    [TestCase(null, 1)]
+    [CancelAfter(30_000)]
+    public async Task MissionControlNeedsNoModel(bool? isOpen, int asked)
+    {
+        using var desk = TwoApps();
+        desk.App.AllWindows = isOpen;
+        await desk.Do("mission control");
+        Assert.That((desk.App.AllWindowsAsked, desk.Model.Requests), Is.EqualTo((asked, 0)));
+    }
+
+    [TestCase("yes", 1, 0)]
+    [TestCase("No", 0, 1)]
+    [TestCase(null, 0, 1)]
+    [CancelAfter(30_000)]
+    public async Task ADesktopHeardWrongIsAskedAbout(string? answer, int shown, int requests)
+    {
+        using var desk = TwoApps();
+        desk.App.Covered = 0.9;
+        desk.App.WhenDesktopShown = () => desk.App.Covered = 0;
+        string asked = string.Empty;
+        desk.Brain.AskEarly = (_, words, _) =>
+        {
+            asked = words;
+            return Task.FromResult(answer is null ? null : (EarlyReply?)new EarlyReply(answer, 1, 1, 0));
+        };
+        await desk.Do("shroud desktop");
+        Assert.That((desk.App.DesktopShown, desk.Model.Requests), Is.EqualTo((shown, requests)));
+        Assert.That(asked, Does.Contain("shroud desktop").And.Contain("show desktop"));
+    }
+
+    [TestCase("show desktop")]
+    [TestCase("Mission control.")]
+    [CancelAfter(30_000)]
+    public async Task SaidWhileATaskIsAtWork_ItIsDoneAtOnce_AndTheTaskGoesOn(string said)
+    {
+        using var desk = new Desk(n =>
+        {
+            if (n == 1) return [new(0, """{"say":"","actions":[{"op":"press","target":"Save"}],"more_steps":true}""")];
+            return Done;
+        });
+        desk.App.Set(Button("Save", 100, 100));
+        desk.App.Covered = 0.9;
+        desk.App.WhenDesktopShown = () => desk.App.Covered = 0;
+        desk.App.WhenPressed = _ => desk.Brain.InjectSteeringNote(said);
+        await desk.Do("save this and tell me when it is done");
+        await NameCheckTests.Until(() => desk.App.DesktopShown + desk.App.AllWindowsAsked == 1, "it is shown");
+        Assert.That(desk.Model.Asked(2), Does.Not.Contain("LIVE USER STEERING"));
+    }
+
+    [Test, CancelAfter(30_000)]
+    public async Task ATaskThatGoesOn_ClosesTheViewOfAllWindows()
+    {
+        bool? wasOpen = null;
+        using var desk = new Desk(n => n switch
+        {
+            1 => [new(0, """{"say":"","actions":[{"op":"press","target":"Save"}],"more_steps":true}""")],
+            2 => [new(0, """{"say":"","actions":[{"op":"press","target":"Next"}],"more_steps":true}""")],
+            _ => Done
+        });
+        desk.App.Set(Button("Save", 100, 100), Button("Next", 100, 200));
+        int pressed = 0;
+        desk.App.WhenPressed = _ =>
+        {
+            if (++pressed == 2)
+            {
+                wasOpen = desk.App.AllWindows;
+                return;
+            }
+            desk.Brain.InjectSteeringNote("Mission control.");
+            SpinWait.SpinUntil(() => desk.State.GetRecentLog().Any(static l => l.Contains("showing now", StringComparison.Ordinal)), 5_000);
+        };
+        await desk.Do("save this, then go to the next page");
+        Assert.That((desk.App.AllWindowsAsked, wasOpen), Is.EqualTo((1, (bool?)false)));
+    }
+
+    [Test, CancelAfter(30_000)]
+    public async Task AQuestionIsNotLeftBehindTheViewOfAllWindows()
+    {
+        bool? wasOpen = null;
+        using var desk = new Desk(n => n == 1
+            ? [new(0, """{"say":"","actions":[{"op":"press","target":"Delete account"}],"more_steps":true}""")]
+            : Done)
+        {
+            WhenAsked = d =>
+            {
+                wasOpen = d.App.AllWindows;
+                d.Click(false);
+            }
+        };
+        desk.App.Set(Button("Delete account", 100, 100));
+        desk.App.AllWindows = true;
+        await desk.Do("have a look at my settings");
+        Assert.That((desk.Questions.Count, wasOpen), Is.EqualTo((1, (bool?)false)));
+    }
+
+    [Test, CancelAfter(30_000)]
+    public async Task AModelThatOpensMissionControl_ShowsAllWindows()
+    {
+        using var desk = new Desk(n => n == 1
+            ? [new(0, """{"say":"","actions":[{"op":"open_app","target":"Mission Control"}],"more_steps":true}""")]
+            : Done);
+        desk.App.Set(Button("Save", 100, 100));
+        await desk.Do("look at everything that is open, then tell me what I forgot");
+        Assert.That(desk.App.AllWindowsAsked, Is.EqualTo(1));
+        Assert.That(desk.Model.Asked(2), Does.Contain("all open windows are showing now (checked)"));
     }
 
     [Test, CancelAfter(30_000)]

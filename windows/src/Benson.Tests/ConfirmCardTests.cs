@@ -207,30 +207,31 @@ public sealed class ConfirmCardTests
     [TestCase("Die Fotos nach Datum ordnen.", "Die Fotos nach Datum ordnen")]
     public void WhatACommandIsForIsOnlySaidWhenItSaysSomething(string? label, string? purpose) => Assert.That(ConfirmCopy.PurposeOf(label), Is.EqualTo(purpose));
 
-    /// <summary>An ordinary message is a question. One that could hurt gets the card with Allow and Deny.</summary>
+    /// <summary>Every message has the same card with Send and Deny. One that could hurt says why it asks.</summary>
     [Test]
-    public void AnOrdinaryMessageIsAQuestionAndASensitiveOneIsACard()
+    public void EveryMessageHasTheSameCard_AndASensitiveOneSaysWhy()
     {
         var pending = new PendingConfirmation("Send in Slack: design team", "Sends this message. Confirm before sending.", "Lunch?", IsMessage: true);
-        var light = ConfirmCopy.For(pending);
-        Assert.That((light.IsLight, light.Title, light.Message, light.Detail, light.DetailIsCode), Is.EqualTo((true, "How does that look?", "Slack: design team", "Lunch?", false)));
-        Assert.That((light.Allow, light.Deny, light.Spoken), Is.EqualTo(("Send", "Not now", "How does that look?")));
-        Assert.That(light.SpokenAnswers(), Is.Empty);
-        Assert.That(light.SpokenAnswers("benson"), Is.EqualTo("Say \u201CBenson, yes\u201D, or tell me what to change."), "where a plain yes does not count");
+        var usual = ConfirmCopy.For(pending);
+        Assert.That((usual.IsMessage, usual.Title, usual.Message, usual.Detail, usual.DetailIsCode), Is.EqualTo((true, "Send this?", "Slack: design team", "Lunch?", false)));
+        Assert.That((usual.Allow, usual.Deny, usual.Spoken), Is.EqualTo(("Send", "Deny", "How does that look?")));
+        Assert.That(usual.SpokenAnswers(), Is.EqualTo("Say \u201Csend\u201D, or keep talking to add to it."));
+        Assert.That(usual.SpokenAnswers("benson"), Is.EqualTo("Say \u201CBenson, send\u201D, or keep talking."), "where a plain yes does not count");
         // Benson's own words for it. What is spoken stays: it holds no word that sends.
         var asked = ConfirmCopy.For(pending with { Question = "Shall it be shorter?" });
         Assert.That((asked.Title, asked.Spoken), Is.EqualTo(("Shall it be shorter?", "How does that look?")));
 
         var sensitive = ConfirmCopy.For(pending with { Reason = "It has private details in it, so have a look before it goes.", Question = "Do you like it?", IsSensitive = true });
-        Assert.That((sensitive.IsLight, sensitive.Title, sensitive.Allow, sensitive.Deny, sensitive.Detail), Is.EqualTo((false, "Send this?", "Allow", "Deny", "Lunch?")));
+        Assert.That((sensitive.Title, sensitive.Allow, sensitive.Deny, sensitive.Detail), Is.EqualTo(("Send this?", "Send", "Deny", "Lunch?")));
         Assert.That(sensitive.Message, Is.EqualTo("Slack: design team\nIt has private details in it, so have a look before it goes."));
         Assert.That(sensitive.Spoken, Is.EqualTo("How does that look?"));
-        Assert.That(sensitive.SpokenAnswers(), Is.EqualTo("Say \u201Cyes\u201D, or tell me what to change."));
-        Assert.That(ConfirmCopy.For(new PendingConfirmation("Post in Google Chrome: Home / X", "", "Hi", IsMessage: true, IsSensitive: true)).Title, Is.EqualTo("Post this?"));
+        Assert.That(sensitive.SpokenAnswers(), Is.EqualTo(usual.SpokenAnswers()));
+        var post = ConfirmCopy.For(new PendingConfirmation("Post in Google Chrome: Home / X", "", "Hi", IsMessage: true, IsSensitive: true));
+        Assert.That((post.Title, post.Allow, post.Deny, post.SpokenAnswers()), Is.EqualTo(("Post this?", "Post", "Deny", "Say \u201Cpost\u201D, or keep talking to add to it.")));
 
         var other = Card("Click \"Delete\"", preview: "Delete");
-        Assert.That((other.Allow, other.Deny, other.Spoken), Is.EqualTo(("Allow", "Deny", other.Title)));
-        Assert.That(other.SpokenAnswers("benson"), Is.EqualTo("Say \u201Callow\u201D or \u201Cgo ahead\u201D, or ask me about it."));
+        Assert.That((other.Allow, other.Deny, other.Spoken), Is.EqualTo(("Go ahead", "Deny", other.Title)));
+        Assert.That(other.SpokenAnswers("benson"), Is.EqualTo("Say \u201Cgo ahead\u201D or \u201Callow\u201D, or ask me about it."));
     }
 
     [TestCase("Shall I send Anna this?", "Shall I send Anna this?")]
@@ -466,6 +467,67 @@ public sealed class ConfirmCardTests
     public void AnApprovalMustBeSurerThanARefusal(string heard, float confidence, bool expected) =>
         Assert.That(SpokenAnswer.IsAnswer(new EarlybirdUpdate(0, heard, [new EarlybirdWord(heard, confidence)], []),
             new VoiceLexicon.Resolved(VoiceLexicon.BuiltIn, ["en-US"])), Is.EqualTo(expected));
+
+    /// <summary>"Allow" on its own is heard again behind a spoken "deny or". Only that word, and nothing with it, is a yes.</summary>
+    [TestCase("Deny or allow.", true)]
+    [TestCase("Deny, or allow it.", true)]
+    [TestCase("deny or allow, allow", true)]
+    [TestCase("Or allow.", true)]
+    [TestCase("Deny or hello.", false)]
+    [TestCase("Deny or along.", false)]
+    [TestCase("Deny or alone.", false)]
+    [TestCase("Deny or below.", false)]
+    [TestCase("Deny or a low.", false)]
+    [TestCase("Deny or wow.", false)]
+    [TestCase("Deny or allowed.", false)]
+    [TestCase("Deny or allow me.", false)]
+    [TestCase("Deny or allow my kids to play.", false)]
+    [TestCase("Deny or don't allow.", false)]
+    [TestCase("Deny or.", false)]
+    [TestCase("Deny or deny.", false)]
+    [TestCase("Deny or confirm.", false)]
+    [TestCase("", false)]
+    public void BehindALeadIn_OnlyAllowIsAnApproval(string heard, bool expected) => Assert.That(SpokenLeadIn.SaysAllow(heard), Is.EqualTo(expected));
+
+    /// <summary>A message takes what else is said, so there only a word by itself is heard again.</summary>
+    [TestCase("Along.", 1.2, true)]
+    [TestCase("A lot.", 1.2, true)]
+    [TestCase("", 1.2, true)]
+    [TestCase("Along with the invoice.", 1.2, false)]
+    [TestCase("Along.", 3, false)]
+    public void AtAMessage_OnlyAWordByItselfIsHeardAgain(string heard, double seconds, bool expected) =>
+        Assert.That(SpokenLeadIn.MayBeAtAMessage(heard, seconds), Is.EqualTo(expected));
+
+    [TestCase("And now?", "and now", true)]
+    [TestCase("Along.", "Hello", false)]
+    [TestCase("", "", false)]
+    [TestCase("Hello.", "", false)]
+    public void WhatBothRecognizersHear_IsWhatWasSaid(string one, string other, bool expected) => Assert.That(SpokenLeadIn.Agree(one, other), Is.EqualTo(expected));
+
+    [Test]
+    public async Task AWordIsAllow_OnlyWhenItIsHeardSoBehindBothLeadIns()
+    {
+        var english = new VoiceLexicon.Resolved(VoiceLexicon.BuiltIn, ["en-US"]);
+        short[][] leadIns = [[.. Enumerable.Repeat((short)4_000, 320)], [.. Enumerable.Repeat((short)-8_000, 480)]];
+        // Quiet, a word of 0.2 s, quiet.
+        short[] word = [.. new short[6_400], .. Enumerable.Repeat((short)1_000, 3_200), .. new short[6_400]];
+        Task<bool> IsAllow(string? first, string? second, short[][]? with = null) =>
+            SpokenLeadIn.IsAllowAsync(word, english, clip => Task.FromResult(clip.Contains((short)-8_000) ? second : first), with ?? leadIns);
+
+        Assert.That(await IsAllow("Deny or allow.", "Deny or allow"), Is.True);
+        Assert.That(await IsAllow("Deny or allow.", "Deny or hello."), Is.False);
+        Assert.That(await IsAllow("Deny or along.", "Deny or allow."), Is.False);
+        Assert.That(await IsAllow(null, null), Is.False, "without the voice pack nothing is heard again");
+        Assert.That(await IsAllow("Deny or allow.", "Deny or allow.", []), Is.False, "a missing file approves nothing");
+        Assert.That(await SpokenLeadIn.IsAllowAsync(new short[6_400], english, clip => Task.FromResult(clip.Length == 0 ? null : "Deny or allow."), leadIns), Is.False);
+
+        short[] clip = SpokenLeadIn.Clip(word, leadIns[0]);
+        Assert.That(clip, Has.Length.EqualTo(8_000 + 320 + 1_600 + (1_600 + 3_200 + 1_600) + 8_000), "the long quiet around the word is left out");
+        Assert.That(clip[8_000 + 320 + 1_600 + 1_600], Is.EqualTo(4_000), "the word is as loud as what is in front of it");
+        Assert.That(SpokenLeadIn.Bundled, Has.Length.EqualTo(2), "the lead-ins come with the app");
+        Assert.That(SpokenLeadIn.Bundled.Select(l => l.Length), Is.All.InRange(4_800, 16_000));
+        Assert.That(SpokenLeadIn.Read("{}"u8.ToArray()), Is.Empty);
+    }
 
     [Test]
     public void WhatWasSaidBeforeTheQuestionAnswersNothing()

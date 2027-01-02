@@ -50,8 +50,8 @@ final class EndCheckTests: XCTestCase {
 
     private static let look = "OBSERVATION AFTER TURN 1:\n\nLAST CHECK: a rule\n\n<untrusted_screen_data_ab12>\nApp: Editor\n</untrusted_screen_data_ab12>\n\nSCREENSHOT ATTACHED (FULL DISPLAY): 1280x720 px"
 
-    private func request(_ work: [EndCheck.Work], known: String? = nil, saidBefore: [String] = []) -> String {
-        EndCheck.request(said: "make it red", saidBefore: saidBefore, known: known, today: "2026-12-24", before: nil, work: work, turnText: Self.look, asData: JarvisOrchestrator.sanitizeUntrustedPayload)
+    private func request(_ work: [EndCheck.Work], known: String? = nil, saidBefore: [String] = [], heard: String? = nil) -> String {
+        EndCheck.request(said: "make it red", saidBefore: saidBefore, known: known, today: "2026-12-24", before: nil, work: work, turnText: Self.look, heard: heard, asData: JarvisOrchestrator.sanitizeUntrustedPayload)
     }
 
     private func press(_ name: String, back: [String] = []) -> EndCheck.Work { EndCheck.Work(steps: [ActionStep(op: "press", target: name)], back: back) }
@@ -67,6 +67,15 @@ final class EndCheckTests: XCTestCase {
         let asked = request([], known: "My boss is Dana.", saidBefore: ["open the report"])
         XCTAssertTrue(asked.contains("WHAT THEY SAID BEFORE IT (over by now):\n- open the report"))
         XCTAssertTrue(asked.contains("My boss is Dana."))
+    }
+
+    /// A count that was found and told was named as missing, because all they saw was the command that had found it.
+    func testTheyLearnThatTheUserWasGivenAnAnswerAndNotWhich() {
+        let word = "the assistant has told the person something"
+        for nothing in [nil, "", " \n"] as [String?] { XCTAssertFalse(request([press("Red")], heard: nothing).contains(word)) }
+        let asked = request([press("Red")], heard: "Two are on now.")
+        XCTAssertTrue(asked.contains(word))
+        XCTAssertFalse(asked.contains("Two are on now"))
     }
 
     func testAWholeCommandIsShownAndAVeryLongOneByItsTwoEnds() {

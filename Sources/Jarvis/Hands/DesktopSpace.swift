@@ -89,6 +89,12 @@ public enum SpaceProbe {
         return Double(covered) / Double(rows * columns)
     }
 
+    /// Without the clear sheets that some helper programs keep over the whole screen. Nobody sees them, and Show Desktop leaves
+    /// them where they are.
+    static func withoutSheets(_ windows: [Window], screen: CGRect, hasDockIcon: (pid_t) -> Bool) -> [Window] {
+        windows.filter { $0.layer != 0 || !$0.frame.insetBy(dx: -2, dy: -2).contains(screen) || hasDockIcon($0.pid) }
+    }
+
     static func onScreenWindows() -> [Window] {
         let own = ProcessInfo.processInfo.processIdentifier
         let finder = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first?.processIdentifier
@@ -114,17 +120,60 @@ public enum SpaceProbe {
     }
 }
 
+/// The real Mac behind `AllWindows.run`.
+@MainActor
+struct LiveAllWindows: AllWindowsShowing {
+    private typealias SendToDock = @convention(c) (CFString, UnsafeMutableRawPointer?) -> Void
+
+    /// No public call opens Mission Control. The one that its app uses is looked up by name, so a macOS without it only
+    /// loses the second way.
+    private static let sendToDock: SendToDock? = {
+        guard let lib = dlopen("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices", RTLD_LAZY),
+              let send = dlsym(lib, "CoreDockSendNotification") else { return nil }
+        return unsafeBitCast(send, to: SendToDock.self)
+    }()
+
+    func look() async -> AllWindows.Look {
+        await Task.detached(priority: .userInitiated) {
+            let dock = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first?.processIdentifier
+            return AllWindows.Look(
+                panes: dock.map { dock in SpaceProbe.onScreenWindows().filter { $0.pid == dock && $0.layer > 0 }.count },
+                picture: ScreenVisionEngine.shared.liveRingHash()
+            )
+        }.value
+    }
+
+    func show(_ way: AllWindows.Way) async -> Bool {
+        switch way {
+        case .app:
+            return await LiveDesktop.open(LiveDesktop.missionControlURL, newInstance: true, activates: false)
+        case .dock:
+            guard let send = Self.sendToDock else { return false }
+            send("com.apple.expose.awake" as CFString, nil)
+            return true
+        }
+    }
+
+    func pause(seconds: Double) async {
+        try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+    }
+}
+
 /// The real Mac behind `DesktopCommand.run`.
 @MainActor
 struct LiveDesktop: DesktopActing {
     private static let finderURL = URL(fileURLWithPath: "/System/Library/CoreServices/Finder.app", isDirectory: true)
-    private static let missionControlURL = URL(fileURLWithPath: "/System/Applications/Mission Control.app", isDirectory: true)
+    fileprivate static let missionControlURL = URL(fileURLWithPath: "/System/Applications/Mission Control.app", isDirectory: true)
 
     func state() async -> DesktopCommand.ScreenState {
         await Task.detached(priority: .userInitiated) {
-            DesktopCommand.ScreenState(
+            let screen = SpaceProbe.activeScreenBounds()
+            let windows = SpaceProbe.withoutSheets(SpaceProbe.onScreenWindows(), screen: screen) {
+                NSRunningApplication(processIdentifier: $0)?.activationPolicy == .regular
+            }
+            return DesktopCommand.ScreenState(
                 inFullScreenSpace: SpaceProbe.isFullScreenSpaceInFront(),
-                covered: SpaceProbe.coveredShare(windows: SpaceProbe.onScreenWindows(), screen: SpaceProbe.activeScreenBounds()),
+                covered: SpaceProbe.coveredShare(windows: windows, screen: screen),
                 picture: ScreenVisionEngine.shared.currentRingHash()
             )
         }.value
@@ -156,7 +205,7 @@ struct LiveDesktop: DesktopActing {
         try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
     }
 
-    private static func open(_ url: URL, arguments: [String] = [], newInstance: Bool = false, activates: Bool = true) async -> Bool {
+    fileprivate static func open(_ url: URL, arguments: [String] = [], newInstance: Bool = false, activates: Bool = true) async -> Bool {
         guard FileManager.default.fileExists(atPath: url.path) else { return false }
         let config = NSWorkspace.OpenConfiguration()
         config.activates = activates

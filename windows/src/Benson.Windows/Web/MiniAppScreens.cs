@@ -17,7 +17,7 @@ internal sealed class MiniAppScreens(MakeSealedPage make, string version, WpfThr
 {
     public string Engine => $"WebView2 {version}";
     public IMiniAppScreen Make(MiniAppWindow window, int others) => new MiniAppScreen(window, make, others, ui);
-    public async Task<ISealedPage?> MakeSealedPageAsync() => await make(new SizeD(300, 330), null, null).ConfigureAwait(false);
+    public async Task<ISealedPage?> MakeSealedPageAsync(string? saved = null) => await make(new SizeD(480, 640), saved, null).ConfigureAwait(false);
 }
 
 /// <summary>One mini app in a window that floats above the others and takes the keyboard only when the user clicks in it.</summary>

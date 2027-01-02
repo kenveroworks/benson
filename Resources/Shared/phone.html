@@ -1,0 +1,544 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Benson">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="theme-color" content="#000000">
+<meta name="format-detection" content="telephone=no">
+<title>Benson</title>
+<link rel="icon" href="/icon.png">
+<link rel="apple-touch-icon" href="/icon.png">
+<style>
+:root { --bg: #000; --card: #161618; --line: rgba(255,255,255,.12); --text: #fff; --soft: rgba(255,255,255,.62); --blue: #0a6cff; color-scheme: dark; }
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body { height: 100%; margin: 0; }
+body { background: var(--bg); color: var(--text); font: 17px/1.4 -apple-system, system-ui, Roboto, sans-serif; display: flex; flex-direction: column; height: 100dvh; overflow: hidden; }
+button { font: inherit; color: inherit; border: 0; background: none; padding: 0; min-height: 44px; border-radius: 22px; cursor: pointer; }
+button:active { opacity: .7; }
+button:disabled { opacity: .4; }
+:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+[hidden] { display: none !important; }
+header { display: flex; align-items: center; gap: 10px; padding: calc(8px + env(safe-area-inset-top)) 14px 8px; border-bottom: 1px solid var(--line); }
+header img { width: 34px; height: 34px; border-radius: 9px; }
+header h1 { font-size: 17px; margin: 0; flex: 1; min-width: 0; font-weight: 600; }
+header h1 small { display: block; font-size: 13px; font-weight: 400; color: var(--soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.icon { width: 44px; display: grid; place-items: center; flex: none; }
+.icon svg { width: 23px; height: 23px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+main { flex: 1; overflow-y: auto; padding: 16px 14px; display: flex; flex-direction: column; gap: 10px; overscroll-behavior: contain; }
+main > :first-child { margin-top: auto; }
+.line { max-width: 86%; padding: 9px 14px; border-radius: 19px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.you { align-self: flex-end; background: var(--blue); }
+.benson { align-self: flex-start; background: var(--card); }
+.hint { color: var(--soft); text-align: center; margin-bottom: auto; padding: 0 20px; }
+#now { display: flex; align-items: center; gap: 10px; margin: 0 14px 10px; padding: 4px 6px 4px 16px; background: var(--card); border-radius: 24px; }
+#now span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#now i { width: 9px; height: 9px; border-radius: 50%; background: var(--blue); animation: beat 1.2s ease-in-out infinite; }
+#stop { background: #7d1b20; padding: 0 18px; min-height: 38px; font-size: 15px; font-weight: 600; }
+@keyframes beat { 50% { opacity: .25; } }
+.card { margin: 0 14px 12px; padding: 16px; background: var(--card); border-radius: 24px; max-height: 62dvh; overflow-y: auto; }
+.card h2 { font-size: 19px; margin: 0 0 4px; }
+.card p { margin: 0 0 12px; color: var(--soft); white-space: pre-line; overflow-wrap: anywhere; }
+.card pre { margin: 0 0 14px; padding: 12px; border-radius: 14px; background: #000; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
+.card pre.code { font: 14px/1.45 ui-monospace, Menlo, monospace; }
+.two { display: flex; gap: 10px; }
+.two button { flex: 1; min-height: 50px; border-radius: 25px; font-weight: 600; background: #2c2c2e; padding: 0 10px; }
+.two .yes { background: var(--blue); }
+.pin::placeholder { font: 17px/1 -apple-system, system-ui, sans-serif; letter-spacing: 0; color: var(--soft); }
+.pin { -webkit-text-security: disc; width: 100%; font: 600 26px/1 ui-monospace, Menlo, monospace; letter-spacing: .4em; text-align: center; padding: 14px 0 14px .4em; margin-bottom: 12px; border-radius: 16px; border: 1px solid var(--line); background: #000; color: #fff; }
+form { display: flex; align-items: flex-end; gap: 6px; padding: 8px 10px calc(10px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); }
+textarea { flex: 1; min-width: 0; resize: none; font: inherit; color: inherit; background: var(--card); border: 0; border-radius: 22px; padding: 10px 16px; max-height: 132px; }
+#send { background: var(--blue); border-radius: 50%; }
+#talk.on { background: #7d1b20; border-radius: 50%; }
+#look.on { background: var(--card); border-radius: 50%; }
+#look.on .off, #look:not(.on) .on, body:not(.wide) #screen button { display: none; }
+#screen { position: relative; flex: none; background: #000; border-bottom: 1px solid var(--line); }
+#view { position: absolute; inset: 0; display: flex; overflow: auto; overscroll-behavior: contain; touch-action: pan-x pan-y; }
+#view img { margin: auto; flex: none; display: block; transition: opacity .2s; }
+#view img.old { opacity: .35; }
+#screen button { position: absolute; top: 6px; right: calc(6px + env(safe-area-inset-right)); width: 44px; background: rgba(28,28,30,.86); border-radius: 50%; }
+/* Enlarged, or with the phone on its side: the picture gets the room, and of what was said only the end shows. */
+.fills #screen { flex: 1 1 0; min-height: 80px; }
+.fills main { flex: none; max-height: 24dvh; padding: 8px 14px; }
+.fills .line:not(:last-child), .fills .hint { display: none; }
+.fills .card { max-height: 46dvh; }
+.wide header { position: absolute; z-index: 1; padding: 8px calc(8px + env(safe-area-inset-left)); border: 0; pointer-events: none; }
+.wide header h1 { font-size: 0; }
+.wide header img, .wide header .icon { display: none; }
+.wide header small { font-size: 13px; padding: 3px 10px; border-radius: 12px; background: rgba(28,28,30,.86); }
+.wide form { padding-left: calc(10px + env(safe-area-inset-left)); padding-right: calc(10px + env(safe-area-inset-right)); }
+#menu { position: fixed; top: calc(58px + env(safe-area-inset-top)); right: 12px; background: #2c2c2e; border-radius: 16px; overflow: hidden; z-index: 1; }
+#menu button { display: block; width: 100%; padding: 0 18px; text-align: left; border-radius: 0; min-height: 48px; }
+#menu button + button { border-top: 1px solid var(--line); }
+@media (prefers-reduced-motion: reduce) { #now i { animation: none; } }
+</style>
+</head>
+<body>
+<header>
+  <img src="/icon.png" alt="">
+  <h1>Benson<small id="state" role="status">Connecting</small></h1>
+  <button class="icon" id="look" type="button" aria-label="See the screen" hidden><svg class="off" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M9 20h6M12 16v4"/></svg><svg class="on" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+  <button class="icon" id="more" type="button" aria-label="More" aria-expanded="false" hidden><svg viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3"/></svg></button>
+</header>
+<div id="menu" hidden><button type="button" id="keep">Put it on the Home Screen</button><button type="button" id="forget">Remove this phone</button></div>
+<div id="screen" hidden><div id="view"><img alt="The computer's screen"></div><button class="icon" type="button" aria-label="Close the screen"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+<main id="lines" aria-live="polite"></main>
+<div id="now" hidden><i></i><span></span><button id="stop" type="button">Stop</button></div>
+<section class="card" id="card" hidden></section>
+<form id="bar" hidden>
+  <button class="icon" id="talk" type="button" aria-label="Talk"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
+  <textarea id="words" rows="1" aria-label="What should Benson do?" placeholder="What should Benson do?" enterkeyhint="send" maxlength="2000"></textarea>
+  <button class="icon" id="send" type="submit" aria-label="Send"><svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button>
+</form>
+<script>
+'use strict';
+// ---------------- the seal: ChaCha20-Poly1305 (RFC 8439), the same as PhoneSeal on the computer ----------------
+// A page from the own wifi is not given the browser's own crypto, so it is done here.
+const Seal = (() => {
+  const rounds = 10, words = [0x61707865, 0x3320646e, 0x79622d32, 0x6b206574];
+  function block(key, count, nonce, out) {
+    const s = new Uint32Array(16);
+    s.set(words); s.set(key, 4); s[12] = count; s.set(nonce, 13);
+    const x = s.slice();
+    const turn = (a, b, c, d) => {
+      x[a] += x[b]; let t = x[d] ^ x[a]; x[d] = t << 16 | t >>> 16;
+      x[c] += x[d]; t = x[b] ^ x[c]; x[b] = t << 12 | t >>> 20;
+      x[a] += x[b]; t = x[d] ^ x[a]; x[d] = t << 8 | t >>> 24;
+      x[c] += x[d]; t = x[b] ^ x[c]; x[b] = t << 7 | t >>> 25;
+    };
+    for (let i = 0; i < rounds; i++) {
+      turn(0, 4, 8, 12); turn(1, 5, 9, 13); turn(2, 6, 10, 14); turn(3, 7, 11, 15);
+      turn(0, 5, 10, 15); turn(1, 6, 11, 12); turn(2, 7, 8, 13); turn(3, 4, 9, 14);
+    }
+    for (let i = 0; i < 16; i++) out.setUint32(i * 4, x[i] + s[i], true);
+  }
+  function numbers(bytes) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset), list = new Uint32Array(bytes.length / 4);
+    for (let i = 0; i < list.length; i++) list[i] = view.getUint32(i * 4, true);
+    return list;
+  }
+  function stream(key, nonce, bytes) {
+    const k = numbers(key), n = numbers(nonce), pad = new Uint8Array(64), view = new DataView(pad.buffer), out = new Uint8Array(bytes.length);
+    for (let at = 0, count = 1; at < bytes.length; at += 64, count++) {
+      block(k, count, n, view);
+      for (let i = 0, end = Math.min(64, bytes.length - at); i < end; i++) out[at + i] = bytes[at + i] ^ pad[i];
+    }
+    return out;
+  }
+  function tag(key, nonce, about, bytes) {
+    const one = new Uint8Array(64);
+    block(numbers(key), 0, numbers(nonce), new DataView(one.buffer));
+    const up = n => Math.ceil(n / 16) * 16, start = up(about.length), end = start + up(bytes.length);
+    const all = new Uint8Array(end + 16), view = new DataView(all.buffer), k = new DataView(one.buffer);
+    all.set(about); all.set(bytes, start);
+    view.setBigUint64(end, BigInt(about.length), true); view.setBigUint64(end + 8, BigInt(bytes.length), true);
+    const whole = (v, i) => v.getBigUint64(i, true) | v.getBigUint64(i + 8, true) << 64n;
+    const r = whole(k, 0) & 0x0ffffffc0ffffffc0ffffffc0fffffffn, p = (1n << 130n) - 5n;
+    let sum = 0n;
+    for (let i = 0; i < all.length; i += 16) sum = (sum + whole(view, i) + (1n << 128n)) * r % p;
+    sum += whole(k, 16);
+    const out = new Uint8Array(16), o = new DataView(out.buffer);
+    o.setBigUint64(0, sum & 0xffffffffffffffffn, true); o.setBigUint64(8, sum >> 64n & 0xffffffffffffffffn, true);
+    return out;
+  }
+  const utf = new TextEncoder();
+  return {
+    close(key, about, bytes, nonce = crypto.getRandomValues(new Uint8Array(12))) {
+      const body = stream(key, nonce, bytes), out = new Uint8Array(28 + body.length);
+      out.set(nonce); out.set(body, 12); out.set(tag(key, nonce, utf.encode(about), body), 12 + body.length);
+      return out;
+    },
+    open(key, about, packed) {
+      if (packed.length < 28) return null;
+      const nonce = packed.slice(0, 12), body = packed.slice(12, -16), was = packed.slice(-16), is = tag(key, nonce, utf.encode(about), body);
+      let off = 0;
+      for (let i = 0; i < 16; i++) off |= was[i] ^ is[i];
+      return off ? null : stream(key, nonce, body);
+    },
+    text(bytes) {
+      let s = '';
+      for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+      return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    },
+    bytes(text) { return Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0)); }
+  };
+})();
+// ---------------- the page ----------------
+if (typeof document !== 'undefined') (() => {
+  const $ = id => document.getElementById(id), utf = new TextEncoder(), read = new TextDecoder();
+  const kept = 'benson.phone';
+  let me = null, start = '', last = 0, shown = { v: -1 }, version = -1, ahead = null, isTalking = null, cardFor = '';
+  try { me = JSON.parse(localStorage.getItem(kept)); } catch { }
+
+  class Trouble extends Error { }
+  async function ask(what, id = me.id, key = Seal.bytes(me.key), signal) {
+    for (let round = 0; round < 3; round++) {
+      last = Math.max(last + 1, Date.now() * 1000);
+      const n = last;
+      const reply = await fetch('/m', { method: 'POST', headers: { 'X-Benson-Phone': id }, body: Seal.close(key, `ask:${id}`, utf.encode(JSON.stringify({ ...what, n, s: start }))), signal, cache: 'no-store' });
+      if (reply.status === 403) throw new Trouble('removed');
+      if (!reply.ok) throw new Error(reply.status);
+      const plain = Seal.open(key, `answer:${id}:${n}`, new Uint8Array(await reply.arrayBuffer()));
+      if (!plain) throw new Error('seal');
+      const answer = JSON.parse(read.decode(plain));
+      if (answer.s && !answer.id) { start = answer.s; version = -1; continue; }
+      if (answer.problem === 'again') { last += 1e9; continue; }
+      if (answer.problem) throw new Trouble(answer.problem);
+      return answer;
+    }
+    throw new Error('rounds');
+  }
+
+  const said = {
+    words: 'I didn\u2019t catch that.', locked: 'The computer is locked. Unlock it first.', press: 'Use the buttons for that.', gone: 'That question is gone.',
+    pin: 'That isn\u2019t the PIN.', 'pin-locked': 'Too many wrong tries. Answer at the computer, and pair this phone again.', face: 'That didn\u2019t work. Try again.',
+    screen: 'There is no picture right now.', deaf: 'The computer can\u2019t recognise speech right now.', code: 'This code has been used or is too old. Get a new one in Benson\u2019s Settings.',
+    full: 'Too many phones are paired. Remove one in Benson\u2019s Settings.', computer: 'This one is answered at the computer.', short: 'A PIN has four to eight digits.', keyboard: 'Tap the microphone on your keyboard, and speak.', late: 'Pair this phone again to change that.'
+  };
+  function state(text) { if ($('state').textContent !== text) $('state').textContent = text; }
+  let note = 0;
+  function tell(problem) {
+    if (problem === 'removed') { gone(); return; }
+    state(said[problem] || 'That didn\u2019t work.');
+    clearTimeout(note);
+    note = setTimeout(() => { note = 0; status(); }, 4000);
+  }
+  const failed = error => tell(error instanceof Trouble ? error.message : '');
+  function status() { if (!note) state(shown.locked ? 'The computer is locked' : shown.ask ? 'Waiting for you' : shown.busy ? 'Working' : 'Ready'); }
+
+  function part(kind, text, name) {
+    const e = document.createElement(kind);
+    if (text) e.textContent = text;
+    if (name) e.className = name;
+    return e;
+  }
+  function buttons(...list) {
+    const row = part('div', '', 'two');
+    for (const [text, act, name] of list) {
+      const b = part('button', text, name);
+      b.type = 'button';
+      b.addEventListener('click', async () => { b.disabled = true; try { await act(); } finally { b.disabled = false; } });
+      row.append(b);
+    }
+    return row;
+  }
+  function pinField() {
+    const f = part('input', '', 'pin');
+    // Not a password field: the browser would offer to keep the PIN, and fill it in for whoever holds the phone.
+    Object.assign(f, { type: 'text', inputMode: 'numeric', autocomplete: 'off', maxLength: 8, pattern: '[0-9]*', placeholder: 'PIN' });
+    f.setAttribute('aria-label', 'PIN');
+    f.addEventListener('input', () => { f.value = f.value.replace(/\D/g, ''); });
+    return f;
+  }
+  function card(...parts) { $('card').replaceChildren(...parts); $('card').hidden = !parts.length; }
+
+  // ---------------- what the computer shows ----------------
+  function show(news) {
+    if (!news.lines) return;
+    shown = news;
+    const box = $('lines'), isLow = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+    const old = new Map([...box.querySelectorAll('.line')].map(e => [+e.dataset.id, e]));
+    box.querySelector('.hint')?.remove();
+    for (const line of news.lines) {
+      let e = old.get(line.id);
+      old.delete(line.id);
+      if (!e) { e = part('div', '', `line ${line.who === 'you' ? 'you' : 'benson'}`); e.dataset.id = line.id; box.append(e); }
+      if (e.textContent !== line.text) e.textContent = line.text;
+    }
+    for (const e of old.values()) e.remove();
+    if (!news.lines.length) box.append(part('p', 'Type what Benson should do on your computer.', 'hint'));
+    if (isLow) box.scrollTop = box.scrollHeight;
+    $('now').hidden = !news.busy || !!news.ask;
+    $('now').querySelector('span').textContent = news.now || 'Working';
+    $('bar').hidden = $('look').hidden = $('more').hidden = false;
+    status();
+    question(news);
+  }
+
+  function question(news) {
+    const setUp = news.new && !news.pin && !news.face && !me.later, name = news.ask ? `ask ${news.ask.id} ${news.ask.takes}` : setUp ? 'guard' : '';
+    if (name === cardFor) return;
+    // The way to the Home Screen stays until it is done, unless Benson asks something.
+    if (cardFor === 'home') { if (!news.ask) return; history.replaceState(null, '', '/'); }
+    cardFor = name;
+    // What was wrong with the last answer is over.
+    clearTimeout(note); note = 0; status();
+    if (news.ask) { asked(news.ask); navigator.vibrate?.(120); }
+    else if (setUp) guard();
+    else card();
+  }
+
+  function asked(q) {
+    const parts = [part('h2', q.title)], pin = q.takes === 'pin' ? pinField() : null;
+    if (q.text) parts.push(part('p', q.text));
+    if (q.detail) parts.push(part('pre', q.detail, q.code ? 'code' : ''));
+    const no = [q.no, () => ask({ op: 'answer', id: q.id, yes: false }).catch(failed)];
+    if (q.takes === 'computer') {
+      parts.push(part('p', `To allow this, use the computer.`), buttons(no));
+      return card(...parts);
+    }
+    if (pin) parts.push(pin);
+    // Safari shows Face ID only right after the tap, so the number for it is fetched before.
+    ahead = q.takes === 'face' ? ask({ op: 'number', id: q.id }).catch(() => null) : null;
+    parts.push(buttons(no, [q.yes, async () => {
+      try {
+        if (pin && pin.value.length < 4) { pin.focus(); tell('short'); return; }
+        await ask({ op: 'answer', id: q.id, yes: true, ...(pin ? { pin: pin.value } : await signed(q)) });
+      } catch (error) {
+        if (pin) pin.value = '';
+        ahead = q.takes === 'face' ? ask({ op: 'number', id: q.id }).catch(() => null) : null;
+        failed(error);
+      }
+    }, 'yes']));
+    card(...parts);
+  }
+
+  async function signed() {
+    const number = await ahead;
+    if (!number) throw new Trouble('face');
+    let pass;
+    try {
+      pass = await navigator.credentials.get({ publicKey: { challenge: Seal.bytes(number.number), allowCredentials: [{ type: 'public-key', id: Seal.bytes(number.pass), transports: ['internal'] }], userVerification: 'required', timeout: 60000 } });
+    } catch { throw new Trouble('face'); }
+    const r = pass.response;
+    return { about: Seal.text(new Uint8Array(r.authenticatorData)), client: Seal.text(new Uint8Array(r.clientDataJSON)), signature: Seal.text(new Uint8Array(r.signature)) };
+  }
+
+  // ---------------- how a yes is proved ----------------
+  const hasFace = async () => { try { return isSecureContext && await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable(); } catch { return false; } };
+  async function guard() {
+    const done = what => { Object.assign(shown, what); question(shown); };
+    // Too long after the pairing it can't be done any more, so the card goes.
+    const not = error => { if (error instanceof Trouble && error.message === 'late') done({ new: false }); failed(error); };
+    const later = ['Not now', async () => { me.later = true; keep(); done(); }];
+    if (await hasFace()) {
+      ahead = ask({ op: 'number', id: 0 }).catch(() => null);
+      return card(part('h2', 'Use Face ID or your fingerprint'), part('p', 'Benson asks for it before it sends, pays for or deletes anything from this phone.'), buttons(later, ['Turn on', async () => {
+        try {
+          const number = await ahead;
+          if (!number) throw new Trouble('face');
+          let made;
+          try {
+            made = await navigator.credentials.create({ publicKey: {
+              challenge: Seal.bytes(number.number), rp: { name: 'Benson' }, user: { id: crypto.getRandomValues(new Uint8Array(16)), name: 'Benson', displayName: 'Benson' },
+              pubKeyCredParams: [{ type: 'public-key', alg: -7 }], authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'discouraged' }, attestation: 'none', timeout: 60000 } });
+          } catch { throw new Trouble('face'); }
+          await ask({ op: 'guard', pass: Seal.text(new Uint8Array(made.rawId)), key: Seal.text(new Uint8Array(made.response.getPublicKey())), client: Seal.text(new Uint8Array(made.response.clientDataJSON)) });
+          done({ face: true });
+        } catch (error) { ahead = ask({ op: 'number', id: 0 }).catch(() => null); not(error); }
+      }, 'yes']));
+    }
+    const pin = pinField();
+    card(part('h2', 'Choose a PIN'), part('p', 'Four to eight digits. Benson asks for it when it needs a yes from this phone. What sends, pays or deletes is allowed at the computer.'), pin, buttons(later, ['Use it', async () => {
+      if (pin.value.length < 4) { pin.focus(); tell('short'); return; }
+      try { await ask({ op: 'guard', pin: pin.value }); done({ pin: true }); } catch (error) { not(error); }
+    }, 'yes']));
+  }
+
+  // ---------------- saying something ----------------
+  const words = $('words');
+  function size() { words.style.height = 'auto'; words.style.height = `${Math.min(words.scrollHeight, 132)}px`; }
+  async function say(text) {
+    text = text.trim();
+    if (!text) return;
+    try { await ask({ op: 'say', text }); words.value = ''; size(); }
+    catch (error) { words.value = text; size(); failed(error); }
+  }
+  words.addEventListener('input', size);
+  words.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); say(words.value); } });
+  $('bar').addEventListener('submit', e => { e.preventDefault(); say(words.value); });
+  $('stop').addEventListener('click', () => ask({ op: 'stop' }).catch(failed));
+
+  $('talk').addEventListener('click', async () => {
+    if (isTalking) { isTalking(); return; }
+    // Over the own wifi the browser keeps the microphone from a page. The keyboard's own one writes into the field.
+    if (!shown.hears || !isSecureContext || !navigator.mediaDevices) { words.focus(); tell('keyboard'); return; }
+    let sound, voice;
+    try { voice = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true } }); } catch { state('Allow the microphone for this page.'); return; }
+    sound = new (window.AudioContext || window.webkitAudioContext)();
+    await sound.resume();
+    const from = sound.createMediaStreamSource(voice), tap = sound.createScriptProcessor(4096, 1, 1), heard = [], rate = sound.sampleRate;
+    let length = 0;
+    tap.onaudioprocess = e => { heard.push(e.inputBuffer.getChannelData(0).slice()); length += 4096; if (length > 58 * rate) isTalking?.(); };
+    from.connect(tap); tap.connect(sound.destination);
+    $('talk').classList.add('on'); $('talk').setAttribute('aria-label', 'Done');
+    clearTimeout(note); note = 0; state('Listening. Tap to finish.');
+    isTalking = async () => {
+      isTalking = null;
+      $('talk').classList.remove('on'); $('talk').setAttribute('aria-label', 'Talk');
+      voice.getTracks().forEach(t => t.stop()); from.disconnect(); tap.disconnect(); sound.close();
+      const all = new Float32Array(length), step = rate / 16000, out = new DataView(new ArrayBuffer(Math.floor(length / step) * 2));
+      let at = 0;
+      for (const h of heard) { all.set(h, at); at += h.length; }
+      for (let i = 0; i < out.byteLength / 2; i++) {
+        // The middle of what falls into one step, so high notes don't turn into noise.
+        let sum = 0, a = Math.floor(i * step), b = Math.max(a + 1, Math.min(length, Math.floor((i + 1) * step)));
+        for (let j = a; j < b; j++) sum += all[j];
+        out.setInt16(i * 2, Math.max(-1, Math.min(1, sum / (b - a))) * 32767, true);
+      }
+      state('One moment');
+      let s = '';
+      const bytes = new Uint8Array(out.buffer);
+      for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+      try { await say((await ask({ op: 'hear', pcm: btoa(s) })).text); status(); } catch (error) { failed(error); }
+    };
+  });
+
+  // ---------------- the screen, the menu ----------------
+  const view = $('view'), picture = view.querySelector('img');
+  let watching = null, goOn = null, zoom = 1;
+
+  // The picture stays above what is said, and is renewed about every second for as long as it is open.
+  async function watch() {
+    if (watching) { unwatch(); return; }
+    const mine = watching = {};
+    let have = '';
+    $('look').classList.add('on'); $('look').setAttribute('aria-label', 'Close the screen');
+    while (watching === mine) {
+      let rest = 900;
+      const late = new AbortController(), timer = setTimeout(() => late.abort(), 15000);
+      try {
+        const got = document.hidden ? {} : await ask({ op: 'screen', have }, undefined, undefined, late.signal);
+        if (watching !== mine) return;
+        if (got.jpeg) {
+          have = got.p;
+          picture.src = `data:image/jpeg;base64,${got.jpeg}`;
+          if ($('screen').hidden) { $('screen').hidden = false; document.body.classList.add('sees'); keys(); }
+        }
+        if (got.jpeg || got.same) picture.classList.remove('old');
+      } catch (error) {
+        if (watching !== mine) return;
+        // Without a first picture there is nothing to show. Later the last one stays, darker.
+        if (!have) { unwatch(); failed(error); return; }
+        picture.classList.add('old');
+        if (error instanceof Trouble) failed(error);
+        rest = 3000;
+      } finally { clearTimeout(timer); }
+      await new Promise(r => { goOn = r; setTimeout(r, rest); });
+    }
+  }
+  function unwatch() {
+    watching = null; zoom = 1; goOn?.();
+    $('look').classList.remove('on'); $('look').setAttribute('aria-label', 'See the screen');
+    $('screen').hidden = true; $('screen').style.height = ''; picture.removeAttribute('src');
+    document.body.classList.remove('sees', 'fills', 'wide'); document.body.style.height = '';
+  }
+
+  function fit() {
+    const shape = picture.naturalWidth / picture.naturalHeight;
+    if (!watching || !shape) return;
+    const box = $('screen'), isWide = /^landscape/.test(window.screen.orientation?.type || (Math.abs(window.orientation) === 90 ? 'landscape' : '')) && innerWidth > innerHeight && innerHeight < 560;
+    document.body.classList.toggle('wide', isWide);
+    document.body.classList.toggle('fills', isWide || zoom > 1);
+    box.style.height = isWide || zoom > 1 ? '' : `${Math.round(Math.min(box.clientWidth / shape, document.body.clientHeight / 2))}px`;
+    picture.style.width = `${Math.floor(Math.min(view.clientWidth, view.clientHeight * shape) * zoom)}px`;
+  }
+  // The spot under the fingers stays where it is.
+  function enlarge(to, x, y) {
+    const before = picture.getBoundingClientRect(), across = (x - before.left) / before.width, down = (y - before.top) / before.height;
+    zoom = to < 1.08 ? 1 : Math.min(to, 6);
+    fit();
+    const now = picture.getBoundingClientRect();
+    view.scrollLeft += now.left + across * now.width - x;
+    view.scrollTop += now.top + down * now.height - y;
+  }
+  let pinch = null, tapped = null;
+  const spread = t => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+  view.addEventListener('touchstart', e => { pinch = e.touches.length === 2 ? { from: spread(e.touches), zoom } : null; }, { passive: true });
+  view.addEventListener('touchmove', e => {
+    if (!pinch || e.touches.length !== 2) return;
+    if (e.cancelable) e.preventDefault();
+    enlarge(pinch.zoom * spread(e.touches) / pinch.from, (e.touches[0].clientX + e.touches[1].clientX) / 2, (e.touches[0].clientY + e.touches[1].clientY) / 2);
+  }, { passive: false });
+  view.addEventListener('touchend', () => { pinch = null; });
+  // Two taps: closer, and back.
+  view.addEventListener('click', e => {
+    const isSecond = tapped && e.timeStamp - tapped.at < 350 && Math.hypot(e.clientX - tapped.x, e.clientY - tapped.y) < 40;
+    tapped = isSecond ? null : { at: e.timeStamp, x: e.clientX, y: e.clientY };
+    if (isSecond) enlarge(zoom > 1 ? 1 : 2.5, e.clientX, e.clientY);
+  });
+  picture.addEventListener('load', fit);
+  new ResizeObserver(fit).observe($('screen'));
+
+  // An iPhone lays its keyboard over the page. While the picture shows, the page ends above it, so both stay in sight.
+  function keys() {
+    const seen = window.visualViewport;
+    if (!watching || !seen || seen.scale > 1.01) return;
+    document.body.style.height = `${Math.round(seen.height)}px`;
+    if (seen.offsetTop) scrollTo(0, 0);
+    fit();
+  }
+  window.visualViewport?.addEventListener('resize', keys);
+  $('look').addEventListener('click', watch);
+  $('screen').querySelector('button').addEventListener('click', unwatch);
+  const menu = is => { $('menu').hidden = !is; $('more').setAttribute('aria-expanded', is); };
+  $('more').addEventListener('click', e => { e.stopPropagation(); menu($('menu').hidden); });
+  document.addEventListener('click', () => menu(false));
+  $('keep').addEventListener('click', () => {
+    // An icon on the iPhone's Home Screen starts without what this page keeps, so the address takes it along, for this moment.
+    history.replaceState(null, '', `#k=${me.id}.${me.key}`);
+    cardFor = 'home';
+    card(part('h2', 'Put it on the Home Screen'), part('p', 'Open the browser\u2019s Share or menu button, and choose \u201cAdd to Home Screen\u201d. Come back here when it is there.'), buttons(['Done', async () => { history.replaceState(null, '', '/'); cardFor = ''; card(); question(shown); }, 'yes']));
+  });
+  $('forget').addEventListener('click', async () => { try { await ask({ op: 'forget' }); } catch { } gone(); });
+
+  function keep() { try { localStorage.setItem(kept, JSON.stringify(me)); } catch { } }
+  function gone() {
+    me = null;
+    try { localStorage.removeItem(kept); } catch { }
+    unwatch();
+    for (const id of ['bar', 'look', 'more', 'now', 'menu']) $(id).hidden = true;
+    $('lines').replaceChildren();
+    cardFor = '';
+    state('Not paired');
+    card(part('h2', 'Pair this phone'), part('p', 'On your computer, open Benson\u2019s Settings, find \u201cUse Benson from your phone\u201d, and scan the code there with your camera.'));
+  }
+
+  // ---------------- the way in ----------------
+  async function pair(key) {
+    state('Pairing');
+    const name = /iPhone/.test(navigator.userAgent) ? 'iPhone' : /iPad|Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1 ? 'iPad' : navigator.userAgentData?.model || (/Android/.test(navigator.userAgent) ? 'Android phone' : 'Phone');
+    const got = await ask({ op: 'pair', name }, 'pair', Seal.bytes(key));
+    me = { id: got.id, key: got.key };
+    start = got.s;
+    keep();
+  }
+
+  let isGoing = null;
+  async function follow() {
+    let wait = 500;
+    while (me) {
+      isGoing = new AbortController();
+      const late = setTimeout(() => isGoing.abort(), 30000);
+      try {
+        const news = await ask({ op: 'look', v: version }, undefined, undefined, isGoing.signal);
+        version = news.v;
+        show(news);
+        wait = 500;
+      } catch (error) {
+        if (error instanceof Trouble && error.message === 'removed') { gone(); return; }
+        if (error.name !== 'AbortError') { state('Can\u2019t reach the computer. Is it on, awake and on this network?'); await new Promise(r => setTimeout(r, wait)); wait = Math.min(wait * 2, 8000); }
+      } finally { clearTimeout(late); }
+    }
+  }
+  // Coming back to the page after a while: what it was waiting for may be long dead.
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { isGoing?.abort(); goOn?.(); } });
+
+  (async () => {
+    const [kind, value] = [location.hash.slice(0, 3), location.hash.slice(3)];
+    if (location.hash) history.replaceState(null, '', '/');
+    if (kind === '#k=' && /^[\w-]+\.[\w-]{43}$/.test(value)) { const [id, key] = value.split('.'); me = { ...me, id, key }; keep(); }
+    if (kind === '#p=' && /^[\w-]{43}$/.test(value)) {
+      try { await pair(value); }
+      catch (error) { gone(); if (error instanceof Trouble) card(part('h2', 'That didn\u2019t work'), part('p', said[error.message === 'removed' ? 'code' : error.message] || said.code)); return; }
+    }
+    if (me) follow(); else gone();
+  })();
+})();
+if (typeof module !== 'undefined') module.exports = Seal;
+</script>
+</body>
+</html>

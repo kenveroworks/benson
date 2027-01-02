@@ -22,4 +22,35 @@ public static class OthersSound
         bool isBensonSilent = !sounds.Any(s => s.App == own && s.Peak > LeastPeak);
         return sounds.Any(s => s.App != own && !s.IsMuted && !s.IsSystemSound && (s.Peak is { } peak ? peak > LeastPeak : isBensonSilent));
     }
+
+    /// <summary>
+    /// What plays has to be this much quieter at the microphone than the command: it would have to get as much louder, all of a
+    /// sudden, as somebody else is quieter than the user, to be taken for them.
+    /// </summary>
+    private const float PlaysFarBelowDb = SpeechLoudness.SomebodyElseDb + SpeechLoudness.MaybeDb;
+
+    /// <summary>
+    /// A command was said to Benson by name while something played. Where in what was recorded since then the user goes on
+    /// with it, or null when that can be what plays. It is surely the user when what plays is much quieter at the
+    /// microphone, and what follows is as loud as the command was.
+    /// </summary>
+    /// <param name="played">How loud what plays is.</param>
+    /// <param name="usual">How loud the command was.</param>
+    /// <param name="withinSeconds">How soon after the command it has to begin.</param>
+    public static int? WhereUserGoesOn(ReadOnlySpan<short> after, float played, float usual, double withinSeconds)
+    {
+        const int tenth = 5, softBeginning = 10;
+        var powers = SpeechLoudness.FramePowers(after);
+        double least = Math.Pow(10, (usual - SpeechLoudness.SomebodyElseDb) / 10.0);
+        if (played <= SpeechLoudness.Nothing || usual - played < PlaysFarBelowDb) return null;
+        int loud = 0;
+        while (loud + tenth <= powers.Length && powers.AsSpan(loud, tenth).ToArray().Average() < least) loud++;
+        if (loud + tenth > powers.Length || loud * SpeechLoudness.Frame / 16_000.0 > withinSeconds) return null;
+        int start = Math.Max(0, loud - softBeginning);
+        // What plays may have become louder since.
+        if (usual - SpeechLoudness.OfFrames(powers[..start]) < PlaysFarBelowDb) return null;
+        float said = SpeechLoudness.OfFrames(powers[loud..]);
+        return said > SpeechLoudness.Nothing && SpeechLoudness.WhoSpoke(said, usual) == SpeechLoudness.Speaker.User
+            ? start * SpeechLoudness.Frame : null;
+    }
 }

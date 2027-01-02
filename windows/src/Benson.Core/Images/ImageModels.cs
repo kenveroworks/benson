@@ -1,3 +1,5 @@
+using Benson.Core.Models;
+
 namespace Benson.Core.Images;
 
 public enum ImageProvider { OpenRouter, OpenAI }
@@ -30,9 +32,10 @@ public static class ImageModels
     ];
 
     /// <summary>The one the user picked, when its key is there. Else the first of the provider in use, else of whichever key there is.</summary>
-    public static ImageModel? InUse(string? picked, bool prefersOpenAI, bool hasOpenRouterKey, bool hasOpenAIKey)
+    public static ImageModel? InUse(string? picked, bool prefersOpenAI, bool hasOpenRouterKey, bool hasOpenAIKey, bool isPro = false)
     {
-        var there = All.Where(m => m.Provider == ImageProvider.OpenRouter ? hasOpenRouterKey : hasOpenAIKey).ToList();
+        // Benson Pro has one, and its server chooses it.
+        var there = All.Where(m => m.Provider == ImageProvider.OpenRouter ? isPro ? m == All[0] : hasOpenRouterKey : hasOpenAIKey).ToList();
         return there.Find(m => m.Id == picked) ?? there.Find(m => (m.Provider == ImageProvider.OpenAI) == prefersOpenAI) ?? there.FirstOrDefault();
     }
 }
@@ -44,7 +47,14 @@ public static class ImageKeeping
     public const int DefaultMinutes = 240;
 
     /// <summary>0 keeps them until the user deletes them.</summary>
-    public static readonly IReadOnlyList<(int Minutes, string Name)> Choices = [(5, "5 minutes"), (240, "4 hours"), (1_440, "1 day"), (0, "Until you delete them")];
+    public static readonly IReadOnlyList<(int Minutes, string Name)> Choices = [(5, "5 minutes"), (240, "4 hours"), (1_440, "1 day"), (0, "Never")];
+
+    /// <summary>Where the ones are that aren't saved. It is there then, also before the first image.</summary>
+    public static string Folder()
+    {
+        Directory.CreateDirectory(BensonPaths.ImagesDirectory);
+        return BensonPaths.ImagesDirectory;
+    }
 
     /// <summary>What stands under an image that isn't saved.</summary>
     public static string Note(int minutes) => minutes > 0 && Choices.FirstOrDefault(c => c.Minutes == minutes).Name is { } kept
@@ -57,7 +67,7 @@ public static class ImageSettingsText
 {
     public const string Section = "Images", Model = "Image model", ModelDetail = "Say \u201cmake an image of\u2026\u201d and it appears under the bar. Needs an OpenRouter or OpenAI key.",
         Quality = "Image quality", QualityDetail = "Best shows more detail, takes longer and costs more. Fast is the cheapest.",
-        Keep = "Keep images", KeepDetail = "The ones you save go to Downloads and stay there.";
+        Keep = "Delete unsaved images after", KeepDetail = "The ones you save are in Downloads and stay there.", Folder = "Show Folder";
 
     public static readonly IReadOnlyList<(string Id, string Name)> Models = [("", "Automatic"), .. ImageModels.All.Select(static m => (m.Id, $"{m.Name} ({m.Provider})"))];
     public static readonly IReadOnlyList<(string Id, string Name)> Qualities = [.. ImageQuality.All.Select(static q => (q.Id, q.Name))];

@@ -175,7 +175,7 @@ public sealed class OpenRouterOAuthTests
         using var folder = new NameCheckTests.TempFolder();
         var secrets = new InMemorySecretStore();
         var state = folder.NewState(secrets);
-        Assert.That(OpenRouterSignIn.FirstShown(state), Is.EqualTo(LLMProviderChoice.OpenRouter), "without a key, signing in is the shortest way");
+        Assert.That(OpenRouterSignIn.FirstShown(state), Is.EqualTo(LLMProviderChoice.Pro), "without a key, the plan stands first");
         var signIn = new OpenRouterSignIn(state, secrets, Browser(s => [$"/callback?code=real-code&state={s}"]),
             () => new HttpClient(new KeyServer((_, _) => (200, """{"key":"sk-or-v1-signed-in"}"""))));
         var shown = new List<(bool Waiting, string Note)>();

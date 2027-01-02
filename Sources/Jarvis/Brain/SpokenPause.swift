@@ -26,7 +26,7 @@ public enum SpokenPause {
     /// What was heard right after the command, when it was not clear that the user said it.
     public static func heardAfterNote(_ words: String) -> String {
         let said = words.replacingOccurrences(of: "\"", with: "'").split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        return "(Right after it, the microphone heard: \"\(said.prefix(300))\". If that goes on with the command, it belongs to it. If not, "
+        return "(Right after it, the microphone heard: \"\(said.prefix(2_000))\". If that goes on with the command, it belongs to it. If not, "
             + "somebody else in the room said it: then leave it out completely, and do not use, type or answer it.)"
     }
 

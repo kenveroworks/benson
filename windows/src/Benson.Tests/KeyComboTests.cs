@@ -122,6 +122,25 @@ public sealed class KeyComboTests
     }
 
     [Test]
+    public void TheKeyForNotesCameLater_SoItLeavesTheirOwnChoicesAlone()
+    {
+        using var folder = new NameCheckTests.TempFolder();
+        string file = Path.Combine(folder.Path, "settings.json");
+        var usual = KeyCombo.Standard(ShortcutUse.Notes)!;
+        Assert.That(usual.Name, Is.EqualTo("Alt + Shift + N"), "Ctrl and Alt together type letters on some keyboards");
+        var state = folder.NewState(new InMemorySecretStore());
+        Assert.That(state.Shortcuts.GetValueOrDefault(ShortcutUse.Notes), Is.EqualTo(usual), "or it is never asked for");
+        state.MuteKeys = usual;
+        Assert.That(state.NotesKeys, Is.Null, "that is their key for something else");
+        Assert.That(state.MuteKeys, Is.EqualTo(usual));
+        state.NotesKeys = Keys(KeyModifiers.Alt, "K");
+        Assert.That(SettingsStore.Load(file).NotesHotkey, Is.EqualTo("Alt+K"));
+        state.NotesKeys = null;
+        state.MuteKeys = null;
+        Assert.That(state.NotesKeys, Is.Null, "removed stays removed");
+    }
+
+    [Test]
     public void KeysThatBensonPressesAreNotForBenson()
     {
         KeyCombo talk = Keys(KeyModifiers.Alt, "M"), other = Keys(KeyModifiers.Alt, "B");

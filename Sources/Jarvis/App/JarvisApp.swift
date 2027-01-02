@@ -66,11 +66,18 @@ public final class JarvisAppDelegate: NSObject, NSApplicationDelegate, NSPopover
         EveryDesktop.start()
         RestingTypeBarController.shared.start(appState: state)
         ImageWindow.shared.start(appState: state)
+        NoteWindow.shared.start(appState: state)
+        NotesDesk.shared.watchCalls()
+        PhoneRemote.shared.start()
+        SpokenLanguage.shared.resume()
+        SpokenLanguage.shared.offerOnce()
 
         WakeAndSTTManager.shared.onCommandReady = { command, fromOpenSession in
+            if JarvisOrchestrator.shared.leavesToLive(command, fromOpenSession: fromOpenSession) { return }
             JarvisOrchestrator.shared.handleUserCommand(command, fromOpenSession: fromOpenSession)
         }
         WakeAndSTTManager.shared.onSteeringNote = { note, fromOpenSession, isMaybeForOthers in
+            if JarvisOrchestrator.shared.leavesToLive(note, fromOpenSession: fromOpenSession) { return }
             JarvisOrchestrator.shared.injectSteeringNote(note, fromOpenSession: fromOpenSession, isMaybeForOthers: isMaybeForOthers)
         }
         WakeAndSTTManager.shared.onSpeculativeTarget = { target in
@@ -178,8 +185,10 @@ public final class JarvisAppDelegate: NSObject, NSApplicationDelegate, NSPopover
                 hasOpenAIKey: state.hasOpenAIKey,
                 hasCustomKey: state.hasCustomKey,
                 hasOpenRouterKey: state.hasOpenRouterKey,
+                hasPro: state.hasPro,
                 hasChatGPTSignIn: state.hasChatGPTSignIn,
                 hasDeepSeekKey: state.hasDeepSeekKey,
+                hasGeminiKey: state.hasGeminiKey,
                 customBaseURL: state.customBaseURL,
                 customModelID: state.customModelID,
                 hasAccessibility: state.permissions.accessibility,
@@ -285,14 +294,14 @@ public final class JarvisAppDelegate: NSObject, NSApplicationDelegate, NSPopover
             }
             .store(in: &cancellables)
 
-        // The live screen stream (2 FPS, 12 FPS while acting) and the opt-in RAM-only System Audio Ear follow
+        // The live screen stream (2 FPS, 12 FPS while acting) follows
         // `ScreenCaptureResidency`: running while Benson listens, thinks or acts; kept warm for at most 30 s while the
         // session is awake but idle (no background OCR); stopped the moment Benson goes dormant.
         state.$isSessionAwake
-            .combineLatest(state.$phase, state.$excludedPrivacyApps, state.$enableSystemAudioEar)
+            .combineLatest(state.$phase, state.$excludedPrivacyApps)
             .receive(on: RunLoop.main)
-            .sink { [weak self] isAwake, phase, _, audioEar in
-                self?.syncLiveScreenBuffer(isAwake: isAwake, phase: phase, audioEar: audioEar)
+            .sink { [weak self] isAwake, phase, _ in
+                self?.syncLiveScreenBuffer(isAwake: isAwake, phase: phase, audioEar: AppState.shared.enableSystemAudioEar)
             }
             .store(in: &cancellables)
 
@@ -331,12 +340,18 @@ public final class JarvisAppDelegate: NSObject, NSApplicationDelegate, NSPopover
         // C8 + C17b: Live configurable hotkeys & Push-to-Talk trigger
         state.$notchBarHotkey.map { _ in }
             .merge(with: state.$abortHotkey.map { _ in }, state.$onOffHotkey.map { _ in }, state.$muteHotkey.map { _ in },
-                   state.$pushToTalkTrigger.map { _ in })
+                   state.$voiceIDHotkey.map { _ in }, state.$notesHotkey.map { _ in }, state.$pushToTalkTrigger.map { _ in })
             .receive(on: RunLoop.main)
             .sink {
                 let state = AppState.shared
                 InputInjector.shared.updateHotkeys(state.hotkeys, pushToTalk: state.pushToTalkTrigger)
             }
+            .store(in: &cancellables)
+
+        state.$isSpeakerEnrolled.map { _ in }
+            .merge(with: state.$isSpeakerModelInstalled.map { _ in })
+            .receive(on: RunLoop.main)
+            .sink { InputInjector.shared.setVoiceIDKeyActive(VoiceIDSwitch.isReady) }
             .store(in: &cancellables)
 
         // The mute key is only taken from other apps while Benson is on.
@@ -626,8 +641,10 @@ public final class JarvisAppDelegate: NSObject, NSApplicationDelegate, NSPopover
         hasOpenAIKey: Bool,
         hasCustomKey: Bool,
         hasOpenRouterKey: Bool = false,
+        hasPro: Bool = false,
         hasChatGPTSignIn: Bool = false,
         hasDeepSeekKey: Bool = false,
+        hasGeminiKey: Bool = false,
         customBaseURL: String,
         customModelID: String,
         hasAccessibility: Bool,
@@ -643,8 +660,10 @@ public final class JarvisAppDelegate: NSObject, NSApplicationDelegate, NSPopover
         }()
         let hasConfiguredProvider = switch providerChoice {
         case .openRouter: hasOpenRouterKey
+        case .pro: hasPro
         case .chatGPT: hasChatGPTSignIn
         case .deepSeek: hasDeepSeekKey
+        case .gemini: hasGeminiKey
         default: hasAnthropicKey || hasOpenAIKey || hasCustomKey || hasLocalCustomEndpoint
         }
         return !hasConfiguredProvider || !hasAccessibility || !hasScreenRecording
@@ -671,6 +690,12 @@ public final class JarvisAppDelegate: NSObject, NSApplicationDelegate, NSPopover
         }
         InputInjector.shared.onMuteHotkey = {
             Task { @MainActor in OnOff.mutePressed() }
+        }
+        InputInjector.shared.onVoiceIDHotkey = {
+            Task { @MainActor in VoiceIDSwitch.keyPressed() }
+        }
+        InputInjector.shared.onNotesHotkey = {
+            Task { @MainActor in await NotesDesk.shared.shortcutPressed() }
         }
         InputInjector.shared.onDoubleEscapeAbort = {
             Task { @MainActor in
@@ -760,6 +785,10 @@ public final class JarvisAppDelegate: NSObject, NSApplicationDelegate, NSPopover
             },
             onOpenSettings: { [weak self] page in
                 self?.openSettingsWindow(page: page)
+            },
+            onReveal: { [weak self] entry in
+                self?.closePopover()
+                SettingsWindowController.shared.show(entry)
             },
             onRerunSetup: { [weak self] in
                 self?.closePopover()
@@ -1078,7 +1107,7 @@ public final class JarvisAppDelegate: NSObject, NSApplicationDelegate, NSPopover
     }
 
     /// True while the login window owns the screen (locked, or at the fast-user-switching screen).
-    private static func isScreenLocked() -> Bool {
+    static func isScreenLocked() -> Bool {
         guard let info = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
         if let locked = info["CGSSessionScreenIsLocked"] as? Bool { return locked }
         if let locked = info["CGSSessionScreenIsLocked"] as? Int { return locked != 0 }

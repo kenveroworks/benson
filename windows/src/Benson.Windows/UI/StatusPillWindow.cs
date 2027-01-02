@@ -28,7 +28,7 @@ namespace Benson.Windows.UI;
 ///   Guide Mode bar, Undo chip, SafetyGate confirmation popover (below amber header bar), and Mini-PiP card
 /// - Isolated VoiceMeterState subscription drives only the mark's rings (~15-20 Hz, 0% CPU in silence)
 /// </summary>
-public sealed class StatusPillWindow : Wpf.Window, IDisposable
+public sealed partial class StatusPillWindow : Wpf.Window, IDisposable
 {
     /// <summary>Wide enough for the confirm card and its shadow. A narrower window cuts off both.</summary>
     public const double PillWindowWidth = 384.0;
@@ -104,7 +104,7 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
     private readonly WpfControls.Canvas _mutedGlyph = BuildMicGlyph(WpfMedia.Brushes.White, isMuted: true);
     private readonly WpfControls.TextBlock _readyPromptText;
     private HearingLine? _readyLine, _statusLine;
-    private ListeningLine _confirmListens = null!, _lightListens = null!;
+    private ListeningLine _confirmListens = null!;
     private readonly WpfControls.Border _readyHotkeyHintBorder;
     private readonly WpfControls.TextBlock _readyHotkeyHintText;
     /// <summary>The x beside what Benson keeps an eye on.</summary>
@@ -132,6 +132,10 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
 
     // Guide / Undo / Mini-PiP / Confirm
     private readonly WpfControls.Border _guidePill;
+    private readonly ShowingBar _showing;
+    private readonly WpfControls.Border _showingPill;
+    /// <summary>What the buttons say while Benson watches the user do a task.</summary>
+    public Action<Benson.Core.Brain.ShowingOrder>? OnShowing { get; set; }
     private readonly WpfControls.TextBlock _guideStepText;
 
     private readonly WpfControls.Button _undoChipButton;
@@ -147,6 +151,9 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
     private readonly WpfControls.TextBlock _pipTitleText;
     private readonly WpfControls.Image _pipImage;
 
+    private ToDoList? _toDos;
+    private ToDoCard? _toDo;
+    private readonly TipLine _tip;
     private readonly WpfControls.Border _confirmCard;
     private readonly UpdateCardView _updateCard;
     private readonly DropTrayView _dropTray;
@@ -163,13 +170,7 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
     private readonly TickView _confirmTick = new(cornerRadius: 19);
     private readonly TickView _confirmCross = new(cornerRadius: 19, isCross: true);
     private readonly WpfControls.Grid _confirmButtons;
-    // An ordinary message has the look and the width of the bar: where it goes on the left, two small buttons on the right.
-    private readonly WpfControls.Grid _lightRow;
-    private readonly WpfControls.TextBlock _lightPlace;
-    private readonly WpfControls.Button _lightDeny;
-    private readonly WpfControls.Button _lightAllow;
-    private readonly TickView _lightTick = new(cornerRadius: 13, isSmall: true);
-    private readonly TickView _lightCross = new(cornerRadius: 13, isSmall: true, isCross: true);
+    private readonly DontAskAgain _dontAskAgain;
     private QuestionAnswer _shownAnswer;
     private readonly WpfControls.TextBlock _confirmVoiceHint;
 
@@ -189,6 +190,7 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
     private int _dodgeDepth;
     private RectD _dodgedFrame;
     private PendingConfirmation? _lastConfirmation;
+    private WpfControls.ScrollViewer _confirmScroll = null!;
     /// <summary>The question about a message that the text bar was opened for.</summary>
     private PendingConfirmation? _answering;
     private DateTime _confirmShownAtUtc;
@@ -261,6 +263,10 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
 
         // 4. Guide mode bar
         (_guidePill, _guideStepText) = BuildGuidePill();
+        _showing = new ShowingBar(order => OnShowing?.Invoke(order));
+        _showingPill = SmallPill(_showing);
+        _showingPill.Cursor = WpfInput.Cursors.IBeam;
+        _showingPill.MouseLeftButtonUp += (_, _) => EnterTypingMode();
 
         // 5. Undo chip
         _undoLine = new WpfControls.Border
@@ -280,8 +286,15 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
 
         // 7. Confirm popover card
         (_confirmCard, _confirmTitle, _confirmMessage, _confirmDetailBox, _confirmDetail, _confirmButtons, _confirmDeny, _confirmAllow, _confirmVoiceHint) = BuildConfirmCard();
-        (_lightRow, _lightPlace, _lightDeny, _lightAllow) = BuildLightRow();
-        ((WpfControls.StackPanel)_confirmCard.Child).Children.Add(_lightRow);
+        _dontAskAgain = new DontAskAgain((place, onlyToday) =>
+        {
+            if (!CanAcceptConfirmationApproval()) return;
+            _appState.SendUnasked(place, onlyToday);
+            _onResolveConfirmation(true);
+        });
+        var cardParts = ((WpfControls.StackPanel)_confirmCard.Child).Children;
+        cardParts.Insert(cardParts.IndexOf(_confirmListens), _dontAskAgain);
+        BuildMessageEditor(cardParts);
         (_cardReply, _cardReplyText) = BuildCardReply();
         _confirmArea = new WpfControls.StackPanel
         {
@@ -301,7 +314,10 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
         _rootStack.Children.Add(_typingBar);
         _rootStack.Children.Add(_statusPill);
         _rootStack.Children.Add(_guidePill);
+        _rootStack.Children.Add(_showingPill);
         _rootStack.Children.Add(_undoChipButton);
+        _tip = new TipLine(_appState);
+        _rootStack.Children.Add(_tip);
         _rootStack.Children.Add(_confirmArea);
         _rootStack.Children.Add(_pipCardButton);
         _updateCard = new UpdateCardView(yes => News?.Answer(yes), () => News?.OpenPage());
@@ -341,6 +357,7 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
         {
             if (!_disposed && !_suppressDeactivate && _isTypingMode)
                 ExitTypingMode(restoreFocus: false);
+            if (!_disposed && !_suppressDeactivate) _toDo?.StopWriting();
         };
         Closing += (_, e) =>
         {
@@ -362,6 +379,97 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
         // Pre-warm HWND for 0 ms reveal and sync initial visibility (Ready bar shows immediately if AlwaysShowCommandBar)
         WpfHelpers.EnsureWindowHandle(this);
         SyncOnUiThread();
+    }
+
+    // MARK: - The to-do list
+
+    /// <summary>The bars, of which one shows at a time.</summary>
+    private Wpf.FrameworkElement[] Bars => [_readyBar, _typingBar, _statusPill, _guidePill, _showingPill, _undoChipButton];
+
+    /// <summary>Puts the to-do list under the bar.</summary>
+    public void ShowToDos(ToDoList list)
+    {
+        (_toDos, _toDo) = (list, new ToDoCard(list, TakeKeysForToDo));
+        _rootStack.Children.Insert(_opensAbove ? _rootStack.Children.IndexOf(_readyBar) : _rootStack.Children.IndexOf(_undoChipButton) + 1, _toDo);
+        list.Changed += SyncNow;
+        SyncNow();
+    }
+
+    /// <summary>The list and the bar are one card: together they have its round corners. A question or news takes the place of the list.</summary>
+    private void SyncToDo(ToDoList list)
+    {
+        bool shows = list.IsShown && _confirmCard.Visibility != Wpf.Visibility.Visible && _updateCard.Visibility != Wpf.Visibility.Visible;
+        _toDo!.Visibility = shows ? Wpf.Visibility.Visible : Wpf.Visibility.Collapsed;
+        // These two are only as wide as their words, but one card has one width.
+        double width = ReadyBarWidth;
+        foreach (var pill in new[] { _guidePill, _showingPill })
+        {
+            pill.MinWidth = shows ? ReadyBarWidth : 0;
+            if (!shows || pill.Visibility != Wpf.Visibility.Visible) continue;
+            pill.Measure(new Wpf.Size(double.PositiveInfinity, double.PositiveInfinity));
+            width = Math.Max(width, pill.DesiredSize.Width);
+        }
+        if (shows)
+        {
+            _toDo.Width = _typingBar.Visibility == Wpf.Visibility.Visible ? TypingBarWidth : width;
+            _toDo.Sync(_opensAbove);
+            _toDo.Measure(new Wpf.Size(double.PositiveInfinity, double.PositiveInfinity));
+        }
+        else _toDo.StopWriting();
+        _placer.ListHeight = shows ? _toDo.DesiredSize.Height : 0;
+        foreach (var bar in Bars)
+        {
+            var edge = bar as WpfControls.Border;
+            if (bar is WpfControls.Button button)
+            {
+                button.ApplyTemplate();
+                edge = button.Template.FindName("bd", button) as WpfControls.Border;
+            }
+            if (edge is null) continue;
+            double round = bar == _typingBar ? 20 : CompactBarHeight / 2, line = edge.BorderThickness.Left;
+            edge.CornerRadius = !shows ? new Wpf.CornerRadius(round) : _opensAbove ? new Wpf.CornerRadius(0, 0, round, round) : new Wpf.CornerRadius(round, round, 0, 0);
+            // The edge lets the desktop through, so there is none where the list goes on.
+            edge.BorderThickness = !shows ? new Wpf.Thickness(line) : _opensAbove ? new Wpf.Thickness(line, 0, line, line) : new Wpf.Thickness(line, line, line, 0);
+        }
+    }
+
+    /// <summary>Under the list, or under the bar while there is none, so it covers nothing. A question, news or an answer takes its place.</summary>
+    private void SyncTip()
+    {
+        double list = _toDo is { Visibility: Wpf.Visibility.Visible } toDo ? toDo.DesiredSize.Height : 0;
+        bool mayShow = _statusPill.Visibility == Wpf.Visibility.Visible && _confirmCard.Visibility != Wpf.Visibility.Visible &&
+            _updateCard.Visibility != Wpf.Visibility.Visible && _dropTray.Visibility != Wpf.Visibility.Visible && string.IsNullOrWhiteSpace(_appState.ReplyCardText);
+        _placer.ListHeight = list + _tip.Sync(ReadyBarWidth, mayShow, _opensAbove);
+    }
+
+    private void TakeKeysForToDo(bool takes) => TakeKeys(takes, _toDo!.FocusField);
+
+    /// <summary>The keys go to a field of a card, or back to the app that had them.</summary>
+    private void TakeKeys(bool takes, Action? focus)
+    {
+        if (_disposed || _isTypingMode) return;
+        var before = _previousHwnd;
+        _suppressDeactivate = true;
+        try
+        {
+            if (takes)
+            {
+                var front = WpfHelpers.GetForegroundWindow();
+                if (front != IntPtr.Zero && front != new WpfInterop.WindowInteropHelper(this).Handle) _previousHwnd = front;
+                Focusable = true;
+                WpfHelpers.ApplyOverlayWindowStyles(this, clickThrough: false, noActivate: false);
+                Native.Win32.EarnTheForeground();
+                Activate();
+                focus?.Invoke();
+                return;
+            }
+            _previousHwnd = IntPtr.Zero;
+            WpfInput.Keyboard.ClearFocus();
+            Focusable = false;
+            WpfHelpers.ApplyOverlayWindowStyles(this, clickThrough: false, noActivate: true);
+            if (before != IntPtr.Zero && Native.Win32.IsInFront(new WpfInterop.WindowInteropHelper(this).Handle)) WpfHelpers.SetForegroundWindow(before);
+        }
+        finally { _suppressDeactivate = false; }
     }
 
     // MARK: - Public API
@@ -694,6 +802,7 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
 
     private void OnAppStatePropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (e.PropertyName == nameof(AppState.IsWakeListeningEnabled) && !_appState.IsWakeListeningEnabled) _toDos?.BarGoes();
         switch (e.PropertyName)
         {
             case nameof(AppState.Phase):
@@ -704,6 +813,7 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
             case nameof(AppState.AnsweredQuestion):
             case nameof(AppState.QuestionAnswer):
             case nameof(AppState.CardTalk):
+            case nameof(AppState.Idea):
             case nameof(AppState.BackgroundPipThumbnail):
             case nameof(AppState.BackgroundPipTabTitle):
             case nameof(AppState.BackgroundPipTabId):
@@ -711,6 +821,9 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
             case nameof(AppState.ScreenRecordingCountdown):
             case nameof(AppState.LiveStatusText):
             case nameof(AppState.IsNoted):
+            case nameof(AppState.Showing):
+            case nameof(AppState.Notes):
+            case nameof(AppState.Live):
             case nameof(AppState.IsHoldingForVoice):
             case nameof(AppState.LiveStatusTarget):
             case nameof(AppState.ErrorPillLabel):
@@ -766,10 +879,10 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
     /// <summary>The card shows that it is listening, and the words it hears.</summary>
     private void RefreshCardWords()
     {
-        bool hears = _appState.HearsAnswers;
+        // While the user writes, nothing that is said is an answer.
+        bool writes = IsChangingMessage, hears = _appState.HearsAnswers && !writes;
         _confirmListens.Refresh(hears);
-        _lightListens.Refresh(hears);
-        _confirmListens.Visibility = hears && _confirmVoiceHint.Text.Length > 0 ? Wpf.Visibility.Visible : Wpf.Visibility.Collapsed;
+        _confirmListens.Visibility = (hears || writes) && _confirmVoiceHint.Text.Length > 0 ? Wpf.Visibility.Visible : Wpf.Visibility.Collapsed;
     }
 
     private void OnGuideStateChanged() => SyncNow();
@@ -792,7 +905,9 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
             pausedByUserTakeover: _appState.PausedByUserTakeover,
             isGuideActive: _guide.IsActive,
             isMuted: _appState.IsMuted,
-            note: _appState.Drop.Line ?? _appState.BarLine);
+            note: _appState.Drop.Line ?? _appState.BarLine,
+            isBeingShown: _appState.Showing is not null || _appState.Notes is not null || _appState.Live is not null,
+            isListAskedFor: _toDos is { KeepsBar: true });
 
     /// <summary>A file, a picture or some text can be dropped on the bar, to ask about it.</summary>
     private void TakeDrops()
@@ -854,6 +969,8 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
         {
             _lastConfirmation = null;
             _isOpenMicVisual = false;
+            _placer.ListHeight = 0;
+            _toDo?.StopWriting();
             // A reply opens where the bar would be, and stays there.
             if (string.IsNullOrEmpty(_appState.ReplyText)) PlaceBar();
             _placer.Release();
@@ -876,8 +993,17 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
         var errorLabel = _appState.ErrorPillLabel;
         var pausedByUser = _appState.PausedByUserTakeover;
 
+        _showingPill.Visibility = mode == UnifiedBarDisplayMode.Showing ? Wpf.Visibility.Visible : Wpf.Visibility.Collapsed;
+        if (_appState.Showing is { } sign) _showing.Show(sign);
+        else if (_appState.Notes is { } notes) _showing.Show(notes, _appState.IsMuted);
+        else if (_appState.Live is { } live) _showing.Show(live, _appState.IsMuted, _appState.LiveStatusText);
         switch (mode)
         {
+            case UnifiedBarDisplayMode.Showing:
+                _isOpenMicVisual = false;
+                foreach (var other in new Wpf.UIElement[] { _readyBar, _typingBar, _statusPill, _guidePill, _undoChipButton, _confirmCard, _cardReply, _pipCardButton }) other.Visibility = Wpf.Visibility.Collapsed;
+                break;
+
             case UnifiedBarDisplayMode.Typing:
             case UnifiedBarDisplayMode.TypingSteering:
             {
@@ -1054,6 +1180,8 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
         var (dropped, isInUse) = question is null ? _appState.Drop.Shown : ([], false);
         _dropTray.Show(dropped, isInUse);
         _updateCard.Show(_isTypingMode || question is not null || dropped.Count > 0 ? null : _appState.UpdateCard);
+        if (_toDos is { } list) SyncToDo(list);
+        SyncTip();
         PlaceBar();
 
         if (!IsVisible && _dodgeDepth == 0)
@@ -1098,17 +1226,14 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
         if (answer == _shownAnswer) return;
         _shownAnswer = answer;
         bool leaves = answer.IsLeaving();
-        foreach (var tick in new[] { _confirmTick, _lightTick }) tick.Show(answer.IsYes(), _appState.KeepsStill);
-        foreach (var cross in new[] { _confirmCross, _lightCross }) cross.Show(answer.IsNo(), _appState.KeepsStill);
+        _confirmTick.Show(answer.IsYes(), _appState.KeepsStill);
+        _confirmCross.Show(answer.IsNo(), _appState.KeepsStill);
         // Pressed in: a yes was heard and is being checked.
         bool isHeard = answer == QuestionAnswer.Heard;
         double pressed = isHeard && !_appState.KeepsStill ? 0.95 : 1;
-        foreach (var button in new[] { _confirmAllow, _lightAllow })
-        {
-            button.Background = WpfHelpers.HexBrush(isHeard ? "#FF2A84F5" : "#FF0A6EED");
-            button.RenderTransformOrigin = new Wpf.Point(0.5, 0.5);
-            button.RenderTransform = new WpfMedia.ScaleTransform(pressed, pressed);
-        }
+        _confirmAllow.Background = WpfHelpers.HexBrush(isHeard ? "#FF2A84F5" : "#FF0A6EED");
+        _confirmAllow.RenderTransformOrigin = new Wpf.Point(0.5, 0.5);
+        _confirmAllow.RenderTransform = new WpfMedia.ScaleTransform(pressed, pressed);
         _confirmArea.IsHitTestVisible = !answer.IsGiven();
         WpfAnim.DoubleAnimation? To(double value) => leaves
             ? new WpfAnim.DoubleAnimation(1, value, TimeSpan.FromSeconds(AppState.LeaveSeconds)) { EasingFunction = new WpfAnim.QuadraticEase { EasingMode = WpfAnim.EasingMode.EaseIn } }
@@ -1123,32 +1248,19 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
     private void FillConfirmCard(PendingConfirmation pending)
     {
         var copy = ConfirmCopy.For(pending);
-        bool isLight = copy.IsLight;
-        _confirmCard.Width = isLight ? ReadyBarWidth : 340;
-        _confirmCard.CornerRadius = new Wpf.CornerRadius(isLight ? 18 : 26);
-        _confirmCard.Padding = isLight ? new Wpf.Thickness(15, 11, 15, 11) : new Wpf.Thickness(19);
-        _confirmCard.BorderBrush = isLight ? LightCardBorderBrush : CardBorderBrush;
-        _confirmTitle.FontSize = isLight ? 13.8 : 17;
-        _confirmTitle.FontWeight = isLight ? Wpf.FontWeights.Medium : Wpf.FontWeights.SemiBold;
-        _confirmDetailBox.Margin = new Wpf.Thickness(0, isLight ? 9 : 14, 0, 0);
-        _confirmDetail.Margin = isLight ? new Wpf.Thickness(11, 9, 11, 9) : new Wpf.Thickness(13, 11, 13, 11);
-        ((WpfControls.ScrollViewer)_confirmDetailBox.Child).MaxHeight = isLight ? 168 : 104;
-        _confirmButtons.Visibility = isLight ? Wpf.Visibility.Collapsed : Wpf.Visibility.Visible;
-        _lightRow.Visibility = isLight ? Wpf.Visibility.Visible : Wpf.Visibility.Collapsed;
-        _lightPlace.Text = copy.Message;
-        _lightPlace.ToolTip = copy.Message;
-        _lightAllow.Content = copy.Allow;
-        _lightDeny.Content = copy.Deny;
+        // A message is read before it goes, so more of it shows without scrolling.
+        _confirmScroll.MaxHeight = copy.IsMessage ? MessageHeight : 104;
+        _dontAskAgain.Show(pending);
         _confirmTitle.Text = copy.Title;
         _confirmMessage.Text = copy.Message;
-        _confirmMessage.Visibility = !isLight && copy.Message.Length > 0 ? Wpf.Visibility.Visible : Wpf.Visibility.Collapsed;
+        _confirmMessage.Visibility = copy.Message.Length > 0 ? Wpf.Visibility.Visible : Wpf.Visibility.Collapsed;
         _confirmDetail.Text = copy.Detail;
         _confirmDetail.FontFamily = copy.DetailIsCode ? WpfHelpers.MonoFont : WpfHelpers.UiFont;
         _confirmDetail.FontSize = copy.DetailIsCode ? 12 : 13;
         _confirmDetailBox.Visibility = copy.Detail.Length > 0 ? Wpf.Visibility.Visible : Wpf.Visibility.Collapsed;
         _confirmAllow.Content = copy.Allow;
-        _confirmDeny.Content = copy.Deny;
         _confirmVoiceHint.Text = copy.SpokenAnswers();
+        SyncMessageEditor(pending, copy.Deny);
         RefreshCardWords();
         string? reply = _appState.CardTalk.Words;
         _cardReply.Width = _confirmCard.Width;
@@ -1205,7 +1317,6 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
         _statusLine?.ShowVoice(_appState.KeepsStill);
         if (_appState.Phase != JarvisPhase.Confirming) return;
         _confirmListens.ShowVoice(_appState.VoiceMeter, _appState.KeepsStill);
-        _lightListens.ShowVoice(_appState.VoiceMeter, _appState.KeepsStill);
     }
 
     private void ShowWorkingMark(JarvisPhase phase, bool isRecording = false, bool isError = false, bool isPaused = false)
@@ -1283,12 +1394,22 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
         if (_opensAbove == above) return;
         _opensAbove = above;
         _rootStack.Margin = new Wpf.Thickness(18, above ? 18 : AboveBar, 18, BelowBar);
+        // Right at the bar, before the cards.
+        if (_toDo is { } toDo)
+        {
+            _rootStack.Children.Remove(toDo);
+            _rootStack.Children.Insert(above ? 0 : _rootStack.Children.Count, toDo);
+        }
+        _rootStack.Children.Remove(_tip);
+        _rootStack.Children.Insert(above ? 0 : _rootStack.Children.Count, _tip);
         foreach (var card in new Wpf.FrameworkElement[] { _confirmArea, _pipCardButton, _updateCard, _dropTray })
         {
             _rootStack.Children.Remove(card);
             _rootStack.Children.Insert(above ? 0 : _rootStack.Children.Count, card);
             card.Margin = above ? new Wpf.Thickness(0, 0, 0, 6) : new Wpf.Thickness(0, 6, 0, 0);
         }
+        if (_toDos is { } list) SyncToDo(list);
+        SyncTip();
     }
 
     private void FollowUser()
@@ -1334,7 +1455,7 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
         menu.Opened += (_, _) => toTopCenter.IsEnabled = !_appState.IsTopBarAtTopCenter;
         // This window is never the active one, so a click elsewhere does not close the menu.
         menu.MouseLeave += (_, _) => menu.IsOpen = false;
-        foreach (var bar in new Wpf.FrameworkElement[] { _readyBar, _statusPill, _guidePill, _undoChipButton })
+        foreach (var bar in new Wpf.FrameworkElement[] { _readyBar, _statusPill, _guidePill, _showingPill, _undoChipButton })
             bar.ContextMenu = menu;
     }
 
@@ -2042,6 +2163,11 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
         row.Children.Add(nextBtn);
         row.Children.Add(doneBtn);
 
+        return (SmallPill(row), stepText);
+    }
+
+    private WpfControls.Border SmallPill(Wpf.UIElement row)
+    {
         var pill = WpfHelpers.MakeRoundedBorder(
             child: row,
             cornerRadius: 18,
@@ -2053,7 +2179,7 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
         pill.Height = CompactBarHeight;
         pill.HorizontalAlignment = Wpf.HorizontalAlignment.Center;
         pill.Visibility = Wpf.Visibility.Collapsed;
-        return (pill, stepText);
+        return pill;
     }
 
     private (WpfControls.Button, WpfControls.StackPanel, WpfControls.TextBlock, WpfControls.TextBlock) BuildUndoChip()
@@ -2242,7 +2368,7 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
             CornerRadius = new Wpf.CornerRadius(13),
             Background = WpfHelpers.HexBrush("#17FFFFFF"),
             Margin = new Wpf.Thickness(0, 14, 0, 0),
-            Child = new WpfControls.ScrollViewer
+            Child = _confirmScroll = new WpfControls.ScrollViewer
             {
                 MaxHeight = 104,
                 VerticalScrollBarVisibility = WpfControls.ScrollBarVisibility.Auto,
@@ -2251,8 +2377,8 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
             }
         };
 
-        var deny = MakeConfirmButton("Deny", "#24FFFFFF", "#38FFFFFF", () => _onResolveConfirmation(false));
-        var allow = MakeConfirmButton("Allow", "#FF0A6EED", "#FF2A84F5", AllowIfReady);
+        var deny = MakeConfirmButton("Deny", "#24FFFFFF", "#38FFFFFF", DenyOrLeave);
+        var allow = MakeConfirmButton(ConfirmCopy.UsualYes, "#FF0A6EED", "#FF2A84F5", AllowIfReady);
         var buttons = BuildConfirmButtons(deny, allow);
         (_confirmTick.Margin, _confirmCross.Margin) = (allow.Margin, deny.Margin);
         WpfControls.Grid.SetColumn(_confirmTick, 1);
@@ -2323,32 +2449,6 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
         return (card, text);
     }
 
-    private (WpfControls.Grid Row, WpfControls.TextBlock Place, WpfControls.Button Deny, WpfControls.Button Allow) BuildLightRow()
-    {
-        var place = new WpfControls.TextBlock
-        {
-            FontFamily = WpfHelpers.UiFont,
-            FontSize = 11,
-            Foreground = WpfHelpers.HexBrush("#80FFFFFF"),
-            TextTrimming = Wpf.TextTrimming.CharacterEllipsis,
-            VerticalAlignment = Wpf.VerticalAlignment.Center
-        };
-        _lightListens = new ListeningLine(place, _appState.LiveCaption) { Margin = new Wpf.Thickness(0, 0, 10, 0) };
-        var deny = MakeConfirmButton("Not now", "#24FFFFFF", "#38FFFFFF", () => _onResolveConfirmation(false), isSmall: true);
-        var allow = MakeConfirmButton("Send", "#FF0A6EED", "#FF2A84F5", AllowIfReady, isSmall: true);
-        _lightTick.Margin = allow.Margin = new Wpf.Thickness(6, 0, 0, 0);
-        var row = new WpfControls.Grid { Margin = new Wpf.Thickness(0, 10, 0, 0), Visibility = Wpf.Visibility.Collapsed };
-        row.ColumnDefinitions.Add(new WpfControls.ColumnDefinition());
-        row.ColumnDefinitions.Add(new WpfControls.ColumnDefinition { Width = Wpf.GridLength.Auto });
-        row.ColumnDefinitions.Add(new WpfControls.ColumnDefinition { Width = Wpf.GridLength.Auto });
-        WpfControls.Grid.SetColumn(deny, 1);
-        WpfControls.Grid.SetColumn(allow, 2);
-        WpfControls.Grid.SetColumn(_lightTick, 2);
-        WpfControls.Grid.SetColumn(_lightCross, 1);
-        foreach (var part in new Wpf.UIElement[] { _lightListens, deny, allow, _lightTick, _lightCross }) row.Children.Add(part);
-        return (row, place, deny, allow);
-    }
-
     private void AllowIfReady()
     {
         if (CanAcceptConfirmationApproval()) _onResolveConfirmation(true);
@@ -2405,8 +2505,10 @@ public sealed class StatusPillWindow : Wpf.Window, IDisposable
         _appState.PropertyChanged -= OnAppStatePropertyChanged;
         _appState.VoiceMeter.PropertyChanged -= OnVoiceMeterPropertyChanged;
         _appState.LiveCaption.Changed -= OnHeardWordsChanged;
+        _appState.Draft.Changed -= OnDraftChanged;
         _guide.StateChanged -= OnGuideStateChanged;
         _appState.Drop.Changed -= SyncNow;
+        if (_toDos is { } list) list.Changed -= SyncNow;
         if (!Dispatcher.HasShutdownStarted && !Dispatcher.HasShutdownFinished)
         {
             void Cleanup()

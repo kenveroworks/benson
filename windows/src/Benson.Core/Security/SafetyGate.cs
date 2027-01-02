@@ -7,6 +7,7 @@ using Benson.Core.Brain;
 using Benson.Core.Browser;
 using Benson.Core.Models;
 using Benson.Core.Networking;
+using Benson.Core.State;
 
 namespace Benson.Core.Security;
 
@@ -64,6 +65,15 @@ public sealed record SafetyOutboundContext(
     string SendButton = "")
 {
     public static readonly SafetyOutboundContext Default = new();
+
+    /// <summary>The command itself ended with the word to send: "Tell Claude the tests pass. Send it."</summary>
+    public bool SaidToSendAtOnce { get; init; }
+
+    /// <summary>
+    /// The page in front as the browser's window tells it, for <see cref="SendPlace"/> alone: what is asked about goes by
+    /// <see cref="BrowserUrl"/>.
+    /// </summary>
+    public string PlaceUrl { get; init; } = string.Empty;
 
     /// <summary>What Benson had asked, when <see cref="UserCommand"/> is the answer to it.</summary>
     public string AnsweredQuestion { get; init; } = string.Empty;
@@ -142,7 +152,9 @@ public sealed class SafetyGate
     /// <summary>What the question on screen is about.</summary>
     private SafetyRisk? _pendingRisk;
     /// <summary>The message the user's last answer was about, when that answer may have been a yes in other words.</summary>
-    private (string Text, string Place, long At)? _agreedMessage;
+    private (string Text, string Place, long At, Edited? Edited)? _agreedMessage;
+    /// <summary>They wrote the message on its card. Whether that card was one for a sensitive message, where a yes has to be a clear one.</summary>
+    private sealed record Edited(bool WasSensitive);
     private (AllowedChoice Choice, long At)? _allowedChoice;
     /// <summary>The pages that commands of this task may read, because the user said yes to one that does.</summary>
     private PageRead _allowedRead = new();
@@ -151,14 +163,22 @@ public sealed class SafetyGate
     /// <summary>Tests put their own clock here.</summary>
     internal TimeProvider Clock { get; init; } = TimeProvider.System;
 
+    /// <summary>The message on the card while the user changes it there, which the cards and the gate share.</summary>
+    public MessageDraft? Draft { get; set; }
+    /// <summary>The user changed the message and pressed Send. False when no task is there to do it.</summary>
+    public Func<string, bool>? TakesEdited { get; set; }
+
     /// <summary>What the user answered to the question on screen. Called before it goes, so its card can show that.</summary>
     public Action? SaidYes { get; set; }
     public Action? SaidNo { get; set; }
+    /// <summary>The user agreed to this message in words that took the model to make out, and it goes now. Its card is long gone.</summary>
+    public Action<PendingConfirmation>? AgreedInWords { get; set; }
 
-    /// <summary>Told to the model for a step that met one of Benson's own windows.</summary>
+    /// <summary>Told to the model for a step that met one of Benson's own windows, or wanted to open one.</summary>
     public const string OwnWindowDetail =
-        "not done: that is one of Benson's own windows, and you never press or type in those. If it was meant for another app, bring that to the front " +
-        "first with `focus_window` or `open_app`. If they want Benson itself changed, only they can do that, in its settings";
+        "not done: that is one of Benson's own windows, and you never open, press or type in those. If it was meant for another app, bring that to the front " +
+        "first with `focus_window` or `open_app`. If they want Benson itself changed, only they can do that: say so, and " +
+        "that it is under Settings in the Benson menu";
 
     public static readonly string[] HardBlockedCredentialPatterns =
     [
@@ -552,7 +572,7 @@ public sealed class SafetyGate
     [
         "gmail", "inbox", "outlook", "whatsapp", "messenger", "slack", "discord", "telegram",
         "direct message", "linkedin", "microsoft teams", "proton mail", "yahoo mail", "icloud mail",
-        "google chat", "new message", "signal"
+        "google chat", "new message", "signal", "chat / x"
     ];
 
     private static readonly string[] MessagingUrlHosts =
@@ -565,7 +585,7 @@ public sealed class SafetyGate
 
     private static readonly string[] MessagingUrlHostPaths =
     [
-        "linkedin.com/messaging", "icloud.com/mail", "x.com/messages", "twitter.com/messages",
+        "linkedin.com/messaging", "icloud.com/mail", "x.com/messages", "x.com/i/chat", "twitter.com/messages",
         "instagram.com/direct"
     ];
 
@@ -613,8 +633,14 @@ public sealed class SafetyGate
             return action.Sensitive == true && !risk.IsSensitive ? Sensitive(risk, "This message is worth a second look.") : risk;
         // Text for a terminal is a command too, also when a later Enter runs it.
         bool isTyped = risk.Summary.Split(':')[0].EndsWith(" input", StringComparison.Ordinal);
-        return risk with { Plain = isTyped ? CommandFacts.Shell(risk.FullPayload ?? risk.Preview) : CommandFacts.Of(action, outbound?.RunsNext) };
+        return risk with
+        {
+            Plain = isTyped ? CommandFacts.Shell(risk.FullPayload ?? risk.Preview) : CommandFacts.Of(action, outbound?.RunsNext),
+            IsMinor = MinorSteps.Contains(action.Op) && risk is { Message: null, Control: null, IsSensitive: false } && outbound?.RunsNext is null or ""
+        };
     }
+
+    private static readonly HashSet<string> MinorSteps = ["close_app", "close_tab", "open_app", "switch_tab", "focus_window", "arrange_window"];
 
     private static SafetyRisk? Judge(
         ActionStep action,
@@ -658,6 +684,8 @@ public sealed class SafetyGate
         bool isForAnyAgent = isForAgent || terminalProgram is { Kind: TerminalProgramKind.Unknown } && effectiveOutbound.IsAssistant;
         bool IsOwnForAgent(string text) =>
             IsOwnForTerminal(text) || isForAnyAgent && effectiveOutbound.PassesOnWhatTheySaid(text, effectiveDisplayApp, effectiveProc, toAssistant: true);
+        TerminalProgram? agentInFront = isForAgent ? terminalProgram
+            : isForAnyAgent && TerminalInputPolicy.UnknownProgram(effectiveOutbound.WindowTitle) is { } agentName ? new(TerminalProgramKind.Assistant, agentName) : null;
 
         // Enter in a dialog presses its default button, so it is judged like a click on that button.
         SafetyRisk? DialogAnswerRisk()
@@ -834,12 +862,15 @@ public sealed class SafetyGate
                 string fact = (action.Text ?? action.Target ?? action.Label ?? string.Empty).Trim();
                 // What Benson noticed by itself is never asked about: only the user's own words are kept (Forgetting.Notice).
                 if (string.Equals(action.Kind, "noticed", StringComparison.OrdinalIgnoreCase)) return null;
+                // The to-do list shows at once, and a click takes back what was put there.
+                if (ToDoList.IsKind(action.Kind) || NoteOrders.IsKind(action.Kind)) return null;
                 if (!webTainted || Spoken(fact).All(Spoken(effectiveOutbound.UserCommand).Contains)) return null;
                 return new SafetyRisk("I will use this in everything you ask later", "Remember this", Truncate(fact, 160), FullPayload: fact, IgnoresGlobalToggle: true);
             }
 
             case "forget":
             {
+                if (ToDoList.IsKind(action.Kind)) return null;
                 if (effectiveOutbound.Forgetting is { } known) return known.Risk;
                 // One thing goes at once: the user reads what it was and can say it again.
                 string wanted = (action.Target ?? action.Text ?? action.Label ?? string.Empty).Trim();
@@ -951,7 +982,9 @@ public sealed class SafetyGate
                 if (PrivacyAppPolicy.IsSystemSecurityOrSelf(normName) || PrivacyAppPolicy.IsSystemSecurityOrSelf(appKey) ||
                     PrivacyAppPolicy.IsSystemSecurityOrSelf(fileBase))
                 {
-                    return new SafetyRisk($"Blocked launching protected system or Benson app ({target})", $"Blocked open_app {target}", Truncate(target, 80), HardBlocked: true);
+                    // Wanting to open Benson is no danger: the task goes on, and the model can say where its settings are.
+                    return new SafetyRisk($"Blocked launching protected system or Benson app ({target})", $"Blocked open_app {target}", Truncate(target, 80), HardBlocked: true)
+                        { IsOwnWindow = PrivacyAppPolicy.IsSelf(null, normName) || PrivacyAppPolicy.IsSelf(null, appKey) || PrivacyAppPolicy.IsSelf(null, fileBase) };
                 }
                 if (privacyShieldEnabled && (PrivacyAppPolicy.IsPrivacyBlocked(normName, normName, excludedAppNames) ||
                     PrivacyAppPolicy.IsPrivacyBlocked(fileBase, fileBase, excludedAppNames)))
@@ -998,7 +1031,7 @@ public sealed class SafetyGate
                     }
                 }
                 string before = effectiveOutbound.TypedTextWent ? string.Empty : effectiveOutbound.RecentTypedText;
-                if (isTerminal && TerminalInputRisk(txt, effectiveDisplayApp, terminalProgram, effectiveOutbound, webTainted, IsOwnForAgent) is { } typedCommand)
+                if (isTerminal && TerminalInputRisk(txt, effectiveDisplayApp, agentInFront ?? terminalProgram, effectiveOutbound, webTainted, IsOwnForAgent) is { } typedCommand)
                 {
                     return typedCommand;
                 }
@@ -1079,8 +1112,8 @@ public sealed class SafetyGate
                 bool pastes = ((hasCtrl || hasCmd) && keyList.Contains("v")) || (hasShift && keyList.Any(k => k is "insert" or "ins"));
                 bool isOwnPrompt = !pastes && isForAnyAgent && IsOwnForAgent(effectiveOutbound.RecentTypedText);
                 // What goes to an AI agent is a message: Benson asks how it reads, once, when it is about to go.
-                if (isForAgent && !isOwnPrompt && !isAllowedText && IsSendKeyCombo(keyList) &&
-                    PromptRisk(effectiveOutbound.RecentTypedText, effectiveDisplayApp, terminalProgram!.Value, effectiveOutbound, webTainted) is { } promptRisk)
+                if (agentInFront is { } agent && !isAllowedText && IsSendKeyCombo(keyList) &&
+                    PromptRisk(effectiveOutbound.RecentTypedText, effectiveDisplayApp, agent, effectiveOutbound, webTainted, isOwnPrompt) is { } promptRisk)
                 {
                     return promptRisk;
                 }
@@ -1317,12 +1350,11 @@ public sealed class SafetyGate
                     }
                     bool matchedUnambiguous = UnambiguousDangerousUIPhrases.Any(p => ContainsWholePhrase(p, low));
                     bool matchedShort = trimmed.Length <= 36 && ShortButtonDangerousWords.Any(w => ContainsWholePhrase(w, low));
-                    // A plain Send button after typing is about that message, wherever it is. The user's own words to an AI
-                    // need no question.
+                    // A plain Send button after typing is about that message, wherever it is.
                     bool isReply = effectiveOutbound.SendButton.Length > 0 && (effectiveOutbound.ConfirmSends || webTainted) && IsReplyButton(low);
-                    if ((matchedShort && !matchedUnambiguous && IsPlainSendButton(low) || isReply) && effectiveOutbound.RecentTypedText.Trim().Length > 0)
+                    if (((matchedShort || isOwnPrompt) && !matchedUnambiguous && IsPlainSendButton(low) || isReply) && effectiveOutbound.RecentTypedText.Trim().Length > 0)
                     {
-                        if (!isOwnPrompt && SendRiskIfMessaging(effectiveDisplayApp, effectiveProc, effectiveOutbound, webTainted, isAnywhere: true) is { } message)
+                        if (SendRiskIfMessaging(effectiveDisplayApp, effectiveProc, effectiveOutbound, webTainted, isAnywhere: true) is { } message)
                             return message;
                         continue;
                     }
@@ -1690,6 +1722,14 @@ public sealed class SafetyGate
                (keys.Contains("insert") && keys.Any(IsShiftModifier));
     }
 
+    /// <summary>Selects or deletes all that stands in a field, or the line in a terminal: what is typed next takes its place.</summary>
+    internal static bool EmptiesField(ActionStep action)
+    {
+        if (action.Op is not ("key" or "hotkey")) return false;
+        var keys = KeyTokens(action);
+        return keys.Count == 2 && keys.Any(k => IsCtrlModifier(k) || IsWinModifier(k)) && keys.Any(k => k is "a" or "u");
+    }
+
     /// <summary>Alt+F4, Ctrl+Q or Cmd+Q, or "Quit" and "Exit" in the app's menu: the same as closing the app in front.</summary>
     internal static bool QuitsApp(ActionStep action)
     {
@@ -1750,9 +1790,8 @@ public sealed class SafetyGate
         IsMessagingContext(app, outbound.WindowTitle, outbound.BrowserUrl) || IsMessagingContext(process, outbound.WindowTitle, outbound.BrowserUrl);
 
     /// <summary>
-    /// An AI gets what is sent here. Everything else goes to people and waits for Allow or Deny each time, also the user's own
-    /// words and what they said to send. The address tells when it is known; without it a chat with the name of an
-    /// assistant is one with a person.
+    /// An AI gets what is sent here. Everything else goes to people and waits for Allow or Deny each time, also what the user
+    /// said to send. The address tells when it is known; without it a chat with the name of an assistant is one with a person.
     /// </summary>
     internal static bool IsForAssistant(string? app, string? process, SafetyOutboundContext outbound)
     {
@@ -1799,11 +1838,12 @@ public sealed class SafetyGate
         if (typed.Length == 0 || (!isToPeople && !isAnywhere && !OutboundSendPolicy.IsAssistantDestination(app, outbound.WindowTitle, outbound.BrowserUrl)))
             return null;
         bool isForAssistant = !isPost && IsForAssistant(app, process, outbound);
-        if (isForAssistant && (outbound.IsOwnPromptToAssistant(app, anySite: !isToPeople) || outbound.PassesOnWhatTheySaid(outbound.Prompt, app, process))) return null;
+        bool isOwnPrompt = isForAssistant && (outbound.IsOwnPromptToAssistant(app, anySite: !isToPeople) || outbound.PassesOnWhatTheySaid(outbound.Prompt, app, process));
+        if (isOwnPrompt && (!outbound.ConfirmSends || outbound.UserSaidSend || outbound.SaidToSendAtOnce)) return null;
 
         var whole = (outbound.Message ?? string.Empty).Trim();
         var message = whole.Length > 0 ? whole : typed;
-        var title = (outbound.WindowTitle ?? string.Empty).Trim();
+        var title = PageTitle(outbound.WindowTitle ?? string.Empty, app);
         var place = title.Length == 0 ? app : $"{app}: {Truncate(title, 44)}";
         string reason = webTainted
             ? "Sending this message after viewing web or message content requires explicit confirmation."
@@ -1815,10 +1855,24 @@ public sealed class SafetyGate
             FullPayload: typed,
             AutoProceedSeconds: null,
             IgnoresGlobalToggle: outbound.ConfirmSends || webTainted,
-            Message: message), app, outbound, webTainted, isPost);
-        if (!isForAssistant) return risk.IsSensitive ? risk : Sensitive(risk, EveryMessageReason);
+            Message: message), app, outbound, webTainted && !isOwnPrompt, isPost);
+        if (risk.IsSensitive) return risk;
         // They read it and said to send it. What holds private details still has its card.
-        return outbound.UserSaidSend && !risk.IsSensitive ? null : risk;
+        if (isForAssistant && outbound.UserSaidSend) return null;
+        // After someone else's words only the user's own go without a question, or those words could send a message for them.
+        bool mayGoUnasked = isOwnPrompt || (!webTainted || OutboundSendPolicy.IsUsersRequest(outbound.Prompt, outbound.UserWords)) &&
+                            !(isForAssistant && GivesRiskyOrder(outbound.Prompt, outbound.UserWords));
+        return (isForAssistant ? risk : Sensitive(risk, EveryMessageReason)) with { SendsTo = mayGoUnasked ? SendPlace.Of(app, process, outbound.BrowserUrl.Trim().Length > 0 ? outbound.BrowserUrl : outbound.PlaceUrl) : null };
+    }
+
+    /// <summary>"Claude - Google Chrome" is Claude: an app can put its own name behind what its window shows, and a browser the profile's.</summary>
+    internal static string PageTitle(string title, string app)
+    {
+        title = title.Replace("\u200B", string.Empty).Trim();
+        int at = app.Length == 0 ? -1 : title.LastIndexOf(app, StringComparison.OrdinalIgnoreCase);
+        if (at <= 0 || title.Length > at + app.Length && title[at + app.Length] != ' ') return title;
+        string page = title[..at].TrimEnd();
+        return page is [.., ' ', '-' or '\u2013' or '\u2014'] ? page[..^1].TrimEnd() : title;
     }
 
     /// <summary>An order in a prompt for an AI that cannot be taken back, when the user did not say so themselves.</summary>
@@ -1831,8 +1885,8 @@ public sealed class SafetyGate
     }
 
     /// <summary>
-    /// Most messages only need "How does that look?". One gets Allow and Deny when it cannot be taken back by its nature,
-    /// holds something private that the user did not say, or comes after a page and nobody asked for a message.
+    /// Only a clear yes sends a message that cannot be taken back by its nature, holds something private that the user did not
+    /// say, or comes after a page and nobody asked for it.
     /// </summary>
     private static SafetyRisk Careful(SafetyRisk risk, string app, SafetyOutboundContext outbound, bool webTainted, bool isPost)
     {
@@ -2378,7 +2432,7 @@ public sealed class SafetyGate
                 if (!isSent) return null;
                 string waiting = outbound.TypedTextWent ? string.Empty : outbound.RecentTypedText, prompt = $"{waiting}\n{trimmed}".Trim();
                 if (prompt.Length == 0) return webTainted ? enter : null;
-                return isOwn(prompt) ? null : PromptRisk(prompt, app, agent, outbound, webTainted);
+                return PromptRisk(prompt, app, agent, outbound, webTainted, isOwn(prompt));
 
             case { Kind: TerminalProgramKind.Interpreter } language:
                 if (trimmed.Length == 0) return isSent && webTainted ? enter : null;
@@ -2400,19 +2454,26 @@ public sealed class SafetyGate
     }
 
     /// <summary>
-    /// The question about a prompt that goes to an AI agent in a terminal, which can act on what it is told. One that holds
-    /// a command that deletes or needs special rights gets Allow and Deny, and so does one that would as a message.
+    /// The question about a prompt that goes to an AI agent in a terminal: a message like any other, and the agent can act on
+    /// it. Only a clear yes sends one with a command that deletes or needs special rights.
     /// </summary>
-    private static SafetyRisk? PromptRisk(string text, string app, TerminalProgram agent, SafetyOutboundContext outbound, bool webTainted)
+    /// <param name="isOwn">The user's own words, or what they asked to have passed on.</param>
+    private static SafetyRisk? PromptRisk(string text, string app, TerminalProgram agent, SafetyOutboundContext outbound, bool webTainted, bool isOwn)
     {
         string prompt = text.Trim();
-        if (prompt.Length == 0 || !(webTainted || NamesDangerousCommand(prompt))) return null;
-        var risk = new SafetyRisk("Sends this to an assistant that can act on your computer.", agent.Sending(app, TerminalInputPolicy.Folder(outbound.WindowTitle)), prompt, IgnoresGlobalToggle: webTainted, Message: prompt);
+        if (prompt.Length == 0) return null;
+        bool isHarmless = isOwn || !webTainted && !NamesDangerousCommand(prompt);
+        if (isHarmless && (!outbound.ConfirmSends || outbound.UserSaidSend || isOwn && outbound.SaidToSendAtOnce || IsForTheProgram(prompt))) return null;
+        var risk = new SafetyRisk("Sends this to an assistant that can act on your computer.", agent.Sending(app, TerminalInputPolicy.Folder(outbound.WindowTitle)), prompt, IgnoresGlobalToggle: outbound.ConfirmSends || webTainted, Message: prompt);
         if (Holds(PipesIntoAShell, DestructiveInPrompts, NormalizeForInspection(prompt)) || HoldsWindowsCommand(prompt))
             return Sensitive(risk, "It asks for something that could change or delete things on your computer.");
         // The user may have named the agent, or the terminal it runs in.
-        return Careful(risk, OutboundSendPolicy.NamesApp(outbound.UserCommand, agent.Name) ? agent.Name : app, outbound, webTainted, isPost: false);
+        var careful = Careful(risk, OutboundSendPolicy.NamesApp(outbound.UserCommand, agent.Name) ? agent.Name : app, outbound, webTainted && !isOwn, isPost: false);
+        return isHarmless && !careful.IsSensitive ? careful with { SendsTo = SendPlace.Of(agent) } : careful;
     }
+
+    /// <summary>An answer to the agent's own menu ("1", "y") or a command of its own ("/clear"), and no message.</summary>
+    private static bool IsForTheProgram(string prompt) => prompt.Length == 1 || prompt[0] == '/' && !prompt.Any(char.IsWhiteSpace) && prompt.IndexOf('/', 1) < 0;
 
     private static bool NamesDangerousCommand(string prompt)
     {
@@ -2520,13 +2581,6 @@ public sealed class SafetyGate
             log($"SafetyGate: reads the page you allowed ({risk.Summary})");
             return true;
         }
-        if (risk.Message is { } sending && TakeAgreement(sending, risk.Summary))
-        {
-            log("SafetyGate: sending the message you agreed to");
-            return true;
-        }
-
-        resetSttForConfirmation();
         var pending = new PendingConfirmation(
             risk.Summary,
             risk.Reason,
@@ -2540,7 +2594,16 @@ public sealed class SafetyGate
             IsSensitive: risk.IsSensitive,
             Plain: risk.Plain,
             Leaves: DialogConsequencePolicy.Leaves(risk.Control) || DialogConsequencePolicy.LosesWork(risk.Control) ? risk.Control : null,
-            Stays: risk.Stays);
+            Stays: risk.Stays,
+            SendsTo: risk.SendsTo) { Goes = risk.Goes, IsMinor = risk.IsMinor, OnlyOpens = risk is { Message: null, HardBlocked: false } and ({ Site: not null } or { PageRead: not null }) };
+        if (risk.Message is { } sending && TakeAgreement(sending, risk.Summary, risk.IsSensitive))
+        {
+            log("SafetyGate: sending the message you agreed to");
+            AgreedInWords?.Invoke(pending);
+            return true;
+        }
+
+        resetSttForConfirmation();
         // Never auto-confirm on a timer. Production calls (timeout == null) wait until the user allows or denies.
         TaskCompletionSource<bool> tcs;
         CancellationTokenSource timeoutCts;
@@ -2642,8 +2705,22 @@ public sealed class SafetyGate
         lock (_lock)
         {
             _agreedMessage = mayMeanYes && _pendingRisk is { IsSensitive: false, Message: { } message } risk
-                ? (message, risk.Summary, Clock.GetTimestamp())
+                ? (message, risk.Summary, Clock.GetTimestamp(), null)
                 : null;
+        }
+        ResolveConfirmation(false, setPending, stopTts);
+    }
+
+    /// <summary>
+    /// The user changed the message on its card and sent that. What is typed there now does not go. Exactly these words need no
+    /// second question, in the same place.
+    /// </summary>
+    public void AnswerEdited(string text, Action<PendingConfirmation?>? setPending = null, Action? stopTts = null)
+    {
+        lock (_lock)
+        {
+            if (_pendingRisk is not { Message: not null } risk) return;
+            _agreedMessage = (text, risk.Summary, Clock.GetTimestamp(), new Edited(risk.IsSensitive));
         }
         ResolveConfirmation(false, setPending, stopTts);
     }
@@ -2652,7 +2729,7 @@ public sealed class SafetyGate
     public void Agree(SafetyRisk risk)
     {
         if (risk.Message is not { } message) return;
-        lock (_lock) _agreedMessage = (message, risk.Summary, Clock.GetTimestamp());
+        lock (_lock) _agreedMessage = (message, risk.Summary, Clock.GetTimestamp(), null);
     }
 
     /// <summary>The user said something else since, or stopped: every message is asked about again.</summary>
@@ -2702,13 +2779,15 @@ public sealed class SafetyGate
         }
     }
 
-    private bool TakeAgreement(string message, string place)
+    private bool TakeAgreement(string message, string place, bool isSensitive)
     {
         lock (_lock)
         {
             var agreed = _agreedMessage;
             _agreedMessage = null;
-            return agreed is { } a && a.Text == message && a.Place == place && Clock.GetElapsedTime(a.At) < AgreementLifetime;
+            // What the user wrote on the card themselves was not judged then. Only now it may turn out to be sensitive, and then
+            // it has its own question.
+            return agreed is { } a && (a.Edited is { } edited ? MessageDraft.IsSame(a.Text, message) && (!isSensitive || edited.WasSensitive) : a.Text == message) && a.Place == place && Clock.GetElapsedTime(a.At) < AgreementLifetime;
         }
     }
 
@@ -2730,6 +2809,25 @@ public sealed class SafetyGate
 
     public void ResolveConfirmation(bool approved, Action<PendingConfirmation?>? setPending = null, Action? stopTts = null)
     {
+        // A yes while the message is being changed is about the new words, not about what is typed there.
+        if (Draft is { Words: { } written } draft)
+        {
+            string? typed;
+            bool isAsking;
+            lock (_lock) (typed, isAsking) = (_pendingRisk?.Message, _confirmationTcs is not null);
+            if (isAsking)
+            {
+                string words = written.Trim();
+                // Emptied: there is nothing to send, and the old words are not wanted either.
+                if (approved && words.Length == 0) return;
+                draft.Words = null;
+                if (approved && typed is not null && words.ReplaceLineEndings("\n") != typed.Trim().ReplaceLineEndings("\n"))
+                {
+                    if (TakesEdited?.Invoke(words) != true) ResolveConfirmation(false, setPending, stopTts);
+                    return;
+                }
+            }
+        }
         TaskCompletionSource<bool>? tcs;
         CancellationTokenSource? oldCts;
         Action<PendingConfirmation?>? clearPending;

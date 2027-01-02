@@ -111,64 +111,54 @@ public sealed class NameCheckTests
         Assert.That(triage.CostUsd, Is.Null);
     }
 
-    [Test]
-    public async Task AGoogleKeyAsksGoogleTheSameQuestionInWordsOnly()
+    /// <summary>The Google helper model is gone: its key is deleted once, and nobody is asked with it.</summary>
+    [TestCase(3, false)]
+    [TestCase(4, true)]
+    public void AGoogleKeyFromBeforeIsDeletedOnce(int savedBy, bool stays)
     {
-        var google = new StubJev(_ => Task.FromResult(About));
-        var triage = await new GeminiDecisionClient(new HttpClient(google)).ClassifyNamedSentenceAsync(
-            "Benson is really quick", "Benson", "Notes", "test-key");
-        var jev = new StubJev(_ => Task.FromResult(About));
-        await new JevClient(new HttpClient(jev)).ClassifyVoiceUtteranceAsync("Benson is really quick", "Benson", "Notes", JevAccess.OpenRouter("test-key"));
+        using var folder = new TempFolder();
+        var secrets = new InMemorySecretStore();
+        string file = System.IO.Path.Combine(folder.Path, "settings.json");
+        File.WriteAllText(file, $$"""{ "SettingsVersion": {{savedBy}} }""");
+        secrets.Save("google-key", SecretAccount.GeminiDecision);
+        secrets.Save("jev-key", SecretAccount.Jev);
 
-        var request = google.Requests.Single();
-        Assert.That(request.Url, Is.EqualTo("https://generativelanguage.googleapis.com/v1beta/decisions"));
-        Assert.That(request.Headers["x-goog-api-key"], Is.EqualTo("test-key"));
-        Assert.That((string?)request.Body["model"], Is.EqualTo("gemini-decision-2"));
-        Assert.That(request.Sentence, Is.EqualTo(jev.Requests.Single().Sentence));
-        Assert.That(request.Body["questions"]!.ToJsonString(), Is.EqualTo(jev.Requests.Single().Body["questions"]!.ToJsonString()));
-        Assert.That(triage!.IsLikelySideChatter, Is.True);
-        Assert.That(triage.InputTokens, Is.EqualTo(380));
+        var state = folder.NewState(secrets);
+        Assert.That(secrets.Exists(SecretAccount.GeminiDecision), Is.EqualTo(stays));
+        Assert.That(state.NameCheckAccess(), Is.EqualTo(JevAccess.TypeSafe("jev-key")));
+        Assert.That(SettingsStore.Load(file).SettingsVersion, Is.EqualTo(SettingsStore.CurrentVersion));
+        secrets.Save("google-key", SecretAccount.GeminiDecision);
+        folder.NewState(secrets);
+        Assert.That(secrets.Exists(SecretAccount.GeminiDecision), Is.True, "only once");
     }
 
-    [Test]
-    public void OnlyThePickedHelperIsAsked()
+    [TestCase(LLMProviderChoice.OpenRouter, "Optional. ")]
+    [TestCase(LLMProviderChoice.Custom, "Optional. ")]
+    [TestCase(LLMProviderChoice.OpenAI, "Recommended. ")]
+    [TestCase(LLMProviderChoice.ChatGPT, "Recommended. ")]
+    [TestCase(LLMProviderChoice.Anthropic, "Recommended. ")]
+    public void AJevKeyIsWorthMoreWithSomeProviders(LLMProviderChoice provider, string start)
     {
         using var folder = new TempFolder();
         var secrets = new InMemorySecretStore();
         var state = folder.NewState(secrets);
-        void Save(string key, SecretAccount account)
-        {
-            secrets.Save(key, account);
-            state.RefreshSecretStatus();
-        }
-
-        // With OpenAI and Claude, Settings shows the field for the Jev key right under theirs. OpenRouter has Jev already.
-        foreach (var (provider, helper) in new[] { (LLMProviderChoice.OpenRouter, HelperModelChoice.Google), (LLMProviderChoice.Custom, HelperModelChoice.Google),
-                                                   (LLMProviderChoice.OpenAI, HelperModelChoice.Jev), (LLMProviderChoice.ChatGPT, HelperModelChoice.Jev), (LLMProviderChoice.Anthropic, HelperModelChoice.Jev) })
-        {
-            state.ProviderChoice = provider;
-            Assert.That(state.HelperModel, Is.EqualTo(helper), provider.ToString());
-            Assert.That(HelperModels.Detail(provider), Does.StartWith(helper == HelperModelChoice.Jev ? "Recommended. " : "Optional. "));
-            Assert.That(state.NameCheckAccess(), Is.Null, "nobody is asked without a key");
-        }
-        Save("jev-key", SecretAccount.Jev);
-        Assert.That(state.HelperModel, Is.EqualTo(HelperModelChoice.Jev), "the one with a key");
-        Assert.That(state.NameCheckAccess(), Is.EqualTo(new NameJudge(JevAccess.TypeSafe("jev-key"))));
-        Save("google-key", SecretAccount.GeminiDecision);
-        Assert.That(state.NameCheckAccess(), Is.EqualTo(new NameJudge(GoogleKey: "google-key")));
-        Assert.That(state.HelperKey(HelperModelChoice.Jev), Is.Null);
-        Assert.That((state.UsesGoogleHelper, state.UsesJevHelper), Is.EqualTo((true, false)));
-
-        state.HelperModel = HelperModelChoice.Jev;
-        Assert.That(state.NameCheckAccess(), Is.EqualTo(new NameJudge(JevAccess.TypeSafe("jev-key"))));
-        Assert.That(state.HelperKey(HelperModelChoice.Google), Is.Null);
-        Assert.That((state.UsesGoogleHelper, state.UsesJevHelper), Is.EqualTo((false, true)));
-        Assert.That(folder.NewState(secrets).HelperModel, Is.EqualTo(HelperModelChoice.Jev), "the choice is kept");
-
-        // The picked one has no key: nothing is asked with the other's.
-        secrets.Delete(SecretAccount.Jev);
+        state.ProviderChoice = provider;
+        Assert.That(HelperModels.Detail(provider), Does.StartWith(start));
+        Assert.That(state.NameCheckAccess(), Is.Null, "nobody is asked without a key");
+        secrets.Save("jev-key", SecretAccount.Jev);
         state.RefreshSecretStatus();
-        Assert.That(state.NameCheckAccess(), Is.Null);
+        Assert.That(state.NameCheckAccess(), Is.EqualTo(JevAccess.TypeSafe("jev-key")));
+        Assert.That(state.JevKey(), Is.EqualTo("jev-key"));
+    }
+
+    [Test]
+    public void AJevKeyIsNotAskedForWhereOpenRouterDoesTheSame()
+    {
+        foreach (var provider in Enum.GetValues<LLMProviderChoice>())
+        {
+            Assert.That(HelperModels.IsOffered(provider, hasKey: false), Is.EqualTo(provider is not (LLMProviderChoice.OpenRouter or LLMProviderChoice.Pro)), provider.ToString());
+            Assert.That(HelperModels.IsOffered(provider, hasKey: true), "one that is saved can be removed");
+        }
     }
 
     [Test]
@@ -190,13 +180,13 @@ public sealed class NameCheckTests
         Refresh(LLMProviderChoice.Anthropic);
         Assert.That(state.NameCheckAccess(), Is.Null);
         Refresh(LLMProviderChoice.OpenRouter);
-        Assert.That(state.NameCheckAccess(), Is.EqualTo(new NameJudge(JevAccess.OpenRouter("router-key"))));
+        Assert.That(state.NameCheckAccess(), Is.EqualTo(JevAccess.OpenRouter("router-key")));
 
         secrets.Save("jev-key", SecretAccount.Jev);
         Refresh(LLMProviderChoice.OpenRouter);
-        Assert.That(state.NameCheckAccess(), Is.EqualTo(new NameJudge(JevAccess.TypeSafe("jev-key"))));
+        Assert.That(state.NameCheckAccess(), Is.EqualTo(JevAccess.TypeSafe("jev-key")));
         Refresh(LLMProviderChoice.Anthropic);
-        Assert.That(state.NameCheckAccess(), Is.EqualTo(new NameJudge(JevAccess.TypeSafe("jev-key"))));
+        Assert.That(state.NameCheckAccess(), Is.EqualTo(JevAccess.TypeSafe("jev-key")));
     }
 
     // ---------------- which commands have an address ----------------
@@ -520,24 +510,6 @@ public sealed class NameCheckTests
 
     [Test]
     [CancelAfter(60_000)]
-    public async Task GoogleTellsTalkAboutBensonFromTalkToIt()
-    {
-        using var rig = new Rig(_ => Finished, sentence => Task.FromResult(sentence.Contains("really quick") ? About : Said), helper: HelperModelChoice.Google);
-        rig.Say("Benson is really quick at finding flights");
-        await Until(() => !rig.Jev.Requests.IsEmpty, "Google is asked");
-        await rig.Resting();
-        Assert.That(rig.Replies, Is.Empty);
-
-        rig.Say("Benson, open the budget file");
-        await Until(() => !rig.Replies.IsEmpty, "a command is answered");
-        await rig.Resting();
-        Assert.That(rig.Jev.Requests.All(r => r.IsForGoogle), Is.True);
-        Assert.That(rig.State.GeminiDecisionCallsCount, Is.EqualTo(2));
-        Assert.That(rig.State.JevCallsCount, Is.Zero);
-    }
-
-    [Test]
-    [CancelAfter(60_000)]
     public async Task TypedCommandsPushToTalkAndUntrustedTextNeverAsk()
     {
         using var rig = new Rig(_ => Finished, _ => Task.FromResult(About));
@@ -854,7 +826,6 @@ public sealed class NameCheckTests
         public sealed record Asked(string Url, Dictionary<string, string> Headers, JsonObject Body)
         {
             public string Sentence => Body["state"] is JsonObject state ? (string)state["heard_speech"]! : (string)(Body["state"] ?? Body["input"])!;
-            public bool IsForGoogle => Url.Contains("googleapis", StringComparison.Ordinal);
         }
 
         public double? CostUsd { get; init; }
@@ -875,7 +846,7 @@ public sealed class NameCheckTests
                     ["addressed_to_assistant"] = new JsonObject { ["noul"] = addressed },
                     ["wants_sleep"] = new JsonObject { ["noul"] = 0.01 }
                 },
-                ["usage"] = new JsonObject { [asked.IsForGoogle ? "total_input_tokens" : "input_tokens"] = 380 }
+                ["usage"] = new JsonObject { ["input_tokens"] = 380 }
             };
             if (CostUsd is { } cost) reply["usage"]!["cost"] = cost;
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(reply.ToJsonString(), Encoding.UTF8, "application/json") };
@@ -974,6 +945,10 @@ public sealed class NameCheckTests
         public void Say(string text) => Voice.HandleTranscriptForTest(text, isFinal: true);
 
         public void Hum() => HumTo(Voice);
+        public void Hear(short[] sound)
+        {
+            foreach (short[] part in sound.Chunk(1_600)) Voice.HandleAudioFrame16k([], part);
+        }
 
         public void Dispose()
         {
@@ -991,13 +966,13 @@ public sealed class NameCheckTests
         private readonly GuideModeController _guide;
 
         public Rig(Func<int, string> plan, Func<string, Task<double>>? judge, bool streams = true, HeadlessRunTests.StubAx? ax = null,
-            HelperModelChoice helper = HelperModelChoice.Jev, HeadlessRunTests.StubTools? tools = null)
+            HeadlessRunTests.StubTools? tools = null)
         {
             Tools = tools ?? new();
             Model = new HeadlessRunTests.FakeModelServer(plan) { Streams = streams };
             Jev = new StubJev(judge ?? (_ => Task.FromResult(About)));
             var secrets = new InMemorySecretStore();
-            if (judge is not null) secrets.Save("test-key", helper.Account());
+            if (judge is not null) secrets.Save("test-key", SecretAccount.Jev);
             State = _folder.NewState(secrets);
             // Its own model name: the client remembers per host and model that a server refused to stream.
             HeadlessTaskRunner.ApplyHeadlessSettings(State, new HeadlessProviderConfig(LLMProviderChoice.Custom, string.Empty, $"fake-{Guid.NewGuid():N}", Model.BaseUrl));
@@ -1017,7 +992,7 @@ public sealed class NameCheckTests
                 State, secrets, Safety, new ActionJournal(), new JarvisMemoryStore(Path.Combine(_folder.Path, "memory.md")), _guide,
                 ax ?? new HeadlessRunTests.StubAx(), Input, vision, new UnavailableScreenRecorder(), Tools, pack, _earlybird,
                 new SilentTtsPlayer(), Sounds, overlay,
-                Voice.ConsumeLatestCommandWav, Voice.ResetForConfirmation, Voice.MarkEmergencyStop, Voice.OpenMicStillInUse, Voice.ForceSleep,
+                Voice.ResetForConfirmation, Voice.MarkEmergencyStop, Voice.OpenMicStillInUse, Voice.ForceSleep,
                 Voice.SetOutputSpeechMuted)
             {
                 CurrentAddress = Voice.CurrentAddress,
@@ -1025,7 +1000,6 @@ public sealed class NameCheckTests
                 DropTalkAfterMention = Voice.DropTalkAfterMention,
                 TakeBackOpenMicUse = Voice.TakeBackOpenMicUse,
                 Jev = new JevClient(new HttpClient(Jev)),
-                Gemini = new GeminiDecisionClient(new HttpClient(Jev)),
                 LooksAtTheEnd = false
             };
             Voice.Joining = Brain.CommandJoining;

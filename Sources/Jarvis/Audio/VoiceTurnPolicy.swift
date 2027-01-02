@@ -180,7 +180,7 @@ public enum VoiceEndpointPolicy {
         if low.hasSuffix(" please") {
             low = String(low.dropLast(" please".count)).trimmingCharacters(in: edgeTrim)
         }
-        if lexicon.instantCommands.contains(low) { return true }
+        if lexicon.instantCommands.contains(low) || SystemViews.asked(low) != nil { return true }
         // "Scroll down", "scroll up a bit", "scroll down, scroll down". A last word that adds nothing to the scrolling
         // ("scroll down and") leads on to something else.
         func scroll(_ text: some StringProtocol) -> LiveScrollParseResult? {
@@ -255,14 +255,30 @@ public enum VoiceEndpointPolicy {
         return engine.fourPlusWordsMs
     }
 
+    /// A request of this many words that was taken for finished twice, and went on both times, is being dictated: it has a
+    /// pause for breath every few words. At each of them the model would start for nothing, and the bar would stop showing
+    /// that Benson listens, so the next pause has to be a longer one.
+    static func targetSilenceMs(_ target: Int, goesOnAfter pieces: Int, words: Int) -> Int {
+        pieces >= 2 && words >= 12 ? max(target, midThoughtPauseMs) : target
+    }
+
+    /// A voice that made a sound this short a time ago has not stopped: gaps inside a sentence are shorter, pauses longer.
+    static let voiceGoesOnMs = 200
+    /// Speech without a single new word for this long is not a request any more.
+    static let longestWithoutWordsMs = 5_000
+
     /// How much longer the fallback timer waits when it runs out: nil ends the turn now. It is there for rooms too loud
     /// to hear a pause in. While pauses are heard, `targetSilenceMs` decides and the timer stands back: a pause that is
     /// still too short is left to run on, and speech that went on without new words yet is not cut
     /// ("translate the selected text, [pause] into Spanish").
+    /// `msSinceVoice`: since the last sound as loud as the command (nil: that tells nothing, as while something plays). Whoever
+    /// says "uhh", or a word the live transcript does not get, is still talking.
     /// In a room where sounds come and go it still ends the turn, about two seconds after the last new word.
     public static func fallbackExtensionMs(
-        pauseMs: Int, msSincePauseHeard: Int, targetMs: Int, msSinceResumed: Int?, msSinceText: Int, fallbackMs: Int
+        pauseMs: Int, msSincePauseHeard: Int, targetMs: Int, msSinceResumed: Int?, msSinceText: Int, msSinceVoice: Int? = nil,
+        fallbackMs: Int
     ) -> Int? {
+        if let msSinceVoice, msSinceVoice < voiceGoesOnMs, msSinceText < longestWithoutWordsMs { return voiceGoesOnMs }
         guard msSinceText < fallbackMs + max(targetMs, 1_000) else { return nil }
         if pauseMs > 0, msSincePauseHeard < 250, pauseMs < targetMs { return targetMs - pauseMs + 100 }
         if let msSinceResumed, msSinceResumed < fallbackMs { return fallbackMs - msSinceResumed }

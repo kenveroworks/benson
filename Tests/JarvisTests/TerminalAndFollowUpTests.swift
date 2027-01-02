@@ -147,7 +147,7 @@ final class TerminalAndFollowUpTests: XCTestCase {
                 ConfirmCopy(summary: $0.summary, reason: $0.reason, preview: $0.preview, isMessage: $0.message != nil, isSensitive: $0.isSensitive, plain: $0.plain)
             }
         }
-        XCTAssertEqual(card(context)?.title, ConfirmCopy.messageQuestion)
+        XCTAssertEqual(card(context)?.title, "Send this?")
         XCTAssertEqual(card(context)?.message, "Claude in notes")
         XCTAssertEqual(card(context)?.detail, "The build failed again")
         context.windowTitle = shell
@@ -216,14 +216,17 @@ final class TerminalAndFollowUpTests: XCTestCase {
             destinationRequested: true
         )
         XCTAssertNotNil(SafetyGate.evaluateRisk(for: returnKey, frontmostApp: "Terminal", webTainted: true, outbound: afterInjected))
-        // The user's own question submitted to Gemini CLI is not.
+        // The user's own question to Gemini CLI has the card of a message, and they may let those go.
         let own = SafetyOutboundContext(
             recentTypedText: "How long is it going to take to finish this if you had to guess?",
             windowTitle: "benson \u{2014} gemini \u{2014} 90\u{00D7}41",
             userDictation: "ask Gemini in this chat how long is it going to take to finish this if you had to guess",
             destinationRequested: true
         )
-        XCTAssertNil(SafetyGate.evaluateRisk(for: returnKey, frontmostApp: "Terminal", webTainted: true, outbound: own))
+        let asked = SafetyGate.evaluateRisk(for: returnKey, frontmostApp: "Terminal", webTainted: true, outbound: own)
+        XCTAssertEqual(asked?.message, own.recentTypedText)
+        XCTAssertEqual(asked?.isSensitive, false)
+        XCTAssertEqual(asked?.sendsTo?.name, "Gemini in the terminal")
     }
 
     // MARK: - "I'll ask ..."

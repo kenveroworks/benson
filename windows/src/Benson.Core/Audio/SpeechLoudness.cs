@@ -12,7 +12,15 @@ public static class SpeechLoudness
     public const float MaybeDb = 3;
     /// <summary>One word can be soft. This much speech has to be heard before it is judged while it goes on.</summary>
     public const double JudgeAfterSeconds = 1.0;
-    /// <summary>The rest of a sentence is short. What may be somebody else is not listened to for longer.</summary>
+    /// <summary>
+    /// What goes on after a command is told a little later: the first words after a pause can be soft. Over one second a person
+    /// is 8 dB quieter than before in 4 of 100 cases, over one and a half in less than 3 (252 pauses of real people).
+    /// </summary>
+    public const double TellRestAfterSeconds = 1.5;
+    /// <summary>
+    /// What may be somebody else, by the voice too, is not listened to for longer. Without a voice to compare with it is heard to
+    /// its end: people are 3 to 8 dB quieter over 4 seconds in 29 of 100 cases (104 longer stretches of the same people).
+    /// </summary>
     public const double MaybeSeconds = 4.0;
 
     /// <summary>
@@ -30,16 +38,20 @@ public static class SpeechLoudness
     /// </summary>
     public static float Of(ReadOnlySpan<short> samples)
     {
-        int n = samples.Length / Frame;
-        if (n < 8) return Nothing;
-        var powers = new double[n];
-        for (int i = 0; i < n; i++)
+        return samples.Length / Frame < 8 ? Nothing : OfFrames(FramePowers(samples));
+    }
+
+    /// <summary>The power of each 20 ms frame, 1 being full scale.</summary>
+    internal static double[] FramePowers(ReadOnlySpan<short> samples)
+    {
+        var powers = new double[samples.Length / Frame];
+        for (int i = 0; i < powers.Length; i++)
         {
             double sum = 0;
             foreach (short s in samples.Slice(i * Frame, Frame)) sum += (double)s * s;
             powers[i] = sum / Frame / (32_768.0 * 32_768.0);
         }
-        return OfFrames(powers);
+        return powers;
     }
 
     /// <param name="powers">The power of each 20 ms frame. They are sorted.</param>

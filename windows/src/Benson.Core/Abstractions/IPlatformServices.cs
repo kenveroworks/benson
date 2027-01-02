@@ -149,6 +149,18 @@ public interface IAccessibilityEngine
     /// <summary>Uncovers the desktop the way the system itself does it. It may be a switch: only for a desktop that is covered. False when that cannot be asked for.</summary>
     bool ShowDesktop() => false;
 
+    /// <summary>Shows every open window at once, the way the system itself does it. It may be a switch. False when that cannot be asked for.</summary>
+    bool ShowAllWindows() => false;
+
+    /// <summary>The shortcut for that view, where there is no other way to ask for it.</summary>
+    IReadOnlyList<string>? KeysForAllWindows => null;
+
+    /// <summary>Whether that view is on screen. Null when the system does not say.</summary>
+    bool? IsShowingAllWindows() => null;
+
+    /// <summary>Closes that view. False when it cannot be asked for: Escape does it then.</summary>
+    bool LeaveAllWindows() => false;
+
     /// <summary>Minimizes every window the user could switch to. False when there was none.</summary>
     bool MinimizeWindows() => false;
 
@@ -200,6 +212,14 @@ public interface IInputInjector : IDisposable
     event Action? PushToTalkDown;
     event Action? PushToTalkUp;
     event Action<PointD>? UserClickObserved;
+
+    /// <summary>Whether <see cref="WatchHands"/> tells anything on this desktop.</summary>
+    bool SeesHands => false;
+    /// <summary>
+    /// While the user shows Benson a task: everything a person does with the mouse and the keyboard, in order. Which letter was typed
+    /// is never told, and Benson's own keys are left out. Null ends it. It must return at once.
+    /// </summary>
+    void WatchHands(Action<Brain.HandMove>? tell) { }
 
     /// <summary>When a person last pressed a key or a mouse button, in the time of <see cref="Environment.TickCount64"/>. 0 when that cannot be seen here.</summary>
     long LastHumanInputAt => 0;
@@ -366,6 +386,9 @@ public interface IScreenVisionEngine : IDisposable
 
     /// <summary>A part of a JPEG picture, as one of its own. Null when it cannot be read.</summary>
     byte[]? Cut(byte[] jpeg, RectI part) => null;
+
+    /// <summary>A JPEG picture in grey and made so small, one byte for each dot. Null when it cannot be read.</summary>
+    byte[]? InGrey(byte[] jpeg, int width, int height) => null;
     Task<ScreenFilmstrip?> BuildRecentScreenFilmstripAsync(
         double windowSeconds = ScreenHistoryPolicy.MaxAgeSeconds,
         bool privacyShieldEnabled = true,
@@ -445,6 +468,8 @@ public interface IAudioCaptureService : IDisposable
     event Action<float[], short[]>? AudioFrameCaptured16k;
     bool IsRunning { get; }
     string? SelectedDeviceId => null;
+    /// <summary>The microphone that is open, which is another one when none was picked or the picked one is gone.</summary>
+    string? ActiveDeviceId => SelectedDeviceId;
     bool PreferBuiltInMicOverBluetooth => true;
     void Start();
     void Stop();
@@ -485,6 +510,8 @@ public interface ISileroVad : IDisposable
 public interface IVoiceModel : IDisposable
 {
     bool IsReady { get; }
+    /// <summary>It is on this computer, in memory or not.</summary>
+    bool IsInstalled => IsReady;
     void WarmLoadIfCached();
     Task<bool> DownloadAndLoadAsync(IProgress<string>? status = null, CancellationToken ct = default);
     float[]? VoiceOf(ReadOnlySpan<short> pcm16k);
@@ -522,6 +549,12 @@ public interface ITtsPlayer : IDisposable
     void GiveWay() => Stop();
 
     void ReopenMicrophone() { }
+
+    /// <summary>Says it for the voices that speak through OpenRouter. Null: the system's voice does.</summary>
+    VoxtralVoice? Voxtral { get => null; set { } }
+
+    /// <summary>A way to the speakers for the voice of a live talk. Null: there is none here.</summary>
+    Live.IPiecePlayer? MakePiecePlayer(IReplyListener listener) => null;
 }
 
 /// <summary>

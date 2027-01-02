@@ -31,13 +31,14 @@ enum ImageModels {
     ]
 
     /// The ones whose key is there.
-    static func there(hasOpenRouterKey: Bool, hasOpenAIKey: Bool) -> [ImageModel] {
-        all.filter { $0.provider == .openRouter ? hasOpenRouterKey : hasOpenAIKey }
+    static func there(hasOpenRouterKey: Bool, hasOpenAIKey: Bool, isPro: Bool = false) -> [ImageModel] {
+        // Benson Pro has one, and its server chooses it.
+        all.filter { $0.provider == .openRouter ? isPro ? $0.id == all[0].id : hasOpenRouterKey : hasOpenAIKey }
     }
 
     /// The one the user picked, when its key is there. Else the first of the provider in use, else of whichever key there is.
-    static func inUse(picked: String?, prefersOpenAI: Bool, hasOpenRouterKey: Bool, hasOpenAIKey: Bool) -> ImageModel? {
-        let there = there(hasOpenRouterKey: hasOpenRouterKey, hasOpenAIKey: hasOpenAIKey)
+    static func inUse(picked: String?, prefersOpenAI: Bool, hasOpenRouterKey: Bool, hasOpenAIKey: Bool, isPro: Bool = false) -> ImageModel? {
+        let there = there(hasOpenRouterKey: hasOpenRouterKey, hasOpenAIKey: hasOpenAIKey, isPro: isPro)
         return there.first { $0.id == picked } ?? there.first { ($0.provider == .openAI) == prefersOpenAI } ?? there.first
     }
 }
@@ -96,7 +97,7 @@ struct ImageRequest: Sendable {
 
     var url: URL {
         switch model.provider {
-        case .openRouter: return URL(string: "https://openrouter.ai/api/v1/images")!
+        case .openRouter: return URL(string: OpenRouterCatalog.baseURL(for: key) + "/images")!
         case .openAI: return URL(string: "https://api.openai.com/v1/images/\(before == nil ? "generations" : "edits")")!
         }
     }
@@ -174,8 +175,9 @@ struct ImageRequest: Sendable {
 
     /// For the user, in plain words.
     static func explain(_ error: any Error) -> String {
+        if let problem = BensonPro.problem(error) { return problem.text }
         switch error {
-        case Problem.noKey: return "Images need an OpenRouter or OpenAI key. Add one in Settings > Model & Keys."
+        case Problem.noKey: return "Images need an OpenRouter or OpenAI key. Add one in Settings > Model."
         case Problem.dailyLimit: return "Today\u{2019}s spending limit is reached."
         case Problem.noPicture: return "No image came back. Try again, or say it in other words."
         case Problem.notKept: return "The image could not be saved on this Mac."
@@ -188,7 +190,7 @@ struct ImageRequest: Sendable {
             if said.contains("must be verified") { return "OpenAI makes images only for organizations it has verified. You can do that in your OpenAI account." }
             if status == 402 || said.contains("insufficient_quota") || said.contains("billing_hard_limit") { return "Your AI account has no credit left." }
             if said.contains("key_limit") { return "Your OpenRouter key has reached its limit." }
-            if status == 404 { return "This image model isn\u{2019}t available for your key. Pick another one in Settings > Model & Keys." }
+            if status == 404 { return "This image model isn\u{2019}t available for your key. Pick another one in Settings > Model." }
             return SideRequest.explain(error)
         case let url as URLError where url.code == .timedOut: return "The image took too long. Try again."
         default: return SideRequest.explain(error)

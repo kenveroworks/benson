@@ -120,12 +120,12 @@ final class VoiceCheckTests: XCTestCase {
         let verifier = SpeakerVerifierController(profilesURL: file)
         XCTAssertNil(verifier.likeness(of: direction(0), deviceID: "desk"))
         verifier.startOver(deviceID: "desk")
-        for _ in 0..<3 { _ = verifier.keep(direction(0), deviceID: "desk") }
+        for _ in 0..<5 { _ = verifier.keep(direction(0), deviceID: "desk") }
         XCTAssertEqual(try XCTUnwrap(verifier.likeness(of: direction(0), deviceID: "headphones")), 1, accuracy: 0.001)
         XCTAssertEqual(try XCTUnwrap(verifier.likeness(of: direction(1), deviceID: "headphones")), 0, accuracy: 0.001)
         // Once it was set up here too, only that counts.
         verifier.startOver(deviceID: "headphones")
-        for _ in 0..<3 { _ = verifier.keep(direction(1), deviceID: "headphones") }
+        for _ in 0..<5 { _ = verifier.keep(direction(1), deviceID: "headphones") }
         XCTAssertEqual(try XCTUnwrap(verifier.likeness(of: direction(0), deviceID: "headphones")), 0, accuracy: 0.001)
         XCTAssertNil(verifier.likeness(of: [1, 0], deviceID: "desk"))
     }

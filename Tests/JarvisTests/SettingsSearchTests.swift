@@ -19,12 +19,44 @@ final class SettingsSearchTests: XCTestCase {
     }
 
     func testWhatMattersMostComesFirst() {
-        XCTAssertEqual(Array(SettingsPage.allCases.prefix(3)), [.modelAndKeys, .voice, .general])
-        XCTAssertEqual(SettingsIndex.all.first, SettingsIndex.provider)
+        XCTAssertEqual(SettingsPage.inSidebar, [.general, .features, .modelAndKeys, .voice, .privacy, .activity])
+        XCTAssertEqual(SettingsIndex.all.first, SettingsIndex.launchAtLogin)
         // The pages follow each other in the search in the order of the sidebar.
         var pages: [SettingsPage] = []
         for entry in SettingsIndex.all where pages.last != entry.page { pages.append(entry.page) }
         XCTAssertEqual(pages, SettingsPage.allCases)
+        // And the features in the order of their cards.
+        var features: [SettingsFeature] = []
+        for case let feature? in SettingsIndex.all.map(\.feature) where features.last != feature { features.append(feature) }
+        XCTAssertEqual(features, SettingsFeature.allCases)
+    }
+
+    /// The words, icons and colours are in the file that all three apps share.
+    func testEveryPageAndFeatureHasItsWordsAndItsIcon() throws {
+        let look = SettingsLook.shared
+        XCTAssertEqual(look.pages.map(\.id), SettingsPage.inSidebar.map(\.lookID))
+        XCTAssertEqual(look.features.map(\.id), SettingsFeature.allCases.map(\.id))
+        // The rest are on the cards.
+        let onCards = ["name", "persona", "login", "update", "fast", "mic", "chime", "names", "see", "click", "keys", "share", "keep", "limit", "log", "report"]
+        XCTAssertEqual(Set(look.icons.keys), Set((look.pages + look.features).map(\.id) + onCards))
+        XCTAssertEqual(SettingsPage.allCases.filter { !$0.advanced.isEmpty }, [.general, .modelAndKeys, .voice], "the pages with an Advanced card say what is behind it")
+        for entry in SettingsIndex.all where entry.isAdvanced { XCTAssertFalse(entry.page.advanced.isEmpty, "\(entry.title) is behind a card that is not there") }
+        for words in look.pages + look.features {
+            XCTAssertFalse(words.title.isEmpty || words.summary.isEmpty, words.id)
+            for text in [words.title, words.summary, words.say ?? "", words.advanced ?? ""] { XCTAssertFalse(text.contains("\u{2014}"), text) }
+        }
+        for (id, icon) in look.icons {
+            XCTAssertEqual(look.colors(of: icon.tone).count, 5, "\(id) has the colour \(icon.tone)")
+            XCTAssertFalse(icon.layers.isEmpty, id)
+            for layer in icon.layers {
+                XCTAssertTrue((layer.fill == nil) != (layer.line == nil), "a layer of \(id) is filled or a line")
+                XCTAssertTrue(["paper", "ink", "tone", "tint"].contains(layer.fill ?? layer.line), id)
+                let path = try XCTUnwrap(SettingsLook.path(layer.d, scale: 1), "\(id): \(layer.d)")
+                XCTAssertTrue(CGRect(x: 0, y: 0, width: 24, height: 24).contains(path.boundingRect), "\(id) is drawn on the square")
+            }
+        }
+        XCTAssertNil(SettingsLook.path("M 1 1 A 2 2", scale: 1), "a step it does not know")
+        XCTAssertNil(SettingsLook.path("M 1", scale: 1), "half a point")
     }
 
     func testEntryLookupByID() {
@@ -100,15 +132,8 @@ final class SettingsSearchTests: XCTestCase {
         func visible(_ provider: LLMProviderChoice, model: String = OpenRouterCatalog.haikuModel) -> [SettingsSearchEntry] {
             SettingsIndex.visibleEntries(provider: provider, openRouterModelID: model)
         }
-        XCTAssertTrue(visible(.openAI).contains(SettingsIndex.openAITerra))
-        XCTAssertFalse(visible(.anthropic).contains(SettingsIndex.openAITerra))
-        XCTAssertTrue(visible(.anthropic).contains(SettingsIndex.serverWebSearch))
-        XCTAssertFalse(visible(.openAI).contains(SettingsIndex.serverWebSearch))
-        XCTAssertTrue(visible(.custom).contains(SettingsIndex.numberedMarks))
-        XCTAssertTrue(visible(.custom).contains(SettingsIndex.clickCoordinates))
-        XCTAssertFalse(visible(.anthropic).contains(SettingsIndex.numberedMarks))
-        XCTAssertFalse(visible(.openRouter).contains(SettingsIndex.numberedMarks), "Claude on OpenRouter reads coordinates well")
-        XCTAssertTrue(visible(.openRouter, model: "deepseek/deepseek-v4-flash").contains(SettingsIndex.numberedMarks))
+        XCTAssertTrue(visible(.custom).contains(SettingsIndex.customEndpoint))
+        XCTAssertFalse(visible(.anthropic).contains(SettingsIndex.customEndpoint))
         XCTAssertTrue(visible(.openRouter).contains(SettingsIndex.openRouterModel))
         XCTAssertFalse(visible(.anthropic).contains(SettingsIndex.openRouterModel))
         XCTAssertTrue(visible(.openAI).contains(SettingsIndex.chatGPTSignIn), "The choice between a key and the plan")
@@ -122,10 +147,18 @@ final class SettingsSearchTests: XCTestCase {
         XCTAssertTrue(visible(.openAI).contains(SettingsIndex.apiKey))
         XCTAssertTrue(SettingsSearch.results(for: "chatgpt", in: visible(.anthropic)).contains(SettingsIndex.provider), "How to find it at first")
         // A search for a row another provider would show finds nothing to point at.
-        XCTAssertTrue(SettingsSearch.results(for: "terra", in: visible(.anthropic)).isEmpty)
-        XCTAssertEqual(SettingsSearch.results(for: "terra", in: visible(.openAI)), [SettingsIndex.openAITerra])
+        XCTAssertFalse(SettingsSearch.results(for: "openrouter model", in: visible(.anthropic)).contains(SettingsIndex.openRouterModel))
+        XCTAssertEqual(SettingsSearch.results(for: "openrouter model", in: visible(.openRouter)).first, SettingsIndex.openRouterModel)
         // The provider row still answers for local models.
         XCTAssertTrue(SettingsSearch.results(for: "ollama", in: visible(.anthropic)).contains(SettingsIndex.provider))
+    }
+
+    func testNothingIsFoundThatIsGone() {
+        for query in ["numbered marks", "click coordinates", "terra", "server-side web search", "background mode", "cdp", "mac audio",
+                      "browser extension", "things to try"] {
+            XCTAssertTrue(SettingsSearch.results(for: query).isEmpty, query)
+        }
+        XCTAssertEqual(Set(SettingsSearch.results(for: "gemini")), [SettingsIndex.live, SettingsIndex.liveModel, SettingsIndex.provider, SettingsIndex.geminiModel])
     }
 
     func testTitleMatchesRankAboveKeywordMatches() {
@@ -139,9 +172,10 @@ final class SettingsSearchTests: XCTestCase {
 
     func testResultsKeepPageOrderForTies() {
         let results = SettingsSearch.results(for: "delete")
-        let order = results.map { SettingsIndex.all.firstIndex(of: $0)! }
+        XCTAssertEqual(results.first, SettingsIndex.keepImages, "it has the word in its name")
+        let order = results.dropFirst().map { SettingsIndex.all.firstIndex(of: $0)! }
         XCTAssertEqual(order, order.sorted())
-        XCTAssertFalse(results.isEmpty)
+        XCTAssertGreaterThan(order.count, 1)
     }
 
     func testPagesMatchByNameOrByASetting() {
@@ -151,17 +185,27 @@ final class SettingsSearchTests: XCTestCase {
         XCTAssertTrue(SettingsSearch.pages(matching: "qwxz").isEmpty)
     }
 
+    func testTheExtraKeyIsNotAskedForWhereOpenRouterDoesTheSame() {
+        for provider in LLMProviderChoice.allCases {
+            let without = SettingsIndex.visibleEntries(provider: provider, openRouterModelID: "")
+            // Benson Pro's server does it there.
+            XCTAssertEqual(without.contains(SettingsIndex.jevKey), provider != .openRouter && provider != .pro, provider.rawValue)
+            let with = SettingsIndex.visibleEntries(provider: provider, openRouterModelID: "", hasJevKey: true)
+            XCTAssertTrue(with.contains(SettingsIndex.jevKey), "one that is saved can be removed")
+        }
+    }
+
     func testAdvancedSettingsAreMarked() {
-        for entry in [SettingsIndex.stopShortcut, SettingsIndex.echoCancellation, SettingsIndex.rememberMacAudio,
-                      SettingsIndex.clickCoordinates, SettingsIndex.helperKeys, SettingsIndex.jevKey, SettingsIndex.terminalCommands,
-                      SettingsIndex.backgroundMode, SettingsIndex.browserCDP] {
+        for entry in [SettingsIndex.pushToTalk, SettingsIndex.echoCancellation, SettingsIndex.jevKey, SettingsIndex.terminalCommands] {
             XCTAssertTrue(entry.isAdvanced, entry.title)
         }
-        // "Local or custom" is a provider now, not a switch under Show advanced.
-        XCTAssertFalse(SettingsIndex.customEndpoint.isAdvanced)
-        XCTAssertFalse(SettingsIndex.wakePhrase.isAdvanced)
-        XCTAssertFalse(SettingsIndex.apiKey.isAdvanced)
-        XCTAssertFalse(SettingsIndex.hiddenApps.isAdvanced)
+        // Where the model comes from has a card. The rows for it are one click further.
+        for entry in [SettingsIndex.provider, SettingsIndex.apiKey, SettingsIndex.customEndpoint, SettingsIndex.transcription, SettingsIndex.downloads] {
+            XCTAssertTrue(entry.isAdvanced, entry.title)
+        }
+        for entry in [SettingsIndex.openRouterModel, SettingsIndex.effort, SettingsIndex.wakePhrase, SettingsIndex.hiddenApps, SettingsIndex.commandBarShortcut] {
+            XCTAssertFalse(entry.isAdvanced, entry.title)
+        }
     }
 
     // MARK: - Navigator
@@ -169,20 +213,44 @@ final class SettingsSearchTests: XCTestCase {
     @MainActor
     func testRevealOpensPageAdvancedAndScrollTarget() {
         let navigator = SettingsNavigator()
-        navigator.reveal(SettingsIndex.echoCancellation)
-        XCTAssertEqual(navigator.page, .voice)
-        XCTAssertTrue(navigator.isAdvancedExpanded(.voice))
-        XCTAssertEqual(navigator.scrollTarget, SettingsIndex.echoCancellation.id)
-        XCTAssertEqual(navigator.highlightedID, SettingsIndex.echoCancellation.id)
-        XCTAssertEqual(navigator.sidebarSelection, .result(SettingsIndex.echoCancellation.id))
+        navigator.reveal(SettingsIndex.pushToTalk)
+        XCTAssertEqual(navigator.page, .general)
+        XCTAssertTrue(navigator.isAdvancedExpanded(.general))
+        XCTAssertEqual(navigator.scrollTarget, SettingsIndex.pushToTalk.id)
+        XCTAssertEqual(navigator.highlightedID, SettingsIndex.pushToTalk.id)
+        XCTAssertEqual(navigator.sidebarSelection, .result(SettingsIndex.pushToTalk.id))
+
+        navigator.reveal(SettingsIndex.mascot)
+        XCTAssertFalse(navigator.isAdvancedExpanded(.general), "its card is on the page itself")
+        navigator.setAdvancedExpanded(.general, true)
+        navigator.select(.page(.general))
+        XCTAssertFalse(navigator.isAdvancedExpanded(.general), "a click in the sidebar leads back to the cards")
 
         navigator.reveal(SettingsIndex.wakePhrase)
         XCTAssertEqual(navigator.page, .voice)
-        XCTAssertTrue(navigator.isAdvancedExpanded(.voice), "revealing a common setting leaves advanced as it was")
 
         navigator.select(.page(.about))
         XCTAssertEqual(navigator.page, .about)
-        XCTAssertEqual(navigator.sidebarSelection, .page(.about))
+        XCTAssertNil(navigator.sidebarSelection, "About is opened by the version below the sidebar")
+    }
+
+    @MainActor
+    func testASettingOfAFeatureOpensItsOwnPage() {
+        let navigator = SettingsNavigator()
+        navigator.reveal(SettingsIndex.keepImages)
+        XCTAssertEqual(navigator.page, .features)
+        XCTAssertEqual(navigator.feature, .images)
+        XCTAssertEqual(navigator.scrollTarget, SettingsIndex.keepImages.id)
+        navigator.show(.features)
+        XCTAssertNil(navigator.feature, "back to the cards")
+        navigator.open(.phone)
+        XCTAssertEqual(navigator.feature, .phone)
+        XCTAssertEqual(navigator.sidebarSelection, .page(.features))
+        navigator.reveal(SettingsIndex.wakePhrase)
+        XCTAssertNil(navigator.feature)
+        for (words, feature) in [("ramble", SettingsFeature.ramble), ("guide me", .guide), ("qr", .phone), ("skills", .skills), ("milk", nil)] {
+            XCTAssertEqual(SettingsSearch.results(for: words).first?.feature, feature, words)
+        }
     }
 
     @MainActor
@@ -194,6 +262,29 @@ final class SettingsSearchTests: XCTestCase {
         navigator.searchText = ""
         navigator.searchChanged()
         XCTAssertEqual(navigator.sidebarSelection, .page(.modelAndKeys))
+    }
+
+    // MARK: - Cards
+
+    /// The rows come out even: no card stands alone below three others.
+    func testTheCardsOfARowComeOutEven() {
+        func columns(_ count: Int, _ width: CGFloat, _ minimum: CGFloat = 146) -> Int { CardGrid.columns(count, width: width, minimum: minimum, spacing: 11) }
+        XCTAssertEqual(columns(3, 440), 2, "too narrow for three")
+        XCTAssertEqual(columns(3, 460), 3)
+        XCTAssertEqual(columns(4, 500), 2, "not three and one")
+        XCTAssertEqual(columns(4, 640), 4)
+        XCTAssertEqual(columns(3, 900), 3, "never more than there are")
+        XCTAssertEqual(columns(12, 700, 184), 3)
+        XCTAssertEqual(columns(12, 860, 184), 4)
+        XCTAssertEqual(columns(5, 640), 4)
+        XCTAssertEqual(columns(2, 100), 1)
+        XCTAssertEqual(columns(3, .infinity), 3)
+    }
+
+    @MainActor func testTheKeysOfAShortcutAreDrawnOneByOne() {
+        XCTAssertEqual(AppState.standardHotkey(for: .talk).caps, ["\u{2325}", "Space"])
+        XCTAssertEqual(AppState.standardHotkey(for: .stop).caps, ["\u{2325}", "Esc"])
+        XCTAssertEqual(AppState.standardHotkey(for: .talk).caps.joined(), AppState.standardHotkey(for: .talk).glyphs)
     }
 
     // MARK: - Local model sizes

@@ -178,7 +178,7 @@ public sealed class CdpBrowserClient : IDisposable
         }
         if (cdpPort is not { } port)
         {
-            return new ToolExecResult(false, "Browser CDP is disabled in Settings");
+            return new ToolExecResult(false, "Browser CDP is off");
         }
 
         var (ok, fullJson, errOrSummary) = await SendCommandAsync(

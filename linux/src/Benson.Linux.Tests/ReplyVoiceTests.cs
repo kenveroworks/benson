@@ -1,5 +1,10 @@
+using System.Net;
+using System.Runtime.InteropServices;
 using Benson.Core.Abstractions;
+using Benson.Core.Audio;
 using Benson.Core.Models;
+using Benson.Core.Security;
+using Benson.Core.State;
 using Benson.Linux.Platform.Audio;
 using NUnit.Framework;
 
@@ -122,6 +127,50 @@ public sealed class ReplyVoiceTests
         stage.GoesOn.Set();
         stage.Grows("Your bus leaves at nine. It");
         stage.Tells("closed | Your bus leaves at nine. | open");
+    }
+
+    private sealed class Mistral(Func<int> status) : HttpMessageHandler
+    {
+        public int Asked;
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref Asked);
+            short[] sound = [.. Enumerable.Repeat((short)4_000, 7_000)];
+            return Task.FromResult(new HttpResponseMessage((HttpStatusCode)status()) { Content = new ByteArrayContent(MemoryMarshal.AsBytes(sound.AsSpan()).ToArray()) });
+        }
+    }
+
+    /// <summary>Voxtral's sentences come in pieces, each is asked for once, and the microphone is closed from the first to the last.</summary>
+    [Test]
+    public void VoxtralSpeaksASentenceAsItComesIn()
+    {
+        string folder = Directory.CreateTempSubdirectory("benson-voxtral-").FullName;
+        try
+        {
+            var secrets = new InMemorySecretStore();
+            secrets.Save("made-up", SecretAccount.OpenRouter);
+            var state = new AppState(secrets, false, Path.Combine(folder, "settings.json"), Path.Combine(folder, "events.log"));
+            var mistral = new Mistral(() => 200);
+            List<string> story = [];
+            void Tell(string what) { lock (story) story.Add(what); }
+            string[] Story() { lock (story) return [.. story]; }
+            int heard = 0;
+            using var voice = new LinuxTtsPlayer
+            {
+                Voxtral = new VoxtralVoice(state, new HttpClient(mistral)),
+                Stage = (static _ => Task.FromResult<short[]?>(null), (piece, isOver) =>
+                {
+                    Interlocked.Add(ref heard, piece.Length);
+                    return !isOver();
+                })
+            };
+            voice.Speak(Whole, DarianVoiceChoice.Jane, closed => Tell(closed ? "closed" : "open"));
+            for (int i = 0; i < 400 && !Story().Contains("open"); i++) Thread.Sleep(10);
+            Assert.That(Story(), Is.EqualTo(new[] { "closed", "open" }));
+            Assert.That(heard, Is.EqualTo(mistral.Asked * 7_000), "nothing is lost and nothing is heard twice");
+            Assert.That(mistral.Asked, Is.InRange(1, 3));
+        }
+        finally { Directory.Delete(folder, true); }
     }
 
     [Test]

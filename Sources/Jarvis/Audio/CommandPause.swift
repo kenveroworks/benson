@@ -40,6 +40,11 @@ struct FinalPassCover: Equatable, Sendable {
     var windowSamples: Int
     /// The last speech the voice detector had heard by then.
     var lastSpeechCursor: Int64
+    /// Ring cursor where what it heard ends.
+    var end: Int64 = .max
+
+    /// Whether the soft end of the last word ("sheets") came after it began, which it has not heard then.
+    func misses(softEnd: Int64) -> Bool { softEnd - 800 > end }
 
     /// Whether only quiet has followed. A word the voice detector heard since then would be missing.
     func isWhole(sessionGen: Int, windowStart: Int64, lastSpeechCursor: Int64) -> Bool {

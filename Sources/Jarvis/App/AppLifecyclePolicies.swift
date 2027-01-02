@@ -192,33 +192,8 @@ public enum PermissionRepair {
     }
 }
 
-/// Example commands shown in onboarding, Settings and the command bar placeholder.
+/// What the empty command bar says, one after the other.
 public enum ThingsToTry {
-    public struct Example: Equatable, Identifiable, Sendable {
-        public let phrase: String
-        public let note: String
-        public var id: String { phrase }
-    }
-
-    public static var examples: [Example] { [
-        Example(phrase: "\(AssistantName.current), open YouTube", note: "Instant, handled on your Mac"),
-        Example(phrase: "What is this?", note: "Explains what is under your cursor"),
-        Example(phrase: "Summarize this page", note: "Reads the screen and answers in a card"),
-        Example(phrase: "In the background, find out when the next SpaceX launch is", note: "Works in the corner while you carry on"),
-        Example(phrase: "Tell me when this download is done", note: "Keeps an eye on it for you"),
-        Example(phrase: "Every weekday at 9, open my mail", note: "Does it by itself from then on"),
-        Example(phrase: "Make me a small pomodoro timer", note: "An app of your own, in its own window"),
-        Example(phrase: "Reply to the last email and say thanks", note: "A multi-step task across apps"),
-        Example(phrase: "Type in the chat: running late", note: "Types as you speak"),
-        Example(phrase: "Scroll down... more... up", note: "Keeps going without the wake word"),
-        Example(phrase: "Undo that", note: "Rewinds \(AssistantName.current)'s last reversible actions"),
-        Example(phrase: "Remember that I use Apple Mail for email", note: "Saved to memory.md on your Mac"),
-        Example(phrase: "When I say good morning, open Mail then open Calendar", note: "Creates a voice shortcut")
-    ] }
-
-    /// How to stop Benson, in one line. Shown wherever examples are shown.
-    public static var howToStop: String { "To stop \(AssistantName.current): press Esc twice, say \"stop\", or click the square on the pill." }
-
     /// Short typed examples that rotate in the command bar placeholder.
     public static func commandBarPlaceholders(name: String) -> [String] { [
         "Ask \(name) anything…",

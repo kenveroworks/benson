@@ -3062,6 +3062,11 @@ public final class ScreenVisionEngine: @unchecked Sendable {
         lock.withLock { latestRawHash }
     }
 
+    /// The same, 0 while nothing keeps it up to date.
+    func liveRingHash() -> UInt64 {
+        lock.withLock { liveStream != nil && !isStreamSuspended ? latestRawHash : 0 }
+    }
+
     private func quickDisplayHash(windowFrame: CGRect? = nil, cursorGlobalPoint: CGPoint?) async -> UInt64? {
         if await ProtectedPlayback.shared.blocksCapture() { return nil }
         guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),

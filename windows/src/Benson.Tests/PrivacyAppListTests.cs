@@ -177,7 +177,7 @@ public sealed class PrivacyAppListTests
         Assert.That(SensitiveSites.Match("youtube.com", user), Is.Null);
         Assert.That(SensitiveSites.Match("youtube.com", []), Is.Null);
         Assert.That(SensitiveSites.Refusal(SensitiveSiteMatch.BuiltIn), Is.EqualTo("Benson doesn't work on bank or password manager sites."));
-        Assert.That(SensitiveSites.Refusal(SensitiveSiteMatch.HiddenByUser), Is.EqualTo("Benson doesn't work on sites you hide in Privacy & Safety."));
+        Assert.That(SensitiveSites.Refusal(SensitiveSiteMatch.HiddenByUser), Is.EqualTo("Benson doesn't work on sites you hide in Privacy."));
         Assert.That(SensitiveSites.UserSites(["1Password", "https://www.mybank.com/x", "MYBANK.com", "notes.app.example.org"]),
             Is.EqualTo(new[] { "mybank.com", "notes.app.example.org" }));
     }

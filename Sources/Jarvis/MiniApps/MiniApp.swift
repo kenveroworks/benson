@@ -28,7 +28,8 @@ struct MiniApp: Codable, Equatable, Identifiable, Sendable {
         var text: String {
             switch self {
             case .noPage: return "The AI did not write an app."
-            case .cutOff, .tooBig: return "The app got too big. Ask for something smaller."
+            case .cutOff: return "The AI did not get the app finished. Try again, or ask for something smaller."
+            case .tooBig: return "The app got too big. Ask for something smaller."
             case .dailyLimit: return "Today\u{2019}s spending limit is reached."
             }
         }

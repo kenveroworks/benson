@@ -974,7 +974,7 @@ public static class VoiceEndpointPolicy
             low = low[..^" please".Length].Trim(EdgeTrimChars);
         }
 
-        if (lex.InstantCommands.Contains(low)) return true;
+        if (lex.InstantCommands.Contains(low) || Brain.SystemViews.Asked(low) is not null) return true;
 
         foreach (var prefix in lex.Endpoint.InstantNavigationPrefixes)
         {
@@ -1055,15 +1055,34 @@ public static class VoiceEndpointPolicy
     }
 
     /// <summary>
+    /// A request of this many words that was taken for finished twice, and went on both times, is being dictated: it has a pause
+    /// for breath every few words. At each of them the model would start for nothing, and the bar would stop showing that Benson
+    /// listens, so the next pause has to be a longer one.
+    /// </summary>
+    internal static int TargetSilenceMs(int target, int goesOnAfter, int words) =>
+        goesOnAfter >= 2 && words >= 12 ? Math.Max(target, MidThoughtPauseMs) : target;
+
+    /// <summary>A voice that made a sound this short a time ago has not stopped: gaps inside a sentence are shorter, pauses longer.</summary>
+    private const int VoiceGoesOnMs = 200;
+
+    /// <summary>Speech without a single new word for this long is not a request any more.</summary>
+    private const int LongestWithoutWordsMs = 5_000;
+
+    /// <summary>
     /// How much longer the fallback timer waits when it runs out: null ends the turn now. It is there for rooms too loud
-    /// to hear a pause in. While pauses are heard, <see cref="TargetSilenceMs"/> decides and the timer stands back: a
-    /// pause that is still too short is left to run on, and speech that went on without new words yet is not cut
-    /// ("translate the selected text, [pause] into Spanish").
+    /// to hear a pause in. While pauses are heard, <see cref="TargetSilenceMs(string, Context, VoiceLexicon.Resolved?)"/> decides and
+    /// the timer stands back: a pause that is still too short is left to run on, and speech that went on without new words yet is
+    /// not cut ("translate the selected text, [pause] into Spanish").
     /// In a room where sounds come and go it still ends the turn, about two seconds after the last new word.
     /// </summary>
+    /// <param name="msSinceVoice">
+    /// Since the last sound as loud as the command (null: that tells nothing, as while something plays). Whoever says "uhh", or a
+    /// word the live transcript does not get, is still talking.
+    /// </param>
     public static int? FallbackExtensionMs(
-        int pauseMs, int msSincePauseHeard, int targetMs, int? msSinceResumed, int msSinceText, int fallbackMs)
+        int pauseMs, int msSincePauseHeard, int targetMs, int? msSinceResumed, int msSinceText, int fallbackMs, int? msSinceVoice = null)
     {
+        if (msSinceVoice < VoiceGoesOnMs && msSinceText < LongestWithoutWordsMs) return VoiceGoesOnMs;
         if (msSinceText >= fallbackMs + Math.Max(targetMs, 1_000)) return null;
         if (pauseMs > 0 && msSincePauseHeard < 250 && pauseMs < targetMs) return targetMs - pauseMs + 100;
         if (msSinceResumed is { } resumed && resumed < fallbackMs) return fallbackMs - resumed;

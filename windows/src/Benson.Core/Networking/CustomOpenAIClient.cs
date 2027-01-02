@@ -163,13 +163,15 @@ public sealed class CustomOpenAIClient : IJarvisLLMClient
         string finalBody;
         if ((status is 400 or 422) && (caps.ForceToolChoice || caps.IncludeReasoningEffort || caps.IncludeThinkingToggle))
         {
+            ThrowIfNotTheRequest(endpointUri, status, body, payload.ApiKey);
+            bool keepsEffort = KeepsEffort(endpointUri, caps);
             _capabilities.AddOrUpdate(
                 key,
-                new EndpointCapabilities(ForceToolChoice: false, IncludeReasoningEffort: false, SupportsStreaming: true, IncludeThinkingToggle: false),
-                (_, existing) => existing with { ForceToolChoice = false, IncludeReasoningEffort = false, IncludeThinkingToggle = false });
+                new EndpointCapabilities(ForceToolChoice: false, IncludeReasoningEffort: keepsEffort, SupportsStreaming: true, IncludeThinkingToggle: false),
+                (_, existing) => existing with { ForceToolChoice = false, IncludeReasoningEffort = keepsEffort, IncludeThinkingToggle = false });
 
             var retry = await SendRequestAsync(
-                payload, endpointUri, forceToolChoice: false, includeReasoningEffort: false, includeThinkingToggle: false, isLocal, ct).ConfigureAwait(false);
+                payload, endpointUri, forceToolChoice: false, includeReasoningEffort: keepsEffort, includeThinkingToggle: false, isLocal, ct).ConfigureAwait(false);
             if (retry.Status is < 200 or >= 300)
                 throw LLMClientException.HttpError(retry.Status, LlmNetworking.ScrubErrorBody(retry.Body, payload.ApiKey));
             finalBody = retry.Body;
@@ -239,11 +241,12 @@ public sealed class CustomOpenAIClient : IJarvisLLMClient
 
             if ((status is 400 or 422) && (activeCaps.ForceToolChoice || activeCaps.IncludeReasoningEffort || activeCaps.IncludeThinkingToggle))
             {
-                _ = await LlmNetworking.ReadLimitedErrorBodyAsync(resp.Content, 4096, ct).ConfigureAwait(false);
+                string refusal = await LlmNetworking.ReadLimitedErrorBodyAsync(resp.Content, 4096, ct).ConfigureAwait(false);
+                ThrowIfNotTheRequest(endpointUri, status, refusal, payload.ApiKey);
                 resp.Dispose();
                 var relaxed = new EndpointCapabilities(
                     ForceToolChoice: false,
-                    IncludeReasoningEffort: false,
+                    IncludeReasoningEffort: KeepsEffort(endpointUri, activeCaps),
                     SupportsStreaming: true,
                     IncludeThinkingToggle: false);
                 _capabilities[key] = relaxed;
@@ -254,7 +257,8 @@ public sealed class CustomOpenAIClient : IJarvisLLMClient
 
             if (status is 400 or 422)
             {
-                _ = await LlmNetworking.ReadLimitedErrorBodyAsync(resp.Content, 4096, ct).ConfigureAwait(false);
+                string refusal = await LlmNetworking.ReadLimitedErrorBodyAsync(resp.Content, 4096, ct).ConfigureAwait(false);
+                ThrowIfNotTheRequest(endpointUri, status, refusal, payload.ApiKey);
                 _capabilities[key] = new EndpointCapabilities(
                     ForceToolChoice: false,
                     IncludeReasoningEffort: false,
@@ -276,7 +280,8 @@ public sealed class CustomOpenAIClient : IJarvisLLMClient
             var argBuffer = new StringBuilder(512);
             var textBuffer = new StringBuilder(256);
             LLMTokenUsage? usage = null;
-            bool wasCutOff = false;
+            bool wasCutOff = false, isGemini = GeminiCatalog.IsGeminiEndpoint(endpointUri);
+            string? firstCall = null;
 
             void HandleSsePayload(string data)
             {
@@ -317,6 +322,9 @@ public sealed class CustomOpenAIClient : IJarvisLLMClient
                                     continue;
                                 int tcIdx = TryGetInt(tc, "index") ?? 0;
                                 if (tcIdx != 0)
+                                    continue;
+                                // Google numbers every call in a reply 0, and each has an id of its own.
+                                if (isGemini && TryGetString(tc, "id") is { Length: > 0 } call && call != (firstCall ??= call))
                                     continue;
                                 if (tc.TryGetProperty("function", out var fn) &&
                                     fn.ValueKind == JsonValueKind.Object &&
@@ -400,6 +408,17 @@ public sealed class CustomOpenAIClient : IJarvisLLMClient
         }
     }
 
+    /// <summary>Google says with HTTP 400 that it does not know a key, or does not serve this country. Asking for less changes neither.</summary>
+    private static void ThrowIfNotTheRequest(Uri endpointUri, int status, string body, string apiKey)
+    {
+        if (GeminiCatalog.IsGeminiEndpoint(endpointUri) && (GeminiCatalog.IsKeyProblem(status, body) || GeminiCatalog.IsPlaceProblem(status, body)))
+            throw LLMClientException.HttpError(status, LlmNetworking.ScrubErrorBody(body, apiKey));
+    }
+
+    /// <summary>Gemini thinks long when it is told nothing, so it goes without the named tool first.</summary>
+    private static bool KeepsEffort(Uri endpointUri, EndpointCapabilities tried) =>
+        GeminiCatalog.IsGeminiEndpoint(endpointUri) && tried is { ForceToolChoice: true, IncludeReasoningEffort: true };
+
     private static bool WasCutOff(JsonElement choices) =>
         choices.ValueKind == JsonValueKind.Array && choices.GetArrayLength() > 0 && choices[0].ValueKind == JsonValueKind.Object && TryGetString(choices[0], "finish_reason") == "length";
 
@@ -461,7 +480,9 @@ public sealed class CustomOpenAIClient : IJarvisLLMClient
         HttpContent body = LlmNetworking.CreateSortedJsonContent(BuildRequestNode(
             payload, forceToolChoice, includeReasoningEffort, isLocal, stream: acceptSse, includeThinkingToggle: includeThinkingToggle,
             disableThinking: DeepSeekCatalog.IsDeepSeekEndpoint(endpointUri)));
-        return CreateRequest(endpointUri, payload.ApiKey, body, acceptSse);
+        var request = CreateRequest(endpointUri, payload.ApiKey, body, acceptSse);
+        BensonPro.Mark(request, payload.Command, payload.IsBeside);
+        return request;
     }
 
     /// <summary>
@@ -532,12 +553,13 @@ public sealed class CustomOpenAIClient : IJarvisLLMClient
             }
             : JsonValue.Create("auto")!;
 
-        bool isOpenRouter = OpenRouterCatalog.IsOpenRouter(ResolvedEndpointUrl(payload.CustomBaseUrl));
+        var endpoint = ResolvedEndpointUrl(payload.CustomBaseUrl);
+        bool isOpenRouter = OpenRouterCatalog.IsOpenRouter(endpoint), isGemini = GeminiCatalog.IsGeminiEndpoint(endpoint);
         var routing = isOpenRouter ? OpenRouterRouting.For(payload.ModelId).PreferringLatency : default;
         // A model on this computer often has little room for the request and the reply together. Thinking counts as well,
-        // and DeepSeek has used 6,000 tokens for it.
+        // and DeepSeek has used 6,000 tokens for it. Gemini never stops thinking.
         int maxTokens = payload.Room(
-            routing.FastestFirst ? 16384
+            routing.FastestFirst || isGemini ? 16384
             : isLocal && payload.ReasoningEffort is not (ReasoningEffortLevel.High or ReasoningEffortLevel.Max) ? 2048 : 4096);
 
         var root = new JsonObject
@@ -563,8 +585,9 @@ public sealed class CustomOpenAIClient : IJarvisLLMClient
 
         // A model that is told nothing thinks as long as its maker chose, often a lot, and Fast would be slow then.
         // OpenRouter fits the word to the model, or leaves it out.
-        if (includeReasoningEffort && !disableThinking && (payload.ReasoningEffort.CustomOpenAIValue(isLocal) ?? (isOpenRouter ? "low" : null)) is { } effort)
-            root["reasoning_effort"] = effort;
+        string? word = isGemini ? GeminiCatalog.Effort(payload.ModelId, payload.ReasoningEffort) : payload.ReasoningEffort.CustomOpenAIValue(isLocal) ?? (isOpenRouter ? "low" : null);
+        if (includeReasoningEffort && !disableThinking && word is not null)
+            root["reasoning_effort"] = word;
 
         routing.AddTo(root);
 
@@ -580,7 +603,11 @@ public sealed class CustomOpenAIClient : IJarvisLLMClient
             root["thinking"] = new JsonObject { ["type"] = "disabled" };
 
         if (stream)
+        {
             root["stream"] = true;
+            // Google counts the tokens of a streamed reply only when asked.
+            if (isGemini) root["stream_options"] = new JsonObject { ["include_usage"] = true };
+        }
 
         return root;
     }
@@ -725,6 +752,8 @@ public sealed class CustomOpenAIClient : IJarvisLLMClient
 
         int uncachedIn = Math.Max(0, totalIn - cachedRead);
         int output = TryGetInt(u, "completion_tokens") ?? 0;
+        // What it thought is paid for as well, and may only be in the total.
+        if (GeminiCatalog.IsGeminiEndpoint(endpointUri)) output = Math.Max(output, (TryGetInt(u, "total_tokens") ?? 0) - totalIn);
         // OpenRouter reports the real charge; everything else gets the token-based estimate.
         double usd = OpenRouterCatalog.ReportedCostUsd(u, endpointUri)
             ?? JarvisPrompts.EstimateCostUsd(modelId, uncachedIn, cachedRead, 0, output, isLocal);

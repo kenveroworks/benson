@@ -35,6 +35,7 @@ internal sealed unsafe class PulseAudioCaptureService : IAudioCaptureService
     public string? SelectedDeviceId { get { lock (_lock) return _selectedDeviceId; } }
     public bool PreferBuiltInMicOverBluetooth { get { lock (_lock) return _preferBuiltIn; } }
     public string? ActiveDeviceName { get; private set; }
+    public string? ActiveDeviceId { get; private set; }
 
     public void ConfigureInputDevice(string? selectedDeviceId, bool preferBuiltInMicOverBluetooth)
     {
@@ -137,6 +138,7 @@ internal sealed unsafe class PulseAudioCaptureService : IAudioCaptureService
             }
 
             ActiveDeviceName = device ?? "System default";
+            ActiveDeviceId = device ?? _devices.GetDefaultInputDevice()?.Id;
             if (_failureReported)
             {
                 _failureReported = false;

@@ -154,6 +154,33 @@ public sealed partial class JarvisOrchestrator
         }
     }
 
+    /// <summary>How long nobody has said anything before a message goes that Benson does not ask about.</summary>
+    internal const int QuietBeforeSendingMs = 2_500;
+    /// <summary>Somebody else who talks on and on does not hold it back for ever: then Benson asks.</summary>
+    private const int LongestWaitToSendMs = 30_000;
+
+    private enum MoreWords { None, ForTheMessage, NoEnd }
+
+    /// <summary>
+    /// Before a message goes, or is asked about. A pause is not the end of what the user has to say: what comes after it
+    /// belongs to the message, and a card that opened now would miss its first words.
+    /// </summary>
+    private async Task<MoreWords> MoreIsSaidAsync(StepRun run, int quietMs, CancellationToken ct)
+    {
+        long began = Environment.TickCount64, heardAt = long.MinValue;
+        if (run.Tracker.LastWordAt is { } last) heardAt = began - (long)(DateTimeOffset.UtcNow - last).TotalMilliseconds;
+        lock (_lock) heardAt = Math.Max(heardAt, _steeredAt);
+        while (true)
+        {
+            if (HasPendingSteering()) return MoreWords.ForTheMessage;
+            long now = Environment.TickCount64;
+            if (IsHearingNewerWords) heardAt = now;
+            else if (heardAt == long.MinValue || now - heardAt >= quietMs) return MoreWords.None;
+            if (now - began >= LongestWaitToSendMs) return MoreWords.NoEnd;
+            await Task.Delay(40, ct).ConfigureAwait(false);
+        }
+    }
+
     /// <summary>
     /// Before an answer is shown. When newer words turn out to be for Benson, the answer is thought over with them instead.
     /// </summary>

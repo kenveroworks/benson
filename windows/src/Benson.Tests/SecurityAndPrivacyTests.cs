@@ -121,6 +121,19 @@ public sealed class SecurityAndPrivacyTests
         }
     }
 
+    /// <summary>Benson never opens itself or a window of the system. Itself is no danger to the task, which goes on and says where its settings are.</summary>
+    [TestCase("Benson", true)]
+    [TestCase("benson.exe", true)]
+    [TestCase("com.kenveroworks.benson", true)]
+    [TestCase("consent.exe", false)]
+    [TestCase("CredentialUIBroker", false)]
+    public void OpeningBensonIsNeverDone_AndNoDanger(string target, bool isOwn)
+    {
+        var risk = SafetyGate.EvaluateRisk(new ActionStep { Op = "open_app", Target = target });
+        Assert.That(risk?.HardBlocked, Is.True, target);
+        Assert.That(risk!.IsOwnWindow, Is.EqualTo(isOwn), target);
+    }
+
     [Test]
     public void TheModelIsToldWhichHiddenWindowIsBensonsOwn()
     {

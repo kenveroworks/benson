@@ -41,7 +41,12 @@ public readonly record struct TopBarScreen(string Key, RectD Frame, RectD WorkAr
 /// <summary>Where the bar rests, for all that follows it: its window, its cards and the reply.</summary>
 /// <param name="Bar">The resting bar in pixels, without a shadow.</param>
 /// <param name="OpensAbove">It is in the lower half of its display, so cards open above it.</param>
-public readonly record struct TopBarPlace(TopBarScreen Screen, RectD Bar, bool OpensAbove);
+/// <param name="ListHeight">How far the to-do list and the line with a tip go on from the bar, in points. 0 while there are none.</param>
+public readonly record struct TopBarPlace(TopBarScreen Screen, RectD Bar, bool OpensAbove, double ListHeight = 0)
+{
+    /// <summary>The bar and its to-do list: what opens at the bar opens after it.</summary>
+    public RectD WithList => OpensAbove ? Bar with { Y = Bar.Y - ListHeight * Screen.Scale, Height = Bar.Height + ListHeight * Screen.Scale } : Bar with { Height = Bar.Height + ListHeight * Screen.Scale };
+}
 
 /// <summary>The maths behind placing, dragging and snapping the bar, all in pixels.</summary>
 public static class TopBarGeometry
@@ -191,6 +196,9 @@ public sealed class TopBarPlacer(AppState state)
 
     public bool IsDragging => _dragged is not null;
 
+    /// <summary>How tall the to-do list at the bar is, in points.</summary>
+    public double ListHeight { get; set; }
+
     /// <summary>The bar may go to another display now. While it does something it stays where it is.</summary>
     public void Release() => _kept = null;
 
@@ -206,6 +214,7 @@ public sealed class TopBarPlacer(AppState state)
             _kept = screen.Key;
             place = Placed(screen, TopBarGeometry.BarFrame(state.TopBarSpotOn(screen.Key), bar, screen));
         }
+        place = place.Value with { ListHeight = ListHeight };
         state.TopBarPlace = place;
         return place;
     }

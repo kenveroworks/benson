@@ -1,14 +1,15 @@
 import Foundation
 
-/// When a send needs no question first (pure, testable).
+/// Whose words a message is made of (pure, testable).
 ///
-/// A message to a person is typed where it goes, and then Benson asks whether to send it: the user hears "text Anna
-/// I'm late" become a real message and gets to say whether it is right. Only a prompt to an AI assistant (Gemini,
-/// ChatGPT, Claude and the like) goes at once, and only when it is plainly the user's own:
+/// Every message is typed where it goes, and then Benson asks whether to send it: a pause in the middle of a sentence must
+/// not send half of it. Without a question goes only what the user said to send, and what goes to a place they let it send
+/// to (`SendPlace`). A prompt to an AI assistant (Gemini, ChatGPT, Claude and the like) is plainly the user's own when:
 /// - the text is the user's own words (dictated in this command or a recent one) and the site or app is one they asked
 ///   for; or
 /// - they asked to have something passed on, and the text is that, reworded (`isUsersRequest`).
-/// What Benson read on a page or on the screen is neither, and neither is a risky order the user did not give.
+/// What Benson read on a page or on the screen is neither, and neither is a risky order the user did not give: after someone
+/// else's words that is never let go.
 /// The hard-block list is never affected.
 public enum OutboundSendPolicy {
     /// AI assistant sites: a prompt sent there is not a message to a person. One list for the whole app.
@@ -218,8 +219,14 @@ public enum OutboundSendPolicy {
         return ws[(at + 1)...].allSatisfy { ["it", "that", "this", "them", "now", "please", "then", "thanks", "off", "away", "benson"].contains($0) }
     }
 
-    /// True when this is a prompt to an AI assistant and plainly the user's own (see the type doc), so it is sent
-    /// without asking.
+    /// "Tell Claude that the tests pass. Send it.": the last sentence is the word to send what the others say.
+    static func endsWithSend(_ command: String) -> Bool {
+        let sentences = command.split { ".!?".contains($0) }.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        guard sentences.count > 1, let last = sentences.last else { return false }
+        return ["send", "post"].contains(words(last).first ?? "") && saysSend(last)
+    }
+
+    /// True when this is a prompt to an AI assistant and plainly the user's own (see the type doc).
     public static func isUserRequestedSend(
         typedText: String,
         userDictation: String,
@@ -229,8 +236,19 @@ public enum OutboundSendPolicy {
         toAssistant && destinationRequested && textIsUserDictation(typedText, dictated: userDictation)
     }
 
-    /// The step result the model gets when the user answered the question about a message with something else.
-    static let notSentYetNote = "NOT SENT: the message is still typed there. Benson asked the user whether to send it, and LIVE USER STEERING is their answer. If they are happy with it, press Send again. If they want it different, replace the whole text (in a terminal, ctrl+u clears the line), then press Send: Benson asks again."
+    /// The step result the model gets when the user said something else before a message went.
+    static let notSentYetNote = "NOT SENT: the message is still typed there, and LIVE USER STEERING is what the user said before it could go. If they go on with it, type only what is new, at its end, then press Send. If they want it different, replace the whole text (in a terminal, ctrl+u clears the line), then press Send. If they are happy with it, or it was not said to you, press Send again. Benson asks them each time."
+
+    /// What the user wants after they changed a message on its card. Their words come as the result of a step, like all text that
+    /// is no order.
+    static let editedOrder = "Change the message to what I wrote on your question, then send it."
+    static let editedNote = "NOT SENT: the user rewrote your message on the question. What is typed there now is your old text, which they do not want. What they wrote is the text under NEW MESSAGE in LAST ACTION RESULTS. Replace all that is typed there with exactly that text (in a terminal, ctrl+u clears the line), word for word and with the same line breaks, then press Send. Change nothing in it."
+    static func newMessage(_ words: String) -> String { "NEW MESSAGE:\n\(words)" }
+
+    static func isNotSentYet(_ note: String) -> Bool { note == notSentYetNote || note == editedNote }
+
+    /// The user went on talking while a message was being written.
+    static let stillTypedNote = "STILL TYPED: what you wrote is in its field and not sent. If they go on with it, type only what is new, at its end. To change what is there, replace the whole text (in a terminal, ctrl+u clears the line). Never type it a second time behind itself."
 
     /// False when the answer holds anything back ("wait", "not like that", "before you send it"). Otherwise the model
     /// may take it as a yes ("that's perfect") and send exactly the message that was asked about.

@@ -36,6 +36,11 @@ enum OfferedActions {
         return text
     }
 
+    /// The same for the switches as they are now.
+    static func schemaJSON() -> String {
+        schemaJSON(without: switchedOff())
+    }
+
     /// "`a`, `b` and `c`", without those in `off`.
     static func named(_ ops: [String], without off: Set<String>, last: String = " and ") -> String {
         let names = ops.filter { !off.contains($0) }.map { "`\($0)`" }

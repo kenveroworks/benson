@@ -256,6 +256,15 @@ final class Pillar1UpgradeTests: XCTestCase {
         XCTAssertTrue(JarvisOrchestrator.looksLikeMultiStepGoal("open Mail, reply to Sarah"))
     }
 
+    /// "Go to the second tab", and the user went on talking before it was pressed: pressing it then is no repeat.
+    func testWhatTheUserSpokeBeforeWasNotTried() {
+        let pressed = StepOutcome(step: ActionStep(op: "press", target: "Second tab"), ok: true, detail: ""), failed = StepOutcome(step: ActionStep(op: "press", target: "Second tab"), ok: false, detail: "not there")
+        XCTAssertTrue(LoopBreaker.wasNotTried([], interrupted: true))
+        XCTAssertTrue(LoopBreaker.wasNotTried([pressed], interrupted: true))
+        XCTAssertFalse(LoopBreaker.wasNotTried([pressed, failed], interrupted: true))
+        XCTAssertFalse(LoopBreaker.wasNotTried([], interrupted: false))
+    }
+
     func testLoopBreakerDetectsFailedRepeatsAndMultiStepCyclesAndRequiresStateDeltaForBudget() {
         var breaker = LoopBreaker()
         let stateA = StateFingerprint(bundleID: "com.apple.Safari", windowTitle: "Checkout", url: "https://shop.example/cart", focusedRoleTitle: "Button:Pay", screenHash: 0xAA)

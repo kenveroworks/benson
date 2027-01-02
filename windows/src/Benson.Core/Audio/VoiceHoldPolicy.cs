@@ -62,7 +62,7 @@ public static class VoiceHoldPolicy
     ];
 
     /// <summary>Sounds that mean nothing at the start of a sentence.</summary>
-    private static readonly HashSet<string> Fillers = ["um", "umm", "uhm", "uh", "uhh", "er", "erm", "ah", "oh", "hm", "hmm", "mm", "mhm"];
+    internal static readonly HashSet<string> Fillers = ["um", "umm", "uhm", "uh", "uhh", "er", "erm", "ah", "oh", "hm", "hmm", "mm", "mhm"];
 
     internal static List<string> Words(string text)
     {

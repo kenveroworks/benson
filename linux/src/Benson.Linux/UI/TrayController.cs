@@ -2,6 +2,8 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Platform;
 using Avalonia.Threading;
+using Benson.Core.Audio;
+using Benson.Core.Live;
 using Benson.Core.Networking;
 using Benson.Core.State;
 using Benson.Core.Updates;
@@ -18,7 +20,7 @@ internal sealed class TrayController : IDisposable
     private readonly LinuxBensonApplication _app;
     private readonly AppState _state;
     private readonly TrayIcon _icon;
-    private readonly NativeMenuItem _listening, _stopWatching, _showLastReply, _copyLastReply, _update, _restart, _quit;
+    private readonly NativeMenuItem _listening, _live, _stopWatching, _showLastReply, _copyLastReply, _update, _restart, _voiceId, _quit;
     private readonly NativeMenuItemSeparator _updateSeparator = new();
 
     private TrayController(LinuxBensonApplication app, AppState state, Action<string> copy)
@@ -35,6 +37,8 @@ internal sealed class TrayController : IDisposable
         _listening = new NativeMenuItem { Header = "Listening", ToggleType = NativeMenuItemToggleType.CheckBox, IsChecked = state.IsWakeListeningEnabled };
         _listening.Click += (_, _) => _app.ToggleListening();
         menu.Items.Add(_listening);
+        _live = Item(string.Empty, () => _app.ToggleLive());
+        menu.Items.Add(_live);
         menu.Items.Add(Item("Stop", () => _app.Stop()));
         menu.Items.Add(Item("New session", () => _app.NewSession()));
         _stopWatching = Item("Stop watching", () => _app.StopWatching());
@@ -45,6 +49,8 @@ internal sealed class TrayController : IDisposable
         menu.Items.Add(_showLastReply);
         menu.Items.Add(_copyLastReply);
         menu.Items.Add(new NativeMenuItemSeparator());
+        _voiceId = Item(string.Empty, _app.TurnVoiceId);
+        menu.Items.Add(_voiceId);
         menu.Items.Add(Item("Settings", () => _app.ShowSettingsWindow()));
         menu.Items.Add(Item($"{AboutBenson.Bug.Title}\u2026", () => _app.OpenLink(AboutBenson.Bug)));
         menu.Items.Add(Item($"{AboutBenson.Feedback.Title}\u2026", () => _app.OpenLink(AboutBenson.Feedback)));
@@ -93,7 +99,10 @@ internal sealed class TrayController : IDisposable
         {
             bool listening = _state.IsWakeListeningEnabled && !_state.IsListeningPausedForLock;
             _listening.IsChecked = _state.IsWakeListeningEnabled;
+            string? live = LiveText.InMenu(_state);
+            (_live.Header, _live.IsVisible) = (live ?? string.Empty, live is not null);
             _stopWatching.IsVisible = _state.ActiveWatcherSummary is not null;
+            _voiceId.Header = VoiceIdText.InMenu(_state);
             _quit.Header = $"Quit {AssistantName.Current}";
             _update.Header = $"{UpdateText.Available(_state.AvailableUpdateTag)}\u2026";
             _update.IsVisible = _state.AvailableUpdateTag is not null;

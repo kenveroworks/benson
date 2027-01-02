@@ -234,13 +234,13 @@ internal sealed class ReplyCardWindow : Window
         double x = place.Bar.MidX - width / 2;
         // Without the bar, the card takes its place.
         double beside = _barRect() is null ? -place.Bar.Height : 6 * scale;
-        double y = place.OpensAbove ? place.Bar.Top - beside - ClientSize.Height * scale : place.Bar.Bottom + beside;
+        double y = place.OpensAbove ? place.WithList.Top - beside - ClientSize.Height * scale : place.WithList.Bottom + beside;
         x = Math.Clamp(x, work.X, Math.Max(work.X, work.Right - width));
         // It is where people look for it, unless there is ink.
         var card = new RectD(x, y, width, ClientSize.Height * scale);
         if (InkAreas() is { Count: > 0 } ink)
         {
-            (x, y) = InkRoom.Near(card, [.. ink, place.Bar], work, _placed);
+            (x, y) = InkRoom.Near(card, [.. ink, place.WithList], work, _placed);
             card = card with { X = x, Y = y };
         }
         _placed = card;

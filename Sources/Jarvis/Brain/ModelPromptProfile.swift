@@ -88,7 +88,7 @@ public enum ModelPromptProfiles {
     /// unless the profile replaces the op description; variants are built once per profile and cached.
     public static func planSchemaJSON(for modelID: String, in profiles: [ModelPromptProfile] = registered) -> String {
         let p = profile(for: modelID, in: profiles)
-        guard let opDescription = p.opDescription else { return OfferedActions.schemaJSON(without: OfferedActions.switchedOff()) }
+        guard let opDescription = p.opDescription else { return OfferedActions.schemaJSON() }
         return SchemaVariantCache.shared.json(profileID: p.id, opDescription: opDescription)
     }
 

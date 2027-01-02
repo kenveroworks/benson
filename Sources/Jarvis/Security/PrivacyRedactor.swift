@@ -34,6 +34,7 @@ public enum PrivacyRedactor {
             #"npm_[A-Za-z0-9]{20,}"#,                                                // npm tokens
             #"pypi-[A-Za-z0-9_\-]{20,}"#,                                            // PyPI tokens
             #"AIza[0-9A-Za-z\-_]{25,}"#,                                             // Google API keys
+            #"\bAQ\.[0-9A-Za-z\-_]{25,}"#,                                          // Google API keys of the newer kind
             #"vck_[A-Za-z0-9_\-]{20,}"#,                                             // Vercel AI Gateway keys
             #"AWS_SECRET_ACCESS_KEY\s*[:=]\s*['"]?[A-Za-z0-9/+=]{32,}['"]?"#,        // AWS Secret Access Key assignments
             #"(?:AKIA|ASIA)[0-9A-Z]{16}"#,                                           // AWS Access / STS Key IDs
@@ -132,8 +133,9 @@ public enum PrivacyRedactor {
                         if matchesASCII(bytes, at: i, "npm_") { mayHavePattern = true }
                     case 0x70: // 'p' -> pypi-
                         if matchesASCII(bytes, at: i, "pypi-") { mayHavePattern = true }
-                    case 0x41: // 'A' -> AIza, AKIA, ASIA, AWS_SECRET_ACCESS_KEY
+                    case 0x41: // 'A' -> AIza, AQ., AKIA, ASIA, AWS_SECRET_ACCESS_KEY
                         if matchesASCII(bytes, at: i, "AIza")
+                            || matchesASCII(bytes, at: i, "AQ.")
                             || matchesASCII(bytes, at: i, "AKIA")
                             || matchesASCII(bytes, at: i, "ASIA")
                             || matchesASCII(bytes, at: i, "AWS_SECRET_ACCESS_KEY") {

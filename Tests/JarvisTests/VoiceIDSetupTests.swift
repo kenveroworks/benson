@@ -89,17 +89,17 @@ final class VoiceIDSetupTests: XCTestCase {
         let sentences = (0..<SpeakerVerifierController.mostRecordings).map { VoiceIDRecording.sentence($0, wakePhrase: "Hey Athena") }
         XCTAssertEqual(Set(sentences).count, SpeakerVerifierController.mostRecordings)
         XCTAssertTrue(sentences[0].hasPrefix("Hey Athena,"))
-        let extra = SpeakerVerifierController.requiredEnrollmentPhrases..<SpeakerVerifierController.mostRecordings
+        let extra = SpeakerVerifierController.fewestRecordings..<SpeakerVerifierController.mostRecordings
         XCTAssertEqual(Set(extra.map(VoiceIDRecording.hint)).count, extra.count)
     }
 
     // MARK: The steps
 
-    func testThreeSentencesOneAfterTheOther() async {
+    func testFiveSentencesOneAfterTheOther() async {
         let microphone = FakeVoiceIDMicrophone()
         let setup = VoiceIDSetup(wakePhrase: "Benson", adding: false, tools: microphone.tools)
         setup.record()
-        for spoken in 1...3 {
+        for spoken in 1...5 {
             XCTAssertEqual(setup.step, .recording)
             XCTAssertTrue(microphone.isRecording)
             await setup.said()
@@ -110,8 +110,23 @@ final class VoiceIDSetupTests: XCTestCase {
         XCTAssertEqual(microphone.log, ["start over", "finished"])
         setup.record()
         await setup.said()
-        XCTAssertEqual(setup.count, 4)
+        XCTAssertEqual(setup.count, 6)
         XCTAssertEqual(setup.step, .finished)
+        setup.close()
+    }
+
+    /// Three were enough once. Adding to such a voice goes on until there are five.
+    func testAVoiceWithThreeGoesOnToFive() async {
+        let microphone = FakeVoiceIDMicrophone(count: 3)
+        let setup = VoiceIDSetup(wakePhrase: "Benson", adding: true, tools: microphone.tools)
+        XCTAssertEqual(setup.progress, "4 of 5")
+        setup.record()
+        await setup.said()
+        XCTAssertEqual(setup.step, .recording)
+        await setup.said()
+        XCTAssertEqual(setup.step, .finished)
+        XCTAssertEqual(setup.count, 5)
+        XCTAssertEqual(microphone.log, [], "whoever turned Voice ID off finds it off")
         setup.close()
     }
 
@@ -166,12 +181,15 @@ final class VoiceIDSetupTests: XCTestCase {
         verifier.startOver(deviceID: "mic")
         XCTAssertEqual(verifier.keep(direction(0), deviceID: "mic"), .kept(1))
         XCTAssertEqual(verifier.keep(direction(0, tilt: 0.4), deviceID: "mic"), .kept(2))
-        XCTAssertFalse(verifier.isEnrolled)
         XCTAssertEqual(verifier.keep(direction(0, tilt: -0.4), deviceID: "mic"), .kept(3))
+        XCTAssertEqual(verifier.keep(direction(1), deviceID: "mic"), .differentVoice, "already before it is complete")
+        XCTAssertEqual(verifier.keep(direction(0, tilt: 0.2), deviceID: "mic"), .kept(4))
+        XCTAssertFalse(verifier.isEnrolled)
+        XCTAssertEqual(verifier.keep(direction(0, tilt: -0.2), deviceID: "mic"), .kept(5))
         XCTAssertTrue(verifier.isEnrolled)
         XCTAssertEqual(verifier.keep(direction(1), deviceID: "mic"), .differentVoice)
-        XCTAssertEqual(verifier.recordingCount(deviceID: "mic"), 3)
-        for count in 4...10 { XCTAssertEqual(verifier.keep(direction(0, tilt: 0.5), deviceID: "mic"), .kept(count)) }
+        XCTAssertEqual(verifier.recordingCount(deviceID: "mic"), 5)
+        for count in 6...10 { XCTAssertEqual(verifier.keep(direction(0, tilt: 0.5), deviceID: "mic"), .kept(count)) }
         XCTAssertEqual(verifier.keep(direction(0), deviceID: "mic"), .failed)
         XCTAssertEqual(SpeakerVerifierController(profilesURL: file).recordingCount(deviceID: "mic"), 10)
         XCTAssertEqual(verifier.recordingCount(deviceID: "another mic"), 0)
@@ -182,15 +200,15 @@ final class VoiceIDSetupTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: file) }
         let verifier = SpeakerVerifierController(profilesURL: file)
         verifier.startOver()
-        for _ in 0..<3 { _ = verifier.keep(direction(0)) }
+        for _ in 0..<5 { _ = verifier.keep(direction(0)) }
         verifier.startOver()
         XCTAssertEqual(verifier.keep(direction(5)), .kept(1))
         verifier.forgetUnfinishedSetup()
-        XCTAssertEqual(verifier.recordingCount(), 3)
+        XCTAssertEqual(verifier.recordingCount(), 5)
         XCTAssertEqual(verifier.keep(direction(5)), .differentVoice, "the old voice is still the saved one")
         verifier.startOver()
-        for _ in 0..<3 { _ = verifier.keep(direction(5)) }
-        XCTAssertEqual(verifier.keep(direction(5)), .kept(4))
+        for _ in 0..<5 { _ = verifier.keep(direction(5)) }
+        XCTAssertEqual(verifier.keep(direction(5)), .kept(6))
         XCTAssertEqual(verifier.keep(direction(0)), .differentVoice)
     }
 

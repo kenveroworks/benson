@@ -1,0 +1,31 @@
+{
+  "about": "Examples for the tests only; the app never reads this file. The Mac tests (Swift) and the Windows and Linux tests (C#) both check them, so all three ask the same before they say \"Done\". `named`: whether a new button or link with that name is one that the request names. `steps`: a step as the model wrote it, and the words that the question has for it.",
+  "instructions": "An assistant was asked to do something on the user's computer. You see the request and every step it has taken, in order, and nothing of the screen. It now says that it is finished.\nIs there a part of the request that no step has carried out, or a step that only opened the place where the work is to be done? Count what the steps show as done; a step may do a thing under another name.\nAnswer with one word: \"missing\" when a part of the request was clearly never done, otherwise \"complete\".",
+  "again": "An assistant was asked to do something on the user's computer. You see the request, every step it has taken, in order, and which controls its last steps have brought on screen. It now says that it is finished.\nIs there a part of the request that no step has carried out, a step that only opened the place where the work is to be done, or a button that still has to be pressed for the request? Count what the steps show as done; a step may do a thing under another name.\nAnswer with one word: \"missing\" when a part of the request was clearly never done, otherwise \"complete\".",
+  "question": "An assistant was asked to do something on the user's computer. The state holds the request and every step the assistant has taken, in order, and nothing of the screen. The assistant now says that it is finished. Determine whether a part of the request was clearly never done: no step has carried it out, or a step has only opened the place where the work is to be done. What the steps show counts as done, and a step may do a thing under another name. It is false when every part of the request was carried out by some step. The state also holds what the user is told with the last steps, if anything: a request to be told, shown or reminded of something is carried out by telling it, but a claim there that a step was done is not a step. A text the assistant wrote may use its own words: it is carried out when it says what was asked, in any words or language, and it need not repeat the request.",
+  "againQuestion": "An assistant was asked to do something on the user's computer. The state holds the request and every step the assistant has taken, in order, and nothing of the screen. The assistant now says that it is finished. Determine whether a part of the request was clearly never done: no step has carried it out, or a step has only opened the place where the work is to be done. What the steps show counts as done, and a step may do a thing under another name. It is false when every part of the request was carried out by some step. The state also holds what the user is told with the last steps, if anything: a request to be told, shown or reminded of something is carried out by telling it, but a claim there that a step was done is not a step. A text the assistant wrote may use its own words: it is carried out when it says what was asked, in any words or language, and it need not repeat the request. The state also lists the controls that the last steps have brought on screen: a button among them that still has to be pressed for the request means that a part was never done.",
+  "note": "NOT DONE YET: going by your steps, a part of the request may be missing. Compare the request with the screen. If something it asks for is still missing, do only that and leave everything else as it is. If nothing is missing, reply more_steps:false with no actions. Take no step only to check or to improve: the result is looked at once more after this anyway.",
+  "named": [
+    {"request": "show only direct flights, pick the one that leaves first and continue", "button": "Continue", "is": true},
+    {"request": "pick the first one and continue.", "button": "Continue \u203a", "is": true},
+    {"request": "pick the first one", "button": "Continue", "is": false},
+    {"request": "put it in my cart and go to the checkout", "button": "Go to checkout", "is": true},
+    {"request": "put it in my cart", "button": "Go to checkout", "is": false},
+    {"request": "w\u00e4hle den ersten Flug und klick auf weiter", "button": "Weiter", "is": true},
+    {"request": "\u9078\u3093\u3067\u6b21\u3078\u9032\u3080", "button": "\u6b21\u3078", "is": true},
+    {"request": "\u9078\u3093\u3067\u304f\u3060\u3055\u3044", "button": "\u6b21\u3078", "is": false},
+    {"request": "is that ok", "button": "OK", "is": false}
+  ],
+  "steps": [
+    {"step": {"op": "press", "target": "Save"}, "words": "press Save"},
+    {"step": {"op": "type_text", "text": "Hello\nAnna", "target": "Message"}, "words": "type_text Message Hello\\nAnna"},
+    {"step": {"op": "type_text", "text": "  milk \r\n\r\neggs  and\tbread\n"}, "words": "type_text milk\\n\\neggs and bread"},
+    {"step": {"op": "type_text", "text": "Hi Ana, the train is running late, so I'll take a taxi from the station. Should I bring some wine?"}, "words": "type_text Hi Ana, the train is running late, so I'll take a taxi from the station. Should I bring some wine?"},
+    {"step": {"op": "press", "target": "A name that is much longer than anybody needs to know which button it was"}, "words": "press A name that is much longer than anybody needs to know which \u2026"},
+    {"step": {"op": "click", "x": 412.5, "y": 220}, "words": "click 412.5,220"},
+    {"step": {"op": "click", "id": 17}, "words": "click #17"},
+    {"step": {"op": "hotkey", "keys": ["ctrl", "s"]}, "words": "hotkey ctrl+s"},
+    {"step": {"op": "scroll"}, "words": "scroll -6 lines"},
+    {"step": {"op": "open_url", "url": "https://example.com"}, "words": "open_url https://example.com"}
+  ]
+}

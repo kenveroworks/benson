@@ -1,8 +1,10 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using Benson.Core.Models;
 using Benson.Core.State;
 using Benson.Linux.Platform.X11;
@@ -60,6 +62,18 @@ internal static class UiKit
         VerticalAlignment = VerticalAlignment.Center
     };
 
+    /// <summary>The same words, but they can be selected and copied: for Settings.</summary>
+    public static TextBlock Words(string text, double size = 12.5, IBrush? fg = null, FontWeight weight = FontWeight.Normal, bool wrap = false) => new SettingWords
+    {
+        Text = text,
+        FontSize = size,
+        Foreground = fg ?? White,
+        FontWeight = weight,
+        TextWrapping = wrap ? TextWrapping.Wrap : TextWrapping.NoWrap,
+        TextTrimming = wrap ? TextTrimming.None : TextTrimming.CharacterEllipsis,
+        VerticalAlignment = VerticalAlignment.Center
+    };
+
     public static Button Button(string label, Action onClick, bool primary = false, bool destructive = false, string? tip = null)
     {
         var b = new Button
@@ -81,16 +95,19 @@ internal static class UiKit
         return b;
     }
 
-    public static Border Section(string title, params Control[] rows)
+    /// <param name="title">Null where the page says it already.</param>
+    public static Border Section(string? title, params Control[] rows)
     {
         var stack = new StackPanel { Spacing = 8 };
-        stack.Children.Add(Text(title, 13.5, White, FontWeight.SemiBold));
+        if (title is not null) stack.Children.Add(Words(title, 13.5, White, FontWeight.SemiBold));
         foreach (var r in rows) stack.Children.Add(r);
         return new Border
         {
-            Background = CardBg,
-            CornerRadius = new CornerRadius(10),
-            Padding = new Thickness(14, 12),
+            Background = CardKit.Ground,
+            BorderBrush = CardKit.Edge,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(CardKit.Radius),
+            Padding = new Thickness(13, 11),
             Margin = new Thickness(0, 0, 0, 10),
             Child = stack
         };
@@ -101,15 +118,18 @@ internal static class UiKit
     {
         var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
         var left = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
-        left.Children.Add(Text(label, 12.5));
-        if (detail is not null) left.Children.Add(Text(detail, 11, Muted, wrap: true));
+        left.Children.Add(Words(label, 12.5));
+        if (detail is not null) left.Children.Add(Words(detail, 11, Muted, wrap: true));
         grid.Children.Add(left);
         Grid.SetColumn(control, 1);
         control.VerticalAlignment = VerticalAlignment.Center;
-        control.Margin = new Thickness(12, 0, 0, 0);
+        control.Margin = new Thickness(12, 0, control is ToggleSwitch ? -BesideSwitch : 0, 0);
         grid.Children.Add(control);
         return grid;
     }
+
+    /// <summary>The room a switch keeps at its right for words that these have not.</summary>
+    public const double BesideSwitch = 12;
 
     public static ToggleSwitch Toggle(bool value, Action<bool> onChange)
     {
@@ -314,5 +334,20 @@ internal static unsafe class WindowHints
         var c = Conn.Value;
         if (c is null || xid == 0) return;
         c.SendClientMessage(xid, "_NET_ACTIVE_WINDOW", 2, 0, 0);
+    }
+}
+
+/// <summary>Words that can be selected and copied. On a button they stay plain, because selectable words would keep its click.</summary>
+internal sealed class SettingWords : SelectableTextBlock
+{
+    protected override Type StyleKeyOverride => typeof(SelectableTextBlock);
+
+    public SettingWords() => KeyboardNavigation.SetIsTabStop(this, false);
+
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        bool isOnButton = this.GetVisualAncestors().Any(static a => a is Avalonia.Controls.Button or TabItem or ListBoxItem);
+        Focusable = IsHitTestVisible = !isOnButton;
     }
 }

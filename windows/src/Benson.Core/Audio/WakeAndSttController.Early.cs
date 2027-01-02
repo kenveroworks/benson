@@ -34,6 +34,7 @@ public sealed partial class WakeAndSttController
         Opener = brain.Opener;
         Opener.IsForSomebodyElse = IsHearingSomebodyElse;
         Arranger = brain.Arranger;
+        FollowLive(brain.Live);
     }
 
     /// <summary>The words that come now belong to another sentence.</summary>
@@ -56,6 +57,7 @@ public sealed partial class WakeAndSttController
     /// <param name="isSure">The voice pack heard them, which is right far more often than the small model that hears them first.</param>
     private bool MayBeActedOnEarly(string words, bool isSure = false)
     {
+        if (IsBeingShown) return false;
         bool isAnswering = IsTtsSpeaking?.Invoke() == true;
         lock (_stateLock)
         {
@@ -69,9 +71,12 @@ public sealed partial class WakeAndSttController
         return !WakeWordMatcher.LooksLikeThirdPersonOrHypothetical(words) && _brain?.Skills?.IsDescribing(words) != true;
     }
 
+    /// <summary>Benson watches the user do a task: what they say is about it, and nothing they say is done.</summary>
+    private bool IsBeingShown => _appState.Showing is not null;
+
     /// <summary>What to open while the user is still speaking. "...then open chess.com" may be a step of the skill they are describing.</summary>
     private SpeculativeTarget? TargetToPreOpen(string partial, WindowsNow? now) =>
-        _brain?.Skills?.IsDescribing(partial) == true ? null : SpokenPlaces.TargetToPreOpen(partial, now);
+        IsBeingShown || _brain?.Skills?.IsDescribing(partial) == true ? null : SpokenPlaces.TargetToPreOpen(partial, now);
 
     /// <summary>The user is thinking about what a skill should do.</summary>
     private bool NeedsTimeForSkill(string words) => _brain?.Skills?.NeedsTime(words, _appState.WakeWord) == true;

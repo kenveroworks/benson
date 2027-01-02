@@ -29,6 +29,8 @@ public static class Program
         "  benson --stop               stop the running task\n" +
         "  benson --on-off             turn Benson on or off\n" +
         "  benson --mute               mute the microphone while Benson is on, or turn it on again\n" +
+        "  benson --notes              take notes of this call, and again for the summary\n" +
+        "  benson --voice-id           turn Voice ID on or off\n" +
         "  benson --toggle-listening   turn the wake word on or off\n" +
         "  benson --settings           open Settings\n" +
         "  benson --quit               quit the running app\n" +
@@ -94,7 +96,7 @@ public static class Program
         if (InstanceChannel.CommandForArgs(args) is { } command)
         {
             if (InstanceChannel.TrySend(command)) return 0;
-            if (command is "stop" or "quit" or "mute" or "toggle-listening") return 0;
+            if (command is "stop" or "quit" or "mute" or "notes" or "voice-id" or "toggle-listening") return 0;
             // Nothing running: start the app; on-off, command-bar, settings and show open it anyway.
         }
 

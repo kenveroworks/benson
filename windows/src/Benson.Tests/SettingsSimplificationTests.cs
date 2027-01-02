@@ -181,6 +181,14 @@ public sealed class SettingsSimplificationTests
           "UseLocalAddresseeFilter": false,
           "RequireWakeWordDuringMedia": false,
           "PauseListeningWhenLocked": false,
+          "BackgroundModeEnabled": true,
+          "EnableBrowserCdp": true,
+          "CdpPort": 9333,
+          "EnableSystemAudioEar": true,
+          "CustomCoordinateSpace": "Normalized1000",
+          "UseOpenAITerraForVision": true,
+          "EnableAnthropicWebSearch": true,
+          "HelperModel": "Google",
           "SomeFutureSetting": { "nested": [1, 2, 3] },
           "CommandBarHotkey": "HyperSpace",
           "VoiceReplyChoice": "Clear"
@@ -214,6 +222,7 @@ public sealed class SettingsSimplificationTests
         Assert.That(state.ConfirmSends, Is.True, "sending follows Confirm before risky actions");
         Assert.That(state.SystemAudioBufferSeconds, Is.EqualTo(90));
         Assert.That(state.ScreenshotHistoryTurns, Is.EqualTo(2));
+        Assert.That((state.BackgroundModeEnabled, state.EnableBrowserCdp, state.EnableSystemAudioEar, state.CdpPort), Is.EqualTo((false, false, false, 9222)));
         Assert.That(state.OpenAIFastModel, Is.EqualTo(AppSettings.TunedOpenAIModel), "a typed model never replaces the tuned one");
         Assert.That(state.AnthropicFastModel, Is.EqualTo(AppSettings.TunedAnthropicModel));
 
@@ -227,7 +236,9 @@ public sealed class SettingsSimplificationTests
                      "OpenAIFastModel", "AnthropicFastModel", "ConfirmSends", "GuardUnrequestedLinks", "HighResScreenshots",
                      "PreferBuiltInMicOverBluetooth", "ShowDeveloperControls", "CompletionCheckMode", "ScreenshotEveryTurn",
                      "SnapNearMissClicks", "NumberedMarksForCustomModels", "UseDeepEscalation", "UseLocalAddresseeFilter",
-                     "RequireWakeWordDuringMedia", "PauseListeningWhenLocked", "SomeFutureSetting"
+                     "RequireWakeWordDuringMedia", "PauseListeningWhenLocked", "SomeFutureSetting",
+                     "BackgroundModeEnabled", "EnableBrowserCdp", "CdpPort", "EnableSystemAudioEar", "CustomCoordinateSpace",
+                     "UseOpenAITerraForVision", "EnableAnthropicWebSearch", "HelperModel"
                  })
         {
             Assert.That(saved, Does.Not.Contain($"\"{retired}\""), $"{retired} must not be written back");
@@ -268,7 +279,7 @@ public sealed class SettingsSimplificationTests
     public void BrokenFiles_FallBackToDefaults(string json)
     {
         var loaded = SettingsStore.Load(WriteSettings(json));
-        Assert.That(loaded.ReasoningEffort, Is.EqualTo(ReasoningEffortLevel.Medium), "Balanced until someone chooses");
+        Assert.That(loaded.ReasoningEffort, Is.EqualTo(ReasoningEffortLevel.Lowest), "Fast until someone chooses");
         Assert.That(loaded.RequireVoiceConfirmation, Is.True);
     }
 
@@ -298,7 +309,6 @@ public sealed class SettingsSimplificationTests
         var empty = SettingsStore.Load(WriteSettings("{}"));
         Assert.That(empty.AllowShellCommands, Is.True);
         Assert.That(empty.StatusPillPlacement, Is.EqualTo("topCenter"));
-        Assert.That(empty.CdpPort, Is.EqualTo(9222));
     }
 
     [Test]

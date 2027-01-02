@@ -22,6 +22,18 @@ public sealed class SettingsPagesTests
 
     private static readonly Piece[] Done = [new(0, """{"say":"Done.","actions":[],"more_steps":false}""")];
 
+    [TestCase("background mode on")]
+    [TestCase("turn off background mode")]
+    [CancelAfter(30_000)]
+    public async Task ASwitchThatIsGoneIsAnsweredWithoutAskingTheModel(string said)
+    {
+        using var desk = new Desk(_ => Done);
+        await desk.Do(said);
+        Assert.That(desk.Replies, Does.Contain(JarvisOrchestrator.NoBackgroundMode));
+        Assert.That(desk.Model.Requests, Is.Zero);
+        Assert.That(desk.State.BackgroundModeEnabled, Is.False);
+    }
+
     [TestCase("bluetooth", true, "Opened Settings (bluetooth)")]
     [TestCase("nonexistent-pane-xyz", false, "Unknown settings page")]
     [CancelAfter(30_000)]

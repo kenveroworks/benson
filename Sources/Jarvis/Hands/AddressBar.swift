@@ -50,6 +50,9 @@ enum AddressBar {
         }
     }
 
+    /// The keyboard is in a field of the browser `pid` itself, where Return opens what is typed and sends nothing.
+    static func hasKeyboard(_ pid: pid_t) -> Bool { read(pid) != nil }
+
     /// The text field that has the focus, when it belongs to the browser itself and not to a page.
     private static func read(_ pid: pid_t, alsoInPages: Bool = false) -> Field? {
         let app = AXUIElementCreateApplication(pid)
@@ -65,6 +68,9 @@ enum AddressBar {
         }
         return Field(value: value, selection: NSRange(location: range.location, length: range.length))
     }
+
+    /// What stands in the browser's own field while it has the keyboard, for the notes of a task the user shows.
+    static func typed(_ pid: pid_t) -> String? { read(pid)?.value }
 
     private static func isInPage(_ element: AXUIElement) -> Bool {
         var next = self.element(element, kAXParentAttribute)

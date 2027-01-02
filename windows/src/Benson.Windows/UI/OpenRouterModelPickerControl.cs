@@ -9,9 +9,8 @@ using WpfInput = System.Windows.Input;
 namespace Benson.Windows.UI;
 
 /// <summary>
-/// Searchable, virtualized OpenRouter model picker matching the dark Benson Settings UI.
-/// Displays subtle right-aligned pricing next to each model, from
-/// <see cref="OpenRouterCatalog.FetchCatalogAsync(CancellationToken)"/>.
+/// Every model OpenRouter has that can see pictures and use tools, to search in, with its price at the right. The list is from
+/// <see cref="OpenRouterCatalog.FetchCatalogAsync(CancellationToken)"/>. The few that were measured with Benson are cards on the page before.
 /// </summary>
 internal sealed class OpenRouterModelPickerControl : WpfControls.UserControl, IDisposable
 {
@@ -52,11 +51,11 @@ internal sealed class OpenRouterModelPickerControl : WpfControls.UserControl, ID
     }
 
     private readonly ObservableCollection<ModelRowItem> _visibleRows = [];
-    private readonly WpfControls.TextBlock _selectedIdText;
     private readonly WpfControls.Button _refreshButton;
+    private const double ListHeight = 330;
+
     private readonly WpfControls.Border _warningBanner;
     private readonly WpfControls.TextBlock _warningText;
-    private readonly List<(string Id, WpfControls.Button Button)> _quickPicks = [];
     private readonly WpfControls.TextBox _searchBox;
     private readonly WpfControls.ListBox _listBox;
     private readonly WpfControls.TextBlock _captionText;
@@ -80,42 +79,6 @@ internal sealed class OpenRouterModelPickerControl : WpfControls.UserControl, ID
             Orientation = WpfControls.Orientation.Vertical
         };
 
-        // Header: "Model" label + selected model ID + refresh button
-        var header = new WpfControls.Grid
-        {
-            Margin = new Wpf.Thickness(0, 0, 0, 5)
-        };
-        header.ColumnDefinitions.Add(new WpfControls.ColumnDefinition { Width = Wpf.GridLength.Auto });
-        header.ColumnDefinitions.Add(new WpfControls.ColumnDefinition { Width = new Wpf.GridLength(1, Wpf.GridUnitType.Star) });
-        header.ColumnDefinitions.Add(new WpfControls.ColumnDefinition { Width = Wpf.GridLength.Auto });
-
-        var modelLabel = new WpfControls.TextBlock
-        {
-            Text = "Model",
-            FontFamily = WpfHelpers.UiFont,
-            FontSize = 11.5,
-            FontWeight = Wpf.FontWeights.Medium,
-            Foreground = WpfHelpers.TextSecondaryBrush,
-            VerticalAlignment = Wpf.VerticalAlignment.Center
-        };
-        WpfControls.Grid.SetColumn(modelLabel, 0);
-        header.Children.Add(modelLabel);
-
-        _selectedIdText = new WpfControls.TextBlock
-        {
-            Text = _selectedModelId,
-            FontFamily = WpfHelpers.MonoFont,
-            FontSize = 10.5,
-            Foreground = WpfHelpers.TextPrimaryBrush,
-            VerticalAlignment = Wpf.VerticalAlignment.Center,
-            HorizontalAlignment = Wpf.HorizontalAlignment.Right,
-            TextTrimming = Wpf.TextTrimming.CharacterEllipsis,
-            Margin = new Wpf.Thickness(8, 0, 6, 0),
-            ToolTip = _selectedModelId
-        };
-        WpfControls.Grid.SetColumn(_selectedIdText, 1);
-        header.Children.Add(_selectedIdText);
-
         _refreshButton = WpfHelpers.MakeModernButton(
             content: "\u21BB",
             onClick: RefreshCatalog,
@@ -132,12 +95,8 @@ internal sealed class OpenRouterModelPickerControl : WpfControls.UserControl, ID
             toolTip: "Refresh OpenRouter model catalog");
         _refreshButton.MinWidth = 26;
         _refreshButton.Height = 23;
-        WpfControls.Grid.SetColumn(_refreshButton, 2);
-        header.Children.Add(_refreshButton);
-        root.Children.Add(header);
-
         // Amber warning banner (fetch failure or selected model missing from catalog)
-        _warningText = new WpfControls.TextBlock
+        _warningText = new SettingWords
         {
             FontFamily = WpfHelpers.UiFont,
             FontSize = 10.5,
@@ -155,27 +114,6 @@ internal sealed class OpenRouterModelPickerControl : WpfControls.UserControl, ID
         _warningBanner.Visibility = Wpf.Visibility.Collapsed;
         root.Children.Add(_warningBanner);
 
-        // One press for the models Benson was measured with
-        var quickPicks = new WpfControls.WrapPanel { Margin = new Wpf.Thickness(0, 0, 0, 2) };
-        foreach (var pick in OpenRouterCatalog.QuickPicks)
-        {
-            var button = WpfHelpers.MakeModernButton(pick.Title, () => Choose(pick.Id), cornerRadius: 6, padding: new Wpf.Thickness(8, 2.5, 8, 2.5), fontSize: 10.5, toolTip: pick.Id);
-            button.Margin = new Wpf.Thickness(0, 0, 4, 4);
-            quickPicks.Children.Add(button);
-            _quickPicks.Add((pick.Id, button));
-        }
-        root.Children.Add(quickPicks);
-        root.Children.Add(new WpfControls.TextBlock
-        {
-            Text = OpenRouterCatalog.QuickPickNote,
-            FontFamily = WpfHelpers.UiFont,
-            FontSize = 10,
-            Foreground = WpfHelpers.TextMutedBrush,
-            Margin = new Wpf.Thickness(2, 0, 2, 6),
-            TextWrapping = Wpf.TextWrapping.Wrap
-        });
-        MarkQuickPick();
-
         // Search input
         var (searchContainer, searchBox, _) = WpfHelpers.MakeDarkTextBox(
             placeholder: "Search by name or model ID",
@@ -188,11 +126,15 @@ internal sealed class OpenRouterModelPickerControl : WpfControls.UserControl, ID
             RebuildFilteredRows();
             if (string.IsNullOrWhiteSpace(_searchBox.Text)) ShowSelectedRow();
         };
-        searchContainer.Margin = new Wpf.Thickness(0, 0, 0, 6);
-        root.Children.Add(searchContainer);
+        var searchRow = new WpfControls.DockPanel { Margin = new Wpf.Thickness(0, 0, 0, 6) };
+        _refreshButton.Margin = new Wpf.Thickness(6, 0, 0, 0);
+        WpfControls.DockPanel.SetDock(_refreshButton, WpfControls.Dock.Right);
+        searchRow.Children.Add(_refreshButton);
+        searchRow.Children.Add(searchContainer);
+        root.Children.Add(searchRow);
 
         // Scrollable virtualized ListBox
-        _listBox = CreateModelListBox(_visibleRows, 136);
+        _listBox = CreateModelListBox(_visibleRows, ListHeight);
         _listBox.SelectionChanged += OnListBoxSelectionChanged;
 
         var listFrame = WpfHelpers.MakeRoundedBorder(
@@ -205,7 +147,7 @@ internal sealed class OpenRouterModelPickerControl : WpfControls.UserControl, ID
         root.Children.Add(listFrame);
 
         // Caption below list
-        _captionText = new WpfControls.TextBlock
+        _captionText = new SettingWords
         {
             Text = "Loading OpenRouter models...",
             FontFamily = WpfHelpers.UiFont,
@@ -215,8 +157,6 @@ internal sealed class OpenRouterModelPickerControl : WpfControls.UserControl, ID
             TextWrapping = Wpf.TextWrapping.Wrap
         };
         root.Children.Add(_captionText);
-
-
         Content = root;
     }
 
@@ -233,18 +173,18 @@ internal sealed class OpenRouterModelPickerControl : WpfControls.UserControl, ID
                 return;
             }
             _selectedModelId = normalized;
-            _selectedIdText.Text = normalized;
-            _selectedIdText.ToolTip = normalized;
             UpdateRowSelectionVisuals();
-            MarkQuickPick();
             UpdateWarningBanner();
         }
     }
 
-    public void EnsureLoaded()
+    /// <summary>The list is open now.</summary>
+    public void Look()
     {
-        if (_disposed || _hasAttemptedLoad || _isLoading) return;
-        RefreshCatalog();
+        if (_disposed) return;
+        if (!_hasAttemptedLoad && !_isLoading) RefreshCatalog();
+        ShowSelectedRow();
+        Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Input, new Action(() => { if (_searchBox.IsVisible) _searchBox.Focus(); }));
     }
 
     public void RefreshCatalog()
@@ -318,16 +258,6 @@ internal sealed class OpenRouterModelPickerControl : WpfControls.UserControl, ID
         if (string.Equals(_selectedModelId, id, StringComparison.Ordinal)) return;
         SelectedModelId = id;
         SelectionChanged?.Invoke(id);
-    }
-
-    private void MarkQuickPick()
-    {
-        foreach (var (id, button) in _quickPicks)
-        {
-            bool isChosen = string.Equals(id, _selectedModelId, StringComparison.OrdinalIgnoreCase);
-            button.Background = isChosen ? WpfHelpers.AccentBlueTintBrush : WpfHelpers.HexBrush("#1CFFFFFF");
-            button.Foreground = isChosen ? WpfHelpers.HexBrush("#FF80CCFF") : WpfHelpers.TextPrimaryBrush;
-        }
     }
 
     private void RebuildFilteredRows()

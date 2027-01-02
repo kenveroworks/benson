@@ -9,6 +9,9 @@ public enum AssistantName {
     /// Follows the wake phrase (`AppState.wakeWord`).
     public static var current: String { chosen.withLock { $0 } }
 
+    /// Words written with "Benson", with the name that was chosen.
+    static func said(_ words: String) -> String { words.replacingOccurrences(of: standard, with: current) }
+
     static func follow(wakeWord: String) {
         let name = WakePhraseChoice.assistantName(wakeWord: wakeWord)
         chosen.withLock { $0 = name.isEmpty ? standard : name }

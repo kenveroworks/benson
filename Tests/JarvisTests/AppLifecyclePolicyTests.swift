@@ -209,9 +209,9 @@ final class AppLifecyclePolicyTests: XCTestCase {
 
     // MARK: - Settings support
 
-    func testBalancedUntilSomeoneChooses() {
-        XCTAssertEqual(SimpleEffortLevel.startingEffort(saved: nil), .medium)
-        XCTAssertEqual(SimpleEffortLevel.startingEffort(saved: "lowest"), .lowest, "A choice of Fast stays")
+    func testFastUntilSomeoneChooses() {
+        XCTAssertEqual(SimpleEffortLevel.startingEffort(saved: nil), .lowest)
+        XCTAssertEqual(SimpleEffortLevel.startingEffort(saved: "medium"), .medium, "A choice of Balanced stays")
         XCTAssertEqual(SimpleEffortLevel.startingEffort(saved: "max"), .high)
     }
 
@@ -238,10 +238,7 @@ final class AppLifecyclePolicyTests: XCTestCase {
         XCTAssertEqual(WakePhraseChoice.displayName(forPreset: "hey benson"), "Hey Benson")
     }
 
-    func testThingsToTryAndPlaceholders() {
-        XCTAssertGreaterThanOrEqual(ThingsToTry.examples.count, 5)
-        XCTAssertTrue(ThingsToTry.howToStop.contains("Esc twice"))
-        XCTAssertTrue(ThingsToTry.howToStop.contains("stop"))
+    func testThePlaceholdersOfTheBar() {
         XCTAssertEqual(ThingsToTry.placeholder(forIndex: 0, name: "Benson"), "Ask Benson anything…")
         XCTAssertEqual(
             ThingsToTry.placeholder(forIndex: ThingsToTry.commandBarPlaceholders(name: "Benson").count, name: "Benson"),

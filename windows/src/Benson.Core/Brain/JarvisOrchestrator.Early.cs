@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using Benson.Core.Abstractions;
 using Benson.Core.Accessibility;
 using Benson.Core.Audio;
@@ -17,6 +18,12 @@ public sealed partial class JarvisOrchestrator
 
     /// <summary>The instructions, the words and the most tokens of a short question to the model in use. Tests answer it here.</summary>
     internal Func<string, string, int, Task<EarlyReply?>> AskEarly { get; set; }
+
+    /// <summary>The instructions and the words of <see cref="PartCheck"/>, for the model in use. Tests answer it here.</summary>
+    internal Func<string, string, Task<EarlyReply?>> AskAboutParts { get; set; }
+
+    /// <summary>The question and the words of <see cref="PartCheck"/>, for Jev: how likely is it that a part is missing? Tests answer it here.</summary>
+    internal Func<string, string, Task<double?>> JudgeParts { get; set; }
 
     internal EarlyOpener Opener { get; }
     internal EarlyArranger Arranger { get; }
@@ -56,17 +63,51 @@ public sealed partial class JarvisOrchestrator
     /// OpenRouter. Null under a spending limit that is reached, and in front of a page that is hidden from Benson.
     /// </summary>
     private ProviderRoute? EarlyRoute() =>
-        ResolveProviderRoute() is { Label: "OpenRouter" } route &&
+        ResolveProviderRoute() is { Label: "OpenRouter" or Security.BensonPro.Name } route &&
         !SpendingGuard.IsOverDailyLimit(_state.TodaySpendUsd, _state.SpendLimitTodayUsd) &&
         SensitiveSiteGuard.Shared.RefusalForFrontmostApp() is null ? route : null;
 
-    private async Task<EarlyReply?> AskEarlyAsync(string instructions, string words, int maxTokens)
+    private Task<EarlyReply?> AskEarlyAsync(string instructions, string words, int maxTokens) => AskInWordsAsync(instructions, words, maxTokens, effort: null);
+
+    private async Task<EarlyReply?> AskInWordsAsync(string instructions, string words, int maxTokens, string? effort)
     {
         if (EarlyRoute() is not { } route) return null;
-        var reply = await EarlyClient.AskAsync(instructions, words, maxTokens, route.ModelId, route.ApiKey).ConfigureAwait(false);
+        var reply = await EarlyClient.AskAsync(instructions, words, maxTokens, route.ModelId, route.ApiKey, effort).ConfigureAwait(false);
         if (reply is { } answer) _state.RecordUsage(answer.InputTokens, 0, answer.OutputTokens, answer.CostUsd, route.Label);
         return reply;
     }
+
+    /// <summary><see cref="PartCheck"/>: true when a part of the request was never done, null when nobody has answered.</summary>
+    private async Task<bool?> SaysPartIsLeftAsync(string words, bool isAgain = false)
+    {
+        long from = Environment.TickCount64;
+        string asked = _state.EnablePrivacyShield ? PrivacyRedactor.RedactText(words) : words;
+        double? likelihood = null;
+        async Task<bool?> Judged()
+        {
+            likelihood = await JudgeParts(isAgain ? PartCheck.AgainQuestion : PartCheck.Question, asked).ConfigureAwait(false);
+            return PartCheck.IsMissing(likelihood);
+        }
+        async Task<bool?> Told() =>
+            await AskAboutParts(isAgain ? PartCheck.AgainInstructions : PartCheck.Instructions, asked).ConfigureAwait(false) is { } reply ? PartCheck.IsMissing(reply.Text) : null;
+        bool? isLeft = await PartCheck.FirstClearAsync(Judged(), Told()).ConfigureAwait(false);
+        string jev = likelihood is { } said ? string.Create(CultureInfo.InvariantCulture, $", Jev {said:F2}") : string.Empty;
+        Trace?.Invoke("part check", $"{(isLeft switch { null => "no answer", true => "missing", _ => "complete" })} after {Environment.TickCount64 - from} ms{jev}{(isAgain ? ", asked again" : string.Empty)}");
+        return isLeft;
+    }
+
+    /// <summary>Jev, with the OpenRouter key that the model in use runs on.</summary>
+    private async Task<double?> JudgePartsAsync(string question, string words)
+    {
+        if (EarlyRoute() is not { } route) return null;
+        if (await Jev.PartMissingAsync(question, words, route.ApiKey).ConfigureAwait(false) is not { } answer) return null;
+        RecordJevUsage(answer.InputTokens, answer.CostUsd, route.Label);
+        return answer.Likelihood;
+    }
+
+    /// <summary>What it says, or null when that takes too long: then the task ends as it would have without it.</summary>
+    private static async Task<bool?> InTimeAsync(Task<bool?> asked) =>
+        await Task.WhenAny(asked, Task.Delay(PartCheck.WaitsMs)).ConfigureAwait(false) == asked ? await asked.ConfigureAwait(false) : null;
 
     /// <summary><see cref="EarlyOpen"/>: a small question to the model in use while the user is still talking. A no where it cannot be asked.</summary>
     private async Task<bool> SaysYesAsync(EarlyQuestion question, EarlyMention mention, string words)
@@ -96,7 +137,7 @@ public sealed partial class JarvisOrchestrator
     /// <summary>What this computer does by itself needs no plan.</summary>
     private bool NeedsNoModel(string words) =>
         VoiceCommandParsers.ShouldSkipCloudRefine(words) || VoiceCommandParsers.ParseLiveDictation(words) is not null ||
-        DesktopCommand.Matches(words) || SwitchBackCommand.Matches(words) || OpenPhrases.Name(words) is not null || Shortcuts?.Lookup(words) is not null ||
+        SystemViews.Asked(words) is not null || SwitchBackCommand.Matches(words) || OpenPhrases.Name(words) is not null || Shortcuts?.Lookup(words) is not null ||
         Skills is { } skills && (skills.IsDescribing(words) || skills.IsAboutSkills(words, _state.WakeWord));
 
     /// <summary>Which window goes where, asked of the model in use. Null where it cannot be asked, or need not be.</summary>

@@ -18,13 +18,13 @@ internal sealed class ChatGPTPanel : StackPanel
     private readonly AppState _state;
     private readonly ChatGPTSignIn _signIn;
     private readonly bool _isSetup;
-    private readonly TextBlock _account = UiKit.Text(string.Empty, 12.5);
-    private readonly TextBlock _note = UiKit.Text(string.Empty, 11, UiKit.Muted, wrap: true);
+    private readonly TextBlock _account = UiKit.Words(string.Empty, 12.5);
+    private readonly TextBlock _note = UiKit.Words(string.Empty, 11, UiKit.Muted, wrap: true);
     private readonly Button _start, _another, _cancel, _usage, _signOut, _refresh;
     private readonly StackPanel _signedIn = new() { Spacing = 8 };
     private readonly ContentControl _models = new();
-    private readonly TextBlock _modelNote = UiKit.Text(string.Empty, 11, UiKit.Muted, wrap: true);
-    private readonly TextBlock _fastDetail = UiKit.Text(string.Empty, 11, UiKit.Muted, wrap: true);
+    private readonly TextBlock _modelNote = UiKit.Words(string.Empty, 11, UiKit.Muted, wrap: true);
+    private readonly TextBlock _fastDetail = UiKit.Words(string.Empty, 11, UiKit.Muted, wrap: true);
     private readonly Control _fastRow;
     private readonly Border _welcome;
     private (string Chosen, string Names)? _shownModels;
@@ -46,11 +46,11 @@ internal sealed class ChatGPTPanel : StackPanel
 
         _refresh = UiKit.Button("\u21BB", () => _ = signIn.LoadModelsAsync(), tip: ChatGPTSignIn.RefreshModels);
         AutomationProperties.SetName(_refresh, ChatGPTSignIn.RefreshModels);
-        _signedIn.Children.Add(Line(UiKit.Text("Model", 12.5), _modelNote,
+        _signedIn.Children.Add(Line(UiKit.Words("Model", 12.5), _modelNote,
             new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { _models, _refresh } }));
         var fast = UiKit.Toggle(state.ChatGPTFastMode, on => state.ChatGPTFastMode = on);
         AutomationProperties.SetName(fast, ChatGPTSignIn.FastModeTitle);
-        _fastRow = Line(UiKit.Text(ChatGPTSignIn.FastModeTitle, 12.5), _fastDetail, fast);
+        _fastRow = Line(UiKit.Words(ChatGPTSignIn.FastModeTitle, 12.5), _fastDetail, fast);
         _signedIn.Children.Add(_fastRow);
 
         _welcome = MakeWelcome(OpenUsage);
@@ -98,8 +98,8 @@ internal sealed class ChatGPTPanel : StackPanel
             Spacing = 6,
             Children =
             {
-                UiKit.Text(ChatGPTSignIn.WelcomeTitle, 12.5, weight: FontWeight.SemiBold, wrap: true),
-                UiKit.Text(ChatGPTSignIn.WelcomeText, 11.5, UiKit.Muted, wrap: true),
+                UiKit.Words(ChatGPTSignIn.WelcomeTitle, 12.5, weight: FontWeight.SemiBold, wrap: true),
+                UiKit.Words(ChatGPTSignIn.WelcomeText, 11.5, UiKit.Muted, wrap: true),
                 new StackPanel
                 {
                     Orientation = Orientation.Horizontal,

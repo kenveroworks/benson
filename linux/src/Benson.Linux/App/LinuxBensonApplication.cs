@@ -13,6 +13,7 @@ using Benson.Core.Brain;
 using Benson.Core.Images;
 using Benson.Core.Models;
 using Benson.Core.Networking;
+using Benson.Core.Phone;
 using Benson.Core.Security;
 using Benson.Core.State;
 using Benson.Core.Updates;
@@ -105,6 +106,8 @@ internal sealed partial class LinuxBensonApplication : IOverlayHost, IOwnWindows
     private readonly LinuxPlatform _platform;
     private readonly LinuxSecretStore _secrets;
     private readonly AppState _state;
+    private readonly ToDoList _toDos = new();
+    private PhoneRemote? _phone;
     private readonly SafetyGate _safety = new();
     private readonly ActionJournal _journal = new();
     private readonly JarvisMemoryStore _memory;
@@ -122,11 +125,18 @@ internal sealed partial class LinuxBensonApplication : IOverlayHost, IOwnWindows
     private readonly OnOff _onOff;
     private readonly JarvisOrchestrator _orchestrator;
     private readonly SessionEvents _sessionEvents = new();
+    private DesktopNotifications? _notifications;
     private readonly InstanceChannel? _channel;
     private readonly PrivacyMaskingStatus _masking;
 
     private TopBarWindow _topBar = null!;
     private ReplyCardWindow _reply = null!;
+    private NoteWindow _notes = null!;
+
+    /// <summary>In a call, and while Benson takes notes, only its name counts.</summary>
+    private readonly CallWatch _calls = new(PulseAudioDevices.IsAnotherAppInCall);
+
+    private Func<bool> Held(CallWatch calls) => () => _orchestrator is { IsTakingNotes: true } || calls.IsInCall();
     private OverlayManager _overlays = null!;
     private ImageDesk _images = null!;
     private ImageWindow _image = null!;
@@ -178,7 +188,7 @@ internal sealed partial class LinuxBensonApplication : IOverlayHost, IOwnWindows
         _wakeStt = new WakeAndSttController(_state, _capture, _earlybird, _parakeet, _silero, _systemSpeech, _cues,
             hasRunningTask: () => _orchestrator is { HasRunningTask: true });
         _wakeStt.ConfigureInputDevice(_state.SelectedAudioInputDeviceId, _state.PreferBuiltInMicOverBluetooth);
-        _wakeStt.IsOpenMicHeldForMedia = new CallWatch(PulseAudioDevices.IsAnotherAppInCall).IsInCall;
+        _wakeStt.IsOpenMicHeldForMedia = Held(_calls);
         _wakeStt.PlainYesNeedsName = true;
         _wakeStt.VoiceModel = _voiceModel;
         var everyday = new LinuxEverydayWords();
@@ -191,7 +201,7 @@ internal sealed partial class LinuxBensonApplication : IOverlayHost, IOwnWindows
             _state, _secrets, _safety, _journal, _memory, _guide,
             _platform.Accessibility, _platform.Input, _platform.Vision, _platform.Recorder, _platform.Tools,
             _parakeet, _earlybird, _tts, _cues, this,
-            _wakeStt.ConsumeLatestCommandWav, _wakeStt.ResetForConfirmation, _wakeStt.MarkEmergencyStop,
+            _wakeStt.ResetForConfirmation, _wakeStt.MarkEmergencyStop,
             _wakeStt.OpenMicStillInUse, _wakeStt.ForceSleep, _wakeStt.SetOutputSpeechMuted)
         {
             WindowTextReader = _platform.TextReader,
@@ -199,6 +209,7 @@ internal sealed partial class LinuxBensonApplication : IOverlayHost, IOwnWindows
             Conversation = new ConversationMemory(BensonPaths.ConversationFilePath, () => _state.RemembersConversation),
             Shortcuts = new VoiceShortcutStore(),
             EverydayWords = everyday,
+            ToDos = _toDos,
             Skills = new(new SkillStore(BensonPaths.SkillsFilePath, () => _state.UsesSkills), new SkillRecorder(() => _state.UsesSkills)) { Habits = new SkillHabits(BensonPaths.SkillHabitsFilePath, () => _state.SuggestsSkills) },
             CurrentAddress = _wakeStt.CurrentAddress,
             ConsumeLatestAddress = _wakeStt.ConsumeLatestAddress,
@@ -320,17 +331,40 @@ internal sealed partial class LinuxBensonApplication : IOverlayHost, IOwnWindows
             {
                 _cues.Play(SoundCue.Wake);
                 _orchestrator.PrewarmActiveProvider(forSpeech: false);
+                // In GNOME's overview the bar cannot be seen, and what is typed goes to the search there.
+                _ = Task.Run(() =>
+                {
+                    if (_orchestrator.LeaveAllWindows()) _topBar.EnterTypingMode();
+                });
             },
             onStopWatching: () => _orchestrator.StopWatching(),
-            isPointerKnown: !_platform.Session.IsWayland) { News = _news };
+            isPointerKnown: !_platform.Session.IsWayland) { News = _news, OnShowing = _orchestrator.TellBar };
+        _topBar.ShowToDos(_toDos);
+        _state.Languages.Resume();
+        _ = _state.Languages.OfferOnceAsync();
+        _phone = new PhoneRemote(_state, _secrets, _orchestrator.HandsForPhone(words =>
+        {
+            _wakeStt.CancelPendingCaptureForExternalCommand();
+            _wakeStt.OwnWords?.Typed(words);
+        }), BensonPaths.PhonesFilePath);
+        _phone.Start();
+        _state.PhoneSetting = (() => _phone.IsOn, () => _settings.ShowPhone());
         _reply = new ReplyCardWindow(_state, () => _topBar.ScreenRect(), text => _platform.Tools.SetClipboard(text));
+        _orchestrator.Microphone = _capture;
+        _orchestrator.HearsTheComputer = ComputerSound.Hear;
+        _orchestrator.Voices = _voiceModel;
+        _orchestrator.WatchCalls(_calls.IsInCall);
+        _orchestrator.PrintsNotes = static (card, path) => Dispatcher.UIThread.InvokeAsync(() => NotePaper.PrintAsync(card, path));
+        _notes = new NoteWindow(_state, text => _platform.Tools.SetClipboard(text), _orchestrator.SaveNotes, file => _ = _platform.Tools.ShowInFolderAsync(file), _orchestrator.AnswerOffer);
         _overlays = new OverlayManager(_state, _guide, () => _topBar);
         _orchestrator.Images = _images = new ImageDesk(_state, _secrets, DownloadsFolder.Find(), new LinuxWallpaper(LinuxSession.Current().Desktop));
         _image = new ImageWindow(_state, _images, file => _ = _platform.Tools.ShowInFolderAsync(file)) { Moved = _reply.KeepOffInk, Before = () => [_errandCards, _reply, _topBar] };
+        _notes.IsImageThere = () => _images.IsShowing;
+        _images.Changed += () => Dispatcher.UIThread.Post(_notes.Sync);
         // The reply card keeps clear of drawings, and of an image under the bar.
         _reply.InkAreas = () => _image.SmallRect() is { } image ? [.. _overlays.InkAreas, image] : _overlays.InkAreas;
         _overlays.IsActing = () => _platform.Input.IsCurrentlyActing;
-        _overlays.IsCovered = p => _topBar.ScreenRect()?.Contains(p) == true || _reply.ScreenRect()?.InsetBy(12, 12).Contains(p) == true || _image.ScreenRect()?.Contains(p) == true;
+        _overlays.IsCovered = p => _topBar.ScreenRect()?.Contains(p) == true || _reply.ScreenRect()?.InsetBy(12, 12).Contains(p) == true || _image.ScreenRect()?.Contains(p) == true || _notes.ScreenRect()?.Contains(p) == true;
         _overlays.Click = _platform.Input.PassOnClick;
         _overlays.Scroll = _platform.Input.PassOnScroll;
         _overlays.InkChanged += _reply.KeepOffInk;
@@ -341,6 +375,11 @@ internal sealed partial class LinuxBensonApplication : IOverlayHost, IOwnWindows
 
         _tray = TrayController.TryCreate(this, _state, text => _platform.Tools.SetClipboard(text));
 
+        _notifications = new DesktopNotifications(_state.AppendLog);
+        _notifications.Clicked += () => Dispatcher.UIThread.Post(_orchestrator.ShowLastReplyAgain);
+        _orchestrator.CanTellWhoIsThere = _platform.Input.HasGlobalMonitor;
+        (_orchestrator.Away.Send, _orchestrator.Away.Withdraw) = (_notifications.Send, _notifications.Withdraw);
+
         _state.RegionLuminanceSampler = rect => _platform.Vision.RegionLuminance(rect);
         _state.GetDisplays = () => Dispatcher.UIThread.Invoke(() => _topBar.Screens.All
             .Select(s => new RectD(s.WorkingArea.X, s.WorkingArea.Y, s.WorkingArea.Width, s.WorkingArea.Height)).ToList());
@@ -349,7 +388,7 @@ internal sealed partial class LinuxBensonApplication : IOverlayHost, IOwnWindows
         _state.IsSpeaking = () => _tts.IsSpeaking;
         _state.IsComputerSilent = () => !(LinuxTtsPlayer.HasSystemVoice || _tts.IsDarianBinaryAvailable(_state.VoiceReplyChoice)) || PulseAudioDevices.IsSoundOff();
         _state.Announce = (words, isUrgent) => _ = ScreenReader.AnnounceAsync(words);
-        (_safety.SaidYes, _safety.SaidNo) = (_state.ShowYes, _state.ShowNo);
+        (_safety.SaidYes, _safety.SaidNo, _safety.AgreedInWords) = (_state.ShowYes, _state.ShowNo, _state.ShowYesTo);
         _state.ReplySpeakRequested += OnReplySpeak;
         _state.ReplyGoesSilent += _tts.EndStreamingReplySilently;
         _state.VoiceReplyDisabled += _tts.Stop;
@@ -446,18 +485,22 @@ internal sealed partial class LinuxBensonApplication : IOverlayHost, IOwnWindows
         _masking.LogOnce(true, _state.AppendLog);
 
         if (!_state.HasUsablePrimaryProvider || !_state.HasCompletedOnboarding)
-            DispatcherTimer.RunOnce(() => _settings.ShowTab(0), TimeSpan.FromMilliseconds(300));
+            DispatcherTimer.RunOnce(() => _settings.Open(), TimeSpan.FromMilliseconds(300));
         _news.AfterStart(_state, Program.Version);
         _ = GiveWebViewsAsync();
     }
 
     private SettingsHost BuildSettingsHost() => new(
         State: _state,
+        ToDos: _toDos,
+        Phone: _phone,
+        VoiceId: VoiceIdSetup.Tools.For(_state, _wakeStt),
         Secrets: _secrets,
         Memory: _memory,
         Devices: _audioDevices,
         PlatformSummary: PlatformSummary,
         Capabilities: Capabilities,
+        CanDo: () => (_platform.Vision.HasPermission, _platform.Input.IsAvailable),
         DiagnosticsText: DiagnosticsText,
         CopyToClipboard: text => _platform.Tools.SetClipboard(text),
         OpenCommandBar: () => _topBar.EnterTypingMode(),
@@ -559,7 +602,7 @@ internal sealed partial class LinuxBensonApplication : IOverlayHost, IOwnWindows
                 ("Browser hidden for a site", SensitiveSiteGuard.Shared.HiddenBrowsers.Count > 0 ? "yes" : "no"),
                 ("Listening", _state.IsWakeListeningEnabled ? "on" : "off")
             ],
-            Models: [("Anthropic", _state.AnthropicFastModel), ("OpenAI", _state.OpenAIFastModel), ("ChatGPT", _state.ChatGPTModelId), ("OpenRouter", _state.OpenRouterModelId), ("DeepSeek", _state.DeepSeekModelId)],
+            Models: [("Anthropic", _state.AnthropicFastModel), ("OpenAI", _state.OpenAIFastModel), ("ChatGPT", _state.ChatGPTModelId), ("OpenRouter", _state.OpenRouterModelId), ("DeepSeek", _state.DeepSeekModelId), ("Gemini", _state.GeminiModelId)],
             Permissions: Capabilities().Concat([("Microphone", perms.Microphone ? "ok" : "unavailable")]).ToList(),
             Timings: [],
             LastError: _state.LastErrorMessage,
@@ -580,6 +623,8 @@ internal sealed partial class LinuxBensonApplication : IOverlayHost, IOwnWindows
     private void OnShortcut(ShortcutUse use)
     {
         if (use == ShortcutUse.Talk) OnTalkShortcut();
+        else if (use == ShortcutUse.Notes) _ = _orchestrator.NotesKeyPressedAsync();
+        else if (use == ShortcutUse.VoiceId) Dispatcher.UIThread.Post(_state.ToggleVoiceId);
         else if (use == ShortcutUse.OnOff) Dispatcher.UIThread.Post(_onOff.OnOffPressed);
         else if (use == ShortcutUse.Mute) Dispatcher.UIThread.Post(_onOff.MutePressed);
     }
@@ -595,7 +640,9 @@ internal sealed partial class LinuxBensonApplication : IOverlayHost, IOwnWindows
                 case "stop": _orchestrator.EmergencyStop(); break;
                 case "on-off": _onOff.OnOffPressed(); break;
                 case "mute": _onOff.MutePressed(); break;
-                case "settings": _settings.ShowTab(0); break;
+                case "notes": _ = _orchestrator.NotesKeyPressedAsync(); break;
+                case "voice-id": _state.ToggleVoiceId(); break;
+                case "settings": _settings.Open(); break;
                 case "toggle-listening": SetListening(!_state.IsWakeListeningEnabled); break;
                 case "quit": RequestQuit(); break;
                 case "show": _topBar.EnterTypingMode(); break;
@@ -615,7 +662,7 @@ internal sealed partial class LinuxBensonApplication : IOverlayHost, IOwnWindows
 
     private void OnReplySpeak(string text, bool isFinal)
     {
-        var voice = _state.VoiceReplyChoice;
+        var voice = _state.SpokenVoice;
         if (voice == DarianVoiceChoice.Off) return;
         if (isFinal) _tts.FinishStreamingReply(text, voice, _wakeStt.SetOutputSpeechMuted);
         else _tts.SpeakStreamingSnapshot(text, voice, _wakeStt.SetOutputSpeechMuted);
@@ -635,7 +682,7 @@ internal sealed partial class LinuxBensonApplication : IOverlayHost, IOwnWindows
         {
             case nameof(AppState.Phase):
                 _platform.Vision.SetActingHighFps(_state.Phase == JarvisPhase.Acting);
-                if (_state.Phase == JarvisPhase.Thinking) _tts.WarmUp(_state.VoiceReplyChoice);
+                if (_state.Phase == JarvisPhase.Thinking) _tts.WarmUp(_state.SpokenVoice);
                 SyncLiveVisionBuffer();
                 _tray?.Refresh();
                 break;
@@ -648,6 +695,11 @@ internal sealed partial class LinuxBensonApplication : IOverlayHost, IOwnWindows
             case nameof(AppState.ActiveWatcherSummary):
             case nameof(AppState.AvailableUpdateTag):
             case nameof(AppState.UpdateStatus):
+            case nameof(AppState.UsesLive):
+            case nameof(AppState.HasOpenRouterKey):
+            case nameof(AppState.HasPro):
+            case nameof(AppState.ProviderChoice):
+            case nameof(AppState.Live):
                 _tray?.Refresh();
                 break;
             case nameof(AppState.SelectedAudioInputDeviceId):
@@ -668,10 +720,16 @@ internal sealed partial class LinuxBensonApplication : IOverlayHost, IOwnWindows
                 SyncLiveVisionBuffer();
                 break;
             }
+            case nameof(AppState.UseVoiceId):
+            case nameof(AppState.VoiceId):
+                _tray?.Refresh();
+                break;
             case nameof(AppState.TalkKeys):
             case nameof(AppState.StopKeys):
             case nameof(AppState.OnOffKeys):
             case nameof(AppState.MuteKeys):
+            case nameof(AppState.NotesKeys):
+            case nameof(AppState.VoiceIdKeys):
             case nameof(AppState.PushToTalkTrigger):
                 _platform.Input.UpdateHotkeys(_state.Shortcuts, _state.PushToTalkTrigger);
                 _settings.RefreshShortcutStatus();
@@ -972,7 +1030,7 @@ internal sealed partial class LinuxBensonApplication : IOverlayHost, IOwnWindows
         _topBar.WithTemporaryDodgeAsync(globalPoint, () => _image.WithDodgeAsync(globalPoint, _errandCards is { } cards ? () => cards.WithDodgeAsync(globalPoint, action) : action));
     public void SyncStatusPillNow() => _topBar?.SyncNow();
     public Task LeaveTypingAsync() => _topBar.LeaveTypingAsync();
-    public bool IsTyping => _topBar is { IsTypingMode: true };
+    public bool IsTyping => _topBar is { IsTypedIn: true };
 
     public void RunOnUiThread(Action action)
     {
@@ -981,10 +1039,18 @@ internal sealed partial class LinuxBensonApplication : IOverlayHost, IOwnWindows
         else Dispatcher.UIThread.Post(action);
     }
 
-    public void ShowSettingsWindow() => _settings.ShowTab(0);
+    public void ShowSettingsWindow() => _settings.Open();
     public void ToggleCommandBar() => _topBar.ToggleTypingMode();
+    /// <summary>In the menu of the icon: on and off, or the setup while there is no voice to tell apart.</summary>
+    public void TurnVoiceId()
+    {
+        if (_state.VoiceId.IsReady) _state.ToggleVoiceId();
+        else _settings.ShowVoiceIdSetup();
+    }
+
     public void ToggleSettings() => _settings.ToggleWindow();
     public void Stop() => _orchestrator.EmergencyStop();
+    public void ToggleLive() => _orchestrator.Live.Toggle();
     public void StopWatching() => _orchestrator.StopWatching();
 
     public void ShowUpdate()
@@ -1021,6 +1087,7 @@ internal sealed partial class LinuxBensonApplication : IOverlayHost, IOwnWindows
                 var list = new List<RectD>();
                 if (_topBar.ScreenRect() is { } t) list.Add(t);
                 if (_reply.ScreenRect() is { } r) list.Add(r);
+                if (_notes.ScreenRect() is { } n) list.Add(n);
                 if (_errandCards?.ScreenRect() is { } c) list.Add(c);
                 if (_image.ScreenRect() is { } i) list.Add(i);
                 list.AddRange(GtkFrame.Frames);
@@ -1048,7 +1115,7 @@ internal sealed partial class LinuxBensonApplication : IOverlayHost, IOwnWindows
         }
         var hidden = await Dispatcher.UIThread.InvokeAsync(() =>
         {
-            var list = new Window?[] { _topBar, _reply, _errandCards, _image }.Concat(_overlays.Windows).Where(static w => w is { IsVisible: true })
+            var list = new Window?[] { _topBar, _reply, _notes, _errandCards, _image }.Concat(_overlays.Windows).Where(static w => w is { IsVisible: true })
                 .Select(static w => WindowHints.Xid(w!)).Concat(GtkFrame.Numbers).ToList();
             foreach (nuint window in list) WindowHints.SetOpacity(window, 0);
             return list;
@@ -1080,6 +1147,7 @@ internal sealed partial class LinuxBensonApplication : IOverlayHost, IOwnWindows
         _disposed = true;
         try { _pollTimer.Stop(); _updateTimer.Stop(); _siteTimer.Stop(); _drawingTimer.Stop(); } catch { }
         try { _updater.Dispose(); } catch { }
+        _phone?.Dispose();
         try { _updateQuestion?.Close(); } catch { }
         SensitiveSiteGuard.Shared.HiddenChanged -= OnSensitiveSiteHiddenChanged;
         SensitiveSiteGuard.Shared.MorePaintedOver -= OnMorePaintedOver;
@@ -1095,6 +1163,7 @@ internal sealed partial class LinuxBensonApplication : IOverlayHost, IOwnWindows
         try { _tray?.Dispose(); } catch { }
         try { _topBar.DisposeBar(); } catch { }
         try { _reply.DisposeCard(); } catch { }
+        try { _notes.DisposeWindow(); } catch { }
         try { _image.DisposeWindow(); } catch { }
         try { _images.Dispose(); } catch { }
         try { _overlays.Dispose(); } catch { }
@@ -1108,6 +1177,7 @@ internal sealed partial class LinuxBensonApplication : IOverlayHost, IOwnWindows
         try { _cues.Dispose(); } catch { }
         try { _capture.Dispose(); } catch { }
         try { _sessionEvents.Dispose(); } catch { }
+        try { _notifications?.Dispose(); } catch { }
         try { _channel?.Dispose(); } catch { }
         try { _platform.Dispose(); } catch { }
         try { _state.FlushLogNow(); } catch { }

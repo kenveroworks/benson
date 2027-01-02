@@ -11,9 +11,11 @@ enum MiniAppSeal {
     static let policy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; "
         + "media-src data: blob:; connect-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'"
 
-    static func sealed(_ html: String) -> String {
+    /// - Parameter runsText: a page that is only tried out may also run a text as code (`aloud`). It reaches nothing more with that.
+    static func sealed(_ html: String, runsText: Bool = false) -> String {
+        let policy = runsText ? policy.replacingOccurrences(of: "script-src 'unsafe-inline'", with: "script-src 'unsafe-inline' 'unsafe-eval'") : policy
         // The second line keeps it from looking up addresses, which the policy does not cover. Once off, a page can't turn it on.
-        "<!doctype html><meta charset=\"utf-8\"><meta http-equiv=\"x-dns-prefetch-control\" content=\"off\"><meta http-equiv=\"Content-Security-Policy\" content=\"\(policy)\">" + html
+        return "<!doctype html><meta charset=\"utf-8\"><meta http-equiv=\"x-dns-prefetch-control\" content=\"off\"><meta http-equiv=\"Content-Security-Policy\" content=\"\(policy)\">" + html
     }
 
     /// Blocks every load but pictures, fonts and sounds that are part of the page itself.
@@ -30,6 +32,84 @@ enum MiniAppSeal {
       try { Object.defineProperty(window, name, { value: undefined, writable: false, configurable: false }); } catch (e) {}
     }
     """
+
+    /// Keeps the first errors of the page's code. Set before anything of the page's own, so that it hears its very first line.
+    private static let listening = """
+    (() => {
+      const slips = [], add = text => { if (slips.length < 5) slips.push(String(text).slice(0, 300)); };
+      addEventListener("error", e => { if (e.message && !e.message.startsWith("ResizeObserver loop")) add(e.message + " (line " + e.lineno + ")"); });
+      addEventListener("unhandledrejection", e => add(e.reason));
+      Object.defineProperty(window, "bensonSlips", { value: () => slips.join("\\n") });
+    })();
+    """
+
+    /// The same page with its code run by a script that catches what stops it. WebKit does not say the words of an error in a
+    /// page that belongs to no site, only that there was one, and nobody can put that right.
+    static func aloud(_ html: String) -> String {
+        html.replacingOccurrences(of: #"<script(?=[\s>])"#, with: "<script type=\"text/plain\"", options: [.regularExpression, .caseInsensitive]) + """
+        <script>(() => {
+          const code = [...document.querySelectorAll("script[type='text/plain']")].map(s => s.textContent).join("\\n;\\n"), lines = code.split("\\n");
+          let told = "";
+          const say = e => { const line = lines[e?.line - 1]?.trim(); told ||= String(e) + (line ? " In this line: " + line.slice(0, 200) : ""); };
+          const heard = f => typeof f === "function" ? function (...all) { try { return f.apply(this, all); } catch (e) { say(e); throw e; } } : f;
+          const listen = EventTarget.prototype.addEventListener;
+          EventTarget.prototype.addEventListener = function (kind, f, how) { return listen.call(this, kind, heard(f), how); };
+          for (const name of ["setTimeout", "setInterval", "requestAnimationFrame"]) { const own = window[name]; window[name] = (f, ...rest) => own(heard(f), ...rest); }
+          try { (0, eval)(code); } catch (e) { say(e); }
+          Object.defineProperty(window, "bensonWords", { value: () => told || "An error without words. Perhaps a script runs before the part of the page that it looks for is there." });
+        })()</script>
+        """
+    }
+
+    static let endless = "The page does not answer: something in its code never ends."
+
+    /// What stops the code of a page, tried out of sight, or nil when it runs. Nothing it saves is kept.
+    static func slips(in html: String, saved: String? = nil) async -> String? {
+        guard let configuration = await configuration(saved: saved) else { return nil }
+        guard let told = await tried(html, configuration, "bensonSlips()") else { return endless }
+        guard told.hasPrefix("Script error"), let again = await self.configuration(saved: saved) else { return told.isEmpty ? nil : told }
+        return await tried(aloud(html), again, "bensonWords()", runsText: true) ?? told
+    }
+
+    /// Nil when the page never answers. What it runs in is ended then: letting go of it is not enough while it is busy.
+    private static func tried(_ html: String, _ configuration: WKWebViewConfiguration, _ question: String, runsText: Bool = false) async -> String? {
+        let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 480, height: 640), configuration: configuration), seal = MiniAppGuard()
+        await seal.load(html, in: view, runsText: runsText)
+        try? await Task.sleep(for: .milliseconds(300))
+        let told: String? = await answer(of: view, to: question)
+        view.stopLoading()
+        if told == nil { end(view) }
+        return told
+    }
+
+    private static func end(_ view: WKWebView) {
+        let kill = Selector(("_killWebContentProcess"))
+        if view.responds(to: kill) { view.perform(kill) }
+    }
+
+    /// A page whose code never ends gives no answer, so nobody waits longer than `longest`.
+    static func answer<T: Sendable>(of view: WKWebView, to script: String, longest: Duration = .seconds(3)) async -> T? {
+        let answer = Answer<T>()
+        let limit = Task {
+            try? await Task.sleep(for: longest)
+            answer.give(nil)
+        }
+        defer { limit.cancel() }
+        return await withCheckedContinuation { continuation in
+            answer.waiting = continuation
+            view.evaluateJavaScript(script) { result, _ in answer.give(result as? T) }
+        }
+    }
+
+    @MainActor
+    private final class Answer<T: Sendable> {
+        var waiting: CheckedContinuation<T?, Never>?
+
+        func give(_ value: T?) {
+            waiting?.resume(returning: value)
+            waiting = nil
+        }
+    }
 
     static let saveMessage = "save"
 
@@ -55,6 +135,7 @@ enum MiniAppSeal {
         configuration.websiteDataStore = store
         configuration.userContentController.add(blocked)
         configuration.userContentController.addUserScript(WKUserScript(source: noCalls, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+        configuration.userContentController.addUserScript(WKUserScript(source: listening, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         configuration.userContentController.addUserScript(WKUserScript(source: memory(saved), injectionTime: .atDocumentStart, forMainFrameOnly: true))
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         configuration.preferences.isElementFullscreenEnabled = false
@@ -74,7 +155,7 @@ final class MiniAppGuard: NSObject, WKNavigationDelegate, WKUIDelegate {
     private var isReady: CheckedContinuation<Void, Never>?
 
     /// Returns when the page is there, or after `longest` if it never gets done.
-    func load(_ html: String, in view: WKWebView, longest: Duration = .seconds(5)) async {
+    func load(_ html: String, in view: WKWebView, runsText: Bool = false, longest: Duration = .seconds(5)) async {
         view.navigationDelegate = self
         view.uiDelegate = self
         hasLoaded = false
@@ -84,7 +165,7 @@ final class MiniAppGuard: NSObject, WKNavigationDelegate, WKUIDelegate {
         }
         await withCheckedContinuation { continuation in
             isReady = continuation
-            view.loadHTMLString(MiniAppSeal.sealed(html), baseURL: nil)
+            view.loadHTMLString(MiniAppSeal.sealed(html, runsText: runsText), baseURL: nil)
         }
         limit.cancel()
     }

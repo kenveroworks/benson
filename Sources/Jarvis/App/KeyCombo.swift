@@ -95,6 +95,8 @@ public struct KeyCombo: Hashable, Sendable {
     func glyphs(_ layout: (UInt16) -> String?) -> String {
         Modifiers.all.filter { modifiers.contains($0.one) }.map(\.glyph).joined() + keyLabel(layout)
     }
+    /// One for each key: "⌥" and "B".
+    var caps: [String] { Modifiers.all.filter { modifiers.contains($0.one) }.map(\.glyph) + [keyLabel()] }
 
     /// In words: "Option + B".
     public var name: String {
@@ -119,7 +121,7 @@ public struct KeyCombo: Hashable, Sendable {
 
     /// What the shortcuts are for.
     public enum Use: String, CaseIterable, Sendable {
-        case onOff, mute, talk, stop
+        case onOff, mute, voiceID, notes, talk, stop
         /// Yes and No to a question, only while it is open. These are fixed.
         case confirm, cancel
 
@@ -127,6 +129,8 @@ public struct KeyCombo: Hashable, Sendable {
             switch self {
             case .onOff: return "Turn \(AssistantName.current) on or off"
             case .mute: return "Mute the microphone"
+            case .voiceID: return "Turn Voice ID on or off"
+            case .notes: return "Take notes"
             case .talk: return "Talk to \(AssistantName.current)"
             case .stop: return "Stop"
             case .confirm: return "Yes to a question"

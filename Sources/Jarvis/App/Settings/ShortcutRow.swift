@@ -6,7 +6,7 @@ struct ShortcutRow: View {
     @ObservedObject var appState: AppState
     let use: KeyCombo.Use
     let title: String
-    let detail: String
+    var detail: String?
     let entry: SettingsSearchEntry
     @StateObject private var recorder = ShortcutRecorder()
 
@@ -44,6 +44,81 @@ struct ShortcutRow: View {
         } else if appState.failedHotkeys.contains(use), use != .talk, let combo {
             SettingsNote(text: KeyCombo.Problem.usedByAnotherApp.text(combo), systemImage: "exclamationmark.triangle.fill", tint: .orange)
         }
+    }
+}
+
+/// A shortcut as a card with its keys drawn on it. A click anywhere on it, then the new keys.
+struct ShortcutCard: View {
+    @ObservedObject var appState: AppState
+    let use: KeyCombo.Use
+    let title: String, detail: String
+    let entry: SettingsSearchEntry
+    @StateObject private var recorder = ShortcutRecorder()
+    @State private var isPointedAt = false
+
+    var body: some View {
+        let combo = appState.hotkey(for: use), usual = AppState.standardHotkey(for: use)
+        Button { recorder.isRecording ? recorder.stop() : recorder.start(use, appState) } label: {
+            VStack(alignment: .leading, spacing: 9) {
+                if recorder.isRecording {
+                    place("Press the keys\u{2026}", .accentColor)
+                } else if let combo {
+                    KeyCaps(caps: combo.caps)
+                } else {
+                    place("No key", .secondary)
+                }
+                CardWords(title: title, detail: recorder.isRecording ? "Esc leaves it as it was." : isPointedAt ? "Click to change it." : detail,
+                          detailTint: isPointedAt || recorder.isRecording ? .accentColor : nil)
+                if let warning = warning(combo) {
+                    SettingsNote(text: warning.text, systemImage: warning.isProblem ? "exclamationmark.triangle.fill" : "info.circle",
+                                 tint: warning.isProblem ? .orange : .secondary)
+                }
+            }
+            .settingsCard(entry, isChosen: recorder.isRecording, isPointedAt: isPointedAt)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(title): \(combo?.name ?? "no key"). \(detail)")
+        .accessibilityHint("Press, then press the new keys")
+        .accessibilityAction(named: "Remove the shortcut") { recorder.set(nil, use, appState) }
+        .accessibilityAction(named: "Back to the usual shortcut") { recorder.choose(usual, use, appState) }
+        // Beside the button, not in it: these do not wait for keys.
+        .overlay(alignment: .topTrailing) {
+            HStack(spacing: 7) {
+                if combo != usual {
+                    Button { recorder.choose(usual, use, appState) } label: { Image(systemName: "arrow.uturn.backward") }
+                        .help("Back to \(usual.glyphs)")
+                }
+                if combo != nil, isPointedAt {
+                    Button { recorder.set(nil, use, appState) } label: { Image(systemName: "xmark.circle.fill") }
+                        .help("No key for this")
+                }
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+            .padding(10)
+            .accessibilityHidden(true)
+        }
+        .onHover { isPointedAt = $0 }
+        .onDisappear { recorder.stop() }
+    }
+
+    private func place(_ words: String, _ tint: Color) -> some View {
+        Text(words)
+            .font(.system(size: 12.5, weight: .medium))
+            .foregroundStyle(tint)
+            .lineLimit(1)
+            .padding(.horizontal, 12)
+            .frame(height: 34)
+            .overlay { RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(tint.opacity(0.6), style: StrokeStyle(lineWidth: 1, dash: [4, 3])) }
+            .padding(.bottom, 2)
+    }
+
+    private func warning(_ combo: KeyCombo?) -> (text: String, isProblem: Bool)? {
+        if let note = recorder.note { return (note, true) }
+        if use == .talk, let failed = appState.commandShortcut.warning { return (failed, true) }
+        if let note = combo?.warning { return (note, false) }
+        guard use != .talk, appState.failedHotkeys.contains(use), let combo else { return nil }
+        return (KeyCombo.Problem.usedByAnotherApp.text(combo), true)
     }
 }
 

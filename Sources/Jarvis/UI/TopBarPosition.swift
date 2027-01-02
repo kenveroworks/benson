@@ -374,7 +374,7 @@ public enum TopBarFormPolicy {
     /// working, a confirmation, the undo chip, the open mic, a reply, or a drag.
     public static func needsFullBar(_ inputs: Inputs) -> Bool {
         switch inputs.mode {
-        case .typing, .working, .undoChip, .ready(isOpenMic: true):
+        case .typing, .working, .showing, .noting, .undoChip, .ready(isOpenMic: true):
             return true
         case .ready(isOpenMic: false):
             return inputs.isReplyShowing || inputs.isDragging || inputs.hasNote

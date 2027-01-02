@@ -32,7 +32,7 @@ if [[ -z "${RAW_VERSION}" && "${GITHUB_REF_NAME:-}" == v[0-9]* ]]; then
   RAW_VERSION="${GITHUB_REF_NAME#v}"
 fi
 BUNDLE_SHORT_VERSION="${RAW_VERSION#v}"
-BUNDLE_SHORT_VERSION="${BUNDLE_SHORT_VERSION:-2.1.1}"
+BUNDLE_SHORT_VERSION="${BUNDLE_SHORT_VERSION:-3.0.0}"
 # Updates compare CFBundleVersion, so it is the version itself: a build number could rank an older release above a
 # newer one.
 BUNDLE_VERSION="${BUNDLE_SHORT_VERSION%%[-+]*}"
@@ -97,6 +97,8 @@ fi
 if [[ -d "${ROOT_DIR}/Resources/Shared" ]]; then
   mkdir -p "${CONTENTS_DIR}/Resources/Shared"
   cp "${ROOT_DIR}/Resources/Shared/"*.json "${CONTENTS_DIR}/Resources/Shared/"
+  # The page that the user's phone opens, and its icon.
+  cp "${ROOT_DIR}/Resources/Shared/phone.html" "${ROOT_DIR}/Resources/Shared/phone-icon.png" "${CONTENTS_DIR}/Resources/Shared/"
 fi
 
 # Bundle standalone zero-Python Darian voice binaries (pico / nano / clear) if staged inside repo Resources/Darian
@@ -135,6 +137,25 @@ rm -rf "${SPARKLE_DIR}/XPCServices" "${SPARKLE_DIR}/Versions/B/XPCServices" \
   "${SPARKLE_DIR}/Headers" "${SPARKLE_DIR}/Versions/B/Headers" \
   "${SPARKLE_DIR}/PrivateHeaders" "${SPARKLE_DIR}/Versions/B/PrivateHeaders" \
   "${SPARKLE_DIR}/Modules" "${SPARKLE_DIR}/Versions/B/Modules"
+
+# TinyASR understands the languages picked in Settings (Sources/Jarvis/Audio/TinySpeech.swift). It is the only part that
+# needs Rust: without it the app is built without that setting, but never released that way.
+TINYASR_LIB="${CONTENTS_DIR}/Frameworks/libtinyasr.dylib"
+CARGO_BIN="$(command -v cargo || true)"
+[[ -z "${CARGO_BIN}" && -x "${HOME}/.cargo/bin/cargo" ]] && CARGO_BIN="${HOME}/.cargo/bin/cargo"
+if [[ -n "${CARGO_BIN}" ]]; then
+  TINYASR_TARGET="${BUILD_SCRATCH}/tinyasr"
+  # No path of this machine in it, and a name it is found by wherever the app is.
+  (cd "${ROOT_DIR}/third_party/tinyasr" && PATH="$(dirname "${CARGO_BIN}"):${PATH}" MACOSX_DEPLOYMENT_TARGET=14.0 CARGO_TARGET_DIR="${TINYASR_TARGET}" \
+    RUSTFLAGS="--remap-path-prefix=${ROOT_DIR}=benson --remap-path-prefix=${HOME}=home -C strip=symbols -C link-arg=-Wl,-install_name,@rpath/libtinyasr.dylib" \
+    "${CARGO_BIN}" rustc --release --locked --features c-api --lib --crate-type cdylib)
+  cp "${TINYASR_TARGET}/release/libtinyasr.dylib" "${TINYASR_LIB}"
+elif [[ "${GITHUB_REF_NAME:-}" == v[0-9]* ]]; then
+  echo "error: a release needs Rust for third_party/tinyasr." >&2
+  exit 1
+else
+  echo "warning: no Rust here, so the setting \"Language you speak\" is left out." >&2
+fi
 
 # The strictest checks Sparkle has: the feed and the archive must both be signed with the key above, before anything
 # is unpacked. Nothing can stand in for that signature (not a matching Apple signature, not time passing), the feed
@@ -206,7 +227,7 @@ cat > "${CONTENTS_DIR}/Info.plist" << EOF
   <key>NSScreenCaptureUsageDescription</key>
   <string>Benson captures screen frames only when needed to see visual UIs and perform on-device OCR.</string>
   <key>NSAudioCaptureUsageDescription</key>
-  <string>Benson optionally listens to laptop speaker output only to cancel media echo from your microphone.</string>
+  <string>Benson listens to what your Mac plays only to keep it out of what you say, and to take notes in calls if you switch that on.</string>
   <key>NSCalendarsFullAccessUsageDescription</key>
   <string>Benson reads upcoming calendar events only when you ask about your schedule.</string>
   <key>NSCalendarsUsageDescription</key>
@@ -331,6 +352,7 @@ codesign "${HELPER_SIGN_ARGS[@]}" --identifier com.kenveroworks.benson.browser-h
 codesign "${HELPER_SIGN_ARGS[@]}" "${SPARKLE_DIR}/Versions/B/Autoupdate"
 codesign "${HELPER_SIGN_ARGS[@]}" "${SPARKLE_DIR}/Versions/B/Updater.app"
 codesign "${HELPER_SIGN_ARGS[@]}" "${SPARKLE_DIR}"
+if [[ -f "${TINYASR_LIB}" ]]; then codesign "${HELPER_SIGN_ARGS[@]}" "${TINYASR_LIB}"; fi
 
 codesign "${SIGN_ARGS[@]}" "${APP_DIR}"
 rm -f "${LOCAL_ENTITLEMENTS:-}"

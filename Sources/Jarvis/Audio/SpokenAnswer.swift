@@ -27,15 +27,15 @@ enum SpokenAnswer {
         return Dictionary(tokens.map { ($0, expected) }, uniquingKeysWith: max)
     }
 
-    /// What the clip says when it is only an answer, or nil.
-    static func hear(_ pcm: [Int16], model: EarlybirdModel, lexicon: VoiceLexicon.Resolved) async -> String? {
+    /// What the clip says, and whether that is only an answer.
+    static func hear(_ pcm: [Int16], model: EarlybirdModel, lexicon: VoiceLexicon.Resolved) async -> (text: String, isAnswer: Bool) {
         await Task.detached(priority: .userInitiated) {
             let stream = model.makeStream(guessWords: 0)
             stream.setDormantWakeBiasEnabled(false)
             stream.setOpeningBias(openings(model.tokenizer, lexicon: lexicon))
             _ = stream.feedBatch(pcm.map { Float($0) / 32_768 }, includeGuess: false)
             let heard = stream.finish()
-            return isAnswer(heard, lexicon: lexicon) ? heard.text : nil
+            return (heard.text, isAnswer(heard, lexicon: lexicon))
         }.value
     }
 
@@ -47,10 +47,77 @@ enum SpokenAnswer {
 
     /// "Allow", "Allow it.", "Deny that, please".
     static func isOnlyAnAnswer(_ text: String, lexicon: VoiceLexicon.Resolved) -> Bool {
-        let around: Set<String> = ["it", "that", "this", "please", "now"]
         let said = text.lowercased().split { !$0.isLetter }.map(String.init)
         guard let first = said.first, words(lexicon).contains(first) else { return false }
-        return said.dropFirst().allSatisfy { around.contains($0) || $0 == first }
+        return said.dropFirst().allSatisfy { mayFollow.contains($0) || $0 == first }
+    }
+
+    static let mayFollow: Set<String> = ["it", "that", "this", "please", "now"]
+}
+
+/// "Allow" is the word that both recognizers mishear most when it is said on its own ("hello", "along"): nothing around it
+/// says what it may be. Behind a spoken "deny or" the accurate one knows it. So a word that neither took for an answer is
+/// put behind one and heard again, behind two ways of saying it, and counts only when it is "allow" both times. In twelve
+/// natural computer voices, in a room with noise, that takes "allow" from 87 of 100 heard to 92, and none of the everyday
+/// words tried ("hello", "alone", "along", "below", "and now") becomes one.
+enum SpokenLeadIn {
+    static let fileName = "lead-ins.json"
+    /// The one approval that needs it. The others are heard well as they are.
+    static let word = "allow"
+    /// The pause in front of the word, and the quiet at both ends of the whole.
+    private static let gap = [Int16](repeating: 0, count: 1_600), quiet = [Int16](repeating: 0, count: 8_000)
+
+    /// "Deny or", in two ways. Empty when the file is missing: then it is as if nothing had been understood.
+    static let bundled: [[Int16]] = VoiceLexicon.sharedResourceDirectories().lazy
+        .compactMap { try? Data(contentsOf: $0.appendingPathComponent(fileName)) }
+        .map(read).first { !$0.isEmpty } ?? []
+
+    static func read(_ data: Data) -> [[Int16]] {
+        struct File: Decodable { var leadIns: [String] }
+        guard let file = try? JSONDecoder().decode(File.self, from: data) else { return [] }
+        return file.leadIns.compactMap { Data(base64Encoded: $0) }.map { bytes in
+            let bytes = [UInt8](bytes)
+            return stride(from: 0, to: bytes.count - 1, by: 2).map { Int16(bitPattern: UInt16(bytes[$0]) | UInt16(bytes[$0 + 1]) << 8) }
+        }
+    }
+
+    /// Whether the clip says "allow" and nothing else. `hear`: the accurate recognizer.
+    static func isAllow(_ pcm: [Int16], leadIns: [[Int16]] = bundled, lexicon: VoiceLexicon.Resolved, hear: @Sendable ([Int16]) async -> String?) async -> Bool {
+        guard leadIns.count > 1, lexicon.confirmWords.contains(word) else { return false }
+        for leadIn in leadIns {
+            guard let heard = await hear(clip(pcm, behind: leadIn)), saysAllow(heard) else { return false }
+        }
+        return true
+    }
+
+    /// At a message only a word or two by itself is heard again. Whatever is longer belongs to the message.
+    static func mayBeAtAMessage(_ heard: String, seconds: Double) -> Bool {
+        seconds <= SpokenAnswer.longestSeconds + 1 && heard.split(whereSeparator: \.isWhitespace).count <= 2
+    }
+
+    /// Both recognizers, each on its own, made the same words of it: then that is what was said.
+    static func agree(_ one: String, _ other: String) -> Bool {
+        func words(_ text: String) -> [String] { text.lowercased().split { !$0.isLetter }.map(String.init) }
+        return !words(one).isEmpty && words(one) == words(other)
+    }
+
+    /// "Deny or allow." Anything else in it, and it was no answer.
+    static func saysAllow(_ heard: String) -> Bool {
+        var said = heard.lowercased().split { !$0.isLetter }.map(String.init)[...]
+        if said.first == "deny" { said = said.dropFirst() }
+        if said.first == "or" { said = said.dropFirst() }
+        return said.first == word && said.dropFirst().allSatisfy { SpokenAnswer.mayFollow.contains($0) || $0 == word }
+    }
+
+    /// The clip as loud as the words in front of it, without the quiet around it.
+    static func clip(_ pcm: [Int16], behind leadIn: [Int16]) -> [Int16] {
+        func peak(_ samples: [Int16]) -> Float { samples.reduce(0) { max($0, abs(Float($1))) } }
+        let loudest = peak(pcm)
+        guard loudest > 0, let first = pcm.firstIndex(where: { abs(Float($0)) > loudest * 0.02 }),
+              let last = pcm.lastIndex(where: { abs(Float($0)) > loudest * 0.02 }) else { return [] }
+        let louder = min(20, peak(leadIn) / loudest)
+        let said = pcm[max(0, first - 1_600)...min(pcm.count - 1, last + 1_600)]
+        return quiet + leadIn + gap + said.map { Int16(max(-32_768, min(32_767, Float($0) * louder))) } + quiet
     }
 }
 
@@ -60,6 +127,8 @@ struct HeardAnswer: Equatable, Sendable {
     private(set) var text = ""
     /// Empty when nothing tells where the words are.
     private(set) var said: [Range<Int64>] = []
+    /// The first hearing made another word of it (`SpokenLeadIn`).
+    private(set) var isSecondHearing = false
     private var words: [RecognizedWord] = []
     private var clip: Range<Int64> = 0..<0
 
@@ -69,7 +138,7 @@ struct HeardAnswer: Equatable, Sendable {
     /// In a longer pause between two words somebody else may have talked.
     static let longestPauseSeconds = 0.5
 
-    init(text: String = "", said: [Range<Int64>] = []) { (self.text, self.said) = (text, said) }
+    init(text: String = "", said: [Range<Int64>] = [], isSecondHearing: Bool = false) { (self.text, self.said, self.isSecondHearing) = (text, said, isSecondHearing) }
 
     /// `start`: where the clip begins that was heard, `count`: how long it is.
     init(_ pass: LocalTranscription, start: Int64, count: Int) {
@@ -112,6 +181,9 @@ struct AnswerPause {
 
     static let hearMs = 100
     static let countMs = 350
+    /// For an "allow" at a message that only the second hearing took for one: whoever still has words for the message goes on by
+    /// then. Shorter than the pause after which what was said is handed on as words.
+    static let messageMs = 700
     /// A click or a breath is shorter than any word.
     static let shortestWordSeconds = 0.15
 
@@ -121,7 +193,7 @@ struct AnswerPause {
     /// The last loud moment that is answered, or came before the question.
     private var done: CFAbsoluteTime
     private var wentOnAt: CFAbsoluteTime?
-    private var heard: (upTo: CFAbsoluteTime, live: String, isYes: Bool)?
+    private var heard: (upTo: CFAbsoluteTime, live: String, isYes: Bool, countsAfterMs: Int)?
 
     init(after loudAt: CFAbsoluteTime) { done = loudAt }
 
@@ -137,13 +209,13 @@ struct AnswerPause {
                 heard = nil
                 if last.upTo != loudAt { wentOnAt = now }
             } else {
-                guard silenceMs >= Self.countMs else { return .wait }
+                guard silenceMs >= last.countsAfterMs else { return .wait }
                 skip(to: loudAt)
                 return last.isYes ? .countYes : .count
             }
         }
         if silenceMs >= Self.hearMs {
-            heard = (loudAt, live, false)
+            heard = (loudAt, live, false, Self.countMs)
             wentOnAt = nil
             return .hear
         }
@@ -155,7 +227,10 @@ struct AnswerPause {
     }
 
     /// What was heard at the pause is a clear yes.
-    mutating func isYes() { heard?.isYes = true }
+    mutating func isYes(after ms: Int = countMs) {
+        heard?.isYes = true
+        heard?.countsAfterMs = ms
+    }
 
     mutating func skip(to loudAt: CFAbsoluteTime) { self = AnswerPause(after: max(loudAt, done)) }
 }

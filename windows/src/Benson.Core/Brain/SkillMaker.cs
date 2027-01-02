@@ -122,6 +122,9 @@ internal static class SkillMaker
         _ => null
     };
 
+    /// <summary>A text in quotation marks, with what is special in it marked.</summary>
+    public static string Json(string text) => JsonSerializer.Serialize(text, AsWritten);
+
     /// <summary>The steps in the form the model sends them, so that it can change them.</summary>
     public static string Json(IReadOnlyList<SemanticStep> steps)
     {
@@ -158,7 +161,8 @@ internal static class SkillMaker
     }
 
     /// <summary>Goes with what the user says while they talk about a skill.</summary>
-    public static string Note(IReadOnlyList<BensonSkill> skills, string? name = null)
+    /// <param name="namesOnly">They have just shown how it is done: what an older skill does would only get mixed up with it.</param>
+    public static string Note(IReadOnlyList<BensonSkill> skills, string? name = null, bool namesOnly = false)
     {
         const string rules =
             "SKILLS: the user is talking about a skill: steps Benson repeats later when its name is said. Telling you what it does or should do " +
@@ -171,6 +175,7 @@ internal static class SkillMaker
         string text = name is null ? rules : $"{rules}\nThe user gave the new skill's name: \"{name}\".";
         // The newest ones are the likeliest to be changed.
         return skills.Count == 0 ? $"{text}\nSAVED SKILLS: none."
+            : namesOnly ? $"{text}\nNAMES OF THE SAVED SKILLS: {string.Join(", ", skills.TakeLast(40).Select(static s => $"\"{s.Name}\""))}."
             : $"{text}\nSAVED SKILLS:\n{string.Join('\n', skills.TakeLast(12).Select(static s => $"\"{s.Name}\": {SkillText.Short(Json(s.Steps), 1_200)}"))}";
     }
 

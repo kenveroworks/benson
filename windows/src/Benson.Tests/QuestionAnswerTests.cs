@@ -80,7 +80,7 @@ public sealed class QuestionAnswerTests
     /// Goes through a second and a half in steps of 20 ms. <paramref name="loud"/>: when there was speech. Gives back what
     /// happened, and when (ms).
     /// </summary>
-    private static List<string> Steps((int From, int To)[] loud, Func<int, bool> isYes, Func<int, string>? live = null)
+    private static List<string> Steps((int From, int To)[] loud, Func<int, bool> isYes, Func<int, string>? live = null, int after = AnswerPause.CountMs)
     {
         var pause = new AnswerPause(100);
         List<string> happened = [];
@@ -91,7 +91,7 @@ public sealed class QuestionAnswerTests
             {
                 case AnswerPause.Step.Hear:
                     happened.Add($"hear {ms}");
-                    if (isYes(ms)) pause.IsYes();
+                    if (isYes(ms)) pause.IsYes(after);
                     break;
                 case AnswerPause.Step.WentOn: happened.Add($"went on {ms}"); break;
                 case AnswerPause.Step.Count: happened.Add($"count {ms}"); break;
@@ -113,6 +113,14 @@ public sealed class QuestionAnswerTests
         Assert.That(Steps([(200, 500), (700, 720)], _ => true), Is.EqualTo(new[] { "hear 600", "hear 820", "yes 1080" }));
         // Late live words: it is heard again before it counts.
         Assert.That(Steps([(200, 500)], ms => ms < 650, ms => ms < 700 ? "send" : "send it later"), Is.EqualTo(new[] { "hear 600", "hear 700", "count 860" }));
+    }
+
+    /// <summary>"Allow" at a message, first taken for another word: it shows at once, and waits longer for what may still go into the message.</summary>
+    [Test]
+    public void AnAllowOfTheSecondHearing_WaitsLongerAtAMessage()
+    {
+        Assert.That(Steps([(200, 500)], _ => true, after: AnswerPause.MessageMs), Is.EqualTo(new[] { "hear 600", "yes 1200" }));
+        Assert.That(Steps([(200, 500), (1_000, 1_300)], ms => ms < 700, after: AnswerPause.MessageMs), Is.EqualTo(new[] { "hear 600", "went on 1160", "hear 1400" }), "it went on");
     }
 
     [Test]

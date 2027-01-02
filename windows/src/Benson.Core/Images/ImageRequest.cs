@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Benson.Core.Models;
 using Benson.Core.Networking;
+using Benson.Core.Security;
 
 namespace Benson.Core.Images;
 
@@ -54,7 +55,7 @@ internal sealed record ImageRequest(ImageModel Model, string Key, string Prompt,
     // ---------------- the request ----------------
 
     public Uri Address => new(Model.Provider == ImageProvider.OpenRouter
-        ? "https://openrouter.ai/api/v1/images"
+        ? $"{OpenRouterCatalog.BaseUrlFor(Key)}/images"
         : $"https://api.openai.com/v1/images/{(Before is null ? "generations" : "edits")}");
 
     public JsonObject Body()
@@ -128,9 +129,10 @@ internal sealed record ImageRequest(ImageModel Model, string Key, string Prompt,
     /// <summary>For the user, in plain words.</summary>
     public static string Explain(Exception error)
     {
+        if (BensonPro.ProblemIn(error) is { } problem) return BensonPro.Text(problem);
         switch (error)
         {
-            case ImageException { Problem: ImageProblem.NoKey }: return "Images need an OpenRouter or OpenAI key. Add one in Settings > Model & Keys.";
+            case ImageException { Problem: ImageProblem.NoKey }: return "Images need an OpenRouter or OpenAI key. Add one in Settings > Model.";
             case ImageException { Problem: ImageProblem.DailyLimit }: return "Today\u2019s spending limit is reached.";
             case ImageException { Problem: ImageProblem.NoPicture }: return "No image came back. Try again, or say it in other words.";
             case ImageException { Problem: ImageProblem.NotKept }: return "The image could not be saved on this computer.";
@@ -142,7 +144,7 @@ internal sealed record ImageRequest(ImageModel Model, string Key, string Prompt,
                 if (Says("must be verified")) return "OpenAI makes images only for organizations it has verified. You can do that in your OpenAI account.";
                 if (http.StatusCode == 402 || Says("insufficient_quota", "billing_hard_limit")) return "Your AI account has no credit left.";
                 if (Says("key_limit")) return "Your OpenRouter key has reached its limit.";
-                if (http.StatusCode == 404) return "This image model isn\u2019t available for your key. Pick another one in Settings > Model & Keys.";
+                if (http.StatusCode == 404) return "This image model isn\u2019t available for your key. Pick another one in Settings > Model.";
                 break;
         }
         return LlmErrorClassifier.KindOf(error) == LlmErrorKind.Timeout ? "The image took too long. Try again." : SideRequest.Explain(error);

@@ -106,7 +106,7 @@ final class OfferedActionsTests: XCTestCase {
     }
 
     func testAVoiceIsAskedForByItsName() {
-        let offered = DarianVoiceChoice.offered { _ in false }
+        let offered = DarianVoiceChoice.offered(hasOpenRouterKey: false) { _ in false }
         func asked(_ text: String) -> DarianVoiceChoice? { .asked(text, usedLast: .heart, offered: offered) }
         XCTAssertEqual(offered, [.off, .system, .heart, .fable])
         XCTAssertEqual(asked("off"), .off)
@@ -116,6 +116,11 @@ final class OfferedActionsTests: XCTestCase {
         XCTAssertEqual(asked("system"), .system)
         XCTAssertNil(asked("Nano"), "not in this build")
         XCTAssertNil(asked(""))
+        // Voxtral speaks through OpenRouter.
+        XCTAssertNil(asked("Jane"))
+        let all = DarianVoiceChoice.offered(hasOpenRouterKey: true) { _ in false }
+        XCTAssertEqual(all, [.off, .system, .heart, .fable, .oliver, .jane, .paul])
+        XCTAssertEqual(DarianVoiceChoice.asked("Jane", usedLast: .heart, offered: all), .jane)
         // The model can only name the voices that it is told of.
         for voice in offered {
             let name = voice == .off ? "off" : voice.shortName

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using Benson.Core.Abstractions;
 using Benson.Core.Audio;
+using Benson.Core.Live;
 using Benson.Core.Models;
 using Benson.Core.State;
 using Benson.Linux.Platform.Tools;
@@ -96,8 +97,8 @@ internal sealed class LinuxSoundCuePlayer : ISoundCuePlayer
 }
 
 /// <summary>
-/// Spoken replies with the voices that come with Benson (<see cref="ParadeeVoice"/>), or with the desktop's speech service:
-/// speech-dispatcher (spd-say) when present, else espeak-ng. The microphone is muted while speaking so Benson never hears itself; only the part that listens for somebody
+/// Spoken replies with the voices that come with Benson (<see cref="ParadeeVoice"/>), with Voxtral (<see cref="VoxtralVoice"/>), or
+/// with the desktop's speech service: speech-dispatcher (spd-say) when present, else espeak-ng. The microphone is muted while speaking so Benson never hears itself; only the part that listens for somebody
 /// speaking over the reply hears it, together with what the computer plays (<see cref="PlayedSoundMonitor"/>).
 /// </summary>
 internal sealed class LinuxTtsPlayer : ITtsPlayer
@@ -112,7 +113,9 @@ internal sealed class LinuxTtsPlayer : ITtsPlayer
     /// <summary>Somebody works on what there is to say.</summary>
     private bool _isSaying;
     private Process? _current;
+    private VoxtralSound? _stream;
     private readonly ParadeeVoice _paradee;
+    private readonly Action<string>? _log;
     private Action<bool>? _setMicMuted;
     private int _generation;
     private bool _disposed;
@@ -127,18 +130,22 @@ internal sealed class LinuxTtsPlayer : ITtsPlayer
 
     public LinuxTtsPlayer(Action<string>? log = null)
     {
+        _log = log;
         _paradee = new ParadeeVoice(log: log);
         _played = new PlayedSoundMonitor(() => Listener);
     }
 
     public IReplyListener? Listener { get; set; }
+    public VoxtralVoice? Voxtral { get; set; }
+
+    public IPiecePlayer MakePiecePlayer(IReplyListener listener) => new PulsePiecePlayer(listener, _log);
 
     /// <summary>The desktop has a speech service.</summary>
     public static bool HasSystemVoice => SpdSay is not null || Espeak is not null;
 
     /// <summary>What speaks, for the status list.</summary>
     public string Describe(DarianVoiceChoice voice) =>
-        voice.IsParadee() && _paradee.IsInstalled ? voice.DisplayName()
+        voice.IsVoxtral() || voice.IsParadee() && _paradee.IsInstalled ? voice.DisplayName()
         : SpdSay is not null ? "speech-dispatcher"
         : Espeak is not null ? "eSpeak NG"
         : _paradee.IsInstalled ? "Benson's own voices" : "Not installed (speech-dispatcher)";
@@ -152,13 +159,17 @@ internal sealed class LinuxTtsPlayer : ITtsPlayer
     }
 
     /// <summary>Darian voice binaries are Windows and Mac only; Benson's own voices are here too.</summary>
-    public bool IsDarianBinaryAvailable(DarianVoiceChoice voice) => voice.IsParadee() && _paradee.IsInstalled;
+    public bool IsDarianBinaryAvailable(DarianVoiceChoice voice) => voice.IsVoxtral() || voice.IsParadee() && _paradee.IsInstalled;
 
-    public void WarmUp(DarianVoiceChoice voice) => _paradee.WarmUp(voice);
+    public void WarmUp(DarianVoiceChoice voice)
+    {
+        _paradee.WarmUp(voice);
+        Voxtral?.WarmUp(voice);
+    }
 
     private bool IsOwn(DarianVoiceChoice voice) => voice.IsParadee() && (Stage is not null || _paradee.IsInstalled);
 
-    private bool CanSpeak(DarianVoiceChoice voice) => !_disposed && voice != DarianVoiceChoice.Off && (IsOwn(voice) || HasSystemVoice);
+    private bool CanSpeak(DarianVoiceChoice voice) => !_disposed && voice != DarianVoiceChoice.Off && (IsOwn(voice) || voice.IsVoxtral() && Voxtral is not null || HasSystemVoice);
 
     public void Speak(string text, DarianVoiceChoice voice, Action<bool>? setMicMuted = null)
     {
@@ -224,6 +235,12 @@ internal sealed class LinuxTtsPlayer : ITtsPlayer
         lock (_lock) return gen == _generation && _toSay.TryDequeue(out sentence);
     }
 
+    /// <summary>What comes after this one.</summary>
+    private string? Following(int gen)
+    {
+        lock (_lock) return gen == _generation && _toSay.TryPeek(out string? sentence) ? sentence : null;
+    }
+
     /// <summary>The next sentence. Null: that was all, and the microphone opens.</summary>
     private string? NextOrEnd(int gen)
     {
@@ -256,13 +273,26 @@ internal sealed class LinuxTtsPlayer : ITtsPlayer
     private async Task SayAllAsync(DarianVoiceChoice voice, int gen)
     {
         bool own = IsOwn(voice), isClosed = false, isDone = false;
+        var voxtral = voice.IsVoxtral() ? Voxtral : null;
         (string Sentence, Task<short[]?> Sound)? next = null;
         try
         {
             while ((next?.Sentence ?? NextOrEnd(gen)) is { } sentence)
             {
                 short[]? sound = null;
-                if (own)
+                VoxtralSound? stream = null;
+                if (voxtral is not null)
+                {
+                    stream = voxtral.Render(sentence, voice);
+                    lock (_lock) _stream = stream;
+                    if (IsOver(gen))
+                    {
+                        stream.Dispose();
+                        break;
+                    }
+                    if (!await stream.Pieces.WaitToReadAsync().ConfigureAwait(false)) stream = null;
+                }
+                else if (own)
                 {
                     var making = next?.Sound ?? Make(sentence, voice);
                     next = null;
@@ -275,6 +305,16 @@ internal sealed class LinuxTtsPlayer : ITtsPlayer
                 if (IsOver(gen)) break;
                 if (!isClosed && !(isClosed = CloseMicrophone(gen))) break;
                 if (await HearsItselfAsync().ConfigureAwait(false)) Listener?.Speaking(sentence);
+                if (stream is not null)
+                {
+                    var playing = Task.Run(() => Play(stream, () => IsOver(gen)));
+                    while (!playing.IsCompleted)
+                    {
+                        if (Following(gen) is { } following) voxtral!.GetReady(following, voice);
+                        await Task.WhenAny(playing, Task.Delay(50)).ConfigureAwait(false);
+                    }
+                    if (await playing.ConfigureAwait(false)) continue;
+                }
                 if (sound is not null)
                 {
                     var playing = Task.Run(() => Play(sound, () => IsOver(gen)));
@@ -305,6 +345,12 @@ internal sealed class LinuxTtsPlayer : ITtsPlayer
 
     private bool Play(short[] sound, Func<bool> isOver) =>
         Stage is { } stage ? stage.Play(sound, isOver) : PulseSimple.PlayPcm16(sound, ParadeeVoice.Rate, "Benson", isOver);
+
+    private bool Play(VoxtralSound sound, Func<bool> isOver)
+    {
+        var pieces = sound.Pieces.ReadAllAsync().ToBlockingEnumerable();
+        return Stage is { } stage ? pieces.All(piece => stage.Play(piece, isOver)) : PulseSimple.PlayPcm16(pieces, VoxtralVoice.Rate, "Benson", isOver);
+    }
 
     private async Task SayWithDesktopVoiceAsync(string text, int gen)
     {
@@ -394,12 +440,15 @@ internal sealed class LinuxTtsPlayer : ITtsPlayer
         {
             (p, _current) = (_current, null);
             _generation++;
+            _stream?.Dispose();
+            _stream = null;
             _toSay.Clear();
             _reply.End();
             reopen &= _isSaying;
             _isSaying = false;
             if (reopen) _microphone.Want(closed: false);
         }
+        Voxtral?.Forget();
         if (p is not null)
         {
             try { if (!p.HasExited) p.Kill(entireProcessTree: true); } catch { }

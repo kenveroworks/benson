@@ -117,9 +117,9 @@ public sealed class AppQuestionTests
         Assert.That(ConfirmCopy.For(Card(new("Discard the draft?", ["Keep Editing", "Discard"]))).SpokenAnswers(), Is.EqualTo("Say \u201Cdiscard\u201D or \u201Ckeep editing\u201D."));
         // No room for them.
         var longer = ConfirmCopy.For(Card(new("Quit?\nYour changes will be lost.", ["Cancel and go back to it", "Quit Anyway"])));
-        Assert.That((longer.Deny, longer.Allow), Is.EqualTo(("Deny", "Allow")));
-        Assert.That(longer.SpokenAnswers(), Is.EqualTo("Say \u201Callow\u201D or \u201Cgo ahead\u201D, or ask me about it."));
-        Assert.That(longer.Message, Is.EqualTo("Your changes will be lost.\n\u201CAllow\u201D presses \u201CQuit Anyway\u201D."));
+        Assert.That((longer.Deny, longer.Allow), Is.EqualTo(("Deny", "Go ahead")));
+        Assert.That(longer.SpokenAnswers(), Is.EqualTo("Say \u201Cgo ahead\u201D or \u201Callow\u201D, or ask me about it."));
+        Assert.That(longer.Message, Is.EqualTo("Your changes will be lost.\n\u201CGo ahead\u201D presses \u201CQuit Anyway\u201D."));
         Assert.That(ConfirmCopy.For(Card(new("You have unsaved changes.", ["Cancel", "Leave"]))).Title, Is.EqualTo("You have unsaved changes."));
     }
 
@@ -535,15 +535,18 @@ public sealed class LeavingAPageTests
     [Test, CancelAfter(30_000)]
     public async Task AQuestionThatWasLeftOpenIsNotClosedOver()
     {
-        using var desk = Browser(whenAsked: d => Task.Run(() => d.Brain.ClearSession()));
+        int left = 0;
+        using var desk = Browser(whenAsked: d => Task.Run(() => { d.Brain.ClearSession(); Interlocked.Increment(ref left); }));
         desk.App.AsksInItsWindow = true;
 
+        // A command that comes before the card is gone would be stopped with it.
         await desk.Do("close this tab");
-        await desk.Until(() => !desk.Questions.IsEmpty);
+        await desk.Until(() => Volatile.Read(ref left) == 1);
         await Rests(desk);
         await desk.Do("close this tab");
-        await desk.Until(() => desk.Questions.Count == 2);
+        await desk.Until(() => Volatile.Read(ref left) == 2);
         await Rests(desk);
+        Assert.That(desk.Questions, Has.Count.EqualTo(2));
         Assert.That(desk.Input.Hotkeys, Is.EqualTo(new[] { "ctrl+w" }), "it still asks");
 
         // The user has answered it there.

@@ -562,7 +562,8 @@ internal static class WpfHelpers
         bool isPrimary = false,
         bool isDestructive = false,
         string? toolTip = null,
-        bool focusable = true)
+        bool focusable = true,
+        Wpf.HorizontalAlignment contentAlignment = Wpf.HorizontalAlignment.Center)
     {
         WpfMedia.Brush bg = background ?? (isPrimary
             ? AccentBlueBrush
@@ -600,7 +601,7 @@ internal static class WpfHelpers
         borderFactory.SetValue(Wpf.UIElement.SnapsToDevicePixelsProperty, true);
 
         var presenterFactory = new Wpf.FrameworkElementFactory(typeof(WpfControls.ContentPresenter));
-        presenterFactory.SetValue(Wpf.FrameworkElement.HorizontalAlignmentProperty, Wpf.HorizontalAlignment.Center);
+        presenterFactory.SetValue(Wpf.FrameworkElement.HorizontalAlignmentProperty, contentAlignment);
         presenterFactory.SetValue(Wpf.FrameworkElement.VerticalAlignmentProperty, Wpf.VerticalAlignment.Center);
         presenterFactory.SetValue(WpfControls.ContentPresenter.RecognizesAccessKeyProperty, false);
         borderFactory.AppendChild(presenterFactory);
@@ -646,31 +647,36 @@ internal static class WpfHelpers
         return btn;
     }
 
-    public static WpfControls.Border MakeSectionCard(string title, Wpf.UIElement content)
-    {
-        var stack = new WpfControls.StackPanel
-        {
-            Orientation = WpfControls.Orientation.Vertical
-        };
-        stack.Children.Add(new WpfControls.TextBlock
-        {
-            Text = title,
-            FontFamily = UiFont,
-            FontSize = 12,
-            FontWeight = Wpf.FontWeights.SemiBold,
-            Foreground = TextSecondaryBrush,
-            Margin = new Wpf.Thickness(0, 0, 0, 8)
-        });
-        stack.Children.Add(content);
-
-        return MakeRoundedBorder(
-            child: stack,
-            cornerRadius: 12,
-            background: SurfaceCardBrush,
-            borderBrush: HexBrush("#16FFFFFF"),
-            borderThickness: 0.75,
-            padding: new Wpf.Thickness(12, 10, 12, 11));
-    }
+    /// <summary>A thin bar without arrows, for the dark windows.</summary>
+    public static Wpf.Style SlimScrollBar() => (Wpf.Style)System.Windows.Markup.XamlReader.Parse("""
+        <Style xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" TargetType="{x:Type ScrollBar}">
+          <Setter Property="Width" Value="9" />
+          <Setter Property="MinWidth" Value="9" />
+          <Setter Property="Template">
+            <Setter.Value>
+              <ControlTemplate TargetType="{x:Type ScrollBar}">
+                <Track x:Name="PART_Track" IsDirectionReversed="True">
+                  <Track.DecreaseRepeatButton><RepeatButton Command="ScrollBar.PageUpCommand" Opacity="0" Focusable="False" /></Track.DecreaseRepeatButton>
+                  <Track.IncreaseRepeatButton><RepeatButton Command="ScrollBar.PageDownCommand" Opacity="0" Focusable="False" /></Track.IncreaseRepeatButton>
+                  <Track.Thumb>
+                    <Thumb>
+                      <Thumb.Template>
+                        <ControlTemplate TargetType="{x:Type Thumb}">
+                          <Border x:Name="Bar" Margin="2,1" CornerRadius="2.5" Background="#30FFFFFF" />
+                          <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bar" Property="Background" Value="#60FFFFFF" /></Trigger>
+                            <Trigger Property="IsDragging" Value="True"><Setter TargetName="Bar" Property="Background" Value="#60FFFFFF" /></Trigger>
+                          </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                      </Thumb.Template>
+                    </Thumb>
+                  </Track.Thumb>
+                </Track>
+              </ControlTemplate>
+            </Setter.Value>
+          </Setter>
+        </Style>
+        """);
 
     public static WpfControls.CheckBox MakeDarkToggle(
         bool isChecked,

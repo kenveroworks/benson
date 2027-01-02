@@ -15,7 +15,7 @@ final class PromptTests: XCTestCase {
             "Commands are STT: nonsense words mean the closest-sounding thing, usually onscreen; ask if tied.", "An order is a yes, also to what cannot be undone", "A question is not: ask first.", "When unsure, or when several fit their words, take no step and ask which one, unless any will do.",
             "Never repeat text they can see, such as a draft.", "Write no em dashes.", "Add no facts, promises, questions or offers", "if they didn't say what to write, take no step and ask", "a card asks first",
             "Asked for more about yourself, read https://raw.githubusercontent.com/kenveroworks/benson/main/README.md; never guess.",
-            "Told a step was wrong: put it right at once", "Messages: \"I\" is the user."
+            "Only they change your settings (Benson menu).", "Told a step was wrong: put it right at once", "Messages: \"I\" is the user."
         ]
         for space in [ModelCoordinateSpace.pixels, .auto, .normalized1000, .normalized1] {
             let prompt = JarvisPrompts.systemPrompt(for: space)

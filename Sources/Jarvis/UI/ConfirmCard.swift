@@ -11,14 +11,14 @@ struct ConfirmCopy: Equatable {
     /// What Benson says out loud. For a message it is always the same question, without any of the words that send it: the
     /// microphone may hear it.
     var spoken: String
-    var allow = "Allow"
+    /// "Allow" on its own is easily heard as "hello", so the button has the words that are always heard. Both count.
+    static let usualYes = "Go ahead"
+    var allow = ConfirmCopy.usualYes
     var deny = "Deny"
     /// A message that is typed and waits: any answer will do.
     var isMessage: Bool
-    /// An ordinary message: Benson just asks, in its own words, and there is no card with Allow and Deny.
-    var isLight = false
-    /// What can be said instead of a click. "Allow" on its own is easily heard as "hello", so there is a second way.
-    var hint = "Say “allow” or “go ahead”, or ask me about it."
+    /// What can be said instead of a click.
+    var hint = "Say “go ahead” or “allow”, or ask me about it."
 
     static let messageQuestion = "How does that look?"
 
@@ -26,6 +26,12 @@ struct ConfirmCopy: Equatable {
         self.init(summary: pending.summary, reason: pending.reason, preview: pending.commandPreview, isMessage: pending.isMessage,
                   isSensitive: pending.isSensitive, plain: pending.plain, question: pending.question)
         if let goes = pending.leaves, let stays = pending.stays { asks(pending, goes: goes, stays: stays) }
+        if let goes = pending.goes, let stays = pending.stays {
+            // Benson's own question, all of it in its own words.
+            (title, message, detail, spoken) = (pending.summary, pending.reason, pending.commandPreview, pending.summary)
+            (allow, deny) = (goes, stays)
+            hint = "Say “\(goes.lowercased())” or “\(stays.lowercased())”."
+        }
     }
 
     /// An app's own question, in its own words and with its own buttons. Out loud it is another one: the microphone may hear it, and
@@ -38,7 +44,7 @@ struct ConfirmCopy: Equatable {
             ? "Something there may get lost. What should I do?" : "An app is asking something. What should I do?"
         guard max(goes.count, stays.count) <= 17 else {
             // They have no room on the buttons.
-            message = [message, "“Allow” presses “\(goes)”."].filter { !$0.isEmpty }.joined(separator: "\n")
+            message = [message, "“\(Self.usualYes)” presses “\(goes)”."].filter { !$0.isEmpty }.joined(separator: "\n")
             return
         }
         (allow, deny) = (goes, stays)
@@ -61,16 +67,12 @@ struct ConfirmCopy: Equatable {
             let place = [" in ", " to "].compactMap { summary.range(of: $0) }.min { $0.lowerBound < $1.lowerBound }.map { String(summary[$0.upperBound...]) } ?? ""
             detail = preview
             spoken = Self.messageQuestion
-            isLight = !isSensitive
-            if isSensitive {
-                title = isPost ? "Post this?" : "Send this?"
-                message = [place, Self.explanation(reason)].filter { !$0.isEmpty }.joined(separator: "\n")
-            } else {
-                title = question ?? Self.messageQuestion
-                message = place
-                allow = isPost ? "Post" : "Send"
-                deny = "Not now"
-            }
+            title = (isSensitive ? nil : question) ?? (isPost ? "Post this?" : "Send this?")
+            // What a yes does, and what can be said for it.
+            allow = isPost ? "Post" : "Send"
+            // Why it asks is only said where there is a reason besides its being a message.
+            message = [place, isSensitive ? Self.explanation(reason) : ""].filter { !$0.isEmpty }.joined(separator: "\n")
+            hint = "Say “\(allow.lowercased())”, or keep talking to add to it."
             return
         }
         let asked = Self.question(summary, hasPreview: !preview.isEmpty, plain: plain)
@@ -277,12 +279,6 @@ private struct HeardLine: View {
 /// lasting yes.
 struct ConfirmCard: View {
     nonisolated static let width: CGFloat = 340
-    /// An ordinary message is a question in the look and the width of Benson's other replies.
-    nonisolated static let lightWidth: CGFloat = StatusPillController.compactBarWidth
-
-    nonisolated static func width(for pending: PendingConfirmation) -> CGFloat {
-        pending.isMessage && !pending.isSensitive ? lightWidth : width
-    }
 
     let copy: ConfirmCopy
     /// False for the first moment, so a click meant for something else cannot approve it.
@@ -296,6 +292,12 @@ struct ConfirmCard: View {
     let onAllow: () -> Void
     /// `nil` when the action must be asked about every time.
     let onAlwaysAllow: (() -> Void)?
+    /// Where the message goes, when the user may say here that messages to it need no question any more.
+    var sendsTo: SendPlace?
+    var onSendUnasked: (_ onlyToday: Bool) -> Void = { _ in }
+    /// The text of a message as the user is changing it. nil: it is only shown.
+    var edited: String?
+    var onEdit: (MessageEdit) -> Void = { _ in }
 
     /// Benson's blue, a step deeper than the icon so white text on it is easy to read.
     static let blue = Color(red: 0.04, green: 0.43, blue: 0.93)
@@ -303,20 +305,21 @@ struct ConfirmCard: View {
     static let red = Color(red: 0.87, green: 0.24, blue: 0.22)
     static let quiet = Color.white.opacity(0.14)
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isOverMessage = false
     private static let shape = RoundedRectangle(cornerRadius: 26, style: .continuous)
-    private static let lightShape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+    private static let replyShape = RoundedRectangle(cornerRadius: 18, style: .continuous)
 
     /// How tall the card is for this text.
     @MainActor
-    static func height(copy: ConfirmCopy, canSay: Bool, canAlwaysAllow: Bool, reply: String? = nil) -> CGFloat {
+    static func height(copy: ConfirmCopy, canSay: Bool, canAlwaysAllow: Bool, sendsTo: SendPlace? = nil, reply: String? = nil, edited: String? = nil) -> CGFloat {
         let card = ConfirmCard(copy: copy, isReady: true, canSay: canSay, reply: reply, onDeny: {}, onAllow: {},
-                               onAlwaysAllow: canAlwaysAllow ? {} : nil)
+                               onAlwaysAllow: canAlwaysAllow ? {} : nil, sendsTo: sendsTo, edited: edited)
         return ceil(NSHostingView(rootView: card).fittingSize.height)
     }
 
     var body: some View {
         VStack(spacing: 8) {
-            if copy.isLight { light } else { card }
+            card
             if let reply { below(reply) }
         }
         .opacity(answer.isLeaving ? 0 : 1)
@@ -335,19 +338,18 @@ struct ConfirmCard: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
-            .frame(width: copy.isLight ? Self.lightWidth : Self.width)
-            .background(Self.lightShape.fill(.black).overlay(Self.lightShape.strokeBorder(.white.opacity(0.08), lineWidth: 0.85)))
-            .clipShape(Self.lightShape)
+            .frame(width: Self.width)
+            .background(Self.replyShape.fill(.black).overlay(Self.replyShape.strokeBorder(.white.opacity(0.08), lineWidth: 0.85)))
+            .clipShape(Self.replyShape)
             .accessibilityLabel("\(AssistantName.current): \(reply)")
     }
 
-    private func yesButton(isSmall: Bool = false) -> ConfirmCardButton {
-        ConfirmCardButton(fill: answer.isYesOnce ? Self.green : Self.blue, isSmall: isSmall, isHeard: answer == .heard,
-                          mark: answer.isYesOnce ? .tick : nil, isStill: reduceMotion)
+    private var yesButton: ConfirmCardButton {
+        ConfirmCardButton(fill: answer.isYesOnce ? Self.green : Self.blue, isHeard: answer == .heard, mark: answer.isYesOnce ? .tick : nil, isStill: reduceMotion)
     }
 
-    private func noButton(isSmall: Bool = false) -> ConfirmCardButton {
-        ConfirmCardButton(fill: answer.isNo ? Self.red : Self.quiet, isSmall: isSmall, mark: answer.isNo ? .cross : nil, isStill: reduceMotion)
+    private var noButton: ConfirmCardButton {
+        ConfirmCardButton(fill: answer.isNo ? Self.red : Self.quiet, mark: answer.isNo ? .cross : nil, isStill: reduceMotion)
     }
 
     private var card: some View {
@@ -366,9 +368,28 @@ struct ConfirmCard: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.top, 5)
             }
-            if !copy.detail.isEmpty { detail(maxHeight: 104).padding(.top, 14) }
+            // A message is read before it goes, so more of it shows without scrolling.
+            if let edited {
+                MessageEditor(words: edited, maxHeight: Self.messageHeight, onEdit: onEdit).padding(.top, 14)
+            } else if !copy.detail.isEmpty {
+                if copy.isMessage { message.padding(.top, 14) } else { detail(maxHeight: 104).padding(.top, 14) }
+            }
             buttons.padding(.top, 18)
-            if canSay { HeardLine(otherwise: copy.isMessage ? "Say “yes”, or tell me what to change." : copy.hint).padding(.top, 13) }
+            if let sendsTo, edited == nil {
+                DontAskAgain(place: sendsTo, isReady: isReady, onChosen: onSendUnasked)
+                    // Another message begins with the choices folded away.
+                    .id(copy.detail)
+                    .padding(.top, 8)
+            }
+            if edited != nil {
+                Text(MessageEditor.hint)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white.opacity(0.5))
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 13)
+            } else if canSay {
+                HeardLine(otherwise: copy.hint).padding(.top, sendsTo == nil ? 13 : 9)
+            }
         }
         .padding(20)
         .frame(width: Self.width)
@@ -376,53 +397,25 @@ struct ConfirmCard: View {
         .clipShape(Self.shape)
     }
 
-    /// "Does that sound right?" with the message below it. The answer is said; the buttons are there for the mouse.
-    private var light: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text(copy.title)
-                .font(.system(size: 13.8, weight: .medium))
-                .lineSpacing(2.5)
-                .foregroundStyle(.white)
-                .lineLimit(4)
-                .fixedSize(horizontal: false, vertical: true)
-            if !copy.detail.isEmpty { detail(maxHeight: 168).padding(.top, 9) }
-            HStack(spacing: 6) {
-                if canSay {
-                    HeardLine(otherwise: copy.message, size: 11).help(copy.message)
-                } else if !copy.message.isEmpty {
-                    HeardLine.quiet(copy.message, size: 11).help(copy.message)
-                }
-                Spacer(minLength: 4)
-                Button(copy.deny, action: onDeny)
-                    .buttonStyle(noButton(isSmall: true))
-                    .help("Control Option Escape")
-                Button(copy.allow, action: onAllow)
-                    .buttonStyle(yesButton(isSmall: true))
-                    .opacity(isReady ? 1 : 0.6)
-                    .help("Control Option Return")
-            }
-            .animation(.easeOut(duration: 0.12), value: isReady)
-            .padding(.top, 10)
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .frame(width: Self.lightWidth)
-        .background(Self.lightShape.fill(.black).overlay(Self.lightShape.strokeBorder(.white.opacity(0.08), lineWidth: 0.85)))
-        .clipShape(Self.lightShape)
-    }
-
     private var buttons: some View {
         VStack(spacing: 8) {
             HStack(spacing: 8) {
-                Button(copy.deny, action: onDeny)
-                    .buttonStyle(noButton())
-                    .help("Control Option Escape")
-                    .accessibilityLabel(copy.deny)
+                if edited == nil {
+                    Button(copy.deny, action: onDeny)
+                        .buttonStyle(noButton)
+                        .help("Control Option Escape")
+                        .accessibilityLabel(copy.deny)
+                } else {
+                    Button("Undo changes") { onEdit(.leave) }
+                        .buttonStyle(noButton)
+                        .help("Escape")
+                }
                 Button(copy.allow, action: onAllow)
-                    .buttonStyle(yesButton())
-                    .opacity(isReady ? 1 : 0.6)
+                    .buttonStyle(yesButton)
+                    .keyboardShortcut(edited == nil ? nil : KeyboardShortcut(.return, modifiers: .command))
+                    .opacity(isReady && edited?.allSatisfy(\.isWhitespace) != true ? 1 : 0.6)
                     .help("Control Option Return")
-                    .accessibilityLabel(copy.allow == "Allow" && !copy.isMessage ? "Allow once" : copy.allow)
+                    .accessibilityLabel(copy.allow == ConfirmCopy.usualYes ? "Go ahead, this once" : copy.allow)
             }
             if let onAlwaysAllow {
                 Button("Always allow", action: onAlwaysAllow)
@@ -430,24 +423,45 @@ struct ConfirmCard: View {
                         fill: answer.isYesAlways ? Self.green : Self.quiet, mark: answer.isYesAlways ? .tick : nil, isStill: reduceMotion
                     ))
                     .opacity(isReady ? 1 : 0.6)
-                    .help("\(AssistantName.current) won’t ask about this again. Change it in Settings, under Privacy & Safety.")
+                    .help("\(AssistantName.current) won’t ask about this again. Change it in Settings, under Privacy.")
                     .accessibilityLabel("Always allow. \(AssistantName.current) will not ask about this again.")
             }
         }
         .animation(.easeOut(duration: 0.12), value: isReady)
     }
 
+    static let messageHeight: CGFloat = 168
+
+    /// A click into the text of a message opens it for changes.
+    private var message: some View {
+        detail(maxHeight: Self.messageHeight, trailing: 30)
+            .overlay(alignment: .topTrailing) {
+                Image(systemName: "pencil")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.white.opacity(isOverMessage ? 0.95 : 0.45))
+                    .padding(11)
+            }
+            .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(.white.opacity(isOverMessage ? 0.28 : 0), lineWidth: 1))
+            .contentShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+            .onTapGesture { if isReady { onEdit(.begin) } }
+            .onHover { isOverMessage = $0 }
+            .help("Click to change it")
+            .accessibilityHint("Click to change it")
+            .accessibilityAction(named: "Change the message") { onEdit(.begin) }
+    }
+
     /// A long message scrolls, so nothing in it is ever cut off unseen.
     @ViewBuilder
-    private func detail(maxHeight: CGFloat) -> some View {
+    private func detail(maxHeight: CGFloat, trailing: CGFloat = 13) -> some View {
         let text = Text(copy.detail)
             .font(.system(size: 13))
             .foregroundStyle(.white.opacity(0.92))
             .lineSpacing(2)
             .frame(maxWidth: .infinity, alignment: .leading)
             .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, copy.isLight ? 11 : 13)
-            .padding(.vertical, copy.isLight ? 9 : 11)
+            .padding(.leading, 13)
+            .padding(.trailing, trailing)
+            .padding(.vertical, 11)
         ViewThatFits(in: .vertical) {
             text
             ScrollView { text }
@@ -456,6 +470,97 @@ struct ConfirmCard: View {
         .fixedSize(horizontal: false, vertical: true)
         .background(.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
         .accessibilityLabel(copy.detail)
+    }
+}
+
+enum MessageEdit: Equatable {
+    case begin
+    case change(String)
+    /// It stays as it was.
+    case leave
+}
+
+/// The text of the message as a field. It grows with what is written, up to where the card would get too tall.
+private struct MessageEditor: View {
+    static let hint = "⌘ Return sends it, Esc leaves it as it was."
+
+    let words: String
+    let maxHeight: CGFloat
+    let onEdit: (MessageEdit) -> Void
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        // The same text behind it says how tall it has to be. An empty last line counts too.
+        Text(words + " ")
+            .font(.system(size: 13))
+            .lineSpacing(2)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 13)
+            .padding(.vertical, 11)
+            .hidden()
+            .frame(minHeight: 56, maxHeight: maxHeight, alignment: .top)
+            .fixedSize(horizontal: false, vertical: true)
+            .clipped()
+            .overlay {
+                TextEditor(text: Binding(get: { words }, set: { onEdit(.change($0)) }))
+                    .font(.system(size: 13))
+                    .lineSpacing(2)
+                    .foregroundStyle(.white)
+                    .scrollContentBackground(.hidden)
+                    .focused($isFocused)
+                    // The field has 5 points of its own on each side.
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 11)
+                    .accessibilityLabel("The message")
+            }
+            .background(.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(ConfirmCard.blue, lineWidth: 1.5))
+            .task {
+                // The window has to have the keyboard first.
+                try? await Task.sleep(nanoseconds: 30_000_000)
+                isFocused = true
+            }
+    }
+}
+
+/// "Don't ask again" on the card of a message, and behind it for how long. Only a click answers it, never a voice.
+private struct DontAskAgain: View {
+    let place: SendPlace
+    let isReady: Bool
+    let onChosen: (_ onlyToday: Bool) -> Void
+    @State private var isOpen = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if isOpen {
+                Text(place.question)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white.opacity(0.68))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .help(place.question)
+                choice(SendPlace.forToday, onlyToday: true)
+                choice(SendPlace.always, onlyToday: false)
+            } else {
+                Button(SendPlace.offer) { isOpen = true }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.68))
+                    .frame(maxWidth: .infinity)
+                    .help("Messages to \(place.name) go without this question. Change it in Settings, under Privacy.")
+            }
+        }
+        // Both are as tall, so that the card stays as it was measured.
+        .frame(height: 26)
+    }
+
+    private func choice(_ name: String, onlyToday: Bool) -> some View {
+        Button(name) { onChosen(onlyToday) }
+            .buttonStyle(ConfirmCardButton(fill: ConfirmCard.quiet, isSmall: true))
+            .opacity(isReady ? 1 : 0.6)
+            .accessibilityLabel("\(place.question). \(name)")
     }
 }
 

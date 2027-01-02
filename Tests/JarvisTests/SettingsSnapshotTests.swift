@@ -7,15 +7,25 @@ import XCTest
 /// state for "setup needed" and "setup done". Opt-in, because it opens off-screen windows:
 ///
 ///     BENSON_SETTINGS_SNAPSHOT_DIR=/path/to/folder swift test --filter SettingsSnapshotTests
+///
+/// BENSON_SETTINGS_SNAPSHOT_WIDTH draws Settings in a narrower or wider window than it opens in.
 @MainActor
 final class SettingsSnapshotTests: XCTestCase {
 
     /// A window that draws as if it were key, without activating the test process.
     private final class SnapshotWindow: NSWindow {
+        /// As in the app's own Settings window.
+        override var titleVisibility: NSWindow.TitleVisibility {
+            get { super.titleVisibility }
+            set { super.titleVisibility = .hidden }
+        }
         override var isKeyWindow: Bool { true }
         override var isMainWindow: Bool { true }
         override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
     }
+
+    private static let settingsWidth = ProcessInfo.processInfo.environment["BENSON_SETTINGS_SNAPSHOT_WIDTH"].flatMap { Double($0) }.map { CGFloat($0) }
+        ?? SettingsWindowController.defaultSize.width
 
     private struct Saved {
         let providerChoice: LLMProviderChoice
@@ -105,10 +115,14 @@ final class SettingsSnapshotTests: XCTestCase {
             for page in SettingsPage.allCases {
                 try renderSettings(page: page, advanced: false, appearance: appearance,
                                    to: folder.appendingPathComponent("settings-\(page.rawValue)-\(mode).png"))
-                if [.general, .voice, .modelAndKeys, .privacy].contains(page) {
+                if !page.advanced.isEmpty {
                     try renderSettings(page: page, advanced: true, appearance: appearance,
                                        to: folder.appendingPathComponent("settings-\(page.rawValue)-advanced-\(mode).png"))
                 }
+            }
+            for feature in SettingsFeature.allCases {
+                try renderSettings(page: .features, feature: feature, advanced: false, appearance: appearance,
+                                   to: folder.appendingPathComponent("settings-features-\(feature.id)-\(mode).png"))
             }
             AppState.shared.providerChoice = .custom
             AppState.shared.customBaseURL = "http://localhost:11434/v1"
@@ -123,15 +137,101 @@ final class SettingsSnapshotTests: XCTestCase {
             AppState.shared.hasOpenRouterKey = false
             try renderSettings(page: .modelAndKeys, advanced: false, appearance: appearance,
                                to: folder.appendingPathComponent("settings-modelAndKeys-openrouter-sign-in-\(mode).png"))
+            // Live is there with a key only.
+            let usedLive = AppState.shared.usesLive
+            (AppState.shared.hasOpenRouterKey, AppState.shared.usesLive) = (true, true)
+            try renderSettings(page: .features, advanced: false, appearance: appearance,
+                               to: folder.appendingPathComponent("settings-features-with-live-\(mode).png"))
+            try renderSettings(page: .features, feature: .live, advanced: false, appearance: appearance,
+                               to: folder.appendingPathComponent("settings-features-live-on-\(mode).png"))
+            try renderPanel(to: folder.appendingPathComponent("popover-with-live-\(mode).png"), appearance: appearance)
+            AppState.shared.usesLive = usedLive
             AppState.shared.hasOpenRouterKey = hadRouterKey
             try renderChatGPTPlan(to: folder, mode: mode, appearance: appearance)
             AppState.shared.providerChoice = .anthropic
 
             applySetupNeeded()
-            try renderSettings(page: .permissions, advanced: false, appearance: appearance,
-                               to: folder.appendingPathComponent("settings-permissions-setup-needed-\(mode).png"))
+            try renderSettings(page: .privacy, advanced: false, appearance: appearance,
+                               to: folder.appendingPathComponent("settings-privacy-setup-needed-\(mode).png"))
             try renderSettings(page: .general, advanced: false, appearance: appearance, search: "mic",
                                to: folder.appendingPathComponent("settings-search-\(mode).png"))
+        }
+    }
+
+    /// Gemini before and after its key is saved: Settings, the menu bar panel and the setup step.
+    func testRenderGemini() throws {
+        guard let outDir = ProcessInfo.processInfo.environment["BENSON_SETTINGS_SNAPSHOT_DIR"], !outDir.isEmpty else {
+            throw XCTSkip("Set BENSON_SETTINGS_SNAPSHOT_DIR to render Settings snapshots.")
+        }
+        let folder = URL(fileURLWithPath: outDir, isDirectory: true), state = AppState.shared
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.accessory)
+        let (provider, hadKey, permissions) = (state.providerChoice, state.hasGeminiKey, state.permissions)
+        SettingsActions.isRenderingSnapshot = true
+        defer {
+            SettingsActions.isRenderingSnapshot = false
+            (state.providerChoice, state.hasGeminiKey, state.permissions) = (provider, hadKey, permissions)
+        }
+        applySetupDone()
+        state.providerChoice = .gemini
+        for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+            let mode = appearance == .aqua ? "light" : "dark"
+            for (name, isIn) in [("without-key", false), ("with-key", true)] {
+                state.hasGeminiKey = isIn
+                for advanced in [false, true] {
+                    try renderSettings(page: .modelAndKeys, advanced: advanced, appearance: appearance,
+                                       to: folder.appendingPathComponent("gemini-settings\(advanced ? "-advanced" : "")-\(name)-\(mode).png"))
+                }
+                try renderPanel(to: folder.appendingPathComponent("gemini-menu-\(name)-\(mode).png"), appearance: appearance)
+                let setup = NSHostingView(rootView: OnboardingRootView(appState: state, initialStep: 0, openingStep: 1, asksAboutUpdates: false, onClose: {}))
+                setup.sizingOptions = []
+                try render(setup, size: NSSize(width: 460, height: 536), appearance: appearance, to: folder.appendingPathComponent("gemini-setup-\(name)-\(mode).png"))
+            }
+        }
+    }
+
+    /// Benson Pro before signing in, signed in, beside another provider, and after this Mac was signed out on the account page.
+    func testRenderBensonPro() throws {
+        guard let outDir = ProcessInfo.processInfo.environment["BENSON_SETTINGS_SNAPSHOT_DIR"], !outDir.isEmpty else {
+            throw XCTSkip("Set BENSON_SETTINGS_SNAPSHOT_DIR to render Settings snapshots.")
+        }
+        let folder = URL(fileURLWithPath: outDir, isDirectory: true), state = AppState.shared, account = BensonProAccount.shared
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.accessory)
+        let (provider, hadPro, hadKey, permissions) = (state.providerChoice, state.hasPro, state.hasOpenRouterKey, state.permissions)
+        let arguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+        // Only for this run, never saved.
+        UserDefaults.standard.setVolatileDomain(arguments.merging([BensonPro.isShownKey: true]) { $1 }, forName: UserDefaults.argumentDomain)
+        SettingsActions.isRenderingSnapshot = true
+        defer {
+            SettingsActions.isRenderingSnapshot = false
+            UserDefaults.standard.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain)
+            (state.providerChoice, state.hasPro, state.hasOpenRouterKey, state.permissions) = (provider, hadPro, hadKey, permissions)
+            (account.phase, account.plan, account.problem, account.isSignedOut) = (.idle, nil, nil, false)
+        }
+        applySetupDone()
+        state.hasOpenRouterKey = true
+        let plan = BensonPro.Plan(active: true, commands: .init(used: 412, of: 1_800), images: .init(used: 7, of: 25), extra: 1_000, model: nil)
+        for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+            let mode = appearance == .aqua ? "light" : "dark"
+            for (name, choice, isIn, isOut) in [("offer", LLMProviderChoice.openRouter, false, false), ("signed-in", .pro, true, false), ("beside", .openRouter, true, false), ("signed-out", .pro, true, true)] {
+                (state.providerChoice, state.hasPro) = (choice, isIn)
+                (account.plan, account.problem, account.isSignedOut) = (isIn && !isOut ? plan : nil, isOut ? "This Mac was signed out. Sign in again to go on." : nil, isOut)
+                for advanced in [false, true] {
+                    try renderSettings(page: .modelAndKeys, advanced: advanced, appearance: appearance,
+                                       to: folder.appendingPathComponent("pro-settings\(advanced ? "-advanced" : "")-\(name)-\(mode).png"))
+                }
+                try renderPanel(to: folder.appendingPathComponent("pro-menu-\(name)-\(mode).png"), appearance: appearance)
+            }
+            state.providerChoice = .pro
+            for isIn in [false, true] {
+                state.hasPro = isIn
+                let setup = NSHostingView(rootView: OnboardingRootView(appState: state, initialStep: 0, openingStep: 1, asksAboutUpdates: false, onClose: {}))
+                setup.sizingOptions = []
+                try render(setup, size: NSSize(width: 460, height: 536), appearance: appearance, to: folder.appendingPathComponent("pro-setup\(isIn ? "-signed-in" : "")-\(mode).png"))
+            }
         }
     }
 
@@ -194,7 +294,7 @@ final class SettingsSnapshotTests: XCTestCase {
         for (name, update, updatedTo) in states {
             state.updateStatus = update
             state.updatedToVersion = updatedTo
-            try renderSettings(page: .general, advanced: false, appearance: .aqua,
+            try renderSettings(page: .about, advanced: false, appearance: .aqua,
                                to: folder.appendingPathComponent("update-\(name).png"))
         }
         state.updateStatus = .ready(version: "9.9.9")
@@ -383,9 +483,10 @@ final class SettingsSnapshotTests: XCTestCase {
         try capture(window, to: url)
     }
 
-    private func renderSettings(page: SettingsPage, advanced: Bool, appearance: NSAppearance.Name, search: String = "", to url: URL) throws {
+    private func renderSettings(page: SettingsPage, feature: SettingsFeature? = nil, advanced: Bool, appearance: NSAppearance.Name, search: String = "", to url: URL) throws {
         let navigator = SettingsNavigator()
         navigator.show(page)
+        if let feature { navigator.open(feature) }
         navigator.setAdvancedExpanded(page, advanced)
         navigator.searchText = search
         let root = SettingsRootView(appState: AppState.shared, navigator: navigator, onRerunSetup: {})
@@ -394,9 +495,11 @@ final class SettingsSnapshotTests: XCTestCase {
         host.sceneBridgingOptions = [.toolbars, .title]
         // Tall enough for the whole page; the capture is trimmed to the content afterwards.
         let height: CGFloat = search.isEmpty ? 2_800 : SettingsWindowController.defaultSize.height
-        let window = makeWindow(size: NSSize(width: SettingsWindowController.defaultSize.width, height: height), appearance: appearance, titled: true)
+        let window = makeWindow(size: NSSize(width: Self.settingsWidth, height: height), appearance: appearance, titled: true)
         window.contentViewController = host
-        window.setContentSize(NSSize(width: SettingsWindowController.defaultSize.width, height: height))
+        window.titleVisibility = .hidden
+        window.titlebarSeparatorStyle = .none
+        window.setContentSize(NSSize(width: Self.settingsWidth, height: height))
         try capture(window, to: url, trimToContent: search.isEmpty)
     }
 

@@ -50,10 +50,12 @@ final class OnlyRiskyQuestionsTests: XCTestCase {
         XCTAssertEqual(risk(ActionStep(op: "type_text", text: "now\n"), app: "Terminal", context)?.message, "delete the old backups and push\nnow")
         XCTAssertNotNil(risk(ActionStep(op: "type_text", text: "\nnow"), app: "Terminal", context), "the break comes first")
         XCTAssertNil(risk(ActionStep(op: "type_text", text: "now"), app: "Terminal", context), "it only waits there")
-        // The user's own words need no question, typed in one step or two.
+        // The user's own words wait for their yes too, typed in one step or two.
         var own = terminal("claude", said: "tell claude the build failed again")
         own.waitsThere = "the build failed again"
-        XCTAssertNil(risk(lineBreak, app: "Terminal", own))
+        XCTAssertEqual(risk(lineBreak, app: "Terminal", own)?.message, "the build failed again")
+        own.saidToSendAtOnce = true
+        XCTAssertNil(risk(lineBreak, app: "Terminal", own), "they said to send it")
     }
 
     func testAMisheardNameOfTheBrowserInFrontIsStillThatBrowser() {

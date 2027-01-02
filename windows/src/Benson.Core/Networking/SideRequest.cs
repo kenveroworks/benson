@@ -48,6 +48,10 @@ public sealed record SideRequest(SideRequest.Route Through, string Instructions,
     public int MaxTokens { get; init; } = 2_000;
     /// <summary>Off: it answers at once, where the model can.</summary>
     public bool Thinks { get; init; } = true;
+    /// <summary>For code: the likeliest next word, so that hardly a slip gets in. Only a model that is known to take it hears of it.</summary>
+    public bool IsExact { get; init; }
+    /// <summary>What it is counted as with Benson Pro. The same name again is the same command: one that is tried twice, or all that a background task asks.</summary>
+    public string Command { get; init; } = BensonPro.NewCommand();
 
     private const int MostBytes = 2 * 1024 * 1024;
     private static readonly HttpClient Http = LlmNetworking.CreateHardenedClient(TimeSpan.FromSeconds(150));
@@ -84,6 +88,7 @@ public sealed record SideRequest(SideRequest.Route Through, string Instructions,
             Api.Chat => CustomOpenAIClient.CreateRequest(url, Through.Key, body, acceptSse: false),
             _ => OpenAIClient.CreateRequest(Through.Key, body, acceptSse: Through.Api == Api.ChatGPTPlan)
         };
+        BensonPro.Mark(request, Command, isBeside: false);
         if (Through.Api == Api.ChatGPTPlan) request.Headers.TryAddWithoutValidation(ChatGPTPlanRequest.SessionHeader, ChatGPTPlanRequest.SessionId);
         return request;
     }
@@ -105,13 +110,25 @@ public sealed record SideRequest(SideRequest.Route Through, string Instructions,
                 body["messages"] = new JsonArray([new JsonObject { ["role"] = "system", ["content"] = Instructions }, .. said]);
                 if (OpenRouterCatalog.IsOpenRouter(url))
                 {
-                    // A model that is told nothing thinks as long as its maker chose, and the answer has to fit in as well.
-                    if (Thinks) body["reasoning_effort"] = "low";
-                    else body["reasoning"] = new JsonObject { ["effort"] = "none" };
                     OpenRouterRouting.For(Through.ModelId).AddTo(body);
+                    bool isQuickPick = body.ContainsKey("service_tier");
+                    // A model that is told nothing thinks as long as its maker chose, and the answer has to fit in as well.
+                    if (Thinks || IsExact && !isQuickPick) body["reasoning_effort"] = "low";
+                    else body["reasoning"] = new JsonObject { ["effort"] = "none" };
+                    if (IsExact && isQuickPick) body["temperature"] = 0.2;
+                }
+                // It always thinks, and that counts toward the limit as well.
+                if (GeminiCatalog.IsGeminiEndpoint(url))
+                {
+                    body["max_tokens"] = MaxTokens + 4096;
+                    body["reasoning_effort"] = GeminiCatalog.Effort(Through.ModelId, Thinks ? ReasoningEffortLevel.Low : ReasoningEffortLevel.Lowest);
                 }
                 // Told nothing, it thinks at high effort.
-                if (DeepSeekCatalog.IsDeepSeekEndpoint(url)) body["thinking"] = new JsonObject { ["type"] = "disabled" };
+                if (DeepSeekCatalog.IsDeepSeekEndpoint(url))
+                {
+                    body["thinking"] = new JsonObject { ["type"] = "disabled" };
+                    if (IsExact) body["temperature"] = 0.2;
+                }
                 break;
             default:
                 // The plan takes no limit, and only answers in pieces.
@@ -230,7 +247,7 @@ public sealed record SideRequest(SideRequest.Route Through, string Instructions,
     }
 
     /// <summary>For the user, in plain words.</summary>
-    public static string Explain(Exception error) => LlmErrorClassifier.KindOf(error) switch
+    public static string Explain(Exception error) => BensonPro.ProblemIn(error) is { } problem ? BensonPro.Text(problem) : LlmErrorClassifier.KindOf(error) switch
     {
         LlmErrorKind.InvalidKey or LlmErrorKind.Permission => "Your AI provider turned the key down.",
         LlmErrorKind.Billing => "Your AI account has no credit left.",

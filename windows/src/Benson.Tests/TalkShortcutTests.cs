@@ -20,6 +20,9 @@ public sealed class TalkShortcutTests
         Assert.That(TalkShortcut.Decide(Idle with { IsHearingCommand = true }), Is.EqualTo(Act.StopListening));
         Assert.That(TalkShortcut.Decide(Idle with { IsHearingCommand = true, HasHeardWords = true }), Is.EqualTo(Act.Finish));
         Assert.That(TalkShortcut.Decide(Idle with { IsOpenMicOn = true }), Is.EqualTo(Act.StopListening));
+        // Not while the user shows Benson a task: it goes on until they say "done".
+        Assert.That(TalkShortcut.Decide(Idle with { IsOpenMicOn = true, IsBeingShown = true }), Is.EqualTo(Act.Nothing));
+        Assert.That(TalkShortcut.Decide(Idle with { IsOpenMicOn = true, IsBeingShown = true, SecondsSinceLastPress = 0.2 }), Is.EqualTo(Act.OpenTyping));
     }
 
     [Test]

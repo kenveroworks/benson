@@ -85,6 +85,8 @@ public sealed partial class JarvisOrchestrator
         public StepEnd End { get; set; }
         /// <summary>The user answered a question about a message with what to change in it.</summary>
         public bool AnsweredInWords { get; set; }
+        /// <summary>They have written the message anew on its card. Their words are the result of the step.</summary>
+        public bool WasEdited { get; set; }
         /// <summary>The user answered a card with something else to do. The step on it is left out, with the ones behind it.</summary>
         public bool WantsSomethingElse { get; set; }
         /// <summary>What the user said no to. The step is left out, with the ones behind it.</summary>
@@ -239,7 +241,8 @@ public sealed partial class JarvisOrchestrator
     }
 
     /// <param name="Names">Every name of what the step would touch: the model's, the app's, and the one under the pointer.</param>
-    private sealed record Verdict(SafetyRisk? Risk, RectD? Place, string?[] Names, HitTestResult? OnTop = null);
+    /// <param name="SendsUnasked">It sends a message, and the user has switched the questions off.</param>
+    private sealed record Verdict(SafetyRisk? Risk, RectD? Place, string?[] Names, HitTestResult? OnTop = null, bool SendsUnasked = false);
 
     // ---------------- kinds of steps ----------------
 
@@ -474,6 +477,7 @@ public sealed partial class JarvisOrchestrator
     {
         await WaitWhileUserSpeaksAsync(ct).ConfigureAwait(false);
         if (IsInterrupted) return StepEnd.Interrupted;
+        if (NeedsTheScreen(step.Op) && Interlocked.Exchange(ref _isInAllWindows, 0) == 1) LeaveAllWindows();
         var watch = run.Watch;
         step = run.InThisPicture(ByNameWhenOutOfSight(run, step));
         _state.Phase = JarvisPhase.Acting;
@@ -574,6 +578,11 @@ public sealed partial class JarvisOrchestrator
                 (run.Tracker.SentToReadFile, run.Tracker.TurnedScriptDown) = (true, true);
                 return Refuse(run, step, instead);
             }
+            if (verdict.SendsUnasked)
+            {
+                if (!mayAsk) return StepEnd.Ask;
+                if (await MoreIsSaidAsync(run, QuietBeforeSendingMs, ct).ConfigureAwait(false) == MoreWords.ForTheMessage) return KeepUnsent(run, step);
+            }
             if (verdict.Risk is not { } risk) break;
             if (!risk.HardBlocked && (!SafetyGate.ShouldAsk(risk, _state.RequireVoiceConfirmation) || SafetyGate.RiskKey(risk) == agreed)) break;
             // Nothing was done, and the model can say it better.
@@ -657,7 +666,7 @@ public sealed partial class JarvisOrchestrator
             _safety.NoteStep();
             // An app, a settings page or an address that did not open brings no window and no page to wait for.
             watch.AfterInput(res.Instead ?? (!res.Ok && step.Op is ("open_app" or "open_system_settings" or "open_url") ? Expected.Change : null));
-            if (step.Op is "shell" or "applescript" && CommandFacts.MayOpenAWindow(step, saidNothing: res.Output == CommandRun.Nothing)) watch.MayStillOpen();
+            if (IsCommand(step.Op) && CommandFacts.MayOpenAWindow(step, saidNothing: res.Output == CommandRun.Nothing)) watch.MayStillOpen();
             if (res.Ok && (step.Op == "ax_menu" ? NameMatching.AsksForMore(step.Target ?? step.Label) || NameMatching.AsksForMore(res.Output) : PressesSomething(step.Op) && NameMatching.AsksForMore(target.Control?.Title)))
                 watch.AsksInDialog();
             run.Last = target.Control;
@@ -690,6 +699,9 @@ public sealed partial class JarvisOrchestrator
     }
 
     /// <summary>The words that the model expects after this step have to show up before the next one is taken.</summary>
+    /// <summary>Steps that do what they do without the screen, and say themselves what came of it.</summary>
+    private static bool IsCommand(string? op) => op is "shell" or "applescript";
+
     private async Task<StepEnd> CheckExpectedAsync(StepRun run, ActionStep step, SingleExecResult res, CancellationToken ct)
     {
         string expected = step.Expect!.Trim();
@@ -936,7 +948,7 @@ public sealed partial class JarvisOrchestrator
         string words = NameOf(step);
         if (words.Length == 0) return StepTarget.Missing("missing `target`");
         if (await LabelInPictureAsync(run, words, step.Near, run.IsFirst, ct).ConfigureAwait(false) is { } hit) return StepTarget.Of(new FoundControl(null) { InPicture = hit });
-        if (run.Frame is { } frame && _state.HelperKey(HelperModelChoice.Jev) is { } key &&
+        if (run.Frame is { } frame && _state.JevKey() is { } key &&
             await JevClient.Shared.LocateUIElementBoxAsync(words, frame.JpegData, key, ct).ConfigureAwait(false) is { } box)
         {
             _state.JevCallsCount++;
@@ -1095,6 +1107,8 @@ public sealed partial class JarvisOrchestrator
         if (step.Op == "mini_app") outbound = WithMiniAppsToDelete(outbound, step);
         outbound = WithForgetting(outbound, step, tainted);
         outbound = await WithJudgedAssistantAsync(outbound, step, front).ConfigureAwait(false);
+        // "Don't ask again" is about one site, so its address has to be known.
+        if (outbound.Message.Length > 0 && outbound.BrowserUrl.Length == 0 && SafetyGate.IsBrowserApp(front.AppName)) outbound = outbound with { PlaceUrl = PageIn(front) ?? string.Empty };
         outbound = WithSkillLine(outbound, step, front);
 
         SafetyRisk? worst = null;
@@ -1119,7 +1133,11 @@ public sealed partial class JarvisOrchestrator
         if (target.At is not null)
             foreach (string? name in names.Where(n => !string.IsNullOrWhiteSpace(n)).Distinct(StringComparer.OrdinalIgnoreCase)) Weigh(step with { Label = name }, name!);
         if (step.Op is "shell" or "applescript" or "cdp_eval" && worst is not null) worst = worst with { Purpose = ConfirmCopy.PurposeOf(step.Label) };
-        return new(worst, place, names, hit);
+        // A pause must not send half a message there either.
+        bool sends = !outbound.ConfirmSends && worst is null && run.Tracker.LastWordAt is not null && !outbound.UserSaidSend && !outbound.SaidToSendAtOnce &&
+                     SafetyGate.EvaluateRisk(step, front.AppName, front.ProcessName, names.Skip(2).FirstOrDefault(n => !string.IsNullOrWhiteSpace(n)) ?? string.Empty,
+                         excludedAppNames: excluded, allowedWebHosts: allowed, frontmostPid: front.Pid, privacyShieldEnabled: shield, outbound: outbound with { ConfirmSends = true })?.Message is not null;
+        return new(worst, place, names, hit, sends);
     }
 
     /// <summary>What a click lands on, as the app or the picture names it, and never as the model does.</summary>
@@ -1153,6 +1171,20 @@ public sealed partial class JarvisOrchestrator
             _safety.Allowed(ChoiceOf(run, before.Choice.Name, app, risk.TargetRect) with { Covered = before.Choice.Covered + 1 });
             return StepEnd.Next;
         }
+        if (risk.Message is not null)
+        {
+            // What a page or the clock started has no words of the user's behind it, so it always has its card.
+            bool isLetGo = risk.SendsTo is { } place && !IsUntrustedCommand && _state.MaySendUnasked(place);
+            var more = await MoreIsSaidAsync(run, isLetGo ? QuietBeforeSendingMs : 0, ct).ConfigureAwait(false);
+            if (more == MoreWords.ForTheMessage) return KeepUnsent(run, step);
+            if (isLetGo && more == MoreWords.None)
+            {
+                if (!await IsStillInFrontAsync(ct).ConfigureAwait(false)) return run.Fail(step, "not sent: another app came to the front. Go back to the message and press Send again");
+                _state.AppendLog($"SafetyGate: {risk.Summary}, which needs no question ({risk.SendsTo!.Name})");
+                NoteAllowedTerminalText(step);
+                return StepEnd.Next;
+            }
+        }
         if (_state.IsReplyStreaming) _state.HideReply();
         if (await RequestConfirmationAsync(risk).ConfigureAwait(false))
         {
@@ -1172,7 +1204,9 @@ public sealed partial class JarvisOrchestrator
         if (TakeAnsweredInWords())
         {
             run.AnsweredInWords = true;
-            return run.Fail(step, NotSentYetResult);
+            if (TakeEditedWords() is not { } written) return run.Fail(step, NotSentYetResult);
+            run.WasEdited = true;
+            return run.Fail(step, OutboundSendPolicy.NewMessage(written));
         }
         if (TakeCardAnsweredInWords())
         {
@@ -1185,6 +1219,14 @@ public sealed partial class JarvisOrchestrator
         _state.Phase = JarvisPhase.Thinking;
         _overlay.SyncStatusPillNow();
         return run.Fail(step, $"CANCELLED by user ({risk.Summary})");
+    }
+
+    /// <summary>The user goes on talking: the message stays where it is, and the model hears the rest first.</summary>
+    private StepEnd KeepUnsent(StepRun run, ActionStep step)
+    {
+        lock (_lock) _unsent.Reword(_checkedApp);
+        run.AnsweredInWords = true;
+        return run.Fail(step, NotSentYetResult);
     }
 
     private static AllowedChoice ChoiceOf(StepRun run, string name, string app, RectD? place) =>
@@ -1499,6 +1541,31 @@ public sealed partial class JarvisOrchestrator
             if (!isInIt && await GoIntoAsync(run, field, bg, ct).ConfigureAwait(false) is { } problem) return problem;
             if (_ax.IsSecureInputEnabled()) return new(false, "Blocked: password field focused.");
         }
+        if (!replaceAll && !isInCell && text.Length > 0)
+        {
+            var there = _ax.GetFrontmostApp();
+            string app = UnsentKey(there);
+            bool goesOn;
+            lock (_lock) goesOn = _unsent.GoesOn(app);
+            if (goesOn)
+            {
+                // A press on a field puts the cursor where the pointer is.
+                if (field is not null && !isInIt) _input.PressHotkey(["ctrl", "end"]);
+                // A terminal breaks a long line where its window ends.
+                string? shown = SafetyGate.IsTerminalApp(there.AppName, there.ProcessName) ? null : _ax.ReadFocusedField()?.Value;
+                (int Erase, string Added)? more;
+                lock (_lock) more = _unsent.NewIn(app, text, shown);
+                if (more is { } add)
+                {
+                    for (int i = 0; i < add.Erase; i++) _input.PressKey("backspace");
+                    lock (_lock) _unsent.Erased(app, add.Erase);
+                    if (add.Added.Trim().Length == 0) return new(true, "that is typed there already, so it was not typed again");
+                    text = add.Added;
+                }
+                // A text that goes on in the middle of a sentence belongs behind the old one.
+                if (!char.IsLetterOrDigit(text[0])) old = null;
+            }
+        }
         // A dialog for saving marks the name without its ending, so "plan.pdf" would become "plan.pdf.pdf".
         bool isAll = replaceAll || (IsFileName(text) && (field ?? watch.KeyboardField()) is { } named && IsFileName(watch.ReadValue(named) ?? named.Value));
         if (isAll) _input.PressHotkey(["ctrl", "a"]);
@@ -1523,7 +1590,7 @@ public sealed partial class JarvisOrchestrator
         if (isCell != false) await TypeIntoCellsAsync(text, isCertain: isCell == true, ct).ConfigureAwait(false);
         else if ((isInTerminal = await TypeInTerminalAsync(run, front, rest, ct).ConfigureAwait(false)) is null)
             await TypeWithoutSendingAsync(rest, front, TitleOf(run, front), run.BrowserUrl, ct).ConfigureAwait(false);
-        NoteTypedText(text);
+        NoteTypedText(text, replaces: isAll);
         _journal.Record(ReversibleEntry.TypedText(text.Length, front.ProcessName, front.AppName, front.MainWindowHandle));
         // The keys and the next press go to the app by different ways, so the press could overtake them.
         if (isOpening) watch.EnsureFresh(0);
@@ -1537,6 +1604,7 @@ public sealed partial class JarvisOrchestrator
         if (isMixed)
         {
             _input.PressHotkey(["ctrl", "a"]);
+            lock (_lock) _unsent.IsAll(UnsentKey(front), text);
             await TypeWithoutSendingAsync(text, front, TitleOf(run, front), run.BrowserUrl, ct).ConfigureAwait(false);
             await watch.ShowsTypedAsync(field!, text, ct, without: old).ConfigureAwait(false);
         }
@@ -1682,13 +1750,13 @@ public sealed partial class JarvisOrchestrator
             (isField ? await run.Watch.TookValueAsync(control, value, ct).ConfigureAwait(false) : value == control.Value || run.Watch.ReadValue(control) is not { } now || now != control.Value))
         {
             if (isField && value.Length == 0) return await SaysWhatIsLeftAsync(run, control, ct).ConfigureAwait(false);
-            NoteTypedText(value);
+            NoteTypedText(value, replaces: true);
             return control.NeedsEnter ? await EnterValueAsync(run, control, value, ct).ConfigureAwait(false) : new(true, set.Output);
         }
         if (OpensAList(control))
         {
             var chosen = await ChooseOptionAsync(run, control, value, bg, ct).ConfigureAwait(false);
-            if (chosen.Ok) NoteTypedText(value);
+            if (chosen.Ok) NoteTypedText(value, replaces: true);
             return chosen;
         }
         if (!isField) return new(false, set.Ok ? $"{name} did not take the value" : set.Output);

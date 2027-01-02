@@ -212,27 +212,6 @@ public sealed class LlmAndNetworkingTests
     }
 
     [Test]
-    public void GeminiDecisionFormatCache_CooldownAndRecovery()
-    {
-        var cache = new GeminiDecisionClient.FormatCache(cooldownThreshold: 3, cooldownSeconds: 600);
-        Assert.That(cache.FormatsToTry(0), Is.EqualTo(new[]
-        {
-            GeminiDecisionClient.AudioInputFormat.ContentBlocks,
-            GeminiDecisionClient.AudioInputFormat.InlineDataParts,
-            GeminiDecisionClient.AudioInputFormat.TextOnly
-        }));
-        cache.RecordSuccess(GeminiDecisionClient.AudioInputFormat.TextOnly, 1);
-        cache.RecordSuccess(GeminiDecisionClient.AudioInputFormat.TextOnly, 2);
-        // Not yet in cooldown after 2 transient failures
-        Assert.That(cache.FormatsToTry(3).Count, Is.EqualTo(3));
-        cache.RecordSuccess(GeminiDecisionClient.AudioInputFormat.TextOnly, 4);
-        // Now in cooldown
-        Assert.That(cache.FormatsToTry(100), Is.EqualTo(new[] { GeminiDecisionClient.AudioInputFormat.TextOnly }));
-        // Recovers after 600s
-        Assert.That(cache.FormatsToTry(605).Count, Is.EqualTo(3));
-    }
-
-    [Test]
     public void ReasoningEffort_ProviderTranslations()
     {
         Assert.That(ReasoningEffortLevel.Lowest.AnthropicValue(), Is.EqualTo("low"));

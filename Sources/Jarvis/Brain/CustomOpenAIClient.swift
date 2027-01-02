@@ -170,6 +170,11 @@ public final class CustomOpenAIClient: JarvisLLMClient, @unchecked Sendable {
             throw error
         }
 
+        if status == 400, GeminiCatalog.isGemini(endpointURL),
+           let refused = GeminiCatalog.refusal(LLMNetworking.scrubErrorBody(String(decoding: data, as: UTF8.self), secretKey: payload.apiKey)) {
+            trace.finish(error: refused)
+            throw refused
+        }
         let finalData: Data
         if (status == 400 || status == 422) && (caps.forceToolChoice || caps.includeReasoningEffort || caps.includeThinkingToggle) {
             capLock.withLock {
@@ -327,7 +332,13 @@ public final class CustomOpenAIClient: JarvisLLMClient, @unchecked Sendable {
             throw error
         }
         if (status == 400 || status == 422) && (activeCaps.forceToolChoice || activeCaps.includeReasoningEffort || activeCaps.includeThinkingToggle) {
-            _ = await LLMNetworking.collectErrorBody(from: chunkStream, maxBytes: 4096)
+            let said = await LLMNetworking.collectErrorBody(from: chunkStream, maxBytes: 4096)
+            // Asked in other words, a wrong key stays wrong.
+            if status == 400, GeminiCatalog.isGemini(endpointURL),
+               let refused = GeminiCatalog.refusal(LLMNetworking.scrubErrorBody(String(decoding: said, as: UTF8.self), secretKey: payload.apiKey)) {
+                trace.finish(error: refused)
+                throw refused
+            }
             trace.finish(error: LLMClientError.httpError(status, ""))
             let relaxed = EndpointCapabilities(
                 forceToolChoice: false,
@@ -556,11 +567,13 @@ public final class CustomOpenAIClient: JarvisLLMClient, @unchecked Sendable {
         )
         if streaming {
             body["stream"] = true
+            // Not asked, Google doesn't say what the request took.
+            if GeminiCatalog.isGemini(endpointURL) { body["stream_options"] = ["include_usage": true] }
         }
         var req = URLRequest(url: endpointURL)
         req.httpMethod = "POST"
         req.assumesHTTP3Capable = (endpointURL.scheme?.lowercased() == "https")
-        if Self.shouldAttachBearerKey(payload.apiKey, scheme: endpointURL.scheme, isLocal: isLocal) {
+        if Self.shouldAttachBearerKey(payload.apiKey, scheme: endpointURL.scheme, isLocal: isLocal || BensonPro.isServer(endpointURL)) {
             req.setValue("Bearer \(payload.apiKey)", forHTTPHeaderField: "Authorization")
         }
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -573,6 +586,7 @@ public final class CustomOpenAIClient: JarvisLLMClient, @unchecked Sendable {
             req.setValue(ProviderCachePolicy.openRouterSessionID, forHTTPHeaderField: ProviderCachePolicy.sessionHeaderName)
         }
         ProviderCachePolicy.introduce(&req)
+        BensonPro.name(&req, command: payload.command, isBeside: payload.isBeside)
         req.httpBody = try LLMNetworking.serializeRequestBody(body)
         return req
     }
@@ -623,7 +637,7 @@ public final class CustomOpenAIClient: JarvisLLMClient, @unchecked Sendable {
             ]
         ]
 
-        let isDeepSeek = DeepSeekCatalog.isDeepSeek(endpointURL)
+        let isDeepSeek = DeepSeekCatalog.isDeepSeek(endpointURL), isGemini = GeminiCatalog.isGemini(endpointURL)
         // A picture from an earlier turn would make DeepSeek's text model refuse the whole request.
         let sees = !isDeepSeek || DeepSeekCatalog.acceptsImages(payload.modelID)
         for msg in payload.messages {
@@ -669,7 +683,7 @@ public final class CustomOpenAIClient: JarvisLLMClient, @unchecked Sendable {
         let serviceTier = payload.openRouterRouting.serviceTier(endpointURL: endpointURL)
         // A model on this computer often has little room for the request and the reply together. Thinking counts as well, and
         // DeepSeek has used 6,000 tokens for it.
-        let room = serviceTier != nil ? 16_384 : isLocal && !reasoningEnabled ? 2048 : 4096
+        let room = serviceTier != nil || isGemini ? 16_384 : isLocal && !reasoningEnabled ? 2048 : 4096
         var body: [String: Any] = [
             "model": payload.modelID,
             "messages": apiMessages,
@@ -687,7 +701,9 @@ public final class CustomOpenAIClient: JarvisLLMClient, @unchecked Sendable {
             "tool_choice": toolChoice
         ]
         // Told nothing, DeepSeek thinks as long as its maker chose, which is long.
-        if includeReasoningEffort, !isDeepSeek, let effort = payload.reasoningEffort.customOpenAIValue(isLocal: isLocal) ?? (serviceTier != nil ? "low" : nil) {
+        if isGemini {
+            if includeReasoningEffort { body["reasoning_effort"] = GeminiCatalog.effort(payload.reasoningEffort, modelID: payload.modelID) }
+        } else if includeReasoningEffort, !isDeepSeek, let effort = payload.reasoningEffort.customOpenAIValue(isLocal: isLocal) ?? (serviceTier != nil ? "low" : nil) {
             body["reasoning_effort"] = effort
         }
         if disableReasoning {
@@ -782,7 +798,9 @@ public final class CustomOpenAIClient: JarvisLLMClient, @unchecked Sendable {
         let cachedRead = (details?["cached_tokens"] as? NSNumber)?.intValue ?? 0
         let cacheWrite = (details?["cache_write_tokens"] as? NSNumber)?.intValue ?? 0
         let uncachedIn = max(0, totalIn - cachedRead)
-        let output = (u["completion_tokens"] as? NSNumber)?.intValue ?? 0
+        var output = (u["completion_tokens"] as? NSNumber)?.intValue ?? 0
+        // Google is paid for the thoughts as well, and counts them only in the total.
+        if GeminiCatalog.isGemini(endpointURL), let all = (u["total_tokens"] as? NSNumber)?.intValue { output = max(output, all - totalIn) }
         let usd = LLMTokenUsage.openRouterCost(in: u, endpointURL: endpointURL) ?? JarvisPrompts.estimateCostUSD(
             modelID: modelID,
             uncachedInput: uncachedIn,

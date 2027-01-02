@@ -62,6 +62,8 @@ internal sealed class SealedPage : ISealedPage
     private readonly IntPtr _shelf, _context, _data;
     private IntPtr _place;
     private bool _isGone;
+    /// <summary>Its code never ends. What it runs in has to be ended then: closing is not enough while it is busy.</summary>
+    private volatile bool _isStuck;
 
     /// <summary>On the thread of GTK.</summary>
     public SealedPage(IntPtr filter, SizeD size, string? saved, Action<string>? save)
@@ -129,9 +131,9 @@ internal sealed class SealedPage : ISealedPage
         }
     }
 
-    public async Task LoadAsync(string html)
+    public async Task LoadAsync(string html, bool runsText = false)
     {
-        GtkThread.Post(() => { if (!_isGone) WebKit.webkit_web_view_load_html(View, MiniAppSeal.Sealed(html), IntPtr.Zero); });
+        GtkThread.Post(() => { if (!_isGone) WebKit.webkit_web_view_load_html(View, MiniAppSeal.Sealed(html, runsText), IntPtr.Zero); });
         await Task.WhenAny(_isThere.Task, Task.Delay(Longest)).ConfigureAwait(false);
     }
 
@@ -143,7 +145,9 @@ internal sealed class SealedPage : ISealedPage
             if (_isGone) answer.TrySetResult(null);
             else WebKit.Run(View, $"return ({expression})", world: null, (text, _) => answer.TrySetResult(text));
         });
-        return await Task.WhenAny(answer.Task, Task.Delay(Longest)).ConfigureAwait(false) == answer.Task ? await answer.Task.ConfigureAwait(false) : null;
+        if (await Task.WhenAny(answer.Task, Task.Delay(Longest)).ConfigureAwait(false) == answer.Task) return await answer.Task.ConfigureAwait(false);
+        _isStuck = true;
+        return null;
     }
 
     /// <summary>Into the window of its app. On the thread of GTK.</summary>
@@ -164,6 +168,7 @@ internal sealed class SealedPage : ISealedPage
         if (_isGone) return;
         _isGone = true;
         WebKit.webkit_web_view_stop_loading(View);
+        if (_isStuck) WebKit.webkit_web_view_terminate_web_process(View);
         Gtk.gtk_container_remove(_place, View);
         Gtk.gtk_widget_destroy(View);
         Gtk.g_object_unref(View);

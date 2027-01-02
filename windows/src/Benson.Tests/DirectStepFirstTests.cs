@@ -1,3 +1,4 @@
+using Benson.Core.Networking;
 using Benson.Core.Abstractions;
 using Benson.Core.Brain;
 using Benson.Core.Models;
@@ -120,6 +121,7 @@ public sealed class DirectStepFirstTests
         Assert.That(desk.Questions, Has.Count.EqualTo(1), desk.Told());
         Assert.That(ran, Is.EqualTo(new[] { "make book" }));
     }
+
 
     [TestCase(true, "xdotool key Return", "Benson's own steps do this")]
     [TestCase(false, "make book", "commands and scripts are switched off in Settings")]

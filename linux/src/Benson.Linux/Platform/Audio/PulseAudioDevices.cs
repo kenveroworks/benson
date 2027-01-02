@@ -89,6 +89,9 @@ internal sealed class PulseAudioDevices : IAudioInputDeviceProvider
         return ParseSources(sources, defaultName);
     }
 
+    /// <summary>What everything is played on that asks for nothing else.</summary>
+    internal static string? DefaultOutput() => PactlBinary is { } pactl ? Run(pactl, ["get-default-sink"])?.Trim() : null;
+
     private static string? Run(string exe, string[] args)
     {
         try

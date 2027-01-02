@@ -65,8 +65,11 @@ final class MessageAnswerTests: XCTestCase {
         XCTAssertEqual(marked(false, "the code is 482913"), true)
     }
 
-    func testAPromptToAnAssistantAndOrdinaryButtonsAreNotMessages() {
-        XCTAssertNil(risk("Explain the tides", app: "Google Chrome", title: "Gemini", button: "Send message", said: "ask Gemini to explain the tides", host: "gemini.google.com"))
+    func testAPromptToAnAssistantIsAMessageToo_AndOrdinaryButtonsAreNot() {
+        let prompt = risk("Explain the tides", app: "Google Chrome", title: "Gemini", button: "Send message", said: "ask Gemini to explain the tides", host: "gemini.google.com")
+        XCTAssertEqual(prompt?.message, "Explain the tides")
+        XCTAssertEqual(prompt?.isSensitive, false, "in their own words, it says nothing but what goes where")
+        XCTAssertEqual(prompt?.sendsTo?.name, "gemini.google.com")
         XCTAssertNil(risk("blue shoes", app: "Google Chrome", title: "Search", button: "Search", said: "search for blue shoes"))
         XCTAssertNil(risk("blue shoes", app: "Google Chrome", title: "News", button: "Read the post", said: "open the post"))
         // A command still gets the card with Allow and Deny.
@@ -121,11 +124,12 @@ final class MessageAnswerTests: XCTestCase {
     }
 
     func testANotSentMessageIsNotAFinishedStep() {
-        let note = OutboundSendPolicy.notSentYetNote
-        XCTAssertEqual(TaskStateLedger.classifyOutcome(from: note), "SKIPPED")
-        let split = TaskStateLedger.partitionResults([note])
-        XCTAssertEqual(split.trustedStatus, [note])
-        XCTAssertTrue(split.externalToolOutputs.isEmpty)
+        for note in [OutboundSendPolicy.notSentYetNote, OutboundSendPolicy.stillTypedNote] {
+            XCTAssertEqual(TaskStateLedger.classifyOutcome(from: note), "SKIPPED")
+            let split = TaskStateLedger.partitionResults([note])
+            XCTAssertEqual(split.trustedStatus, [note])
+            XCTAssertTrue(split.externalToolOutputs.isEmpty)
+        }
     }
 
     func testNewWordsReplaceEverythingThatWasInTheField() {
@@ -136,7 +140,7 @@ final class MessageAnswerTests: XCTestCase {
         typed.read("Hi there, lunch on Friday?", name: "Message")
         var searched = typed
         typed.isBeingReworded = true
-        typed.add("Fancy lunch?", bundleID: "mail")
+        typed.add("Fancy lunch?", bundleID: "mail", replaces: true)
         XCTAssertEqual(typed.text, "Anna\nFancy lunch?")
 
         // Return in a search field uses up what was searched for, and nothing else.
@@ -200,12 +204,14 @@ final class MessageAnswerTests: XCTestCase {
         // The user changed it by hand, or it had words in it before.
         XCTAssertEqual(typed.message(inField: "Hi!\nLunch? On Friday?"), "Anna\nHi!\nLunch? On Friday?")
 
-        // Asked for other words: the old ones are gone, and an addition is read together with what it was added to.
-        typed.isBeingReworded = true
+        // More was said: other words take the place of the old ones, and an addition is read together with what it was added to.
+        typed.reword()
         var added = typed
+        typed.wasEmptied = true
         typed.add("Fancy lunch on Friday?", bundleID: "mail")
         XCTAssertEqual(typed.message(inField: nil), "Anna\nFancy lunch on Friday?")
-        added.add("My treat.", bundleID: "mail")
+        added.add(" My treat.", bundleID: "mail")
+        XCTAssertEqual(added.message(inField: nil), "Anna\nLunch? My treat.")
         XCTAssertEqual(added.message(inField: "Lunch? My treat."), "Anna\nLunch? My treat.")
 
         // Another app, or much later: a new message.

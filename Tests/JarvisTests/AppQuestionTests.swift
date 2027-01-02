@@ -83,9 +83,9 @@ final class AppQuestionTests: XCTestCase {
         XCTAssertEqual(ConfirmCopy(try card(AppQuestion(text: "Discard the draft?", buttons: ["Keep Editing", "Discard"]))).hint, "Say “discard” or “keep editing”.")
         // No room for them.
         let long = ConfirmCopy(try card(AppQuestion(text: "Quit?\nYour changes will be lost.", buttons: ["Cancel and go back to it", "Quit Anyway"])))
-        XCTAssertEqual([long.deny, long.allow], ["Deny", "Allow"])
-        XCTAssertEqual(long.hint, "Say “allow” or “go ahead”, or ask me about it.")
-        XCTAssertEqual(long.message, "Your changes will be lost.\n“Allow” presses “Quit Anyway”.")
+        XCTAssertEqual([long.deny, long.allow], ["Deny", "Go ahead"])
+        XCTAssertEqual(long.hint, "Say “go ahead” or “allow”, or ask me about it.")
+        XCTAssertEqual(long.message, "Your changes will be lost.\n“Go ahead” presses “Quit Anyway”.")
         XCTAssertEqual(ConfirmCopy(try card(AppQuestion(text: "You have unsaved changes.", buttons: ["Cancel", "Leave"]))).title, "You have unsaved changes.")
 
         // What Benson reads out answers nothing when the microphone hears it.

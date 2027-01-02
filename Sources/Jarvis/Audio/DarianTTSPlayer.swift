@@ -5,7 +5,8 @@ import Foundation
 
 /// Selectable voices for spoken replies: the macOS system voice (always available, zero download)
 /// the Paradee voices (downloaded once, `ParadeeVoiceSpeaker`) and the local Darian models (MIT-licensed standalone
-/// C++17 binaries, 24 kHz mono, 0 MB RAM when idle). A voice that is not there falls back to the system voice.
+/// C++17 binaries, 24 kHz mono, 0 MB RAM when idle), and with a key for OpenRouter those of Voxtral (`VoxtralVoice`). A voice
+/// that is not there falls back to the system voice.
 public enum DarianVoiceChoice: String, CaseIterable, Identifiable, Codable, Sendable {
     case off = "off"
     case system = "system"
@@ -13,6 +14,9 @@ public enum DarianVoiceChoice: String, CaseIterable, Identifiable, Codable, Send
     case puck = "paradee-puck"
     case isabella = "paradee-isabella"
     case fable = "paradee-fable"
+    case oliver = "voxtral-oliver"
+    case jane = "voxtral-jane"
+    case paul = "voxtral-paul"
     case pico = "pico"
     case nano = "nano"
     case clear = "clear"
@@ -27,6 +31,9 @@ public enum DarianVoiceChoice: String, CaseIterable, Identifiable, Codable, Send
         case .puck: return "Puck (American)"
         case .isabella: return "Isabella (British)"
         case .fable: return "Fable (British)"
+        case .oliver: return "Oliver (Voxtral, British)"
+        case .jane: return "Jane (Voxtral, British)"
+        case .paul: return "Paul (Voxtral, American)"
         case .pico: return "Pico"
         case .nano: return "Nano"
         case .clear: return "Clear"
@@ -35,7 +42,7 @@ public enum DarianVoiceChoice: String, CaseIterable, Identifiable, Codable, Send
 
     public var helperBinaryName: String? {
         switch self {
-        case .off, .system, .heart, .puck, .isabella, .fable: return nil
+        case .off, .system, .heart, .puck, .isabella, .fable, .oliver, .jane, .paul: return nil
         case .pico: return "darian-pico"
         case .nano: return "darian-nano"
         case .clear: return "darian-clear"
@@ -43,8 +50,8 @@ public enum DarianVoiceChoice: String, CaseIterable, Identifiable, Codable, Send
     }
 
     /// What Settings offer, in order: the voices that can speak with their own engine in this build.
-    static func offered(isInstalled: (DarianVoiceChoice) -> Bool = { DarianTTSPlayer.helperURL(for: $0) != nil }) -> [DarianVoiceChoice] {
-        [.off, .system, .heart, .fable] + [.pico, .nano, .clear].filter(isInstalled)
+    static func offered(hasOpenRouterKey: Bool, isInstalled: (DarianVoiceChoice) -> Bool = { DarianTTSPlayer.helperURL(for: $0) != nil }) -> [DarianVoiceChoice] {
+        [.off, .system, .heart, .fable] + (hasOpenRouterKey ? [.oliver, .jane, .paul] : []) + [.pico, .nano, .clear].filter(isInstalled)
     }
 
     /// "Fable" of "Fable (British)".
@@ -62,6 +69,7 @@ public enum ReplyVoiceEngine: Equatable, Sendable {
     case silent
     case systemVoice
     case paradee(DarianVoiceChoice)
+    case voxtral(DarianVoiceChoice)
     case darian(DarianVoiceChoice)
 }
 
@@ -155,7 +163,12 @@ public final class DarianTTSPlayer {
     private var pendingSentences: [String] = []
     private var queueVoice: DarianVoiceChoice = .off
     private var isSentenceActive: Bool = false
-    private var speechSessionActive: Bool = false { didSet { OthersSound.bensonSpeaks(speechSessionActive, hasSamples: isHeardByBenson) } }
+    private var speechSessionActive: Bool = false {
+        didSet {
+            OthersSound.bensonSpeaks(speechSessionActive, hasSamples: isHeardByBenson)
+            if speechSessionActive != oldValue { LiveDesk.shared.bensonSpeaks(speechSessionActive) }
+        }
+    }
     private var replyChunker = StreamingSentenceChunker()
     private var isStreamingReply: Bool = false
     private var spokenCharsThisReply: Int = 0
@@ -214,7 +227,7 @@ public final class DarianTTSPlayer {
 
     /// True when `voice` can speak with its own engine (the system voice always can).
     public nonisolated static func isInstalled(_ voice: DarianVoiceChoice) -> Bool {
-        voice == .off || voice == .system || helperURL(for: voice) != nil || ParadeeVoiceSpeaker.isDownloaded(voice)
+        voice == .off || voice == .system || voice.isVoxtral || helperURL(for: voice) != nil || ParadeeVoiceSpeaker.isDownloaded(voice)
     }
 
     /// The engine that will actually speak for `voice`: Paradee, its Darian binary when bundled, otherwise
@@ -227,6 +240,7 @@ public final class DarianTTSPlayer {
         case .off: return .silent
         case .system: return .systemVoice
         case .heart, .puck, .isabella, .fable: return .paradee(voice)
+        case .oliver, .jane, .paul: return .voxtral(voice)
         case .pico, .nano, .clear: return isDarianInstalled(voice) ? .darian(voice) : .systemVoice
         }
     }
@@ -323,6 +337,7 @@ public final class DarianTTSPlayer {
             spokenCharsThisReply += cleaned.count
             pendingSentences.append(cleaned)
         }
+        getNextReady()
         startNextSentenceIfIdle()
     }
 
@@ -348,6 +363,13 @@ public final class DarianTTSPlayer {
             _ = prepareNode()
             beginSpeechSession(sentence)
             startSentence(ParadeeVoiceSpeaker.shared.render(sentence, voice: choice))
+        case .voxtral(let choice):
+            isSentenceActive = true
+            activeVoicedSentence = sentence
+            _ = prepareNode()
+            beginSpeechSession(sentence)
+            startSentence(VoxtralVoice.shared.render(sentence, voice: choice))
+            getNextReady()
         case .darian(let choice):
             guard let binaryURL = Self.helperURL(for: choice) else {
                 pendingSentences.removeAll()
@@ -361,6 +383,11 @@ public final class DarianTTSPlayer {
             activeProcessBox = procBox
             startSentence(Self.synthesizeRawPCMStream(binaryURL: binaryURL, text: sentence, processBox: procBox))
         }
+    }
+
+    private func getNextReady() {
+        guard isSentenceActive, !forceSystemVoiceForReply, let next = pendingSentences.first, case .voxtral(let choice) = Self.resolvedEngine(for: queueVoice) else { return }
+        VoxtralVoice.shared.getReady(next, voice: choice)
     }
 
     /// The system voice straight to the speakers: the microphone hears nothing while it speaks.
@@ -475,6 +502,7 @@ public final class DarianTTSPlayer {
         generation += 1
         let gen = generation
         pendingSentences.removeAll()
+        VoxtralVoice.shared.forget()
         isSentenceActive = false
         isStreamingReply = false
         activeVoicedSentence = nil

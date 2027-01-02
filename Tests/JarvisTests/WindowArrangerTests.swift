@@ -33,6 +33,25 @@ final class WindowArrangerTests: XCTestCase {
         XCTAssertTrue(outcome.detail(.left, app: "Brave Browser").contains("out of full screen"))
     }
 
+    /// Both windows of a Split View say they are in full screen, and so "maximize" and "full screen" did nothing there.
+    func testAWindowBesideAnotherComesOutOfTheSplitFirst() async {
+        for layout in [WindowArranger.Layout.maximize, .left] {
+            let window = FakeWindow(CGRect(x: 0, y: 0, width: 750, height: 982), area: area)
+            (window.fullScreen, window.isInSplitView) = (.leavesAfter(polls: 5), true)
+            let outcome = await WindowArranger.run(layout, on: window)
+            XCTAssertEqual(outcome, .arranged(leftFullScreen: true), "\(layout)")
+            XCTAssertEqual(window.frame, layout.frame(in: area))
+            XCTAssertEqual(window.log, ["leave", "place"])
+        }
+        let window = FakeWindow(CGRect(x: 0, y: 0, width: 750, height: 982), area: area)
+        (window.fullScreen, window.isInSplitView) = (.leavesAfter(polls: 5), true)
+        let outcome = await WindowArranger.run(.fullScreen, on: window)
+        XCTAssertEqual(outcome, .arranged(leftFullScreen: false))
+        XCTAssertEqual(window.log, ["leave", "enter"])
+        let state = await window.state()
+        XCTAssertEqual(state?.hasOwnSpace, true)
+    }
+
     func testItAsksAgainWhenTheFirstRequestToLeaveWasIgnored() async {
         let window = FakeWindow(screen, area: area)
         window.fullScreen = .leavesAfter(polls: 4)
@@ -386,6 +405,7 @@ private final class FakeWindow: WindowActing {
     private let area: CGRect
     var exists = true
     var fullScreen = FullScreen.no
+    var isInSplitView = false
     var ignoresLeaving = 0
     var obeys = true
     var putsBack = 0
@@ -434,7 +454,7 @@ private final class FakeWindow: WindowActing {
         if comingBack { if comesBackAfter > 0 { comesBackAfter -= 1 } else { minimized = false } }
         if entering { goesFullAfter -= 1 }
         let hasOwnSpace = entering && goesFullAfter < 0
-        return .init(frame: frame, isFullScreen: isFull || hasOwnSpace, isMinimized: minimized, hasOwnSpace: hasOwnSpace)
+        return .init(frame: frame, isFullScreen: isFull || hasOwnSpace, isMinimized: minimized, hasOwnSpace: hasOwnSpace, isInSplitView: isInSplitView && isFull)
     }
 
     func enterFullScreen() async -> Bool {

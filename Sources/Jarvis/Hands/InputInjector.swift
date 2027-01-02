@@ -18,6 +18,8 @@ public final class InputInjector: @unchecked Sendable {
     /// Turn Benson on or off.
     public var onOnOffHotkey: (@Sendable () -> Void)?
     public var onMuteHotkey: (@Sendable () -> Void)?
+    public var onVoiceIDHotkey: (@Sendable () -> Void)?
+    var onNotesHotkey: (@Sendable () -> Void)?
     /// Whether macOS gave Benson the key.
     public var onHotkeyRegistration: (@Sendable (KeyCombo.Use, KeyCombo, Bool) -> Void)?
     public var onHumanMouseOverride: (@Sendable () -> Void)?
@@ -53,6 +55,8 @@ public final class InputInjector: @unchecked Sendable {
         var registered: Set<KeyCombo.Use> = []
         /// The mute key is only Benson's while it is on.
         var isMuteKeyActive = false
+        /// And the one for Voice ID once that is set up.
+        var isVoiceIDKeyActive = false
         /// While the user presses new keys in Settings, no shortcut does anything.
         var isChoosingKeys = false
         var lastHotkeyAt: [KeyCombo.Use: CFAbsoluteTime] = [:]
@@ -215,12 +219,15 @@ public final class InputInjector: @unchecked Sendable {
             || chatAppsRequiringShiftReturn.contains(where: { low.hasPrefix($0 + " ") }) {
             return true
         }
-        guard SafetyGate.isBrowserApp(raw) else { return false }
+        guard SafetyGate.isBrowserApp(raw) else {
+            return !SafetyGate.isTerminalApp(raw) && OutboundSendPolicy.isAssistantDestination(app: raw, windowTitle: "", pageHost: "")
+        }
+        // An AI gets no half of a text either: it goes with a step of its own, which is asked about.
         return SafetyGate.isMessagingContext(
             app: raw,
             windowTitle: windowTitle ?? "",
             browserURL: browserURL ?? ""
-        )
+        ) || OutboundSendPolicy.isAssistantDestination(app: "", windowTitle: windowTitle ?? "", pageHost: "")
     }
     /// Private magic tag stamped on Jarvis's own synthetic CGEvents so our CGEventTap
     /// NEVER lets Jarvis trigger its own Option+Space Notch Bar or Esc kill-switch.
@@ -234,14 +241,16 @@ public final class InputInjector: @unchecked Sendable {
     private var isStartingTap = false
     private var eventTap: CFMachPort?
     private var tapThread: Thread?
+    /// Where the tap takes its events in.
+    private var hearingLoop: CFRunLoop?
     private var carbonHotKeyHandler: EventHandlerRef?
     private var carbonHotKeyRefs: [KeyCombo.Use: (combo: KeyCombo, ref: EventHotKeyRef)] = [:]
     private var carbonConfirmHotKeyRef: EventHotKeyRef?
     private var carbonCancelHotKeyRef: EventHotKeyRef?
     private static let carbonHotKeySignature: OSType = 0x424E_534E // 'BNSN'
-    private static let carbonHotKeyIDs: [KeyCombo.Use: UInt32] = [.talk: 1, .stop: 2, .confirm: 3, .cancel: 4, .onOff: 5, .mute: 6]
+    private static let carbonHotKeyIDs: [KeyCombo.Use: UInt32] = [.talk: 1, .stop: 2, .confirm: 3, .cancel: 4, .onOff: 5, .mute: 6, .voiceID: 7, .notes: 8]
     /// The ones the user can choose.
-    static let chosenUses: [KeyCombo.Use] = [.onOff, .mute, .talk, .stop]
+    static let chosenUses: [KeyCombo.Use] = [.onOff, .mute, .voiceID, .notes, .talk, .stop]
     /// A real key press this soon after one of Benson's own synthetic key events is ignored by the
     /// confirm hotkey, so the agent can never approve its own action.
     static let syntheticKeyGuardSeconds: Double = 0.5
@@ -363,6 +372,15 @@ public final class InputInjector: @unchecked Sendable {
         if changed { registerHotKeys() }
     }
 
+    /// The same for the key of Voice ID: other apps have it until there is a voice to tell apart.
+    func setVoiceIDKeyActive(_ active: Bool) {
+        let changed = tapState.withLock { state in
+            defer { state.isVoiceIDKeyActive = active }
+            return state.isVoiceIDKeyActive != active
+        }
+        if changed { registerHotKeys() }
+    }
+
     /// While the user presses new keys in Settings: they are a choice then, not a shortcut.
     func setChoosingKeys(_ choosing: Bool) {
         tapState.withLock { $0.isChoosingKeys = choosing }
@@ -383,7 +401,14 @@ public final class InputInjector: @unchecked Sendable {
 
     /// The shortcuts that work now.
     private static func active(_ state: TapState) -> [KeyCombo.Use: KeyCombo] {
-        state.isChoosingKeys ? [:] : state.hotkeys.filter { chosenUses.contains($0.key) && ($0.key != .mute || state.isMuteKeyActive) }
+        guard !state.isChoosingKeys else { return [:] }
+        return state.hotkeys.filter { use, _ in
+            switch use {
+            case .mute: return state.isMuteKeyActive
+            case .voiceID: return state.isVoiceIDKeyActive
+            default: return chosenUses.contains(use)
+            }
+        }
     }
 
     /// Keys that Benson presses itself are for the app it works in, never for Benson.
@@ -408,6 +433,8 @@ public final class InputInjector: @unchecked Sendable {
         switch use {
         case .onOff: onOnOffHotkey?()
         case .mute: onMuteHotkey?()
+        case .voiceID: onVoiceIDHotkey?()
+        case .notes: onNotesHotkey?()
         case .talk: onManualWakeHotkey?()
         case .stop:
             releaseAllModifiers()
@@ -615,6 +642,7 @@ public final class InputInjector: @unchecked Sendable {
 
         lifecycleLock.lock()
         self.eventTap = tap
+        self.hearingLoop = CFRunLoopGetCurrent()
         self.isStartingTap = false
         lifecycleLock.unlock()
         tapState.withLock { $0.tapCreationFailed = false }
@@ -623,6 +651,13 @@ public final class InputInjector: @unchecked Sendable {
         CFRunLoopAddSource(CFRunLoopGetCurrent(), source, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
         CFRunLoopRun()
+    }
+
+    /// Tells `take` what the user's hands do, until `HandWatch.end`. False when macOS does not let Benson see them.
+    @MainActor
+    func watchHands(_ take: @escaping HandWatch.Taker) -> Bool {
+        guard let loop = lifecycleLock.withLock({ hearingLoop }) else { return false }
+        return HandWatch.shared.begin(on: loop, take)
     }
 
     private func handleTapEvent(type: CGEventType, event: CGEvent) {
@@ -661,10 +696,12 @@ public final class InputInjector: @unchecked Sendable {
         }
 
         if type == .keyDown || type == .leftMouseDown || type == .rightMouseDown || type == .otherMouseDown { noteHumanInput() }
+        if type == .rightMouseDown { HandWatch.shared.pressed(event, isRight: true) }
         if type == .rightMouseDown || type == .otherMouseDown { return }
 
         // C10: Observe physical user clicks non-blockingly for Interactive Guide Mode
         if type == .leftMouseDown {
+            HandWatch.shared.pressed(event, isRight: false)
             if let obs = onUserClickObserved {
                 obs(event.location)
             }
@@ -741,7 +778,7 @@ public final class InputInjector: @unchecked Sendable {
                     return
                 }
             }
-
+            HandWatch.shared.keyed(event)
         }
     }
 
@@ -1242,6 +1279,14 @@ public final class InputInjector: @unchecked Sendable {
         text.count > inlineTypingMaxLength || !SafetyGate.isTerminalOrScriptingApp(app) && text.trimmingCharacters(in: .whitespacesAndNewlines).contains(where: \.isNewline)
     }
 
+    /// The keyboard is in the address bar or a search field of this browser. A page can have the name of an AI in its title and
+    /// be no chat with it ("claude - Google Search").
+    private static func isSearching(in pid: pid_t) -> Bool {
+        if AddressBar.hasKeyboard(pid) { return true }
+        guard let field = AccessibilityEngine.shared.focusedTextInputState(privacyShieldEnabled: false) else { return false }
+        return field.isSearchField || field.isComboBox || OutboundSendPolicy.field(label: field.label, isSearchField: false) != .message
+    }
+
     /// What goes into one key event each. A text field takes many characters at once. An app that reads the keys by itself
     /// takes only the first one of each event, so there every character is a key of its own.
     static func pieces(of line: String, upTo most: Int, readsKeys: Bool) -> [[UInt16]] {
@@ -1283,7 +1328,7 @@ public final class InputInjector: @unchecked Sendable {
                     useShiftReturn = Self.shouldUseShiftReturnForNewline(
                         frontmostAppName: frontName,
                         windowTitle: windowTitle
-                    )
+                    ) && (SafetyGate.isMessagingContext(app: frontName, windowTitle: windowTitle ?? "") || !Self.isSearching(in: pid))
                 } else {
                     useShiftReturn = false
                 }

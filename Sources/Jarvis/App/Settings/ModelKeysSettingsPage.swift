@@ -1,15 +1,15 @@
 import Security
 import SwiftUI
 
-/// Provider (Anthropic, OpenAI by key or on a ChatGPT plan, OpenRouter, DeepSeek, or a local or custom endpoint), API keys (saved to
-/// the Keychain and checked right away), model and effort. Show advanced holds the click scale for custom models, the one
-/// provider-specific option of the provider in use, and the optional helper keys.
+/// What Benson thinks with: the model, where it comes from and how hard it thinks, as cards. Behind the Advanced card are the
+/// provider (OpenRouter, Anthropic, OpenAI by key or on a ChatGPT plan, DeepSeek, Gemini, or a local or custom endpoint), the keys (saved
+/// to the Keychain and checked right away), the one option of the provider in use, and the optional helper key.
 struct ModelKeysSettingsPage: View {
     @ObservedObject var appState: AppState
     @EnvironmentObject private var navigator: SettingsNavigator
 
     enum Field: Hashable {
-        case anthropicKey, openAIKey, openRouterKey, deepSeekKey, customBaseURL, customModelID, customKey, jevKey, geminiDecisionKey
+        case anthropicKey, openAIKey, openRouterKey, deepSeekKey, geminiKey, customBaseURL, customModelID, customKey, jevKey
     }
 
     /// Which section last produced a key message, so it shows next to the field that caused it.
@@ -18,21 +18,21 @@ struct ModelKeysSettingsPage: View {
     }
 
     @FocusState private var focusedField: Field?
-    @AppStorage(ImageSettings.modelKey) private var imageModel = ""
-    @AppStorage(ImageSettings.qualityKey) private var imageQuality = ""
-    @AppStorage(ImageSettings.keptKey) private var keptMinutes = ImageSettings.keptDefault
+    @State private var isChoosingModel = false
     @State private var openAIInput = ""
     @State private var openRouterInput = ""
     @State private var anthropicInput = ""
     @State private var deepSeekInput = ""
+    @State private var geminiInput = ""
     @State private var customKeyInput = ""
     @State private var jevKeyInput = ""
-    @State private var geminiDecisionKeyInput = ""
     @State private var keyStatusNote = ""
     @State private var keyStatusContext: NoteContext = .main
     @State private var keyStatusIsProblem = false
     @State private var isCheckingKey = false
     @State private var verifyKeyGeneration = 0
+    /// The provider whose key was just checked and works.
+    @State private var provedProvider: LLMProviderChoice?
     @State private var detectedModels: [String] = []
     @State private var detectedModelsBaseURL = ""
     @State private var endpointStatusNote = ""
@@ -41,7 +41,47 @@ struct ModelKeysSettingsPage: View {
     @StateObject private var chatGPTSignIn = ChatGPTSignInController()
 
     var body: some View {
-        SettingsForm(page: .modelAndKeys) {
+        Group {
+            if navigator.isAdvancedExpanded(.modelAndKeys) { advanced } else { cards }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .bensonSettingsWindowClosed)) { _ in
+            cancelPendingKeyVerification()
+            openRouterSignIn.cancel()
+            chatGPTSignIn.cancel()
+            openAIInput = ""
+            openRouterInput = ""
+            anthropicInput = ""
+            deepSeekInput = ""
+            geminiInput = ""
+            customKeyInput = ""
+            jevKeyInput = ""
+            keyStatusNote = ""
+            detectedModels = []
+            detectedModelsBaseURL = ""
+            endpointStatusNote = ""
+        }
+    }
+
+    private var cards: some View {
+        SettingsCardPage(page: .modelAndKeys) {
+            // Without it nothing else here matters.
+            if !connection.isThere { connectionCard }
+            CardHeading("Which AI")
+            modelCards
+            if appState.providerChoice == .deepSeek { SettingsNote(text: DeepSeekCatalog.modelNote(appState.deepSeekModelID), systemImage: "info.circle") }
+            if appState.providerChoice == .gemini { SettingsNote(text: GeminiCatalog.note, systemImage: "info.circle") }
+            if connection.isThere { connectionCard }
+            if offersPro { BensonProCard(appState: appState) }
+            CardHeading("How hard it thinks")
+            effortCards
+            if appState.providerChoice == .deepSeek { SettingsNote(text: DeepSeekCatalog.effortNote, systemImage: "info.circle") }
+            AdvancedCard(page: .modelAndKeys)
+        }
+        .sheet(isPresented: $isChoosingModel) { OpenRouterModelPicker(selection: $appState.openRouterModelID) }
+    }
+
+    private var advanced: some View {
+        SettingsForm(page: .modelAndKeys, isAdvanced: true) {
             providerSection
             if appState.providerChoice == .custom {
                 CustomEndpointSection(
@@ -60,34 +100,192 @@ struct ModelKeysSettingsPage: View {
                     onDismissFocus: dismissFocus
                 )
             }
-            effortSection
-            imageSection
-
-            SettingsAdvancedToggle(page: .modelAndKeys)
-            if navigator.isAdvancedExpanded(.modelAndKeys) {
-                if appState.providerChoice == .custom {
-                    clickCoordinatesSection
-                }
-                providerOptionSection
+            providerOptionSection
+            if !showsJevKeyWithProvider,
+               SettingsIndex.isVisible(SettingsIndex.jevKey, provider: appState.providerChoice, openRouterModelID: "", hasJevKey: appState.hasJevKey) {
                 helperKeysSection
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .bensonSettingsWindowClosed)) { _ in
-            cancelPendingKeyVerification()
-            openRouterSignIn.cancel()
-            chatGPTSignIn.cancel()
-            openAIInput = ""
-            openRouterInput = ""
-            anthropicInput = ""
-            deepSeekInput = ""
-            customKeyInput = ""
-            jevKeyInput = ""
-            geminiDecisionKeyInput = ""
-            keyStatusNote = ""
-            detectedModels = []
-            detectedModelsBaseURL = ""
-            endpointStatusNote = ""
+    }
+
+    /// Who uses it has it as the connection, and nobody hears of it before it can be had.
+    private var offersPro: Bool { appState.providerChoice != .pro && BensonPro.isOffered }
+
+    // MARK: - Which AI
+
+    private struct ModelPick: Identifiable {
+        let id: String, name: String, detail: String, isChosen: Bool
+        var icon = "model"
+        var badge: String?
+        let choose: () -> Void
+    }
+
+    /// The models of the provider in use, and at the end the way to all the others.
+    private var modelCards: some View {
+        CardGrid(minimum: 206) {
+            ForEach(modelPicks) { pick in
+                PickCard(title: pick.name, badge: pick.badge, detail: pick.detail, isChosen: pick.isChosen, onChoose: pick.choose) {
+                    SettingsIcon(id: pick.icon, size: 36)
+                }
+                .help(pick.id)
+            }
+            if appState.providerChoice != .pro { anotherOne }
         }
+    }
+
+    private var modelPicks: [ModelPick] {
+        switch appState.providerChoice {
+        case .openRouter:
+            let chosen = appState.openRouterModelID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return OpenRouterCatalog.quickPicks.enumerated().map { place, pick in
+                ModelPick(id: pick.id, name: pick.name, detail: place == 0 ? "Very fast, and best in our tests." : pick.note, isChosen: chosen == pick.id,
+                          icon: place == 0 ? "fast" : "model", badge: place == 0 ? "Best" : nil) { appState.openRouterModelID = pick.id }
+            }
+        case .pro:
+            return [ModelPick(id: BensonPro.modelID, name: MenuBarPanelContent.displayName(forModelID: BensonPro.modelID), detail: "Very fast, and best in our tests. When a better one comes, you get it.",
+                              isChosen: true, icon: "fast", badge: "Included") {}]
+        case .deepSeek:
+            return DeepSeekCatalog.models.map { id in
+                ModelPick(id: id, name: DeepSeekCatalog.displayName(id), detail: DeepSeekCatalog.acceptsImages(id) ? "Sees your screen itself." : "Can\u{2019}t see pictures.",
+                          isChosen: DeepSeekCatalog.plain(appState.deepSeekModelID) == id, icon: DeepSeekCatalog.acceptsImages(id) ? "fast" : "model") { appState.deepSeekModelID = id }
+            }
+        case .gemini:
+            return GeminiCatalog.models.map { id in
+                let isQuick = id == GeminiCatalog.defaultModel
+                return ModelPick(id: id, name: GeminiCatalog.displayName(id), detail: isQuick ? "Quick and cheap." : "Thinks more. Slower, and costs more.",
+                                 isChosen: GeminiCatalog.plain(appState.geminiModelID) == id, icon: isQuick ? "fast" : "model") { appState.geminiModelID = id }
+            }
+        case .chatGPT:
+            let current = appState.chatGPTModel?.id ?? appState.chatGPTModelID
+            let models = appState.chatGPTModels.isEmpty ? [ChatGPTPlanModel(id: current, name: MenuBarPanelContent.displayName(forModelID: current))] : appState.chatGPTModels
+            return models.map { model in
+                ModelPick(id: model.id, name: model.name, detail: "On your ChatGPT plan.", isChosen: model.id == current) { appState.chatGPTModelID = model.id }
+            }
+        case .openAI:
+            return [ModelPick(id: appState.openAIFastModel, name: MenuBarPanelContent.displayName(forModelID: appState.openAIFastModel), detail: "Straight from OpenAI.", isChosen: true) {}]
+        case .custom:
+            let id = appState.customModelID.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !id.isEmpty else { return [] }
+            return [ModelPick(id: id, name: id, detail: "Your own model.", isChosen: true) { openAdvanced() }]
+        case .anthropic, .auto:
+            return [ModelPick(id: appState.anthropicFastModel, name: MenuBarPanelContent.displayName(forModelID: appState.anthropicFastModel), detail: "Straight from Anthropic.", isChosen: true) {}]
+        }
+    }
+
+    /// Through OpenRouter the whole list. Everything else is chosen by its provider. A model that is not one of the picks stands here itself.
+    @ViewBuilder
+    private var anotherOne: some View {
+        let isRouter = appState.providerChoice == .openRouter
+        let chosen = isRouter ? appState.openRouterModelID.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        let isOwn = !chosen.isEmpty && !OpenRouterCatalog.quickPicks.contains { $0.id == chosen.lowercased() }
+        PickCard(title: isOwn ? MenuBarPanelContent.displayName(forModelID: chosen) : "Another one\u{2026}",
+                 detail: isOwn ? "Click to pick another one." : isRouter ? "Pick from the whole list." : "DeepSeek through OpenRouter did best in our tests.",
+                 isChosen: isOwn, entry: isRouter ? SettingsIndex.openRouterModel : nil, onChoose: { isRouter ? isChoosingModel = true : openAdvanced() }) {
+            SettingsIcon(id: "features", size: 36)
+        }
+        .help(isOwn ? chosen : "")
+    }
+
+    private func openAdvanced(_ field: Field? = nil) {
+        navigator.setAdvancedExpanded(.modelAndKeys, true)
+        guard let field else { return }
+        // The field has to be there first.
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            focusedField = field
+        }
+    }
+
+    // MARK: - Where it comes from
+
+    private var connection: (isThere: Bool, title: String, detail: String) {
+        func key(_ isSaved: Bool, _ name: String) -> (Bool, String, String) {
+            isSaved ? (true, "Connected through \(name)", "Your key is saved on this Mac.") : (false, "Connect \(name)", "\(AssistantName.current) needs your key to think.")
+        }
+        switch appState.providerChoice {
+        case .openRouter:
+            return appState.hasOpenRouterKey ? key(true, "OpenRouter") : (false, "Connect OpenRouter", "Sign in with your browser, or paste a key.")
+        case .pro: return (appState.hasPro, BensonPro.name, "")
+        case .deepSeek: return key(appState.hasDeepSeekKey, "DeepSeek")
+        case .gemini: return key(appState.hasGeminiKey, "Gemini")
+        case .openAI: return key(appState.hasOpenAIKey, "OpenAI")
+        case .chatGPT:
+            return appState.hasChatGPTSignIn ? (true, "Connected through ChatGPT", "It counts toward your plan.") : (false, "Connect ChatGPT", "Sign in with your browser.")
+        case .custom:
+            let host = CustomOpenAIClient.resolvedEndpointURL(from: appState.customBaseURL)?.host
+            guard let host, !appState.customModelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                return (false, "Connect your own model", "It needs an address and a name.")
+            }
+            return (true, "Connected to \(host)", "Your own model.")
+        case .anthropic, .auto: return key(appState.hasAnthropicKey, "Anthropic")
+        }
+    }
+
+    /// Turned down by the provider a moment ago.
+    private var isKeyRejected: Bool {
+        var recent = MenuBarPanelInputs()
+        recent.lastError = appState.lastErrorSummary
+        recent.lastErrorAt = appState.lastErrorAt
+        recent.lastHeardCommandAt = appState.lastHeardCommandAt
+        recent.now = Date()
+        return MenuBarPanelContent.hasRecentKeyProblem(recent) || keyStatusIsProblem && keyStatusContext == .main
+    }
+
+    @ViewBuilder
+    private var connectionCard: some View {
+        if appState.providerChoice == .pro { BensonProCard(appState: appState) } else { keyCard }
+    }
+
+    private var keyCard: some View {
+        let link = connection, isRouter = appState.providerChoice == .openRouter
+        let isRejected = link.isThere && isKeyRejected
+        let failure = isRouter && !link.isThere ? openRouterSignIn.failureMessage : nil
+        let isWaiting = isRouter && openRouterSignIn.isWaiting
+        return HStack(spacing: 12) {
+            SettingsIcon(id: "privacy", size: 36)
+            CardWords(title: link.title,
+                      detail: isRejected ? "The key was turned down. Try another one." : failure ?? (isWaiting ? "Approve Benson in your browser." : link.detail),
+                      detailTint: isRejected || failure != nil ? .orange : nil)
+            Spacer(minLength: 8)
+            if isCheckingKey {
+                ProgressView().controlSize(.small).accessibilityLabel("Checking key")
+            } else if link.isThere, !isRejected, provedProvider == appState.providerChoice || appState.hasAnsweredToday(appState.providerChoice) {
+                SettingsStatusBadge(text: "Works", systemImage: "checkmark")
+            }
+            if isWaiting {
+                ProgressView().controlSize(.small).accessibilityLabel("Waiting for the browser")
+                Button("Cancel") { openRouterSignIn.cancel() }
+            } else if link.isThere {
+                Button("Change\u{2026}") { openAdvanced() }
+            } else if isRouter {
+                Button("Paste a Key\u{2026}") { openAdvanced(.openRouterKey) }
+                Button("Sign In") { startOpenRouterSignIn() }.buttonStyle(.borderedProminent)
+            } else {
+                Button(appState.providerChoice == .chatGPT ? "Sign In\u{2026}" : appState.providerChoice == .custom ? "Set It Up\u{2026}" : "Add Key\u{2026}") { openAdvanced() }
+                    .buttonStyle(.borderedProminent)
+            }
+        }
+        .settingsCard()
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    // MARK: - How hard it thinks
+
+    private var effortCards: some View {
+        CardGrid {
+            ForEach(SimpleEffortLevel.allCases) { level in
+                PickCard(title: level.displayName, detail: level.shortDetail, isChosen: SimpleEffortLevel(effort: appState.reasoningEffort) == level,
+                         onChoose: { appState.reasoningEffort = level.effort }) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        FiveBars(title: "Speed", filled: level.speed, tint: .green)
+                        FiveBars(title: "Care", filled: level.care, tint: .accentColor)
+                    }
+                    .padding(.top, 2)
+                }
+                .help("\(level.detail) You can also say it, for example \u{201C}\(level.displayName.lowercased()) effort\u{201D}.")
+            }
+        }
+        .id(SettingsIndex.effort.id)
     }
 
     // MARK: - Key status note
@@ -127,12 +325,13 @@ struct ModelKeysSettingsPage: View {
 
     private var providerSection: some View {
         Section {
-            SettingsNote(text: OpenRouterCatalog.bestInOurTests, systemImage: "star.fill", tint: .accentColor)
             Picker(selection: Binding(get: { appState.providerChoice.listed }, set: { appState.pickProvider($0) })) {
-                Text("OpenRouter (recommended)").tag(LLMProviderChoice.openRouter)
+                if BensonPro.isOffered || appState.providerChoice == .pro { Text(BensonPro.name).tag(LLMProviderChoice.pro) }
+                Text("OpenRouter").tag(LLMProviderChoice.openRouter)
                 Text("Anthropic").tag(LLMProviderChoice.anthropic)
                 Text("OpenAI").tag(LLMProviderChoice.openAI)
                 Text("DeepSeek").tag(LLMProviderChoice.deepSeek)
+                Text("Gemini").tag(LLMProviderChoice.gemini)
                 Text("Local or custom").tag(LLMProviderChoice.custom)
             } label: {
                 SettingLabel(
@@ -151,6 +350,7 @@ struct ModelKeysSettingsPage: View {
                 keyStatusNote = ""
                 openRouterInput = ""
                 deepSeekInput = ""
+                geminiInput = ""
                 dismissFocus()
             }
 
@@ -162,9 +362,8 @@ struct ModelKeysSettingsPage: View {
                 }
                 openRouterKeyRow
                 keyStatusRow(.main)
-                openRouterQuickPicks
-                OpenRouterModelPicker(selection: $appState.openRouterModelID, listHeight: 190)
-                    .settingAnchor(SettingsIndex.openRouterModel)
+            case .pro:
+                BensonProRow(appState: appState)
             case .openAI:
                 SettingsRow(title: "Model", detail: "The OpenAI model \(AssistantName.current) uses.") {
                     SettingsStatusBadge(text: "GPT-6 Luna", tint: .secondary)
@@ -192,6 +391,8 @@ struct ModelKeysSettingsPage: View {
                 ChatGPTPlanRows(appState: appState, signIn: chatGPTSignIn)
             case .deepSeek:
                 deepSeekRows
+            case .gemini:
+                geminiRows
             case .custom:
                 EmptyView()
             default:
@@ -219,8 +420,10 @@ struct ModelKeysSettingsPage: View {
                 keyStatusRow(.main)
             }
             if showsJevKeyWithProvider { jevKeyRow(note: .main) }
-        } header: {
-            Text("Provider")
+        } footer: {
+            if appState.providerChoice != .pro {
+                SettingsFooter(appState.providerChoice == .openRouter ? OpenRouterCatalog.quickPickNote : OpenRouterCatalog.bestInOurTests)
+            }
         }
     }
 
@@ -268,14 +471,15 @@ struct ModelKeysSettingsPage: View {
         openRouterInput = ""
         dismissFocus()
         openRouterSignIn.start { _ in
+            appState.forgetKeyProblem()
             setNote("Signed in. OpenRouter key saved.", .main)
         }
     }
 
     private var openRouterKeyRow: some View {
         SettingsKeyRow(
-            title: appState.hasOpenRouterKey ? "OpenRouter API key" : "Or paste a key",
-            detail: "Stored in your Keychain and sent only to OpenRouter.",
+            title: appState.hasOpenRouterKey ? "API key" : "Or paste a key",
+            detail: appState.hasOpenRouterKey ? nil : "Stored in your Keychain and sent only to OpenRouter.",
             placeholder: "sk-or-v1-…",
             isSaved: appState.hasOpenRouterKey,
             input: $openRouterInput,
@@ -358,28 +562,55 @@ struct ModelKeysSettingsPage: View {
         verifySavedKey(savedKey, provider: .deepSeek, context: .main)
     }
 
-    // MARK: - OpenRouter quick picks
+    // MARK: - Gemini
 
-    private var openRouterQuickPicks: some View {
-        LabeledContent {
-            HStack(spacing: 5) {
-                ForEach(OpenRouterCatalog.quickPicks) { pick in
-                    let isSelected = appState.openRouterModelID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == pick.id
-                    Button(pick.title) {
-                        appState.openRouterModelID = pick.id
-                        dismissFocus()
-                    }
-                    .font(.system(size: 11, weight: isSelected ? .semibold : .regular))
-                    .buttonStyle(.bordered)
-                    .tint(isSelected ? Color.accentColor : nil)
-                    .controlSize(.small)
-                    .help(pick.prefersFastestProvider ? "\(pick.id), on the fastest provider" : pick.id)
-                    .accessibilityAddTraits(isSelected ? .isSelected : [])
-                }
-            }
+    @ViewBuilder
+    private var geminiRows: some View {
+        Picker(selection: $appState.geminiModelID) {
+            ForEach(GeminiCatalog.models, id: \.self) { Text(GeminiCatalog.displayName($0)).tag($0) }
         } label: {
-            SettingLabel(title: "Quick pick", detail: "DeepSeek runs on OpenRouter\u{2019}s ultrafast tier, so it is the fastest and costs a little more per task. It runs only at American companies that OpenRouter lists as zero data retention, never at DeepSeek itself.")
+            SettingLabel(title: "Model", detail: GeminiCatalog.note)
         }
+        .accessibilityLabel("Gemini model")
+        .settingAnchor(SettingsIndex.geminiModel)
+        SettingsKeyRow(
+            title: "Gemini API key",
+            detail: "Stored in your Keychain and sent only to Google.",
+            placeholder: "From Google AI Studio",
+            isSaved: appState.hasGeminiKey,
+            input: $geminiInput,
+            focus: $focusedField,
+            field: .geminiKey,
+            entry: SettingsIndex.apiKey,
+            onSave: saveGeminiKey,
+            onClear: {
+                cancelPendingKeyVerification()
+                let removed = KeychainStore.delete(.gemini)
+                setNote(removed ? "Gemini key removed." : "Could not remove Gemini key.", .main)
+                appState.refreshKeychainStatus()
+                dismissFocus()
+            }
+        )
+        keyStatusRow(.main)
+        if !appState.hasGeminiKey, let url = URL(string: GeminiCatalog.keyURL) {
+            Link("Get a Gemini key", destination: url)
+        }
+    }
+
+    private func saveGeminiKey() {
+        let savedKey = geminiInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !savedKey.isEmpty else { return }
+        let status = KeychainStore.saveWithStatus(savedKey, for: .gemini)
+        guard status == errSecSuccess else {
+            cancelPendingKeyVerification()
+            setNote("Could not save key: \(KeychainStore.describeError(status))", .main)
+            return
+        }
+        geminiInput = ""
+        appState.refreshKeychainStatus()
+        setNote("Gemini key saved.", .main)
+        dismissFocus()
+        verifySavedKey(savedKey, provider: .gemini, context: .main)
     }
 
     private func saveOpenAIKey() {
@@ -412,129 +643,12 @@ struct ModelKeysSettingsPage: View {
         }
     }
 
-    // MARK: - Effort
-
-    private var simpleEffortBinding: Binding<SimpleEffortLevel> {
-        Binding(
-            get: { SimpleEffortLevel(effort: appState.reasoningEffort) },
-            set: { appState.reasoningEffort = $0.effort }
-        )
-    }
-
-    private var effortSection: some View {
-        Section("Thinking") {
-            Picker(selection: simpleEffortBinding) {
-                ForEach(SimpleEffortLevel.allCases) { level in
-                    Text(level.displayName).tag(level)
-                }
-            } label: {
-                SettingLabel(
-                    title: "Effort",
-                    detail: appState.providerChoice == .deepSeek ? DeepSeekCatalog.effortNote : SimpleEffortLevel(effort: appState.reasoningEffort).detail
-                )
-            }
-            .pickerStyle(.segmented)
-            .accessibilityLabel("Effort")
-            .help("How hard the model thinks before acting. You can also say it, for example \u{201C}thorough effort\u{201D}.")
-            .settingAnchor(SettingsIndex.effort)
-        }
-    }
-
-    // MARK: - Images
-
-    private var imageSection: some View {
-        Section {
-            Picker(selection: $imageModel) {
-                Text("Automatic").tag("")
-                ForEach(ImageModels.all) { model in Text("\(model.name) (\(model.provider.rawValue))").tag(model.id) }
-            } label: {
-                SettingLabel(title: "Image model", detail: "Say \u{201C}make an image of\u{2026}\u{201D} and it appears under the bar. Needs an OpenRouter or OpenAI key.")
-            }
-            .settingAnchor(SettingsIndex.imageModel)
-            Picker(selection: $imageQuality) {
-                ForEach(ImageQuality.allCases, id: \.rawValue) { Text($0.name).tag($0.rawValue) }
-            } label: {
-                SettingLabel(title: "Image quality", detail: "Best shows more detail, takes longer and costs more. Fast is the cheapest.")
-            }
-            .settingAnchor(SettingsIndex.imageQuality)
-            Picker(selection: $keptMinutes) {
-                ForEach(ImageSettings.kept, id: \.minutes) { Text($0.name).tag($0.minutes) }
-            } label: {
-                SettingLabel(title: "Keep images", detail: "The ones you save go to Downloads and stay there.")
-            }
-            .settingAnchor(SettingsIndex.keepImages)
-            .onChange(of: keptMinutes) { ImageDesk.shared.deleteOld() }
-        } header: {
-            Text("Images")
-        }
-    }
-
     // MARK: - Advanced
-
-    private var coordinateDetail: String {
-        if appState.customCoordinateSpace == .auto {
-            let resolved = appState.customCoordinateSpace.resolved(
-                modelID: appState.customModelID,
-                baseURL: appState.customBaseURL
-            )
-            return "The scale the model answers clicks in. Auto is using \(resolved.shortLabel) for this model."
-        }
-        return "The scale the model answers clicks in."
-    }
-
-    /// Only for a local or custom model: Auto already picks the scale by model family.
-    private var clickCoordinatesSection: some View {
-        Section("Local or custom model") {
-            Picker(selection: $appState.customCoordinateSpace) {
-                ForEach(ModelCoordinateSpace.allCases) { space in
-                    Text(space.shortLabel).tag(space)
-                }
-            } label: {
-                SettingLabel(title: "Click coordinates", detail: coordinateDetail)
-            }
-            .pickerStyle(.segmented)
-            .help("Click coordinate scale for custom models. Auto picks 0-1000 for Gemini, Qwen3+, Holo, and GUI-Owl; 0-1 for Moondream; exact pixels otherwise.")
-            .accessibilityLabel("Click coordinates")
-            .settingAnchor(SettingsIndex.clickCoordinates)
-        }
-    }
 
     /// The one option that only matters for the provider in use, shown only for it.
     @ViewBuilder
     private var providerOptionSection: some View {
-        switch appState.providerChoice {
-        case .openAI:
-            Section("OpenAI") {
-                SettingsToggle(
-                    title: "GPT-6.1 Terra for screenshots",
-                    detail: "Stronger vision on steps with a screenshot, at about 10 times the token price of GPT-6 Luna.",
-                    isOn: $appState.openAIUseTerraForVision,
-                    entry: SettingsIndex.openAITerra
-                )
-            }
-        case .anthropic, .auto:
-            Section("Anthropic") {
-                SettingsToggle(
-                    title: "Server-side web search",
-                    detail: "Experimental. Search results arrive in the same reply for $10 per 1,000 searches on top of tokens. \(AssistantName.current)'s own search works without it.",
-                    isOn: $appState.anthropicServerWebSearch,
-                    entry: SettingsIndex.serverWebSearch
-                )
-            }
-        case .openRouter, .custom:
-            if SettingsIndex.usesNonClaudeModel(provider: appState.providerChoice, openRouterModelID: appState.openRouterModelID) {
-                Section("Models other than Claude") {
-                    SettingsToggle(
-                        title: "Numbered marks",
-                        detail: "Experimental. Labels controls on screenshots so this model can click by number.",
-                        isOn: $appState.numberedMarksForCustomModels,
-                        entry: SettingsIndex.numberedMarks
-                    )
-                }
-            }
-        case .deepSeek:
-            EmptyView()
-        case .chatGPT:
+        if appState.providerChoice == .chatGPT {
             if let model = appState.chatGPTModel, model.offersFastMode {
                 Section("ChatGPT plan") {
                     SettingsToggle(
@@ -550,49 +664,15 @@ struct ModelKeysSettingsPage: View {
 
     private var helperKeysSection: some View {
         Section {
-            SettingsKeyRow(
-                title: "Gemini Decision 2",
-                detail: appState.hasGeminiDecisionKey
-                    ? "On: ~140 ms side-talk filter, faster button picking and an injection guard" + (appState.geminiDecisionCallsCount > 0 ? " (\(appState.geminiDecisionCallsCount) calls)." : ".")
-                    : "Optional. Filters background chatter, picks buttons faster and checks for prompt injection.",
-                placeholder: "Google AI Studio key",
-                isSaved: appState.hasGeminiDecisionKey,
-                input: $geminiDecisionKeyInput,
-                focus: $focusedField,
-                field: .geminiDecisionKey,
-                entry: SettingsIndex.helperKeys,
-                onSave: {
-                    cancelPendingKeyVerification()
-                    let status = KeychainStore.saveWithStatus(geminiDecisionKeyInput, for: .geminiDecision)
-                    if status == errSecSuccess {
-                        geminiDecisionKeyInput = ""
-                        appState.refreshKeychainStatus()
-                        setNote("Gemini Decision 2 key saved.", .helpers)
-                        dismissFocus()
-                    } else {
-                        setNote("Could not save key: \(KeychainStore.describeError(status))", .helpers)
-                    }
-                },
-                onClear: {
-                    cancelPendingKeyVerification()
-                    KeychainStore.delete(.geminiDecision)
-                    appState.refreshKeychainStatus()
-                    setNote("Gemini Decision 2 key removed.", .helpers)
-                    dismissFocus()
-                }
-            )
-            if !showsJevKeyWithProvider { jevKeyRow(note: .helpers) }
+            jevKeyRow(note: .helpers)
             keyStatusRow(.helpers)
         } header: {
-            Text("Helper keys")
-        } footer: {
-            Text("Optional keys that make \(AssistantName.current) faster and more accurate. With one saved, \(AssistantName.current) also starts the model while it checks open-mic speech. Each key stays in your Keychain.")
-                .foregroundStyle(.secondary)
+            Text("Extra key")
         }
     }
 
     /// OpenRouter has the same small model with its own key, and a server of the user's own is meant to stay by itself.
-    private var showsJevKeyWithProvider: Bool { ![.openRouter, .custom].contains(appState.providerChoice) }
+    private var showsJevKeyWithProvider: Bool { ![.openRouter, .pro, .custom].contains(appState.providerChoice) }
 
     private func jevKeyRow(note: NoteContext) -> some View {
         SettingsKeyRow(
@@ -673,12 +753,14 @@ struct ModelKeysSettingsPage: View {
         let generation = verifyKeyGeneration
         isCheckingKey = true
         keyStatusIsProblem = false
+        appState.forgetKeyProblem()
         setNote("Key saved. Checking it…", context)
         Task { @MainActor in
             let result = await APIKeyValidator.validate(provider: provider, key: key)
             guard verifyKeyGeneration == generation else { return }
             isCheckingKey = false
             keyStatusIsProblem = result.isProblem
+            provedProvider = result.isProblem || context != .main ? nil : appState.providerChoice
             setNote(result.note, context)
         }
     }

@@ -681,13 +681,14 @@ public static class LlmErrorClassifier
         if (string.IsNullOrWhiteSpace(body))
             return (null, null, null);
 
-        int start = body.IndexOf('{');
-        if (start < 0)
+        // Google puts its error into a list of one.
+        int start = body.IndexOf('{'), end = body.LastIndexOf('}');
+        if (start < 0 || end < start)
             return (null, null, null);
 
         try
         {
-            using var doc = JsonDocument.Parse(body[start..]);
+            using var doc = JsonDocument.Parse(body[start..(end + 1)]);
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object)
                 return (null, null, null);
@@ -839,6 +840,8 @@ public static class LlmErrorClassifier
         var kind = KindOf(error);
         string name = string.IsNullOrWhiteSpace(provider) ? "The model provider" : provider.Trim();
         string retryLabel = actionsAlreadyRan ? "Continue" : "Retry";
+        if (name == BensonPro.Name && BensonPro.ProblemIn(error) is { } problem)
+            return new LlmErrorPresentation(kind, BensonPro.Text(problem), "Open Settings", LlmErrorAction.OpenSettings);
 
         switch (kind)
         {
@@ -866,7 +869,8 @@ public static class LlmErrorClassifier
             case LlmErrorKind.Permission:
                 return new LlmErrorPresentation(
                     kind,
-                    $"Your {name} key is not allowed to use this model. Check the key's permissions, or pick another provider in Settings.",
+                    GeminiCatalog.IsPlaceProblem(400, (error as LLMClientException)?.Detail) ? GeminiCatalog.NotInThisPlace
+                        : $"Your {name} key is not allowed to use this model. Check the key's permissions, or pick another provider in Settings.",
                     "Open Settings",
                     LlmErrorAction.OpenSettings);
 
@@ -902,7 +906,8 @@ public static class LlmErrorClassifier
             case LlmErrorKind.RateLimited:
                 return new LlmErrorPresentation(
                     kind,
-                    $"{name} is rate limiting your key. {AssistantName.Current} already retried, so wait a few seconds and try again.",
+                    name == ErrorPresenter.ProviderName(LLMProviderChoice.Gemini) ? GeminiCatalog.LimitReached
+                        : $"{name} is rate limiting your key. {AssistantName.Current} already retried, so wait a few seconds and try again.",
                     retryLabel,
                     LlmErrorAction.Retry);
 
@@ -1026,10 +1031,12 @@ public static class LlmErrorClassifier
         }
         if (string.Equals(parsedType, "authentication_error", StringComparison.OrdinalIgnoreCase) ||
             lowBody.Contains("invalid api key", StringComparison.Ordinal) ||
-            lowBody.Contains("api key not valid", StringComparison.Ordinal))
+            GeminiCatalog.IsKeyProblem(400, lowBody))
         {
             return LlmErrorKind.InvalidKey;
         }
+        if (GeminiCatalog.IsPlaceProblem(400, lowBody))
+            return LlmErrorKind.Permission;
         return LlmErrorKind.BadRequest;
     }
 
@@ -1085,7 +1092,9 @@ public sealed record LlmFallbackTarget(
             MoreRoom: payload.MoreRoom,
             ActsAtOnce: payload.ActsAtOnce,
             SwitchedOff: payload.SwitchedOff,
-            OnAskedAgain: payload.OnAskedAgain);
+            OnAskedAgain: payload.OnAskedAgain,
+            Command: payload.Command,
+            IsBeside: payload.IsBeside);
     }
 }
 

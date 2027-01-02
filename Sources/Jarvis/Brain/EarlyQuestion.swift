@@ -10,6 +10,8 @@ enum EarlyQuestion: Sendable {
     case isFirstStep
     /// The request goes on in this app.
     case isNeeded
+    /// The words that were written down are another command that was heard wrong (`SystemViews`).
+    case wasHeardWrong
 
     var instructions: String {
         switch self {
@@ -25,11 +27,18 @@ enum EarlyQuestion: Sendable {
             No if the name is only something to search for, read about, write or type, if it is only mentioned or asked about, if it is to be closed or left alone, or if you doubt it.
             Answer with one word: yes or no.
             """
+        case .wasHeardWrong:
+            return """
+            Speech recognition wrote down what someone said to the assistant on their computer, and it can mishear a word. Did they most likely say the other sentence?
+            No if the words make sense as they are and ask for something else, such as an app, a file or a setting of that name, or sharing, closing or sorting something. No if you doubt it.
+            Answer with one word: yes or no.
+            """
         }
     }
 
     func words(name: String, said: String) -> String {
-        "\(self == .isFirstStep ? "App or site" : "App"): \(name)\nWords so far: \"\(said.prefix(300))\u{2026}\""
+        if self == .wasHeardWrong { return "Written down: \"\(said)\"\nThe other sentence: \"\(name)\"" }
+        return "\(self == .isFirstStep ? "App or site" : "App"): \(name)\nWords so far: \"\(said.prefix(300))\u{2026}\""
     }
 
     static func isYes(_ answer: String) -> Bool { answer.lowercased().split { !$0.isLetter }.first == "yes" }
@@ -48,6 +57,7 @@ final class EarlyQuestionClient: Sendable {
 
     private let session: URLSession
     static let url = URL(string: OpenRouterCatalog.baseURL + "/chat/completions")!
+    static func url(for key: String) -> URL { URL(string: OpenRouterCatalog.baseURL(for: key) + "/chat/completions")! }
 
     init(session: URLSession = LLMNetworking.makeHardenedSession(requestTimeout: 3, resourceTimeout: 4)) { self.session = session }
 
@@ -55,15 +65,19 @@ final class EarlyQuestionClient: Sendable {
         body(instructions: question.instructions, words: question.words(name: name, said: said), maxTokens: 20, modelID: modelID, routing: routing)
     }
 
-    static func body(instructions: String, words: String, maxTokens: Int, modelID: String, routing: OpenRouterRouting) -> [String: Any] {
+    /// `effort`: how much it thinks first. nil: not at all.
+    static func body(instructions: String, words: String, maxTokens: Int, modelID: String, routing: OpenRouterRouting, effort: String? = nil) -> [String: Any] {
         var body: [String: Any] = [
             "model": modelID, "max_tokens": maxTokens, "reasoning": ["enabled": false],
             "messages": [["role": "system", "content": instructions], ["role": "user", "content": words]]
         ]
         body["provider"] = routing.preferringLatency.providerObject(endpointURL: url)
         if routing.isOff { body["provider"] = nil }
+        if let effort {
+            body["reasoning"] = nil
+            body["reasoning_effort"] = effort
         // Claude is asked the way it was tried, without it.
-        if !OpenRouterCatalog.usesAnthropicMessagesAPI(modelID: modelID) { body["temperature"] = 0 }
+        } else if !OpenRouterCatalog.usesAnthropicMessagesAPI(modelID: modelID) { body["temperature"] = 0 }
         body["service_tier"] = routing.serviceTier(endpointURL: url)
         return body
     }
@@ -94,17 +108,18 @@ final class EarlyQuestionClient: Sendable {
         await send(Self.body(question, name: name, said: said, modelID: modelID, routing: routing), key: key).flatMap(Self.answer)
     }
 
-    func write(instructions: String, words: String, maxTokens: Int, modelID: String, key: String, routing: OpenRouterRouting) async -> Reply? {
-        await send(Self.body(instructions: instructions, words: words, maxTokens: maxTokens, modelID: modelID, routing: routing), key: key).flatMap(Self.reply)
+    func write(instructions: String, words: String, maxTokens: Int, modelID: String, key: String, routing: OpenRouterRouting, effort: String? = nil) async -> Reply? {
+        await send(Self.body(instructions: instructions, words: words, maxTokens: maxTokens, modelID: modelID, routing: routing, effort: effort), key: key).flatMap(Self.reply)
     }
 
     private func send(_ body: [String: Any], key: String) async -> Data? {
-        var request = URLRequest(url: Self.url)
+        var request = URLRequest(url: Self.url(for: key))
         request.httpMethod = "POST"
         request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(OpenRouterCatalog.appTitle, forHTTPHeaderField: "X-Title")
         request.setValue(OpenRouterCatalog.appReferer, forHTTPHeaderField: "HTTP-Referer")
+        BensonPro.name(&request, command: nil, isBeside: true)
         request.httpBody = try? JSONSerialization.data(withJSONObject: body)
         guard let (data, response) = try? await session.data(for: request), (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
         return data

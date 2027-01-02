@@ -116,6 +116,12 @@ public enum SkillMaker {
         }
     }
 
+    /// A text in quotation marks, with what is special in it marked.
+    static func json(_ text: String) -> String {
+        guard let data = try? JSONSerialization.data(withJSONObject: text, options: [.fragmentsAllowed, .withoutEscapingSlashes]) else { return "\"\"" }
+        return String(decoding: data, as: UTF8.self)
+    }
+
     /// The steps in the form the model sends them, so that it can change them.
     static func json(_ steps: [SemanticStep]) -> String {
         let list = steps.map { step -> [String: Any] in
@@ -145,7 +151,8 @@ public enum SkillMaker {
     }
 
     /// Goes with what the user says while they talk about a skill.
-    static func note(skills: [BensonSkill], name: String? = nil) -> String {
+    /// `namesOnly`: they have just shown how it is done. What an older skill does would only get mixed up with it.
+    static func note(skills: [BensonSkill], name: String? = nil, namesOnly: Bool = false) -> String {
         var text = """
         SKILLS: the user is talking about a skill: steps Benson repeats later when its name is said. Telling you what it does or should do \
         ("you open X, then you...") is no order to do it now: run none of it. As soon as you know its name and steps, send one `save_skill`, \
@@ -158,6 +165,8 @@ public enum SkillMaker {
         if let name { text += "\nThe user gave the new skill's name: \"\(name)\"." }
         if skills.isEmpty {
             text += "\nSAVED SKILLS: none."
+        } else if namesOnly {
+            text += "\nNAMES OF THE SAVED SKILLS: \(skills.suffix(40).map { "\"\($0.name)\"" }.joined(separator: ", "))."
         } else {
             // The newest ones are the likeliest to be changed.
             let shown = skills.suffix(12).map { "\"\($0.name)\": \(SkillText.short(json($0.steps), 1_200))" }
@@ -174,10 +183,11 @@ public enum SkillMaker {
     }
 }
 
-private extension SemanticStep {
-    func with(target: String) -> SemanticStep {
-        SemanticStep(op: op, label: label, role: role, near: near, target: target, url: url, text: text, key: key, keys: keys, expect: expect,
-                     layout: layout, app: app, asked: asked, state: state, dx: dx, dy: dy, command: command, script: script, server: server,
+extension SemanticStep {
+    /// The same with another target. With another op it no longer says what a switch was set to.
+    func with(op newOp: String? = nil, target newTarget: String? = nil) -> SemanticStep {
+        SemanticStep(op: newOp ?? op, label: label, role: role, near: near, target: newTarget ?? target, url: url, text: text, key: key, keys: keys, expect: expect,
+                     layout: layout, app: app, asked: asked, state: newOp == nil ? state : nil, dx: dx, dy: dy, command: command, script: script, server: server,
                      tool: tool, arguments: arguments, needsFocus: needsFocus, note: note)
     }
 }

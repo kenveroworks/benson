@@ -28,21 +28,8 @@ public extension AppState {
     /// After web or message content Benson still always asks.
     var confirmSends: Bool { requireVoiceConfirmation }
 
-    /// Offer Anthropic's server-side web search tool on the Anthropic route: results arrive inside the same
-    /// response instead of costing a second turn. It costs 10 USD per 1,000 searches on top of tokens, sends
-    /// every turn with `tool_choice: auto`, and treats the session as web-tainted. Default OFF. Shown only while
-    /// Anthropic is the provider.
-    var anthropicServerWebSearch: Bool {
-        get { agentCoreBool("jarvis.anthropicServerWebSearch", default: false) }
-        set { setAgentCoreBool(newValue, key: "jarvis.anthropicServerWebSearch") }
-    }
-
-    /// Use GPT-6.1 Terra instead of GPT-6 Luna for screenshot turns on the OpenAI route. Terra is the stronger
-    /// vision model and costs about ten times more per token. Default OFF. Shown only while OpenAI is the provider.
-    var openAIUseTerraForVision: Bool {
-        get { agentCoreBool("jarvis.openAIUseTerraForVision", default: false) }
-        set { setAgentCoreBool(newValue, key: "jarvis.openAIUseTerraForVision") }
-    }
+    /// Off: Benson searches the web itself, with every provider.
+    var anthropicServerWebSearch: Bool { false }
 
     /// Always on: a screenshot goes with every interactive turn (except pure factual first-turn commands), not
     /// only in the visual-first apps. Native apps such as TextEdit, Notes, Mail and Finder failed without one.
@@ -57,13 +44,8 @@ public extension AppState {
     /// (checked against the live element first).
     var snapNearMissClicks: Bool { true }
 
-    /// Draw numbered marks on screenshots sent to models other than Claude (a local or custom model, or a
-    /// non-Claude model on OpenRouter), one per interactive element, so they can answer with an element id instead
-    /// of pixel coordinates. Default OFF. Shown only while such a model is in use.
-    var numberedMarksForCustomModels: Bool {
-        get { agentCoreBool("jarvis.numberedMarksForCustomModels", default: false) }
-        set { setAgentCoreBool(newValue, key: "jarvis.numberedMarksForCustomModels") }
-    }
+    /// Off: models answer with the numbers of the control list, or with coordinates.
+    var numberedMarksForCustomModels: Bool { false }
 
     /// Always on: a 3-second countdown before opening a link to a site the user did not ask for while web or
     /// message content is on screen (a prompt-injection guard).

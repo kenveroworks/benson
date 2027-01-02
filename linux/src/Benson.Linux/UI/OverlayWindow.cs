@@ -129,7 +129,7 @@ internal sealed class OverlayWindow : Window
         double? Luminance(RectD r) =>
             _state.RegionLuminanceSampler?.Invoke(new RectD(bounds.X + r.X * scale, bounds.Y + r.Y * scale, r.Width * scale, r.Height * scale));
         RectD? bar = _state.TopBarPlace is { } place && bounds.Contains(place.Bar.Center)
-            ? new RectD((place.Bar.X - bounds.X) / scale, (place.Bar.Y - bounds.Y) / scale, place.Bar.Width / scale, place.Bar.Height / scale) : null;
+            ? new RectD((place.WithList.X - bounds.X) / scale, (place.WithList.Y - bounds.Y) / scale, place.WithList.Width / scale, place.WithList.Height / scale) : null;
         if (_pages.Update(here, new SizeD(bounds.Width / scale, bounds.Height / scale), InkView.TextSize, Luminance, bar))
         {
             InkAreas = [.. _pages.Page.Areas.Select(r => new RectD(bounds.X + r.X * scale, bounds.Y + r.Y * scale, r.Width * scale, r.Height * scale))];

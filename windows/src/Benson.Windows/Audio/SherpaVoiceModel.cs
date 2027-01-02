@@ -20,6 +20,8 @@ public sealed class SherpaVoiceModel(Action<string>? log = null) : IVoiceModel
 
     private static bool IsOnDisk => File.Exists(BensonPaths.VoiceModelPath);
 
+    public bool IsInstalled => IsReady || IsOnDisk;
+
     /// <summary>Never waits for a voice that is being compared: the thread that takes in the sound asks this.</summary>
     public bool IsReady => _model is not null;
 

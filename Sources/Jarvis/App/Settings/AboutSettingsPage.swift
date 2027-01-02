@@ -3,6 +3,8 @@ import SwiftUI
 
 /// Version, links, credits and licences.
 struct AboutSettingsPage: View {
+    @ObservedObject var appState: AppState
+
     private static let repositoryURL = URL(string: "https://github.com/kenveroworks/benson")!
 
     private var version: String {
@@ -17,7 +19,7 @@ struct AboutSettingsPage: View {
     }
 
     var body: some View {
-        SettingsForm(page: .about, showsHeader: false) {
+        SettingsForm(page: .about) {
             Section {
                 HStack(spacing: 14) {
                     Image(nsImage: NSApp.applicationIconImage ?? NSImage())
@@ -41,6 +43,41 @@ struct AboutSettingsPage: View {
                 .padding(.vertical, 4)
                 .accessibilityElement(children: .combine)
                 .settingAnchor(SettingsIndex.version)
+                if let tag = appState.availableUpdateTag {
+                    let canUpdate = AppUpdater.shared.canUpdate
+                    SettingsRow(
+                        title: "Update available: \(tag)",
+                        detail: canUpdate ? "Downloads it, checks its signature and restarts Benson." : "Opens the release on GitHub, for you to download.",
+                        entry: SettingsIndex.updates
+                    ) {
+                        Button {
+                            Task { await UpdateNews.shared.update(toTag: tag) }
+                        } label: {
+                            if canUpdate { Text("Update now") } else { Label("Download", systemImage: "arrow.up.right") }
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                } else {
+                    SettingsRow(
+                        title: UpdateText.statusTitle(
+                            appState.updateStatus, automatic: appState.updatesAutomatically, updatedTo: appState.updatedToVersion
+                        ),
+                        detail: UpdateText.statusDetail(
+                            appState.updateStatus, automatic: appState.updatesAutomatically, current: version
+                        ),
+                        entry: SettingsIndex.updates
+                    ) {
+                        switch appState.updateStatus {
+                        case .downloading, .installing:
+                            ProgressView().controlSize(.small)
+                        case .ready:
+                            Button(UpdateText.restart) { AppUpdater.shared.installNow() }
+                                .buttonStyle(.borderedProminent)
+                        case .idle, .refused, .manual:
+                            EmptyView()
+                        }
+                    }
+                }
             }
 
             Section("Links") {
@@ -50,7 +87,7 @@ struct AboutSettingsPage: View {
                 }
                 linkRow("Releases", detail: "Release notes and downloads.", url: UpdateChecker.releasesPageURL)
                 linkRow("Get news by email", detail: "When a big update comes out. Leave any time.", url: Feedback.emailList)
-                feedbackRow("Report a bug", detail: "Opens a form on GitHub. Copy Diagnostics on the Activity page helps a lot.", .bug)
+                feedbackRow("Report a bug", detail: "Opens a form on GitHub. Copy Diagnostics on the Usage page helps a lot.", .bug)
                 feedbackRow("Send feedback", detail: "An idea, a wish, or what you think of Benson.", .feedback)
                 linkRow("Write to us", detail: Feedback.address, url: Feedback.mail(about: version))
             }

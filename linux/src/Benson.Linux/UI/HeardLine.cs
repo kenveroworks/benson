@@ -146,10 +146,10 @@ internal sealed class ListeningLine : Grid
     }
 
     /// <summary>A card that cannot hear does not say that it can.</summary>
-    public void Refresh(bool hearsAnswers, bool isInUse = true)
+    public void Refresh(bool hearsAnswers)
     {
-        _wave.IsVisible = hearsAnswers && isInUse;
-        _words.Refresh(hearsAnswers && isInUse);
+        _wave.IsVisible = hearsAnswers;
+        _words.Refresh(hearsAnswers);
     }
 
     public void ShowVoice(VoiceMeterState voice, bool isStill) => _wave.Follow(voice, isStill);

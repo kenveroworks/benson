@@ -38,5 +38,14 @@ internal static class OwnWebView
 {
     public static Edge.Found Look() => Edge.Look();
     public static IWebPages? Pages(string folder, WpfThreading.Dispatcher ui, Action<string> log) => new EdgePages(folder, ui, log);
+    /// <summary>A page of Benson's own as a PDF, in a browser that nothing gets out of.</summary>
+    public static async Task<bool> PrintAsync(string folder, WpfThreading.Dispatcher ui, string html, string path)
+    {
+        using var page = await new EdgeSealedPages(folder, ui).MakeAsync(new(800, 1_000), null, null).ConfigureAwait(false) as EdgeSealedPage;
+        if (page is null) return false;
+        await page.LoadAsync(html).ConfigureAwait(false);
+        return await page.PrintAsync(path).WaitAsync(TimeSpan.FromSeconds(20)).ConfigureAwait(false);
+    }
+
     public static MakeSealedPage? Sealed(string folder, WpfThreading.Dispatcher ui) => new EdgeSealedPages(folder, ui).MakeAsync;
 }

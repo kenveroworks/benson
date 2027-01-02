@@ -45,6 +45,75 @@ final class WindowSwitchTests: XCTestCase {
         ] { XCTAssertNil(meant(said), said) }
     }
 
+    // MARK: "Go to" what runs in a terminal
+
+    private func running(_ names: String..., act: () -> Void) {
+        let before = WindowSwitch.programs.withLock { $0 }
+        defer { WindowSwitch.programs.withLock { $0 = before } }
+        let now = Set(names)
+        WindowSwitch.programs.withLock { $0 = { now } }
+        act()
+    }
+
+    /// Nothing runs in a terminal unless a test says so, whatever runs on the Mac that tests.
+    override func invokeTest() { running { super.invokeTest() } }
+
+    func testGoToFindsWhatRunsInATerminal() {
+        running("claude", "vim", "zsh") {
+            for (said, id) in [
+                ("go to Claude", 2), ("Go to Claude, please.", 2), ("take me to claude", 2), ("show me Claude", 2), ("go to Claude Code", 3),
+                ("Benson, go to Claude and ask it to run the tests", 2),
+                // The page is meant, or the app and the site.
+                ("go to the Claude tab", nil), ("go to the claude website", nil), ("go to Claude in the browser", nil), ("open Claude", nil),
+                // "Atlas" and "recipes" are folders, and the garden plan is no program.
+                ("go to atlas", nil), ("go to recipes", nil), ("go to the garden plan", nil), ("go to YouTube", nil)
+            ] as [(String, UInt32?)] { XCTAssertEqual(meant(said), id, said) }
+            XCTAssertNil(meant("go to claude", isOver: false), "it may go on")
+            XCTAssertEqual(meant("go to claude and", isOver: false), 2)
+        }
+        running("vim", "zsh") { XCTAssertNil(meant("go to Claude"), "it runs nowhere, so the site is meant") }
+    }
+
+    func testTheModelIsToldThatTheProgramRunsInThatWindow() {
+        func label(_ name: String, _ app: String) -> String { WindowSwitch.label(.window(id: 1, name: name, app: app)) }
+        running("claude") {
+            XCTAssertTrue(label("Claude Code", "Terminal").hasPrefix("the window \"Claude Code\" in Terminal, in which Claude Code is running"))
+            XCTAssertEqual(label("atlas", "Terminal"), "the window \"atlas\" in Terminal", "a folder")
+            XCTAssertEqual(label("claude", "Notes"), "the window \"claude\" in Notes")
+        }
+        XCTAssertEqual(label("claude", "Terminal"), "the window \"claude\" in Terminal", "it only stands in the title")
+    }
+
+    func testWhoIsThereAlreadyStays() {
+        running("claude") {
+            XCTAssertEqual(meant("go to Claude", in: [open[2], open[0], open[1]]), 3)
+            XCTAssertEqual(meant("switch to Claude", in: [open[2], open[0], open[1]]), 2, "the other one")
+        }
+    }
+
+    /// Some terminals show only what the program is busy with.
+    func testATitleWithoutTheName() {
+        let busy = [open[0], window(8, "Ghostty", "✳ Faster search on the map"), open[4], open[3]]
+        running("claude") {
+            XCTAssertEqual(meant("go to Claude", in: busy), 8)
+            XCTAssertNil(meant("go to Claude", in: [open[0], open[4]]), "no terminal is open")
+        }
+    }
+
+    func testGoToWinsOverATabOfThatName() {
+        running("claude") {
+            let match = WindowSwitch.window(in: "go to Claude", open: open, front: open[0].pid, isOver: true)
+            XCTAssertNil(match.flatMap { WindowSwitch.tab(in: "go to Claude", besides: $0, tabs: [("Weather in Oslo", true), ("Claude", false)], seen: SeenInFront()) })
+        }
+    }
+
+    func testTheProgramThatARunnerWasStartedWith() {
+        func script(_ words: String..., count: Int) -> String? { TerminalPrograms.script(inArguments: words, count: count) }
+        XCTAssertEqual(script("/usr/bin/node", "node", "/opt/bin/codex", "--help", "HOME=/x", count: 3), "codex")
+        XCTAssertEqual(script("/usr/bin/python3", "python3", "-u", "tools/atlas.py", "HOME=/x", count: 3), "atlas")
+        XCTAssertNil(script("/usr/bin/node", "node", "HOME=/x", count: 1), "started without one")
+    }
+
     func testTheWindowInFrontIsNotSwitchedTo() {
         let inTerminal = [open[1], open[0], open[2], open[3]]
         XCTAssertEqual(meant("switch back to Claude", in: inTerminal), 3, "the other one")

@@ -123,6 +123,33 @@ public static class KeySyms
         return false;
     }
 
+    /// <summary>What a key stands for, by the first sign on it: its name in the words of <see cref="TryMapKey"/>, and whether it writes something. Null for one that says nothing.</summary>
+    /// <param name="numLock">The number pad writes digits then, and moves the cursor otherwise.</param>
+    public static (string Name, bool Writes)? Meaning(uint keysym, bool numLock)
+    {
+        // The number pad has keysyms of its own for the same keys.
+        if (keysym is >= 0xff95 and <= 0xff9f)
+        {
+            if (numLock) return ("digit", true);
+            keysym = keysym switch { 0xff95 => 0xff50, 0xff96 => 0xff51, 0xff97 => 0xff52, 0xff98 => 0xff53, 0xff99 => 0xff54, 0xff9a => 0xff55, 0xff9b => 0xff56, 0xff9c => 0xff57, 0xff9e => 0xff63, 0xff9f => 0xffff, _ => 0 };
+        }
+        if (keysym is >= 0xffbe and <= 0xffd5) return ($"f{keysym - 0xffbe + 1}", false);
+        return keysym switch
+        {
+            Return or 0xff8d => ("enter", false),
+            0xff09 or 0xfe20 => ("tab", false),
+            Escape => ("escape", false),
+            0xff50 => ("home", false), 0xff57 => ("end", false), 0xff55 => ("pageup", false), 0xff56 => ("pagedown", false),
+            0xff51 => ("left", false), 0xff52 => ("up", false), 0xff53 => ("right", false), 0xff54 => ("down", false), 0xff63 => ("insert", false),
+            0xff08 => ("backspace", true), 0xffff => ("delete", true), Space => ("space", true),
+            >= 'A' and <= 'Z' => (((char)(keysym + 32)).ToString(), true),
+            > 0x20 and < 0x7f or >= 0xa0 and <= 0xff => (((char)keysym).ToString(), true),
+            // Dead keys, the signs of the number pad, and every other alphabet.
+            >= 0xfe50 and <= 0xfe93 or >= 0xff80 and <= 0xffbd or > 0xff and < 0xfd00 or >= 0x01000100 and <= 0x0110ffff => ("sign", true),
+            _ => null
+        };
+    }
+
     /// <summary>The name that X and the desktop portal have for a key, such as "F5", "Page_Up" or "semicolon".</summary>
     public static string XkbName(uint keysym) => keysym switch
     {

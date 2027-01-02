@@ -13,9 +13,11 @@ enum Feedback: String, CaseIterable {
     static func modelName(_ provider: LLMProviderChoice, openRouterModelID: String) -> String {
         switch provider {
         case .openRouter: "\(MenuBarPanelContent.displayName(forModelID: openRouterModelID)) on OpenRouter"
+        case .pro: BensonPro.name
         case .openAI: "OpenAI"
         case .chatGPT: "ChatGPT plan"
         case .deepSeek: "DeepSeek"
+        case .gemini: "Gemini"
         case .custom: "local or custom model"
         case .anthropic, .auto: "Anthropic"
         }

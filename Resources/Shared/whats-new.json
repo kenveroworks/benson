@@ -1,22 +1,35 @@
 {
   "comment": "What the next release brings, for the people who use Benson: one to seven short lines for each system, in plain words and the most important first, and then \"And more\" when something new was left out. The app shows them once after the update, and the release signs them into benson-update.json for copies that ask before they update. `important` is one sentence about what this update mends when it should not wait, and empty for every other release. `version` has to be the version that is released.",
-  "version": "2.1.1",
+  "version": "3.0.0",
   "important": "",
   "mac": [
-    "Talking over Benson works better: it no longer takes its own voice for another app",
-    "Reads the screen on Macs set to Japanese or Ukrainian too"
+    "Live (Beta): talk with it in real time while it sees your screen. Turn it on in Settings > Features",
+    "Works from your phone: scan the code in Settings > Features",
+    "Takes notes in calls, if you turn that on: a summary and your tasks when the call ends",
+    "Say “watch me do this”, do a task once, and it learns it",
+    "Say “ramble mode” and think out loud: it sums up. And a to-do list sits under the bar",
+    "Understands 88 languages: pick yours in Settings > Voice",
+    "No API key? Benson Pro has the AI included, $20 a month",
+    "And more"
   ],
   "windows": [
-    "The voice pack and Benson's own voices also work on PCs where Windows blocks the speech library",
-    "Less waiting: runs at full speed while it works, and goes on at once when something did not open",
-    "Notices sooner that you have stopped talking",
-    "Talking over Benson works better: it no longer takes its own voice for another app",
-    "Finds a date or time in a list that writes it another way"
+    "Live (Beta): talk with it in real time while it sees your screen. Turn it on in Settings > Features",
+    "Works from your phone: scan the code in Settings > Features",
+    "Takes notes in calls, if you turn that on: a summary and your tasks when the call ends",
+    "Say “watch me do this”, do a task once, and it learns it",
+    "Say “ramble mode” and think out loud: it sums up. And a to-do list sits under the bar",
+    "Knows your voice with Voice ID (experimental), and understands 88 languages: both in Settings",
+    "No API key? Benson Pro has the AI included, $20 a month",
+    "And more"
   ],
   "linux": [
-    "Notices sooner that you have stopped talking",
-    "Waits less after steps that show nothing",
-    "Finds a date or time in a list that writes it another way",
-    "The blue button on a card stays blue under the mouse"
+    "Live (Beta): talk with it in real time while it sees your screen. Turn it on in Settings > Features",
+    "Works from your phone: scan the code in Settings > Features",
+    "Takes notes in calls, if you turn that on: a summary and your tasks when the call ends",
+    "Say “watch me do this”, do a task once, and it learns it",
+    "Say “ramble mode” and think out loud: it sums up. And a to-do list sits under the bar",
+    "Knows your voice with Voice ID (experimental), and understands 88 languages: both in Settings",
+    "No API key? Benson Pro has the AI included, $20 a month",
+    "And more"
   ]
 }

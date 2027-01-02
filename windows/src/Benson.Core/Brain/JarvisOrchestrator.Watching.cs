@@ -262,6 +262,7 @@ public sealed partial class JarvisOrchestrator
         _cues.Play(SoundCue.Done, isAwaited: true);
         // Someone who is away reads it when they are back.
         bool isAway = Environment.TickCount64 - _input.LastInputAt > AwayMs;
+        Away.HasNews(text);
         _state.ShowReply(text, isAway ? 600 : 60, actionLabel: IsInFront(order.Window) ? null : "Show", action: () =>
         {
             if (_ax.WindowNow(order.Window) is { } there) _ax.ActivateWindow(there.App.MainWindowHandle, there.App.ProcessName);

@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 using Benson.Core.Abstractions;
+using Benson.Core.Brain;
 using Benson.Core.Models;
 using Benson.Core.Security;
 using Benson.Core.State;
@@ -103,6 +104,10 @@ public sealed class WindowsInputInjector : IInputInjector
     public event Action? PushToTalkDown;
     public event Action? PushToTalkUp;
     public event Action<PointD>? UserClickObserved;
+
+    private volatile HandTeller? _hands;
+    public bool SeesHands => true;
+    public void WatchHands(Action<HandMove>? tell) => _hands = tell is null ? null : new HandTeller(tell);
 
     private long _lastHumanInputAt;
     public long LastHumanInputAt => Volatile.Read(ref _lastHumanInputAt);
@@ -857,8 +862,12 @@ public sealed class WindowsInputInjector : IInputInjector
                 }
                 else if (msg is Win32.WM_MOUSEWHEEL or Win32.WM_MOUSEHWHEEL)
                 {
-                    if (Marshal.PtrToStructure<Win32.MSLLHOOKSTRUCT>(lParam).dwExtraInfo != SyntheticExtraInfo)
+                    var turned = Marshal.PtrToStructure<Win32.MSLLHOOKSTRUCT>(lParam);
+                    if (turned.dwExtraInfo != SyntheticExtraInfo)
+                    {
                         Volatile.Write(ref _lastHumanScrollAt, Environment.TickCount64);
+                        if (msg == Win32.WM_MOUSEWHEEL) _hands?.Wheel(TurnsOf(unchecked((short)(turned.mouseData >> 16))), Environment.TickCount64);
+                    }
                 }
                 else if (msg is Win32.WM_LBUTTONDOWN or Win32.WM_RBUTTONDOWN or Win32.WM_MBUTTONDOWN or Win32.WM_XBUTTONDOWN)
                 {
@@ -867,6 +876,7 @@ public sealed class WindowsInputInjector : IInputInjector
                     {
                         Volatile.Write(ref _lastHumanInputAt, Environment.TickCount64);
                         var pt = new PointD(info.pt.X, info.pt.Y);
+                        if (msg is Win32.WM_LBUTTONDOWN or Win32.WM_RBUTTONDOWN) _hands?.Down(pt, msg == Win32.WM_RBUTTONDOWN, Environment.TickCount64);
                         var handler = msg == Win32.WM_LBUTTONDOWN ? UserClickObserved : null;
                         if (handler is not null)
                         {
@@ -877,6 +887,11 @@ public sealed class WindowsInputInjector : IInputInjector
                         }
                     }
                 }
+                else if (msg == Win32.WM_LBUTTONUP && _hands is { } hands)
+                {
+                    var info = Marshal.PtrToStructure<Win32.MSLLHOOKSTRUCT>(lParam);
+                    if (info.dwExtraInfo != SyntheticExtraInfo) hands.Up(new PointD(info.pt.X, info.pt.Y), Environment.TickCount64);
+                }
             }
         }
         catch
@@ -884,6 +899,38 @@ public sealed class WindowsInputInjector : IInputInjector
         }
 
         return Win32.CallNextHookEx(IntPtr.Zero, nCode, wParam, lParam);
+    }
+
+    private int _wheelRest;
+    /// <summary>A touchpad turns the wheel in small parts.</summary>
+    private int TurnsOf(int delta)
+    {
+        int all = Math.Sign(delta) == -Math.Sign(_wheelRest) ? delta : _wheelRest + delta;
+        _wheelRest = all % 120;
+        return all / 120;
+    }
+
+    /// <summary>A key that a person pressed, without telling what it writes.</summary>
+    private static HandMove? HandKey(ushort vk, bool ctrl, bool alt, bool shift, bool win, bool isRightAlt, long time)
+    {
+        const ushort Packet = 0xE7;
+        uint typed = Win32.MapVirtualKeyW(vk, Win32.MAPVK_VK_TO_CHAR) & 0x7FFFFFFF;
+        bool writes = vk is Win32.VK_BACK or Win32.VK_DELETE or Packet || typed >= ' ';
+        // The right Alt key writes the third sign of a key on many keyboards, and Windows holds Ctrl with it.
+        bool isThird = isRightAlt && ctrl && writes;
+        List<string> command = [];
+        if (ctrl && !isThird) command.Add("ctrl");
+        if (alt && !isThird) command.Add("alt");
+        if (win) command.Add("win");
+        string? name = vk switch
+        {
+            Win32.VK_RETURN => "enter", Win32.VK_TAB => "tab", Win32.VK_ESCAPE => "escape", Win32.VK_SPACE => "space", Win32.VK_BACK => "backspace", Win32.VK_DELETE => "delete",
+            Win32.VK_INSERT => "insert", Win32.VK_UP => "up", Win32.VK_DOWN => "down", Win32.VK_LEFT => "left", Win32.VK_RIGHT => "right", Win32.VK_HOME => "home", Win32.VK_END => "end",
+            Win32.VK_PRIOR => "pageup", Win32.VK_NEXT => "pagedown", Packet => "text",
+            >= Win32.VK_F1 and < Win32.VK_F1 + 24 => $"f{vk - Win32.VK_F1 + 1}",
+            _ => typed is >= ' ' and <= 0xFFFF ? char.ToLowerInvariant((char)typed).ToString() : null
+        };
+        return HandMove.OfKey(name, writes, command, shift, time);
     }
 
     /// <summary>What these keys are for, under the lock. With Esc, Stop is whatever else is held down.</summary>
@@ -996,6 +1043,7 @@ public sealed class WindowsInputInjector : IInputInjector
                             swallow = true;
                             DispatchEvent(() => ShortcutPressed?.Invoke(pressed));
                         }
+                        if (isDown && !swallow && _hands is { } hands) hands.Tell(HandKey(vk, ctrlDown, altDown, shiftDown, winDown, rightAltDown, Environment.TickCount64));
                     }
                 }
             }

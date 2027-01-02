@@ -18,6 +18,8 @@ public final class ActionJournal {
         case modifiedClipboard(previousText: String?)
         /// Benson noticed a lasting fact by itself (`Forgetting.notice`).
         case remembered(String)
+        /// The to-do list was changed. It is put back as it was.
+        case changedList([ToDo])
     }
 
     public struct TaskSnapshot: Sendable, Equatable {
@@ -109,6 +111,7 @@ public final class ActionJournal {
         if urls > 0 { parts.append("\(urls) tab\(urls == 1 ? "" : "s")") }
         if typed > 0 { parts.append("typed text") }
         if clipChanged { parts.append("clipboard") }
+        if entries.contains(where: { if case .changedList = $0 { return true }; return false }) { parts.append("change to your list") }
         // What was noticed is always named: that is how the user learns of it.
         for case .remembered(let fact) in entries.reversed() { parts.insert("Remembered: \(fact)", at: 0) }
         return parts.isEmpty ? "last action" : parts.joined(separator: ", ")
@@ -118,6 +121,11 @@ public final class ActionJournal {
     nonisolated static func onlyRemembered(_ entries: [ReversibleEntry]) -> Bool {
         entries.contains { if case .remembered = $0 { return true }; return false }
             && entries.allSatisfy { switch $0 { case .remembered, .switchedFromApp: return true; default: return false } }
+    }
+
+    private nonisolated static func onlyTheList(_ entries: [ReversibleEntry]) -> Bool {
+        entries.contains { if case .changedList = $0 { return true }; return false }
+            && entries.allSatisfy { switch $0 { case .changedList, .switchedFromApp: return true; default: return false } }
     }
 
     /// Pure planner returning ordered rewind actions (reverse chronological) for unit testing & execution.
@@ -139,11 +147,13 @@ public final class ActionJournal {
                 }
             case .remembered(let fact):
                 steps.append("forget:\(fact)")
+            case .changedList:
+                steps.append("put_list_back")
             case .switchedFromApp(let bundleID, _):
                 priorAppToRestore = bundleID
             }
         }
-        if let bid = priorAppToRestore, !onlyRemembered(entries) {
+        if let bid = priorAppToRestore, !onlyRemembered(entries), !onlyTheList(entries) {
             steps.append("activate_app:\(bid)")
         }
         return steps
@@ -168,6 +178,13 @@ public final class ActionJournal {
         }
         if Self.onlyRemembered(snap.entries) { return Rewound(said: "Forgot: \(forgotten.joined(separator: ", "))", tookBack: true) }
         var undoneParts: [String] = forgotten.map { "forgot \u{201C}\($0)\u{201D}" }
+        // The first note of a task holds the list as it was before any of its steps.
+        for case .changedList(let before) in snap.entries {
+            ToDoList.shared.putBack(before)
+            if Self.onlyTheList(snap.entries) { return Rewound(said: "Your list is as it was", tookBack: true) }
+            undoneParts.append("put your list back")
+            break
+        }
         var priorBundleToRestore: String? = nil
         var restoredClipboard = false
 
@@ -208,7 +225,7 @@ public final class ActionJournal {
                 }
             case .switchedFromApp(let bundleID, _):
                 priorBundleToRestore = bundleID
-            case .remembered: break
+            case .remembered, .changedList: break
             }
         }
 

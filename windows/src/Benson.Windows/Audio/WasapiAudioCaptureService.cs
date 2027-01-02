@@ -293,6 +293,15 @@ public sealed class WasapiAudioCaptureService : IAudioCaptureService
         }
     }
 
+    private string? _activeDeviceId;
+    public string? ActiveDeviceId
+    {
+        get
+        {
+            lock (_lock) return _activeDeviceId ?? _selectedDeviceId;
+        }
+    }
+
     public void ConfigureInputDevice(string? selectedDeviceId, bool preferBuiltInMicOverBluetooth)
     {
         string? normalized = string.IsNullOrWhiteSpace(selectedDeviceId) ? null : selectedDeviceId.Trim();
@@ -408,6 +417,8 @@ public sealed class WasapiAudioCaptureService : IAudioCaptureService
 
         created.DataAvailable += OnDataAvailable;
         created.RecordingStopped += OnRecordingStopped;
+        string? deviceId = null;
+        try { deviceId = ownedDevice?.ID; } catch (COMException) { }
 
         try
         {
@@ -423,6 +434,7 @@ public sealed class WasapiAudioCaptureService : IAudioCaptureService
                 _capture = created;
                 _activeDevice = ownedDevice;
                 _activeDeviceName = deviceLabel;
+                _activeDeviceId = deviceId;
                 _startedAtTick = Environment.TickCount64;
                 _isRunning = true;
                 _consecutiveStartFailures = 0;

@@ -9,10 +9,14 @@ public enum LLMProviderChoice: String, CaseIterable, Identifiable, Codable, Send
     case anthropic = "anthropic"
     case openAI = "openai"
     case openRouter = "openrouter"
+    /// The AI is included, and the user signs in to it (`BensonPro`).
+    case pro = "pro"
     /// OpenAI on the user's ChatGPT plan, signed in to instead of paid for by key (`ChatGPTPlanClient`).
     case chatGPT = "chatgpt"
     /// DeepSeek itself, by key. The recommended DeepSeek runs through OpenRouter (`DeepSeekCatalog`).
     case deepSeek = "deepseek"
+    /// Google itself, by key (`GeminiCatalog`).
+    case gemini = "gemini"
     case custom = "custom"
 
     public var id: String { rawValue }
@@ -23,8 +27,10 @@ public enum LLMProviderChoice: String, CaseIterable, Identifiable, Codable, Send
         case .anthropic: return "Anthropic"
         case .openAI: return "OpenAI"
         case .openRouter: return "OpenRouter"
+        case .pro: return BensonPro.name
         case .chatGPT: return "ChatGPT"
         case .deepSeek: return "DeepSeek"
+        case .gemini: return "Gemini"
         case .custom: return "Custom"
         }
     }
@@ -221,6 +227,12 @@ public struct PendingConfirmation: Sendable, Equatable {
     public let leaves: String?
     /// The button that stays, when an app's own question is on the card.
     public let stays: String?
+    /// `SafetyRisk.sendsTo`.
+    public let sendsTo: SendPlace?
+    /// `SafetyRisk.goes`.
+    public let goes: String?
+    /// A yes opens or reads a page, and nothing is sent, changed or run.
+    public var onlyOpens = false
 
     public init(
         summary: String,
@@ -234,10 +246,12 @@ public struct PendingConfirmation: Sendable, Equatable {
         question: String? = nil,
         isMinor: Bool = false,
         leaves: String? = nil,
-        stays: String? = nil
+        stays: String? = nil,
+        sendsTo: SendPlace? = nil,
+        goes: String? = nil
     ) {
         self.isMinor = isMinor
-        (self.leaves, self.stays) = (leaves, stays)
+        (self.leaves, self.stays, self.sendsTo, self.goes) = (leaves, stays, sendsTo, goes)
         self.summary = summary
         self.reason = reason
         self.commandPreview = commandPreview
@@ -256,13 +270,13 @@ public struct PendingConfirmation: Sendable, Equatable {
         func isNamed(_ button: String?) -> Bool {
             button.map { DialogConsequencePolicy.isName(said, of: DialogConsequencePolicy.words($0), wakeWord: name) } ?? false
         }
-        return isNamed(leaves) ? true : isNamed(stays) ? false : nil
+        return isNamed(leaves ?? goes) ? true : isNamed(stays) ? false : nil
     }
 
     /// Whether Benson may say this out loud while the card is open: the microphone may hear it, so no button is named in it.
     func namesNoButton(_ text: String) -> Bool {
         let said = Set(DialogConsequencePolicy.words(text))
-        return [leaves, stays].compactMap { $0 }.allSatisfy { said.isDisjoint(with: DialogConsequencePolicy.words($0)) }
+        return [leaves ?? goes, stays].compactMap { $0 }.allSatisfy { said.isDisjoint(with: DialogConsequencePolicy.words($0)) }
     }
 }
 
@@ -300,11 +314,54 @@ public struct TokenUsageStats: Codable, Sendable, Equatable {
         return Int((Double(totalCachedReadTokens) / Double(denom) * 100.0).rounded())
     }
 
-    public var formattedCost: String {
-        if totalEstimatedUSD < 0.001 && totalEstimatedUSD > 0 {
-            return String(format: "$%.4f", totalEstimatedUSD)
+    public var formattedCost: String { CostParts(totalEstimatedUSD).text }
+}
+
+/// A cost the way a price tag shows it: the whole dollars large, the rest beside them. Most commands cost less than a cent,
+/// so what is below ten cents is told in cents.
+struct CostParts: Equatable {
+    var sign = "", whole = "", rest = ""
+    var text: String { sign + whole + rest }
+
+    init(_ usd: Double) {
+        let usd = usd.isFinite ? max(0, usd) : 0
+        let cents = String(format: "%.1f", usd * 100)
+        if usd > 0, cents == "0.0" {
+            (sign, whole, rest) = ("<", "0.1", "\u{00A2}")
+        } else if usd > 0, usd * 100 < 9.95 {
+            (whole, rest) = (cents, "\u{00A2}")
+        } else {
+            let dollars = String(format: "%.2f", usd)
+            (sign, whole, rest) = ("$", String(dollars.dropLast(3)), String(dollars.suffix(3)))
         }
-        return String(format: "$%.3f", totalEstimatedUSD)
+    }
+}
+
+/// How long the user and Benson are at something: it hears them, thinks, works or waits for a yes. Waiting for the next
+/// command is not that.
+struct TimeTogether {
+    /// A question nobody answers, or a microphone that hears a television, is not time together.
+    static let longestWait = 60.0
+    private var phase = JarvisPhase.sleeping
+    private var since = 0.0
+    var isLive = false
+
+    /// The seconds that `phase` lasted before this one.
+    mutating func turned(to next: JarvisPhase, at now: Double) -> Double {
+        defer { (phase, since) = (next, now) }
+        let lasted = max(0, now - since)
+        if isLive { return lasted }
+        switch phase {
+        case .thinking, .acting: return lasted
+        case .listening, .confirming: return min(lasted, Self.longestWait)
+        case .sleeping, .error: return 0
+        }
+    }
+
+    static func text(_ seconds: Double) -> String {
+        let minutes = Int((seconds / 60).rounded())
+        if minutes == 0 { return seconds > 0 ? "< 1 min" : "0 min" }
+        return minutes < 60 ? "\(minutes) min" : minutes % 60 == 0 ? "\(minutes / 60) h" : "\(minutes / 60) h \(minutes % 60) min"
     }
 }
 
@@ -313,6 +370,9 @@ public struct DailyUsageBucket: Codable, Sendable, Equatable {
     public var stats: TokenUsageStats
     /// What each provider cost that day. Days that an earlier version kept have none.
     public var usdByProvider: [String: Double]?
+    /// How long Benson was talked to or at work that day, and how many commands it got. Nil before that was counted.
+    var seconds: Double?
+    var commands: Int?
 
     public init(dayKey: String, stats: TokenUsageStats, usdByProvider: [String: Double]? = nil) {
         self.dayKey = dayKey
@@ -401,6 +461,20 @@ public enum RollingUsageLedger {
         guard !sums.isEmpty else { return [] }
         let list = sums.map { (name: $0.key, usd: $0.value) }.sorted { ($1.usd, $0.name) < ($0.usd, $1.name) }
         return rest < 0.0005 ? list : list + [(notSplit, rest)]
+    }
+
+    static func recordTime(into buckets: [DailyUsageBucket], seconds: Double = 0, commands: Int = 0, now: Date = Date()) -> [DailyUsageBucket] {
+        var next = pruned(buckets, now: now)
+        let today = dayKey(for: now)
+        let at = next.firstIndex { $0.dayKey == today } ?? next.count
+        if at == next.count { next.append(DailyUsageBucket(dayKey: today, stats: TokenUsageStats())) }
+        next[at].seconds = (next[at].seconds ?? 0) + seconds
+        next[at].commands = (next[at].commands ?? 0) + commands
+        return next
+    }
+
+    static func time(in buckets: [DailyUsageBucket], days: Int, now: Date = Date()) -> (seconds: Double, commands: Int) {
+        pruned(buckets, now: now, maxDays: days).reduce((0, 0)) { ($0.0 + ($1.seconds ?? 0), $0.1 + ($1.commands ?? 0)) }
     }
 
     /// Estimated spend recorded for one day (`dayKey`), or 0.
@@ -584,6 +658,21 @@ public final class AppState: ObservableObject {
     /// Said by the bar for a moment, where it would otherwise be gone.
     @Published var barNote: String?
     private var barNoteTask: Task<Void, Never>?
+    /// Benson is watching the user do a task (`ShowingDesk`).
+    @Published var showing: ShowingSign?
+    /// Benson is taking notes (`NotesDesk`), and what came of them.
+    @Published var notes: NoteSign?
+    /// The user talks with a live model (`LiveDesk`).
+    @Published private(set) var liveSign: LiveSign?
+    var live: LiveSign? {
+        get { liveSign }
+        set { if liveSign != newValue { liveSign = newValue } }
+    }
+    @Published var noteCard: NoteCard?
+    /// The user is in a call, and a card asks whether Benson should take notes of it (`CallOffer`).
+    @Published var offersNotes = false
+    /// The Mac's own language, while a card asks whether Benson should learn it (`LanguageOffer`).
+    @Published var offeredLanguage: SpokenLanguages.Language?
     /// The mascot is glad for a moment, because a task went well.
     @Published private(set) var isSmiling = false
     private var smileTask: Task<Void, Never>?
@@ -593,6 +682,7 @@ public final class AppState: ObservableObject {
             UserDefaults.standard.set(isWakeListeningEnabled, forKey: "jarvis.wakeListeningEnabled")
             // Off is off, and on starts with the microphone on.
             if oldValue != isWakeListeningEnabled { isMuted = false; OnOff.comesBackMuted = false }
+            if oldValue, !isWakeListeningEnabled { ToDoList.shared.barGoes() }
         }
     }
     /// macOS is taking its time to open the microphone, so nothing said now is heard.
@@ -679,6 +769,10 @@ public final class AppState: ObservableObject {
 
     @Published public var pendingConfirmation: PendingConfirmation? {
         didSet {
+            if pendingConfirmation != oldValue {
+                if MessageDraft.shared.isOpen { MessageDraft.shared.words = nil }
+                AwayNotes.shared.asked(pendingConfirmation)
+            }
             guard pendingConfirmation != nil, pendingConfirmation != oldValue else { return }
             answeredQuestion = nil
             questionAnswer = .none
@@ -692,6 +786,8 @@ public final class AppState: ObservableObject {
     @Published private(set) var questionAnswer: QuestionAnswer = .none
     /// The question whose card is on the screen, answered or not.
     var questionOnScreen: PendingConfirmation? { pendingConfirmation ?? answeredQuestion }
+    /// The bar is on screen although there is nothing to do.
+    var barRests: Bool { isMuted || isWakeListeningEnabled && (isSessionAwake || RestingTypeBarSettings.isEnabled()) }
     /// An answer said out loud is heard: the microphone is on.
     var hearsAnswers: Bool { isWakeListeningEnabled && !isMuted && !isListeningPausedForLock }
 
@@ -714,9 +810,13 @@ public final class AppState: ObservableObject {
     /// Call these before the question goes, so that its card never blinks.
     func showYes(always: Bool) { show(.yes(always: always), then: .leaving(always: always)) }
     func showNo() { show(.no(isLeaving: false), then: .no(isLeaving: true)) }
+    /// The card of this question comes back for the tick, unless another question is open.
+    func showYesTo(_ question: PendingConfirmation) {
+        if pendingConfirmation == nil { show(.yes(always: false), then: .leaving(always: false), to: question) }
+    }
 
-    private func show(_ answer: QuestionAnswer, then leaving: QuestionAnswer) {
-        guard let question = pendingConfirmation else { return }
+    private func show(_ answer: QuestionAnswer, then leaving: QuestionAnswer, to about: PendingConfirmation? = nil) {
+        guard let question = about ?? pendingConfirmation else { return }
         // The tick is there already when the yes was seen coming.
         let shown = questionAnswer == .coming ? greenSince.map { (ContinuousClock.now - $0) / .seconds(1) } ?? 0 : 0
         let rest = max(QuestionAnswer.leastTickSeconds, QuestionAnswer.tickSeconds - shown)
@@ -827,7 +927,6 @@ public final class AppState: ObservableObject {
     }
     @Published public var lastRedactionCount: Int = 0
     @Published public var jevCallsCount: Int = 0
-    @Published public var geminiDecisionCallsCount: Int = 0
     @Published public var isParakeetInstalled: Bool = false
     @Published public var isParakeetDownloading: Bool = false
     @Published public var isParakeetLoadedInRAM: Bool = false
@@ -871,6 +970,7 @@ public final class AppState: ObservableObject {
             // worked with Haiku, and changed their model.
             if providerChoice == .openRouter { UserDefaults.standard.set(openRouterModelID, forKey: "jarvis.openRouter.modelID") }
             if oldValue == .openRouter, providerChoice != .openRouter { leftRecommendedModel(openRouterModelID) }
+            if oldValue != providerChoice { forgetKeyProblem() }
         }
     }
     private static let openAIUsesPlanKey = "jarvis.openAI.usesPlan"
@@ -906,6 +1006,33 @@ public final class AppState: ObservableObject {
     @Published public var learnsFacts: Bool {
         didSet { UserDefaults.standard.set(learnsFacts, forKey: JarvisMemoryStore.learnsKey) }
     }
+    /// "Take notes in calls". Off unless the user turns it on.
+    @Published var usesLive: Bool { didSet { UserDefaults.standard.set(usesLive, forKey: "jarvis.usesLive") } }
+    @Published public var takesNotesInCalls: Bool {
+        didSet { UserDefaults.standard.set(takesNotesInCalls, forKey: "jarvis.takesNotesInCalls") }
+    }
+    /// "Suggest notes in calls". On until the user says "never again".
+    @Published var suggestsCallNotes: Bool {
+        didSet { UserDefaults.standard.set(suggestsCallNotes, forKey: "jarvis.suggestsCallNotes") }
+    }
+    /// The tips, those under a reply as well. Off once the user has said "No more tips".
+    @Published var showsTips: Bool {
+        didSet {
+            UserDefaults.standard.set(showsTips, forKey: Tips.isOnKey)
+            if !showsTips { idea = nil }
+        }
+    }
+    /// The line under the bar while Benson works. It goes when the task ends, and is never spoken.
+    @Published var idea: Tip?
+
+    /// The button on that line.
+    func followIdea() {
+        guard let tip = idea, tip.button != nil else { return }
+        idea = nil
+        Tips.shared.wasUsed(tip)
+        if tip == .phone { SettingsWindowController.shared.show(SettingsIndex.phone) }
+    }
+
     @Published public var suggestsSkills: Bool {
         didSet {
             UserDefaults.standard.set(suggestsSkills, forKey: SkillHabits.isOnKey)
@@ -958,10 +1085,6 @@ public final class AppState: ObservableObject {
     }
     /// The voice pack Benson uses, picked from the speech language (see `SpeechLanguagePlan`). Not a setting.
     @Published public var parakeetModelChoice: ParakeetModelChoice
-    /// Background Mode: prefer non-hijacking Accessibility / AppleScript / CDP actions and snap cursor back if a raw click is unavoidable.
-    @Published public var backgroundModeEnabled: Bool {
-        didSet { UserDefaults.standard.set(backgroundModeEnabled, forKey: "jarvis.backgroundMode") }
-    }
     /// The Hidden apps and sites list: app names and site hosts, comma separated. Privacy Shield is always on, so
     /// the list always applies; its sites are also hidden in the browser (see `SensitiveSiteGuard`).
     @Published public var excludedPrivacyApps: String {
@@ -973,9 +1096,6 @@ public final class AppState: ObservableObject {
                 Task { @MainActor in await SensitiveSiteGuard.shared.refresh() }
             }
         }
-    }
-    @Published public var enableBrowserCDP: Bool {
-        didSet { UserDefaults.standard.set(enableBrowserCDP, forKey: "jarvis.enableCDP") }
     }
     @Published public var requireVoiceConfirmation: Bool {
         didSet { UserDefaults.standard.set(requireVoiceConfirmation, forKey: "jarvis.confirmDestructive") }
@@ -1004,10 +1124,6 @@ public final class AppState: ObservableObject {
     @Published public var pushToTalkMode: PushToTalkMode {
         didSet { UserDefaults.standard.set(pushToTalkMode.rawValue, forKey: "jarvis.pushToTalkMode") }
     }
-    /// C9: Opt-in on-device RAM-only system audio ear (default OFF; never written to disk, never auto-sent).
-    @Published public var enableSystemAudioEar: Bool {
-        didSet { UserDefaults.standard.set(enableSystemAudioEar, forKey: "jarvis.enableSystemAudioEar") }
-    }
     /// C17a: Hide Jarvis status pill & HUD overlay from Zoom/Meet/Discord screen shares (`sharingType = .none`).
     @Published public var stealthOnScreenShare: Bool {
         didSet { UserDefaults.standard.set(stealthOnScreenShare, forKey: "jarvis.stealthOnScreenShare") }
@@ -1024,6 +1140,8 @@ public final class AppState: ObservableObject {
     @Published public var abortHotkey: KeyCombo? { didSet { Self.save(abortHotkey, .stop) } }
     @Published public var onOffHotkey: KeyCombo? { didSet { Self.save(onOffHotkey, .onOff) } }
     @Published public var muteHotkey: KeyCombo? { didSet { Self.save(muteHotkey, .mute) } }
+    @Published var voiceIDHotkey: KeyCombo? { didSet { Self.save(voiceIDHotkey, .voiceID) } }
+    @Published var notesHotkey: KeyCombo? { didSet { Self.save(notesHotkey, .notes) } }
     /// The ones macOS would not give Benson.
     @Published var failedHotkeys: Set<KeyCombo.Use> = []
     var commandShortcut: CommandBarShortcut {
@@ -1038,6 +1156,8 @@ public final class AppState: ObservableObject {
         switch use {
         case .onOff: return onOffHotkey
         case .mute: return muteHotkey
+        case .voiceID: return voiceIDHotkey
+        case .notes: return notesHotkey
         case .talk: return notchBarHotkey
         case .stop: return abortHotkey
         case .confirm, .cancel: return nil
@@ -1047,6 +1167,8 @@ public final class AppState: ObservableObject {
         switch use {
         case .onOff: onOffHotkey = combo
         case .mute: muteHotkey = combo
+        case .voiceID: voiceIDHotkey = combo
+        case .notes: notesHotkey = combo
         case .talk: notchBarHotkey = combo
         case .stop: abortHotkey = combo
         case .confirm, .cancel: break
@@ -1056,6 +1178,9 @@ public final class AppState: ObservableObject {
         switch use {
         case .onOff: return KeyCombo(.option, KeyboardLayout.key(typing: "b", else: 11))
         case .mute: return KeyCombo(.option, KeyboardLayout.key(typing: "m", else: 46))
+        case .voiceID: return KeyCombo(.option, KeyboardLayout.key(typing: "v", else: 9))
+        // With Shift: Option + N alone is how "ñ" and "~" are typed on many keyboards.
+        case .notes: return KeyCombo([.option, .shift], KeyboardLayout.key(typing: "n", else: 45))
         case .talk: return .optionSpace
         case .stop: return .optionEsc
         case .confirm: return InputInjector.confirmHotKey
@@ -1074,6 +1199,10 @@ public final class AppState: ObservableObject {
     }
     static func savedHotkey(_ use: KeyCombo.Use, in defaults: UserDefaults) -> KeyCombo? {
         KeyCombo.saved(defaults.string(forKey: hotkeyDefaultsKey(use)), else: standardHotkey(for: use))
+    }
+    /// A key that came later: its usual one may be somebody's own choice for something else, and stays that.
+    static func savedLaterHotkey(_ use: KeyCombo.Use, in defaults: UserDefaults, others: [KeyCombo?]) -> KeyCombo? {
+        savedHotkey(use, in: defaults).flatMap { others.contains($0) ? nil : $0 }
     }
 
     func smile(seconds: Double = 1.6) {
@@ -1146,7 +1275,7 @@ public final class AppState: ObservableObject {
         OtherModel.inUse(.init(
             provider: providerChoice, openRouterModelID: openRouterModelID,
             hasOpenRouterKey: hasOpenRouterKey, hasAnthropicKey: hasAnthropicKey, hasOpenAIKey: hasOpenAIKey, hasChatGPTSignIn: hasChatGPTSignIn,
-            hasDeepSeekKey: hasDeepSeekKey, hasCustomKey: hasCustomKey,
+            hasDeepSeekKey: hasDeepSeekKey, hasGeminiKey: hasGeminiKey, hasCustomKey: hasCustomKey,
             hasOwnComputer: !customModelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 && CustomOpenAIClient.resolvedEndpointURL(from: customBaseURL).map(CustomOpenAIClient.isLocalEndpoint) == true
         ))
@@ -1154,10 +1283,17 @@ public final class AppState: ObservableObject {
     @Published public var deepSeekModelID: String {
         didSet { UserDefaults.standard.set(deepSeekModelID, forKey: "jarvis.deepSeek.modelID") }
     }
+    @Published public var geminiModelID: String {
+        didSet { UserDefaults.standard.set(geminiModelID, forKey: "jarvis.gemini.modelID") }
+    }
     /// OpenRouter routing Benson picks for the selected model (no setting: see `OpenRouterRouting`). Off when
     /// another provider is in use.
     public var activeOpenRouterRouting: OpenRouterRouting {
-        providerChoice == .openRouter ? OpenRouterPrivacyStore.shared.routing(forModel: openRouterModelID) : .off
+        switch providerChoice {
+        case .openRouter: OpenRouterPrivacyStore.shared.routing(forModel: openRouterModelID)
+        case .pro: OpenRouterPrivacyStore.shared.routing(forModel: BensonPro.modelID)
+        default: .off
+        }
     }
     /// The model on the user's ChatGPT plan, one of `chatGPTModels`.
     @Published public var chatGPTModelID: String {
@@ -1190,24 +1326,24 @@ public final class AppState: ObservableObject {
     @Published public var customModelID: String {
         didSet { UserDefaults.standard.set(customModelID, forKey: "jarvis.custom.modelID") }
     }
-    @Published public var customCoordinateSpace: ModelCoordinateSpace {
-        didSet { UserDefaults.standard.set(customCoordinateSpace.rawValue, forKey: "jarvis.custom.coordinateSpace") }
-    }
 
     // Keychain presence flags (actual secrets stay strictly in Keychain)
     @Published public var hasOpenAIKey: Bool = false
     @Published public var hasAnthropicKey: Bool = false
     @Published public var hasCustomKey: Bool = false
     @Published public var hasOpenRouterKey: Bool = false
+    @Published public var hasPro: Bool = false
+    /// Benson works on the plan now.
+    var usesPro: Bool { providerChoice == .pro && hasPro }
     @Published public var hasDeepSeekKey: Bool = false
+    @Published public var hasGeminiKey: Bool = false
     @Published public var hasChatGPTSignIn: Bool = false
     @Published public var hasJevKey: Bool = false
-    @Published public var hasGeminiDecisionKey: Bool = false
     /// Who judges whether a sentence with Benson's name in it was said to Benson (`JevClient`). An OpenRouter key is
     /// used only while Benson's model runs on OpenRouter too, so the words go nowhere they were not going already.
     var nameCheckAccess: JevClient.Access? {
         if hasJevKey, let key = KeychainStore.load(.jev) { return .typeSafe(key: key) }
-        guard providerChoice == .openRouter, let key = KeychainStore.load(.openRouter) else { return nil }
+        guard let key = usesPro ? KeychainStore.load(.pro) : providerChoice == .openRouter ? KeychainStore.load(.openRouter) : nil else { return nil }
         return .openRouter(key: key)
     }
 
@@ -1260,17 +1396,19 @@ public final class AppState: ObservableObject {
         self.updatesAutomatically = defaults.bool(forKey: "jarvis.updatesAutomatically")
         self.usesMemory = defaults.object(forKey: JarvisMemoryStore.isOnKey) as? Bool ?? true
         self.learnsFacts = defaults.bool(forKey: JarvisMemoryStore.learnsKey)
+        self.usesLive = defaults.bool(forKey: "jarvis.usesLive")
+        self.takesNotesInCalls = defaults.bool(forKey: "jarvis.takesNotesInCalls")
+        self.suggestsCallNotes = defaults.object(forKey: "jarvis.suggestsCallNotes") as? Bool ?? true
+        self.showsTips = defaults.object(forKey: Tips.isOnKey) as? Bool ?? true
         self.suggestsSkills = defaults.bool(forKey: SkillHabits.isOnKey)
         self.persona = Persona(rawValue: defaults.string(forKey: Persona.choiceKey) ?? "") ?? .none
         self.callMe = defaults.string(forKey: Persona.callMeKey) ?? ""
         self.usesSkills = defaults.object(forKey: SkillStore.isOnKey) as? Bool ?? true
-        self.voiceReplyChoice = DarianVoiceChoice(rawValue: defaults.string(forKey: "jarvis.voiceReplyChoice") ?? "") ?? .off
+        // Tests never speak aloud, whatever an interrupted one left behind.
+        self.voiceReplyChoice = Self.isRunningTests ? .off : DarianVoiceChoice(rawValue: defaults.string(forKey: "jarvis.voiceReplyChoice") ?? "") ?? .off
         self.replyVoiceSpeed = ReplyVoiceSpeed(rawValue: defaults.string(forKey: "jarvis.replyVoiceSpeed") ?? "") ?? .normal
         self.isEarlybirdAvailable = EarlybirdLocalSTT.isAvailableOnDisk()
-        self.backgroundModeEnabled = defaults.object(forKey: "jarvis.backgroundMode") as? Bool ?? false
         self.excludedPrivacyApps = defaults.string(forKey: "jarvis.excludedPrivacyApps") ?? AppState.defaultHiddenApps
-        // Default CDP off (opt-in) so open browser tab titles/URLs aren't polled automatically unless requested.
-        self.enableBrowserCDP = defaults.object(forKey: "jarvis.enableCDP") as? Bool ?? false
         self.requireVoiceConfirmation = defaults.object(forKey: "jarvis.confirmDestructive") as? Bool ?? true
         self.hasCompletedOnboarding = defaults.object(forKey: "jarvis.hasCompletedOnboarding") as? Bool ?? false
         self.useSpeakerVerification = defaults.object(forKey: "jarvis.useSpeakerVerification") as? Bool ?? false
@@ -1278,13 +1416,16 @@ public final class AppState: ObservableObject {
         self.transcriptionMode = TranscriptionMode(saved: defaults.string(forKey: TranscriptionMode.defaultsKey))
         self.pushToTalkTrigger = PushToTalkTrigger(rawValue: defaults.string(forKey: "jarvis.pushToTalkTrigger") ?? "") ?? .off
         self.pushToTalkMode = PushToTalkMode(rawValue: defaults.string(forKey: "jarvis.pushToTalkMode") ?? "") ?? .command
-        self.enableSystemAudioEar = defaults.object(forKey: "jarvis.enableSystemAudioEar") as? Bool ?? false
         self.stealthOnScreenShare = defaults.object(forKey: "jarvis.stealthOnScreenShare") as? Bool ?? false
         self.remembersConversation = defaults.object(forKey: ConversationMemory.isOnKey) as? Bool ?? true
         self.notchBarHotkey = Self.savedHotkey(.talk, in: defaults)
         self.abortHotkey = Self.savedHotkey(.stop, in: defaults)
         self.onOffHotkey = Self.savedHotkey(.onOff, in: defaults)
         self.muteHotkey = Self.savedHotkey(.mute, in: defaults)
+        let firstHotkeys = [KeyCombo.Use.talk, .stop, .onOff, .mute].map { Self.savedHotkey($0, in: defaults) }
+        let voiceIDHotkey = Self.savedLaterHotkey(.voiceID, in: defaults, others: firstHotkeys)
+        self.voiceIDHotkey = voiceIDHotkey
+        self.notesHotkey = Self.savedLaterHotkey(.notes, in: defaults, others: firstHotkeys + [voiceIDHotkey])
         self.preferredInputDeviceUID = defaults.string(forKey: "jarvis.preferredInputDeviceUID") ?? ""
         self.topBarPositions = TopBarPositions.load(from: defaults)
 
@@ -1300,20 +1441,20 @@ public final class AppState: ObservableObject {
         self.openRouterModelID = routerModel
         if savedProvider == .openRouter { defaults.set(routerModel, forKey: "jarvis.openRouter.modelID") }
         self.deepSeekModelID = defaults.string(forKey: "jarvis.deepSeek.modelID") ?? DeepSeekCatalog.defaultModel
+        self.geminiModelID = defaults.string(forKey: "jarvis.gemini.modelID") ?? GeminiCatalog.defaultModel
         self.chatGPTModels = ChatGPTPlanCatalog.saved(in: defaults)
         self.chatGPTModelID = defaults.string(forKey: "jarvis.chatGPT.modelID") ?? ChatGPTPlanCatalog.preferredModelID
         self.chatGPTFastMode = defaults.bool(forKey: "jarvis.chatGPT.fastMode")
         self.customBaseURL = defaults.string(forKey: "jarvis.custom.baseURL") ?? "https://openrouter.ai/api/v1"
         self.customModelID = defaults.string(forKey: "jarvis.custom.modelID") ?? "anthropic/claude-haiku-5-5"
-        self.customCoordinateSpace = ModelCoordinateSpace(rawValue: defaults.string(forKey: "jarvis.custom.coordinateSpace") ?? "") ?? .auto
 
         // The voice pack follows the first preferred language: English (v2) for English, whatever else is listed,
         // Multilingual (Ultra) for the other languages it covers. An English speaker who only has Ultra keeps it
         // until v2 has downloaded in the background (`ParakeetLocalSTT.upgradeToPlannedModelIfNeeded`).
         let hasV2 = ParakeetLocalSTT.isModelDownloaded(.englishV2)
         let hasUltra = ParakeetLocalSTT.isModelDownloaded(.multilingualUltra)
-        let plannedParakeet = SpeechLanguagePlan.current.parakeetChoice(hasV2Cached: hasV2, hasUltraCached: hasUltra)
-        let resolvedParakeet = SpeechLanguagePlan.current.stopgapChoice(hasV2Cached: hasV2, hasUltraCached: hasUltra)
+        let plannedParakeet = SpeechLanguagePlan.ofTheMac.parakeetChoice(hasV2Cached: hasV2, hasUltraCached: hasUltra)
+        let resolvedParakeet = SpeechLanguagePlan.ofTheMac.stopgapChoice(hasV2Cached: hasV2, hasUltraCached: hasUltra)
             ?? plannedParakeet
         ParakeetLocalSTT.setActiveChoice(resolvedParakeet)
         self.parakeetModelChoice = resolvedParakeet
@@ -1367,8 +1508,12 @@ public final class AppState: ObservableObject {
         if phase != .acting, !liveStatusTarget.isEmpty {
             liveStatusTarget = ""
         }
+        addTime(together.turned(to: phase, at: ProcessInfo.processInfo.systemUptime))
         // The voice loads while the model thinks, so the reply does not wait for it.
-        if phase == .thinking { ParadeeVoiceSpeaker.shared.warmUp(voiceReplyChoice) }
+        if phase == .thinking {
+            ParadeeVoiceSpeaker.shared.warmUp(spokenVoice)
+            VoxtralVoice.shared.warmUp(spokenVoice)
+        }
         if phase == .error {
             SoundCuePlayer.shared.play(.error)
             if errorPillLabel == nil { errorPillLabel = "Error" }
@@ -1405,6 +1550,11 @@ public final class AppState: ObservableObject {
     public func clearLastError() {
         lastErrorSummary = nil
         lastErrorAt = nil
+    }
+
+    /// The key that was turned down is not the one in use any more.
+    func forgetKeyProblem() {
+        if let lastErrorSummary, MenuBarPanelContent.isKeyProblem(lastErrorSummary) { clearLastError() }
     }
 
     /// Remembers what was heard for the pill's hover text and activity log.
@@ -1469,24 +1619,81 @@ public final class AppState: ObservableObject {
         hasAnthropicKey = KeychainStore.exists(.anthropic)
         hasCustomKey = KeychainStore.exists(.custom)
         hasOpenRouterKey = KeychainStore.exists(.openRouter)
+        hasPro = KeychainStore.exists(.pro)
         hasDeepSeekKey = KeychainStore.exists(.deepSeek)
+        hasGeminiKey = KeychainStore.exists(.gemini)
         hasChatGPTSignIn = KeychainStore.exists(.chatGPT)
         hasJevKey = KeychainStore.exists(.jev)
-        hasGeminiDecisionKey = KeychainStore.exists(.geminiDecision)
         hasGroqKey = KeychainStore.exists(.groq)
     }
 
-    /// What all the days that are kept cost.
-    var costOf90Days: String { RollingUsageLedger.aggregate(monthlyUsageBuckets, maxDays: RollingUsageLedger.daysKept).formattedCost }
+    // MARK: - Time with Benson
 
-    /// What each provider cost in the last 30 days, one per line. Empty when nothing is known.
-    var costByProvider: String {
-        RollingUsageLedger.byProvider(monthlyUsageBuckets)
-            .map { "\($0.name) \(TokenUsageStats(totalEstimatedUSD: $0.usd).formattedCost)" }.joined(separator: "\n")
+    private var together = TimeTogether()
+
+    private func addTime(_ seconds: Double) {
+        guard seconds > 0 else { return }
+        monthlyUsageBuckets = RollingUsageLedger.recordTime(into: monthlyUsageBuckets, seconds: seconds)
+        keepUsage()
     }
+
+    /// What Benson speaks with. In Live there is one voice: with a live model it is not this one, and what Benson asks stands
+    /// on its card.
+    var spokenVoice: DarianVoiceChoice { live.map { $0.voice ?? .off } ?? voiceReplyChoice }
+    /// Whether it may speak now.
+    var speaksAloud: Bool { spokenVoice != .off && live?.isQuiet != true }
+    /// A reply is heard, from Benson or from the live model, and need not be read as well.
+    private var hasVoice: Bool { spokenVoice != .off || live?.tells == true }
+
+    /// All of a live talk is time together.
+    func beginLive(tells: Bool = false) {
+        addTime(together.turned(to: phase, at: ProcessInfo.processInfo.systemUptime))
+        together.isLive = true
+        live = LiveSign(tells: tells)
+    }
+
+    func endLive() {
+        addTime(together.turned(to: phase, at: ProcessInfo.processInfo.systemUptime))
+        together.isLive = false
+        live = nil
+    }
+
+    func countCommand() {
+        monthlyUsageBuckets = RollingUsageLedger.recordTime(into: monthlyUsageBuckets, commands: 1)
+        keepUsage()
+    }
+
+    func timeTogether(days: Int) -> (seconds: Double, commands: Int) { RollingUsageLedger.time(in: monthlyUsageBuckets, days: days) }
+
+    private func keepUsage() {
+        if let encoded = try? JSONEncoder().encode(monthlyUsageBuckets) { UserDefaults.standard.set(encoded, forKey: Self.monthlyUsageKey) }
+    }
+
+    /// What all the days that are kept cost.
+    var costOf90Days: Double { RollingUsageLedger.aggregate(monthlyUsageBuckets, maxDays: RollingUsageLedger.daysKept).totalEstimatedUSD }
+
+    /// Whether a model of this provider answered today, so that its key is known to work.
+    func hasAnsweredToday(_ provider: LLMProviderChoice) -> Bool {
+        let name = switch provider {
+        case .openRouter: "OpenRouter"
+        case .openAI: "OpenAI"
+        case .deepSeek: "DeepSeek"
+        case .gemini: "Gemini"
+        case .anthropic, .auto: "Anthropic"
+        // Those cost nothing here, so there is no record of them.
+        case .chatGPT, .pro, .custom: ""
+        }
+        guard let today = monthlyUsageBuckets.first(where: { $0.dayKey == RollingUsageLedger.dayKey(for: Date()) }) else { return false }
+        return (today.usdByProvider?[name] ?? 0) > 0
+    }
+
+    /// What each provider cost in the last 30 days, the dearest first. Empty when nothing is known.
+    var costByProvider: [(name: String, usd: Double)] { RollingUsageLedger.byProvider(monthlyUsageBuckets) }
 
     /// - Parameter provider: who is paid for it.
     public func recordUsage(inputTokens: Int, cachedReadTokens: Int, outputTokens: Int, estimatedUSD: Double, provider: String) {
+        // The plan has paid for it already, whatever it may have cost.
+        let estimatedUSD = provider == BensonPro.name ? 0 : estimatedUSD
         usageStats.totalInputTokens += inputTokens
         usageStats.totalCachedReadTokens += cachedReadTokens
         usageStats.totalOutputTokens += outputTokens
@@ -1501,9 +1708,7 @@ public final class AppState: ObservableObject {
             provider: provider
         )
         monthlyUsageStats = RollingUsageLedger.aggregate(monthlyUsageBuckets)
-        if let encoded = try? JSONEncoder().encode(monthlyUsageBuckets) {
-            UserDefaults.standard.set(encoded, forKey: Self.monthlyUsageKey)
-        }
+        keepUsage()
     }
 
     private static let logWriteQueue = DispatchQueue(label: "com.kenveroworks.benson.eventlog", qos: .utility)
@@ -1652,7 +1857,7 @@ public final class AppState: ObservableObject {
         if isNew, JarvisOrchestrator.shared.isHearingNewerWords { return }
         // Once shown, a reply stays shown while the rest of it comes in.
         if isNew || isReplyOnlySpoken {
-            isReplyOnlySpoken = voiceReplyChoice != .off && !SpokenReplyPolicy.needsText(
+            isReplyOnlySpoken = hasVoice && !SpokenReplyPolicy.needsText(
                 trimmed, hasButton: false, isError: false, isMacSilent: isNew && AudioOutputProbe.isMacSilent()
             )
         }
@@ -1680,8 +1885,8 @@ public final class AppState: ObservableObject {
             self.replyText = trimmed
         }
         // Speak each sentence as soon as it is complete instead of waiting for the whole reply.
-        if voiceReplyChoice != .off {
-            DarianTTSPlayer.shared.speakStreamingSnapshot(trimmed, voice: voiceReplyChoice)
+        if speaksAloud {
+            DarianTTSPlayer.shared.speakStreamingSnapshot(trimmed, voice: spokenVoice)
         }
     }
 
@@ -1912,6 +2117,8 @@ public final class AppState: ObservableObject {
         }
         // Keep every reply card as one unified text block (what was heard stays in the log and pill hover text).
         let invitesAnswer = ShortAnswerWindow.replyInvitesAnswer(spokenText)
+        let isHeard = speak && hasVoice
+        let speak = speak && !LiveDesk.shared.tells(spokenText, isProblem: isErrorReply)
         let trimmed = spokenText
 
         let isStreamContinuation = isReplyStreaming
@@ -1932,7 +2139,7 @@ public final class AppState: ObservableObject {
         self.replyAvoidRect = avoidRect
         self.replyActionLabel = hasValidAction ? cleanedActionLabel : nil
         self.replyAction = hasValidAction ? resolvedAction : nil
-        self.isReplyOnlySpoken = speak && voiceReplyChoice != .off
+        self.isReplyOnlySpoken = isHeard
             && (isReplyOnlySpoken || !isStreamContinuation)
             && !SpokenReplyPolicy.needsText(
                 trimmed, hasButton: hasValidAction, isError: isErrorReply, isMacSilent: AudioOutputProbe.isMacSilent()
@@ -1941,9 +2148,10 @@ public final class AppState: ObservableObject {
         BarDrop.shared.answered()
         self.replyText = trimmed
         self.lastReplyText = trimmed
-        if speak && voiceReplyChoice != .off {
+        AwayNotes.shared.replied(trimmed, isError: isErrorReply)
+        if speak && spokenVoice != .off {
             // Continues a reply that was already being spoken sentence by sentence while it streamed.
-            DarianTTSPlayer.shared.finishStreamingReply(spokenText, voice: voiceReplyChoice)
+            DarianTTSPlayer.shared.finishStreamingReply(spokenText, voice: spokenVoice)
         } else {
             DarianTTSPlayer.shared.endStreamingReplySilently()
             // With no spoken voice, VoiceOver users still need to hear the reply.

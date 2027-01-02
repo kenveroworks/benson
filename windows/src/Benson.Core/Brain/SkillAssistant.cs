@@ -7,7 +7,7 @@ namespace Benson.Core.Brain;
 /// Answers everything the user says about their skills: making, running, listing, renaming and deleting them. It only ever sees
 /// the user's own words. Text from a page, a message or a file never gets here.
 /// </summary>
-public sealed class SkillAssistant(SkillStore store, SkillRecorder recorder)
+public sealed partial class SkillAssistant(SkillStore store, SkillRecorder recorder)
 {
     public SkillStore Store => store;
     public SkillRecorder Recorder => recorder;
@@ -20,7 +20,7 @@ public sealed class SkillAssistant(SkillStore store, SkillRecorder recorder)
     public Func<string, bool> IsInstalledApp { get; set; } = static _ => false;
 
     /// <summary>Benson asked for a name and waits a short while for it: for a skill to save, or a new one for a saved skill.</summary>
-    private sealed record Question(SkillSelection? ToSave, string? ToRename, DateTimeOffset Until);
+    private sealed record Question(SkillSelection? ToSave, string? ToRename, DateTimeOffset Until, string? ToTry = null);
     private volatile Question? _question;
     public const int AnswerSeconds = 45;
 
@@ -83,7 +83,7 @@ public sealed class SkillAssistant(SkillStore store, SkillRecorder recorder)
         if (_question is { } asked)
         {
             _question = null;
-            if (intent is null && Now() < asked.Until && await AnswerAsync(raw, asked, wakeWord).ConfigureAwait(false) is { } reply) return reply;
+            if (intent is null && Now() < asked.Until && await (asked.ToTry is { } made ? TryAnswerAsync(raw, made, run) : AnswerAsync(raw, asked, wakeWord)).ConfigureAwait(false) is { } reply) return reply;
         }
         if (intent is null)
         {
@@ -144,7 +144,7 @@ public sealed class SkillAssistant(SkillStore store, SkillRecorder recorder)
     }
 
     internal const string Off = "Skills are off. You can turn them on in Settings, under Skills.";
-    internal const string HowTo = "Tell me its name and what it should do, or do a task once and say \u201Csave that as a skill\u201D. After that, just say its name.";
+    internal const string HowTo = "Say \u201Cwatch me do this\u201D and show me, or tell me its name and what it should do. After that, just say its name.";
     private const string NoSkillsYet = "You have no skills yet. " + HowTo;
 
     private static string Quoted(string name) => $"\u201C{SkillText.Short(name, 40)}\u201D";
@@ -187,8 +187,13 @@ public sealed class SkillAssistant(SkillStore store, SkillRecorder recorder)
     private static bool IsYes(string raw)
     {
         var words = SkillText.Words(raw);
-        return words.Count is > 0 and <= 4 && words.TrueForAll(static w => w is "yes" or "yeah" or "yep" or "yup" or "sure" or "ok" or "okay" or "please" or "do" or "it" or "that" or "save" or "sounds" or "good" or "great");
+        return words.Count is > 0 and <= 4 && words.TrueForAll(static w => w is "yes" or "yeah" or "yep" or "yup" or "sure" or "ok" or "okay" or "please" or "do" or "it" or "that" or "save" or "sounds" or "good" or "great") || IsYesInWords(words);
     }
+
+    /// <summary>"Yeah, I do want that as a skill": a yes with nothing in it that could be a name.</summary>
+    private static bool IsYesInWords(List<string> words) => words.Count is > 1 and <= 12 && words[0] is "yes" or "yeah" or "yep" or "yup" or "sure" or "ok" or "okay" or "definitely" or "absolutely" &&
+        words.TrueForAll(static w => w is "yes" or "yeah" or "yep" or "yup" or "sure" or "ok" or "okay" or "definitely" or "absolutely" or "please" or "i" or "we" or "you" or "do" or "would" or "want" or "like" or
+            "love" or "need" or "that" or "this" or "it" or "as" or "a" or "to" or "be" or "have" or "make" or "save" or "keep" or "can" or "should" or "skill" or "skills" or "one" or "good" or "great" or "nice" or "idea" or "s" or "let" or "go" or "ahead");
 
     /// <summary>What the user does again and again. Null where nothing is suggested.</summary>
     public SkillHabits? Habits { get; init; }
@@ -256,12 +261,32 @@ public sealed class SkillAssistant(SkillStore store, SkillRecorder recorder)
     public bool IsDescribing(string raw) => store.IsOn && (IsTalking || SkillLanguage.SaysSkill(raw));
 
     /// <summary>What the model has to know when the user describes a skill. Changes nothing.</summary>
-    public string? NoteFor(string raw) => IsDescribing(raw) ? SkillMaker.Note(store.All(), IsTalking ? _talk.Name : null) : null;
+    public string? NoteFor(string raw) => !IsDescribing(raw) ? NamedNote(raw)
+        : LessonNote is { } lesson ? $"{SkillMaker.Note(store.All(), _talk.Name, namesOnly: true)}\n{lesson}" : SkillMaker.Note(store.All(), IsTalking ? _talk.Name : null);
+
+    /// <summary>
+    /// "Meeting note for Tom": the name of a skill with more around it. Only the model can tell whether they want it done, and what
+    /// Tom has to do with it.
+    /// </summary>
+    private string? NamedNote(string raw)
+    {
+        if (!store.IsOn) return null;
+        var said = SkillText.Words(raw);
+        var named = store.All().Select(s => (Skill: s, Name: SkillText.Words(s.Name)))
+            .Where(s => s.Name.Count > 0 && s.Name.Count < said.Count && Enumerable.Range(0, said.Count - s.Name.Count + 1).Any(i => said.Skip(i).Take(s.Name.Count).SequenceEqual(s.Name)))
+            .OrderByDescending(static s => s.Name.Count).FirstOrDefault().Skill;
+        return named is null ? null : $"{NamedRules}\n\"{named.Name}\": {SkillText.Short(SkillMaker.Json(named.Steps), 6_000)}";
+    }
+
+    private const string NamedRules =
+        "SAVED SKILL: these words hold the name of a skill the user has made. If they want it done, do its steps now, in this order, with what they say now in place " +
+        "of what changes (a name, a day, an amount). A `look` step tells you what to work out there: it is no `op`. Ask only for what a step needs and they " +
+        "did not say. If they mean something else, take no notice of it.";
 
     /// <summary>The user's words are on their way to the model.</summary>
     public void Heard(string raw)
     {
-        if (IsDescribing(raw)) _talk = _talk with { Until = Now().AddSeconds(TalkSeconds) };
+        if (IsDescribing(raw)) _talk = _talk with { Until = Now().AddSeconds(_lesson is null ? TalkSeconds : LessonSeconds) };
     }
 
     /// <summary>
@@ -276,7 +301,7 @@ public sealed class SkillAssistant(SkillStore store, SkillRecorder recorder)
     }
 
     /// <summary>The user went on to something else: Benson did a task, or the session ended.</summary>
-    public void StopTalking() => _talk = NoTalk;
+    public void StopTalking() => (_talk, _lesson) = (NoTalk, null);
 
     /// <param name="Reply">What Benson says: what was saved, or a question about it. Null when the model has to send it again.</param>
     /// <param name="Detail">For the model.</param>
@@ -289,18 +314,34 @@ public sealed class SkillAssistant(SkillStore store, SkillRecorder recorder)
         if (!store.IsOn) return new(Off, "not saved: skills are off");
         string wanted = IsTalking ? _talk.Name ?? string.Empty : string.Empty;
         string name = string.IsNullOrWhiteSpace(rawName) ? wanted : rawName.Trim();
-        var (steps, problem) = SkillMaker.StepsFrom(json ?? string.Empty, browser, store.Lookup(name)?.Steps, said, appName);
+        var lesson = IsTalking ? _lesson : null;
+        if (lesson is not null) said = [.. said, .. lesson.Words];
+        IReadOnlyList<SemanticStep>? known = store.Lookup(name)?.Steps;
+        var (steps, problem) = SkillMaker.StepsFrom(json ?? string.Empty, browser, lesson is null ? known : [.. known ?? [], .. lesson.Steps], said, appName);
         if (problem is not null) return new(null, problem);
         var selection = new SkillSelection(steps, [], null, []);
         // The name comes from the user. One they never said may come from a page, so they see it first.
-        if (name.Length > 0 && !SkillMaker.IsNamed(name, [.. said, wanted]) &&
-            !await Confirm(new("You have not said this name.", $"Save the skill \"{SkillText.Short(name, 40)}\"", SkillText.Summary(steps, 8), IgnoresGlobalToggle: true)).ConfigureAwait(false))
-            return new("OK, not saved.", "not saved: the user said no");
+        // What Benson learned by watching they always see: they never put it in words themselves.
+        if (name.Length > 0 && (lesson is not null || !SkillMaker.IsNamed(name, [.. said, wanted])) &&
+            !await Confirm(NewName(name, steps, lesson is not null)).ConfigureAwait(false))
+            return lesson is null ? new("OK, not saved.", "not saved: the user said no")
+                : new("OK, not saved. Tell me what to change, or say \u201Cnever mind\u201D.", "not saved: the user wants something changed, and says what next");
         string reply = name.Length == 0 ? AskForName(selection, "What should I call it?") : await SaveAsync(selection, name, wakeWord).ConfigureAwait(false);
         bool isSaved = _question is null && store.Lookup(name)?.Steps.SequenceEqual(steps) == true;
         if (isSaved) _talk = _talk with { Name = null };
+        if (isSaved && lesson is not null)
+        {
+            _lesson = null;
+            // They have just read the steps on the card.
+            string its = store.Lookup(name)!.Name;
+            reply = OfferTry(its, $"Saved {Quoted(its)}.");
+        }
         return new(reply, isSaved ? $"saved \"{name}\" with {steps.Count} steps; none of them was run" : $"not saved yet: {reply}");
     }
+
+    private static SafetyRisk NewName(string name, IReadOnlyList<SemanticStep> steps, bool isLearned) => isLearned
+        ? new("This is what I learned.", $"Save the skill {Quoted(name)}?", SkillText.List(steps), FullPayload: SkillText.List(steps), IgnoresGlobalToggle: true) { Goes = "Save it", Stays = "Not yet" }
+        : new("You have not said this name.", $"Save the skill \"{SkillText.Short(name, 40)}\"", SkillText.Summary(steps, 8), IgnoresGlobalToggle: true);
 
     // ---------------- making ----------------
 

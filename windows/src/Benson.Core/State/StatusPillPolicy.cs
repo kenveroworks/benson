@@ -27,7 +27,9 @@ public enum UnifiedBarDisplayMode
     Typing,
     TypingSteering,
     UndoChip,
-    Working
+    Working,
+    /// <summary>Benson watches the user do a task, and says so all the while.</summary>
+    Showing
 }
 
 /// <summary>
@@ -464,7 +466,9 @@ public static class StatusPillPolicy
         bool isGuideActive,
         bool isMessageQuestion = false,
         bool isMuted = false,
-        string? note = null)
+        string? note = null,
+        bool isBeingShown = false,
+        bool isListAskedFor = false)
     {
         if (hasPendingConfirmation && !(isMessageQuestion && isTypingMode))
             return UnifiedBarDisplayMode.Working;
@@ -473,6 +477,8 @@ public static class StatusPillPolicy
             return hasRunningTask
                 ? UnifiedBarDisplayMode.TypingSteering
                 : UnifiedBarDisplayMode.Typing;
+
+        if (isBeingShown) return UnifiedBarDisplayMode.Showing;
 
         if (ShowsUndoChipOnly(
                 phase,
@@ -514,7 +520,8 @@ public static class StatusPillPolicy
 
         if (note is not null || isMuted) return UnifiedBarDisplayMode.Ready;
 
-        return alwaysShowCommandBar && isListeningEnabled
+        // Off is off: the bar goes too, unless the user asks for the list under it.
+        return isListAskedFor || alwaysShowCommandBar && isListeningEnabled
             ? UnifiedBarDisplayMode.Ready
             : UnifiedBarDisplayMode.Hidden;
     }

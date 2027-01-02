@@ -65,7 +65,7 @@ public enum SkillNamePolicy {
         if builtInPhrases.contains(low) || builtInPhrases.contains(plain) || WakeAndSTTManager.shouldSkipCloudRefine(for: low) { return true }
         if JarvisOrchestrator.parseTabIndexDigit(from: low) != nil || JarvisOrchestrator.resolveDirectSearchURL(from: low) != nil
             || JarvisOrchestrator.parsePageFindQuery(from: low) != nil { return true }
-        if DesktopCommand.matches(low) || DesktopCommand.isDesktopTarget(low) || SwitchBackCommand.matches(low) { return true }
+        if SystemViews.asked(low) != nil || SystemViews.target(low) != nil || SwitchBackCommand.matches(low) { return true }
         if WatchOrder.isStop(low) { return true }
         if JarvisMemoryStore.parseVoiceCommand(low) != nil || JarvisShortcutStore.parseVoiceCommand(low) != nil { return true }
         if ScreenRecorderEngine.parseCommand(low) != nil || ElementHintSession.parseOverlayTrigger(low) != nil { return true }

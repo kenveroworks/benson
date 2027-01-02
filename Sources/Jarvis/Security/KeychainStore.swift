@@ -20,14 +20,20 @@ public enum KeychainStore {
     private static let service = "com.kenveroworks.benson.byok"
     private static let legacyService = "com.jarvis.desktop.byok"
     private static let cache = CacheBox()
+    /// A test run has keys of its own, in memory. It never reads, changes or asks for the ones saved on this Mac.
+    private static let isRunningTests = NSClassFromString("XCTestCase") != nil
 
     public enum Account: String, CaseIterable, Sendable {
         case openAI = "openai_api_key"
         case anthropic = "anthropic_api_key"
         case custom = "custom_api_key"
         case openRouter = "openrouter_api_key"
+        /// The sign-in of Benson Pro on this Mac.
+        case pro = "benson_pro"
         case deepSeek = "deepseek_api_key"
+        case gemini = "gemini_api_key"
         case jev = "jev_api_key"
+        /// The Google helper model, which is gone. Only ever deleted (`SettingsMigration`).
         case geminiDecision = "gemini_decision_api_key"
         /// Saved by earlier versions; no longer shown in Settings. Only cloud transcription uses it, when no
         /// OpenRouter or OpenAI key is saved.
@@ -37,6 +43,8 @@ public enum KeychainStore {
         /// Which ChatGPT account Benson is registered with (`ChatGPTRegistration`). Kept after signing out, so that
         /// signing in again does not register Benson once more.
         case chatGPTRegistration = "chatgpt_registration"
+        /// The secret that the keys of the paired phones come from (`PhoneStore`).
+        case phones = "paired_phones"
     }
 
     @discardableResult
@@ -51,6 +59,10 @@ public enum KeychainStore {
             return deleteWithStatus(account)
         }
         guard let data = trimmed.data(using: .utf8) else { return errSecParam }
+        if isRunningTests {
+            cache.set(account, value: trimmed)
+            return errSecSuccess
+        }
 
         let baseQuery: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -107,6 +119,7 @@ public enum KeychainStore {
         if let cached = cache.get(account) {
             return cached != nil
         }
+        guard !isRunningTests else { return false }
         for svc in [service, legacyService] {
             let query: [String: Any] = [
                 kSecClass as String: kSecClassGenericPassword,
@@ -126,6 +139,7 @@ public enum KeychainStore {
         if let cached = cache.get(account) {
             return cached
         }
+        guard !isRunningTests else { return nil }
         var loaded: String? = nil
         var allNotFound = true
         for svc in [service, legacyService] {
@@ -160,6 +174,10 @@ public enum KeychainStore {
     }
 
     private static func deleteWithStatus(_ account: Account) -> OSStatus {
+        if isRunningTests {
+            cache.set(account, value: nil)
+            return errSecSuccess
+        }
         var firstError: OSStatus = errSecSuccess
         for svc in [service, legacyService] {
             let query: [String: Any] = [

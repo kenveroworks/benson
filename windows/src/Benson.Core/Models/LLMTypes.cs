@@ -205,7 +205,10 @@ public sealed record LLMRequestPayload(
     bool MoreRoom = false,
     bool ActsAtOnce = false,
     IReadOnlySet<string>? SwitchedOff = null,
-    Action<double>? OnAskedAgain = null)
+    Action<double>? OnAskedAgain = null,
+    // The command it belongs to, and whether it is only an early try or a check beside one. Only Benson Pro hears of it.
+    string? Command = null,
+    bool IsBeside = false)
 {
     /// <summary>How long the reply may be: twice as long as usual after one that was cut off.</summary>
     public int Room(int tokens) => MoreRoom ? tokens * 2 : tokens;

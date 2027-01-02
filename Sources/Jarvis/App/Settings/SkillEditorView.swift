@@ -204,6 +204,6 @@ struct SkillEditorView: View {
     }
 
     private static func hasApp(_ name: String) -> Bool {
-        DesktopCommand.isDesktopTarget(name) || SystemToolsEngine.resolveTrustedAppURL(named: name) != nil
+        SystemViews.target(name) != nil || SystemToolsEngine.resolveTrustedAppURL(named: name) != nil
     }
 }

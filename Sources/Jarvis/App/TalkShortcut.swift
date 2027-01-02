@@ -25,6 +25,8 @@ public enum TalkShortcut {
         public var hasHeardWords = false
         /// Listening without its name, as the microphone on the bar shows. Not while a video holds that back.
         public var isOpenMicOn = false
+        /// Benson watches the user do a task, and hears what they say about it. Only "done" ends that.
+        public var isBeingShown = false
         public var secondsSinceLastPress = Double.infinity
 
         public init() {}
@@ -37,8 +39,8 @@ public enum TalkShortcut {
         if now.isTyping { return .closeTyping }
         if now.secondsSinceLastPress < doublePressSeconds || !now.canListen { return .openTyping }
         if now.isAsking { return .nothing }
-        if now.isHearingCommand { return now.hasHeardWords ? .finish : .stopListening }
+        if now.isHearingCommand { return now.hasHeardWords ? .finish : now.isBeingShown ? .nothing : .stopListening }
         if now.isSpeaking { return .listen }
-        return now.isOpenMicOn ? .stopListening : .listen
+        return !now.isOpenMicOn ? .listen : now.isBeingShown ? .nothing : .stopListening
     }
 }

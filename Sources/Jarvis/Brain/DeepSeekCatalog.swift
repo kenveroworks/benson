@@ -61,5 +61,5 @@ public enum DeepSeekCatalog {
         }
     }
 
-    private static func plain(_ modelID: String) -> String { modelID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+    static func plain(_ modelID: String) -> String { modelID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
 }

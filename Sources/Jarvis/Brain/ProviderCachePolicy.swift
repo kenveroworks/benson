@@ -23,7 +23,9 @@ public enum ProviderCachePolicy {
         case systemAndLastUser
     }
 
+    /// OpenRouter, or Benson Pro's server, which takes the same words and passes them on there.
     public static func isOpenRouter(_ url: URL?) -> Bool {
+        if BensonPro.isServer(url) { return true }
         guard let host = url?.host?.lowercased() else { return false }
         return host == "openrouter.ai" || host.hasSuffix(".openrouter.ai")
     }

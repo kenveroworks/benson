@@ -260,10 +260,11 @@ public sealed class WatchDesk(WatchDesk.Means means)
             WatchQuestion.Answer? answer;
             try
             {
-                var (text, cost) = await means.Ask(
+                // All the looks of one watch are one command (Benson Pro).
+                var (text, cost) = await Security.BensonPro.AsOneAsync(one.Order.Id.ToString("D"), () => means.Ask(
                     WatchQuestion.Words(one.Order, one.IsBeforeOwnSteps ? one.OwnSteps : null, hasBefore: one.Before is not null),
                     one.Before is { } before ? [new("BEFORE", before), new("NOW", shown)] : [new("NOW", shown)],
-                    ct).ConfigureAwait(false);
+                    ct)).ConfigureAwait(false);
                 lock (_lock) one.Order = one.Order with { SpentUsd = one.Order.SpentUsd + cost };
                 answer = WatchQuestion.AnswerIn(text);
             }

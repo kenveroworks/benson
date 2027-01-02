@@ -14,15 +14,11 @@ public enum LLMProviderChoice
     /// <summary>OpenAI on the user's ChatGPT plan, signed in to instead of paid for by key (<see cref="Networking.ChatGPTPlanClient"/>).</summary>
     ChatGPT,
     /// <summary>DeepSeek itself, with the user's own key there (<see cref="Networking.DeepSeekCatalog"/>).</summary>
-    DeepSeek
-}
-
-/// <summary>The small model that answers quick yes-or-no questions next to the main one.</summary>
-[JsonConverter(typeof(JsonStringEnumConverter))]
-public enum HelperModelChoice
-{
-    Google,
-    Jev
+    DeepSeek,
+    /// <summary>Google's Gemini, with the user's own key there (<see cref="Networking.GeminiCatalog"/>).</summary>
+    Gemini,
+    /// <summary>The AI is included, and the user signs in to it (<see cref="Security.BensonPro"/>).</summary>
+    Pro
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter))]
@@ -100,7 +96,11 @@ public enum DarianVoiceChoice
     Heart,
     Puck,
     Isabella,
-    Fable
+    Fable,
+    /// <summary>These three speak through OpenRouter: see VoxtralVoice.</summary>
+    Oliver,
+    Jane,
+    Paul
 }
 
 /// <summary>How fast Benson speaks its replies.</summary>
@@ -168,19 +168,28 @@ public enum SoundCue
     SessionClosed
 }
 
+/// <summary>How the user's phone gets to this computer.</summary>
+public enum PhoneWay { Wifi, Tailscale }
+
 public enum SecretAccount
 {
     OpenAI,
     Anthropic,
     Custom,
     Jev,
+    /// <summary>Saved by earlier versions. Only ever deleted.</summary>
     GeminiDecision,
     OpenRouter,
     DeepSeek,
     /// <summary>The tokens of "Continue with ChatGPT".</summary>
     ChatGPT,
     /// <summary>Benson's registration with the user's ChatGPT account.</summary>
-    ChatGPTRegistration
+    ChatGPTRegistration,
+    /// <summary>The phones that may use Benson, with their keys.</summary>
+    Phones,
+    Gemini,
+    /// <summary>The sign-in of Benson Pro on this computer.</summary>
+    Pro
 }
 
 public enum ScrollDirection
@@ -209,6 +218,8 @@ public static class CoreEnumExtensions
         LLMProviderChoice.OpenRouter => "OpenRouter",
         LLMProviderChoice.ChatGPT => "ChatGPT",
         LLMProviderChoice.DeepSeek => "DeepSeek",
+        LLMProviderChoice.Gemini => "Gemini",
+        LLMProviderChoice.Pro => Security.BensonPro.Name,
         LLMProviderChoice.Custom => "Custom",
         _ => choice.ToString()
     };
@@ -224,6 +235,8 @@ public static class CoreEnumExtensions
         LLMProviderChoice.OpenRouter => "openrouter",
         LLMProviderChoice.ChatGPT => "chatgpt",
         LLMProviderChoice.DeepSeek => "deepseek",
+        LLMProviderChoice.Gemini => "gemini",
+        LLMProviderChoice.Pro => "pro",
         LLMProviderChoice.Custom => "custom",
         _ => choice.ToString().ToLowerInvariant()
     };
@@ -237,6 +250,8 @@ public static class CoreEnumExtensions
             "openrouter" => LLMProviderChoice.OpenRouter,
             "chatgpt" => LLMProviderChoice.ChatGPT,
             "deepseek" => LLMProviderChoice.DeepSeek,
+            "gemini" => LLMProviderChoice.Gemini,
+            "pro" => LLMProviderChoice.Pro,
             "custom" => LLMProviderChoice.Custom,
             _ => null
         };
@@ -305,6 +320,9 @@ public static class CoreEnumExtensions
         DarianVoiceChoice.Puck => "Puck (American)",
         DarianVoiceChoice.Isabella => "Isabella (British)",
         DarianVoiceChoice.Fable => "Fable (British)",
+        DarianVoiceChoice.Oliver => "Oliver (Voxtral, British)",
+        DarianVoiceChoice.Jane => "Jane (Voxtral, British)",
+        DarianVoiceChoice.Paul => "Paul (Voxtral, American)",
         _ => voice.ToString()
     };
 
@@ -334,6 +352,30 @@ public static class CoreEnumExtensions
     /// <summary>What Settings offer, in order.</summary>
     public static readonly DarianVoiceChoice[] OfferedVoices =
         [DarianVoiceChoice.Off, DarianVoiceChoice.Pico, DarianVoiceChoice.Heart, DarianVoiceChoice.Fable];
+
+    /// <summary>The same with those that need a key for OpenRouter. Without it only <paramref name="chosen"/> stays.</summary>
+    public static DarianVoiceChoice[] VoicesOffered(bool hasOpenRouterKey, DarianVoiceChoice chosen = DarianVoiceChoice.Off) =>
+        hasOpenRouterKey ? [.. OfferedVoices, DarianVoiceChoice.Oliver, DarianVoiceChoice.Jane, DarianVoiceChoice.Paul] : chosen.IsVoxtral() ? [.. OfferedVoices, chosen] : OfferedVoices;
+
+    /// <summary>How Voxtral calls the voice. Null for the voices that speak on the computer.</summary>
+    public static string? VoxtralName(this DarianVoiceChoice voice) => voice switch
+    {
+        DarianVoiceChoice.Oliver => "gb_oliver_neutral",
+        DarianVoiceChoice.Jane => "gb_jane_neutral",
+        DarianVoiceChoice.Paul => "en_paul_neutral",
+        _ => null
+    };
+
+    public static bool IsVoxtral(this DarianVoiceChoice voice) => voice.VoxtralName() is not null;
+
+    /// <summary>The one that Live speaks with: the chosen one, or the one that is most like it.</summary>
+    public static DarianVoiceChoice NearestVoxtral(this DarianVoiceChoice voice) => voice switch
+    {
+        DarianVoiceChoice.Oliver or DarianVoiceChoice.Jane or DarianVoiceChoice.Paul => voice,
+        DarianVoiceChoice.Heart or DarianVoiceChoice.Isabella => DarianVoiceChoice.Jane,
+        DarianVoiceChoice.Puck => DarianVoiceChoice.Paul,
+        _ => DarianVoiceChoice.Oliver
+    };
 
     /// <summary>"Fable" of "Fable (British)".</summary>
     public static string ShortName(this DarianVoiceChoice voice) => voice.DisplayName().Split(' ')[0];
@@ -445,15 +487,6 @@ public static class CoreEnumExtensions
         };
     }
 
-    public static string ShortLabel(this ModelCoordinateSpace space) => space switch
-    {
-        ModelCoordinateSpace.Auto => "Auto",
-        ModelCoordinateSpace.Pixels => "Pixels",
-        ModelCoordinateSpace.Normalized1000 => "0-1000",
-        ModelCoordinateSpace.Normalized1 => "0-1",
-        _ => "Auto"
-    };
-
     public static ModelCoordinateSpace Resolve(this ModelCoordinateSpace space, string? modelId, string? baseUrl = null)
     {
         if (space != ModelCoordinateSpace.Auto) return space;
@@ -494,7 +527,10 @@ public static class CoreEnumExtensions
         SecretAccount.Custom => "custom_api_key",
         SecretAccount.OpenRouter => "openrouter_api_key",
         SecretAccount.DeepSeek => "deepseek_api_key",
+        SecretAccount.Gemini => "gemini_api_key",
+        SecretAccount.Pro => "benson_pro",
         SecretAccount.Jev => "jev_api_key",
+        SecretAccount.Phones => "paired_phones",
         SecretAccount.GeminiDecision => "gemini_decision_api_key",
         SecretAccount.ChatGPT => "chatgpt_credential",
         SecretAccount.ChatGPTRegistration => "chatgpt_registration",

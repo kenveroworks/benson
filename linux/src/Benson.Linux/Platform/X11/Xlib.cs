@@ -274,6 +274,7 @@ internal static unsafe class Xlib
     [DllImport(LibX11)] public static extern int XChangeKeyboardMapping(IntPtr display, int firstKeycode, int keysymsPerKeycode, nuint* keysyms, int numCodes);
     [DllImport(LibX11)] public static extern byte XKeysymToKeycode(IntPtr display, nuint keysym);
     [DllImport(LibX11)] public static extern nuint XStringToKeysym(string name);
+    [DllImport(LibX11)] public static extern nuint XkbKeycodeToKeysym(IntPtr display, byte keycode, int group, int level);
 
     [DllImport(LibX11)]
     public static extern int XGrabKey(IntPtr display, int keycode, uint modifiers, nuint grabWindow, int ownerEvents, int pointerMode, int keyboardMode);

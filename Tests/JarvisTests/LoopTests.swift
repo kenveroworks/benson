@@ -190,6 +190,7 @@ final class LoopTests: XCTestCase {
         var isInterrupted: Bool { !steering.isEmpty }
         func waitWhileUserSpeaks() async {}
         func point(of step: ActionStep) -> CGPoint? { step.x.flatMap { x in step.y.map { CGPoint(x: x, y: $0) } } }
+
         func sees(_ words: String, withinMs ms: Int) async -> Bool {
             let end = app.nowMs + ms
             while app.nowMs < end { if app.nodes.contains(where: { $0.node.title.contains(words) }) { return true }; await app.sleep(20) }

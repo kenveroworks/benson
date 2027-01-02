@@ -16,7 +16,7 @@ internal sealed class ChatGPTPanel : WpfControls.StackPanel
     private readonly WpfControls.TextBlock _accessDetail = Small(string.Empty);
     private readonly Dictionary<LLMProviderChoice, WpfControls.Button> _access = [];
     private readonly WpfControls.StackPanel _plan = new() { Margin = new Wpf.Thickness(0, 6, 0, 0) };
-    private readonly WpfControls.TextBlock _account = new() { FontSize = 11.8 };
+    private readonly WpfControls.TextBlock _account = new SettingWords() { FontSize = 12.5 };
     private readonly WpfControls.TextBlock _note = Small(string.Empty);
     private readonly WpfControls.StackPanel _buttons = new() { Orientation = WpfControls.Orientation.Horizontal, Margin = new Wpf.Thickness(0, 0, 0, 8) };
     private readonly WpfControls.Button _start, _another, _cancel, _usage, _signOut, _refresh;
@@ -39,7 +39,7 @@ internal sealed class ChatGPTPanel : WpfControls.StackPanel
         _signIn.Changed += () => Dispatcher.BeginInvoke(Sync);
         Margin = new Wpf.Thickness(0, 0, 0, 6);
 
-        Children.Add(new WpfControls.TextBlock { Text = ChatGPTSignIn.AccessTitle, FontSize = 11.8, Margin = new Wpf.Thickness(0, 0, 0, 4) });
+        Children.Add(new SettingWords { Text = ChatGPTSignIn.AccessTitle, FontSize = 12.5, Margin = new Wpf.Thickness(0, 0, 0, 4) });
         var access = SettingsWindow.MakeSegmentedContainer();
         var segments = (WpfControls.Grid)access.Child;
         foreach (var (choice, label) in ((LLMProviderChoice, string)[])[(LLMProviderChoice.OpenAI, ChatGPTSignIn.ByKey), (LLMProviderChoice.ChatGPT, ChatGPTSignIn.ByPlan)])
@@ -59,7 +59,7 @@ internal sealed class ChatGPTPanel : WpfControls.StackPanel
             if (await _signIn.StartAsync(asNewAccount)) _ = Dispatcher.BeginInvoke(onSignedIn);
         }
         _start = WpfHelpers.MakeModernButton(
-            ChatGPTSignIn.Title, () => Start(false), cornerRadius: 6, padding: new Wpf.Thickness(10, 4.5, 10, 4.5), fontSize: 11.5, isPrimary: true);
+            ChatGPTSignIn.Title, () => Start(false), cornerRadius: 6, padding: new Wpf.Thickness(10, 4.5, 10, 4.5), fontSize: 12, isPrimary: true);
         _another = Button(ChatGPTSignIn.AnotherAccount, () => Start(true));
         _cancel = Button("Cancel", _signIn.Cancel);
         _usage = Button(ChatGPTSignIn.ManageUsage, OpenUsage);
@@ -83,7 +83,7 @@ internal sealed class ChatGPTPanel : WpfControls.StackPanel
         _fast = WpfHelpers.MakeDarkToggle(state.ChatGPTFastMode, on => { if (!_isSyncing) _state.ChatGPTFastMode = on; });
         WpfAutomation.AutomationProperties.SetName(_fast, ChatGPTSignIn.FastModeTitle);
         _fastRow = Pair(Titled(ChatGPTSignIn.FastModeTitle, _fastDetail), _fast);
-        _signedIn.Children.Add(new WpfControls.TextBlock { Text = "Model", FontSize = 11.8, Margin = new Wpf.Thickness(0, 0, 0, 4) });
+        _signedIn.Children.Add(new SettingWords { Text = "Model", FontSize = 12.5, Margin = new Wpf.Thickness(0, 0, 0, 4) });
         var model = Pair(_models, _refresh);
         model.Margin = new Wpf.Thickness(0, 0, 0, 4);
         _signedIn.Children.Add(model);
@@ -101,7 +101,7 @@ internal sealed class ChatGPTPanel : WpfControls.StackPanel
         Sync();
     }
 
-    private static WpfControls.StackPanel Titled(string title, WpfControls.TextBlock detail) => Titled(new WpfControls.TextBlock { Text = title, FontSize = 11.8 }, detail);
+    private static WpfControls.StackPanel Titled(string title, WpfControls.TextBlock detail) => Titled(new SettingWords { Text = title, FontSize = 12.5 }, detail);
 
     private static WpfControls.StackPanel Titled(WpfControls.TextBlock title, WpfControls.TextBlock detail) =>
         new() { Margin = new Wpf.Thickness(0, 0, 10, 6), Children = { title, detail } };
@@ -111,7 +111,7 @@ internal sealed class ChatGPTPanel : WpfControls.StackPanel
     /// <summary>Shown once, after the first sign-in: what is used from now on.</summary>
     private WpfControls.Border MakeWelcome()
     {
-        var done = WpfHelpers.MakeModernButton(ChatGPTSignIn.WelcomeDone, _signIn.EndWelcome, cornerRadius: 6, padding: new Wpf.Thickness(8, 3, 8, 3), fontSize: 11, isPrimary: true);
+        var done = WpfHelpers.MakeModernButton(ChatGPTSignIn.WelcomeDone, _signIn.EndWelcome, cornerRadius: 6, padding: new Wpf.Thickness(10, 4, 10, 4), fontSize: 12, isPrimary: true);
         done.Margin = new Wpf.Thickness(0, 6, 6, 0);
         var usage = Button(ChatGPTSignIn.ManageUsage, () => { _signIn.EndWelcome(); OpenUsage(); });
         usage.Margin = new Wpf.Thickness(0, 6, 0, 0);
@@ -122,7 +122,7 @@ internal sealed class ChatGPTPanel : WpfControls.StackPanel
             {
                 Children =
                 {
-                    new WpfControls.TextBlock { Text = ChatGPTSignIn.WelcomeTitle, FontSize = 11.8, FontWeight = Wpf.FontWeights.SemiBold, TextWrapping = Wpf.TextWrapping.Wrap },
+                    new SettingWords { Text = ChatGPTSignIn.WelcomeTitle, FontSize = 12.5, FontWeight = Wpf.FontWeights.SemiBold, TextWrapping = Wpf.TextWrapping.Wrap },
                     text,
                     new WpfControls.StackPanel { Orientation = WpfControls.Orientation.Horizontal, Children = { done, usage } }
                 }

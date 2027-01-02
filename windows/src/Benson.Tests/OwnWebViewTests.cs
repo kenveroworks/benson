@@ -106,7 +106,7 @@ public sealed class OwnWebViewTests
         await NameCheckTests.Until(() => bench.Screens.Made is [{ Shown: not null }], "the app is there");
         Assert.That(bench.Screens.Made[0].Shown!.Name, Is.EqualTo("Tip calculator"));
         var request = bench.Asked.Single();
-        Assert.That((request.Instructions, request.MaxTokens), Is.EqualTo((MiniAppWriter.Instructions, 16_000)));
+        Assert.That((request.Instructions, request.MaxTokens), Is.EqualTo((MiniAppWriter.Instructions, request.Through.Api == SideRequest.Api.Chat && request.Through.BaseUrl?.Contains("openrouter", StringComparison.Ordinal) != true ? 16_000 : 32_000)));
         Assert.That(request.Text, Is.EqualTo("Splits a bill\n\nIn the user's own words: make me a tip calculator with big buttons"));
         Assert.That(bench.Store.All, Is.Empty, "it is kept only when they say so");
         Assert.That(bench.Desk.State.UsageStats.TotalEstimatedUsd, Is.GreaterThanOrEqualTo(0.002), "it counts like any other question");
@@ -428,7 +428,7 @@ public sealed class OwnWebViewTests
     private sealed class SealedPage(int refused) : ISealedPage
     {
         public int Refused => refused;
-        public Task LoadAsync(string html) => Task.CompletedTask;
+        public Task LoadAsync(string html, bool runsText = false) => Task.CompletedTask;
         public Task<string?> AskAsync(string expression) => Task.FromResult<string?>("still here 17, about:blank undefined");
         public void Dispose() { }
     }

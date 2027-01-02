@@ -36,6 +36,8 @@ public static class PrivacyRedactor
             @"npm_[A-Za-z0-9]{20,}",
             @"pypi-[A-Za-z0-9_\-]{20,}",
             @"AIza[0-9A-Za-z\-_]{25,}",
+            // Google's newer kind.
+            @"(?<![A-Za-z0-9])AQ\.[0-9A-Za-z\-_]{20,}",
             @"vck_[A-Za-z0-9_\-]{20,}",
             @"AWS_SECRET_ACCESS_KEY\s*[:=]\s*['""]?[A-Za-z0-9/+=]{32,}['""]?",
             @"(?:AKIA|ASIA)[0-9A-Z]{16}",
@@ -138,7 +140,7 @@ public static class PrivacyRedactor
                         if (MatchesAscii(s, i, "pypi-")) mayHavePattern = true;
                         break;
                     case 'A':
-                        if (MatchesAscii(s, i, "AIza") || MatchesAscii(s, i, "AKIA") || MatchesAscii(s, i, "ASIA") ||
+                        if (MatchesAscii(s, i, "AIza") || MatchesAscii(s, i, "AQ.") || MatchesAscii(s, i, "AKIA") || MatchesAscii(s, i, "ASIA") ||
                             MatchesAscii(s, i, "AWS_SECRET_ACCESS_KEY"))
                             mayHavePattern = true;
                         break;

@@ -24,6 +24,31 @@ public sealed class SpeechLoudnessTests
 
     private static short[] Quiet(double seconds) => Speech(seconds, 0, seed: 2);
 
+    /// <summary>
+    /// "Benson, write to Anna that ... [pause] and that ..." over a video: the rest of it needs no name. What the video says in
+    /// the pause, or after the last word, is never taken for it.
+    /// </summary>
+    [Test]
+    public void TheRestOfARequestNeedsNoNameOverAVideo()
+    {
+        static short[] Voice(double seconds, double level) => Speech(seconds, 6_000 * level);
+        float usual = Of(Voice(2, 1)), video = Of(Voice(4, 0.1));
+        double? GoesOn(short[] after, float? played = null, double within = 1.5) =>
+            OthersSound.WhereUserGoesOn(after, played ?? video, usual, within) / 16_000.0;
+        Assert.Multiple(() =>
+        {
+            Assert.That(GoesOn([.. Voice(0.6, 0.1), .. Voice(1, 1)]), Is.EqualTo(0.4).Within(0.05), "from a moment before the first word");
+            Assert.That(GoesOn([.. Voice(0.1, 0.1), .. Voice(1, 0.8)]), Is.Not.Null, "hardly a pause, and a little softer");
+            Assert.That(GoesOn(Voice(4, 0.1)), Is.Null, "only the video");
+            Assert.That(GoesOn([.. Voice(2, 0.1), .. Voice(1, 1)]), Is.Null, "too late to be the same sentence");
+            Assert.That(GoesOn([.. Voice(2, 0.1), .. Voice(1, 1)], within: double.PositiveInfinity), Is.Not.Null, "but not when Benson waits for the rest");
+            Assert.That(GoesOn([.. Voice(0.6, 0.1), .. Voice(1, 0.5)]), Is.Null, "softer than the command: that may be the video");
+            Assert.That(GoesOn([.. Voice(0.6, 0.4), .. Voice(1, 1)]), Is.Null, "the video has become louder");
+            Assert.That(GoesOn([.. Voice(0.6, 0.1), .. Voice(1, 1)], played: usual - 10), Is.Null, "a video this loud cannot be told from the user");
+            Assert.That(GoesOn([.. Voice(0.6, 0.1), .. Voice(1, 1)], played: Nothing), Is.Null, "nobody knows how loud it is");
+        });
+    }
+
     [TestCase(1.0, Speaker.User)]
     [TestCase(1.6, Speaker.User, TestName = "Louder is the user as well")]
     [TestCase(0.8, Speaker.User)]

@@ -9,7 +9,11 @@ public enum SpeechLoudness {
     static let maybeDb: Float = 3
     /// One word can be soft. This much speech has to be heard before it is judged while it goes on.
     static let judgeAfterSeconds = 1.0
-    /// The rest of a sentence is short. What may be somebody else is not listened to for longer.
+    /// What goes on after a command is told a little later: the first words after a pause can be soft. Over one second a person
+    /// is 8 dB quieter than before in 4 of 100 cases, over one and a half in less than 3 (252 pauses of real people).
+    static let tellRestAfterSeconds = 1.5
+    /// What may be somebody else, by the voice too, is not listened to for longer. Without a voice to compare with it is heard to
+    /// its end: people are 3 to 8 dB quieter over 4 seconds in 29 of 100 cases (104 longer stretches of the same people).
     static let maybeSeconds = 4.0
     /// Sound this far below the command so far is a pause in it, also when somebody else talks in it. A person's own soft
     /// syllables are that quiet too, but not for as long as a pause.
@@ -21,14 +25,17 @@ public enum SpeechLoudness {
     /// How loud the speech in 16 kHz audio is, in dB below full scale: the louder half of its 20 ms frames, without the
     /// silence around them. A single click does not count.
     public static func of(_ samples: [Int16]) -> Float {
-        let n = samples.count / frame
-        guard n >= 8 else { return nothing }
-        return samples.withUnsafeBufferPointer { all in
-            of(framePowers: (0..<n).map { i in
+        samples.count / frame >= 8 ? of(framePowers: framePowers(samples)) : nothing
+    }
+
+    /// The power of each 20 ms frame, 1 being full scale.
+    static func framePowers(_ samples: [Int16]) -> [Double] {
+        samples.withUnsafeBufferPointer { all in
+            (0..<(samples.count / frame)).map { i in
                 var sum = 0.0
                 for s in all[(i * frame)..<((i + 1) * frame)] { sum += Double(s) * Double(s) }
                 return sum / Double(frame) / (32_768 * 32_768)
-            })
+            }
         }
     }
 
@@ -164,6 +171,11 @@ struct LoudnessTrack {
 /// Somebody further away talks on while the user has stopped: a pause in their command, whoever makes sound in it.
 struct FrontVoice {
     private var lastInFront: CFAbsoluteTime = 0
+    /// The end of a word can be as quiet as a pause, for no longer than this.
+    static let softEndSeconds = 0.3
+
+    /// Whether what is heard as speech now may still be the end of the user's last word.
+    func maySoftlyEnd(now: CFAbsoluteTime) -> Bool { now - lastInFront <= Self.softEndSeconds }
 
     /// `pauseBelow`: in a command, sound below this level is a pause. 0: not known yet, or no command.
     /// When the user's last sound was, if what is heard as speech now is somebody else.

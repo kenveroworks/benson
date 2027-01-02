@@ -206,6 +206,15 @@ public sealed class StatusPillPolicyTests
     public void OffIsOff_TheIdleBarGoesToo(bool always, bool listening, bool awake, UnifiedBarDisplayMode expected) =>
         Assert.That(IdleBar(always, listening, awake), Is.EqualTo(expected));
 
+    /// <summary>Whoever asks for the list sees it, also while Benson is off or with a bar that only comes when there is something to do.</summary>
+    [Test]
+    public void TheListTheUserAskedForKeepsTheBar()
+    {
+        Assert.That(IdleBar(listening: false, list: true), Is.EqualTo(UnifiedBarDisplayMode.Ready));
+        Assert.That(IdleBar(always: false, list: true), Is.EqualTo(UnifiedBarDisplayMode.Ready));
+        Assert.That(IdleBar(awake: true, list: true), Is.EqualTo(UnifiedBarDisplayMode.ReadyOpenMic), "the microphone is open as before");
+    }
+
     /// <summary>Off, you can still type or hold the talk key, and then the bar is there.</summary>
     [Test]
     public void WhileOffTheBarStillShowsWhatGoesOn()
@@ -217,11 +226,11 @@ public sealed class StatusPillPolicyTests
 
     private static UnifiedBarDisplayMode IdleBar(
         bool always = true, bool listening = true, bool awake = false, JarvisPhase phase = JarvisPhase.Sleeping, bool typing = false, string? error = null,
-        bool muted = false, string? note = null) =>
+        bool muted = false, string? note = null, bool list = false) =>
         StatusPillPolicy.ResolveUnifiedBarMode(
             phase: phase, isTypingMode: typing, hasRunningTask: false, alwaysShowCommandBar: always, isSessionAwake: awake, isListeningEnabled: listening,
             isPausedForLock: false, hasPendingConfirmation: false, isScreenRecording: false, recordingCountdown: null, canUndoLastTask: false,
-            errorPillLabel: error, pausedByUserTakeover: false, isGuideActive: false, isMuted: muted, note: note);
+            errorPillLabel: error, pausedByUserTakeover: false, isGuideActive: false, isMuted: muted, note: note, isListAskedFor: list);
 
     [Test]
     public void MutedTheBarStays_AndOffSaysSoFirst()

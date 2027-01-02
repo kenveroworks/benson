@@ -35,7 +35,7 @@ public static class OwnWebViews
     {
         string which = $"{screens.Engine}, Benson {version}";
         if (state.MiniAppSealHeld == which) return true;
-        string? wrong = await MiniAppSealTrial.WhatGotOutAsync(screens.MakeSealedPageAsync).ConfigureAwait(false);
+        string? wrong = await MiniAppSealTrial.WhatGotOutAsync(() => screens.MakeSealedPageAsync()).ConfigureAwait(false);
         state.AppendLog(wrong is null ? $"Mini apps: the seal holds ({which})" : $"No mini apps here, their seal does not hold ({which}): {wrong}");
         if (wrong is null) state.MiniAppSealHeld = which;
         return wrong is null;

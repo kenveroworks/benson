@@ -99,12 +99,15 @@ public enum WindowArranger {
         public var isMinimized: Bool
         /// It is this window itself that is in macOS full screen.
         public var hasOwnSpace: Bool
+        /// It is in full screen beside another window (Split View), so it has only a part of the screen.
+        public var isInSplitView: Bool
 
-        public init(frame: CGRect, isFullScreen: Bool = false, isMinimized: Bool = false, hasOwnSpace: Bool = false) {
+        public init(frame: CGRect, isFullScreen: Bool = false, isMinimized: Bool = false, hasOwnSpace: Bool = false, isInSplitView: Bool = false) {
             self.frame = frame
             self.isFullScreen = isFullScreen
             self.isMinimized = isMinimized
             self.hasOwnSpace = hasOwnSpace
+            self.isInSplitView = isInSplitView
         }
     }
 
@@ -194,7 +197,8 @@ public enum WindowArranger {
                 now = await window.state() ?? now
             }
         }
-        if layout == .fullScreen { return now.hasOwnSpace ? .arranged(leftFullScreen: false) : await goFullScreen(window) }
+        // Beside another window it has only its part of the screen, so it comes out of there first.
+        if layout == .fullScreen, !now.isInSplitView { return now.hasOwnSpace ? .arranged(leftFullScreen: false) : await goFullScreen(window) }
         let wasFullScreen = now.isFullScreen
         if wasFullScreen {
             guard await window.leaveFullScreen() else { return .stillFullScreen }
@@ -210,6 +214,7 @@ public enum WindowArranger {
                 now = next
             }
         }
+        if layout == .fullScreen { return await goFullScreen(window) }
 
         // Only now: a full-screen Space has another visible area.
         let area = await window.visibleArea()
@@ -230,7 +235,7 @@ public enum WindowArranger {
     /// What macOS does with the green button. A window that has no full screen fills the screen where it is.
     @MainActor
     private static func goFullScreen(_ window: WindowActing) async -> Outcome {
-        func isThere() async -> Bool { await window.state()?.hasOwnSpace == true }
+        func isThere() async -> Bool { await window.state().map { $0.hasOwnSpace || $0.isInSplitView } ?? false }
         if await window.enterFullScreen() {
             for poll in 1...Int(leaveFullScreenSeconds / 0.1) {
                 await window.pause(seconds: 0.1)
@@ -352,10 +357,19 @@ struct LiveWindow: WindowActing {
             AXUIElementSetMessagingTimeout(window.value, 0.4)
             guard let frame = Self.frame(window.value) else { return nil }
             let full = Self.isOn(window.value, "AXFullScreen")
+            // Both windows of a Split View say that they are in full screen. Only their width tells.
+            let isBesideAnother = full && Self.screenWidth(at: frame).map { frame.width < $0 - WindowArranger.tolerance } ?? false
             return .init(
-                frame: frame, isFullScreen: full || SpaceProbe.isFullScreenSpaceInFront(), isMinimized: Self.isOn(window.value, kAXMinimizedAttribute), hasOwnSpace: full
+                frame: frame, isFullScreen: full || SpaceProbe.isFullScreenSpaceInFront(), isMinimized: Self.isOn(window.value, kAXMinimizedAttribute),
+                hasOwnSpace: full && !isBesideAnother, isInSplitView: isBesideAnother
             )
         }.value
+    }
+
+    private nonisolated static func screenWidth(at frame: CGRect) -> CGFloat? {
+        var display = CGDirectDisplayID(), count: UInt32 = 0
+        guard CGGetDisplaysWithPoint(CGPoint(x: frame.midX, y: frame.midY), 1, &display, &count) == .success, count > 0 else { return nil }
+        return CGDisplayBounds(display).width
     }
 
     func bringBack() async {

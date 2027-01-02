@@ -27,7 +27,9 @@ public final class SpeakerVerifierController {
     public nonisolated static let embeddingDim: Int = 256
     public nonisolated static let defaultWindowSamples: Int = 160_000 // 10 s at 16 kHz (repeat-padded)
     public nonisolated static let defaultMaskFrames: Int = 589
-    public nonisolated static let requiredEnrollmentPhrases: Int = 3
+    public nonisolated static let requiredEnrollmentPhrases: Int = 5
+    /// What was enough before: a voice saved with so few stays in use. From so many on, a recording has to sound like the others.
+    nonisolated static let fewestRecordings = 3
     public nonisolated static let mostRecordings: Int = 10
     /// An extra recording below this is someone else, or noise.
     nonisolated static let differentVoiceSimilarity: Float = 0.30
@@ -407,7 +409,7 @@ public final class SpeakerVerifierController {
 
     // MARK: - Enrollment, Verification & Adaptation
 
-    /// Computes embeddings for 3 (or more) 16 kHz mono Int16 clips, averages & L2-normalizes them,
+    /// Computes embeddings for 5 (or more) 16 kHz mono Int16 clips, averages & L2-normalizes them,
     /// and persists only the resulting 256-float centroid at mode `0600`.
     public func enroll(samplesPCM16k: [[Int16]], deviceID: String = "default") async -> Bool {
         guard #available(macOS 15.0, *),
@@ -460,7 +462,7 @@ public final class SpeakerVerifierController {
     public func recordingCount(deviceID: String = "default") -> Int {
         let key = Self.normalizedDeviceID(deviceID)
         if let unfinished = pendingEnrollEmbeddings[key] { return unfinished.count }
-        return store.profiles[key].map { $0.recordings ?? Self.requiredEnrollmentPhrases } ?? 0
+        return store.profiles[key].map { $0.recordings ?? Self.fewestRecordings } ?? 0
     }
 
     /// The next recordings make a new voice. The saved one stays until the new one is complete.
@@ -483,12 +485,14 @@ public final class SpeakerVerifierController {
         return keep(embedding, deviceID: deviceID)
     }
 
-    /// The first three make the voice; each later one is averaged in, unless it is clearly someone else.
+    /// The first five make the voice; each later one is averaged in. From the fourth on, none that is clearly someone else.
     func keep(_ embedding: [Float], deviceID: String = "default") -> RecordingResult {
         let key = Self.normalizedDeviceID(deviceID)
         guard embedding.count == Self.embeddingDim, Self.hasNonZeroNorm(embedding) else { return .failed }
         let centroid: [Float], count: Int
         if var unfinished = pendingEnrollEmbeddings[key] {
+            if unfinished.count >= Self.fewestRecordings, let soFar = Self.normalizedAverage(unfinished),
+               Self.cosineSimilarity(embedding, soFar) < Self.differentVoiceSimilarity { return .differentVoice }
             unfinished.append(embedding)
             count = unfinished.count
             guard count >= Self.requiredEnrollmentPhrases else {

@@ -25,7 +25,7 @@ public enum SensitiveSiteMatch
 public static class SensitiveSites
 {
     public static string BuiltInRefusal => $"{AssistantName.Current} doesn't work on bank or password manager sites.";
-    public static string HiddenByUserRefusal => $"{AssistantName.Current} doesn't work on sites you hide in Privacy & Safety.";
+    public static string HiddenByUserRefusal => $"{AssistantName.Current} doesn't work on sites you hide in Privacy.";
 
     /// <summary>Built-in hosts, lowercase.</summary>
     public static IReadOnlyList<string> BuiltIn => PrivacyAppList.Active.SensitiveSites;

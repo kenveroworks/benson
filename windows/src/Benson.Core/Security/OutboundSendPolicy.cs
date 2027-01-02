@@ -14,11 +14,11 @@ public enum MessageField
 }
 
 /// <summary>
-/// When a send needs no question first. A message to a person is typed where it goes, and then Benson asks whether to
-/// send it. Only a prompt to an AI assistant goes at once, and only when it is plainly the user's own: they named the
-/// assistant and the text is their own words, or they asked to have something passed on and the text is that, reworded
-/// (<see cref="IsUsersRequest"/>). What Benson read on a page or on the screen is neither, and neither is a risky order the
-/// user did not give. The hard-block list is never affected. The same rules as <c>OutboundSendPolicy</c> on the Mac.
+/// Whose words a message is made of. Every message is typed where it goes, and then Benson asks whether to send it: a pause
+/// in the middle of a sentence must not send half of it. Without a question goes only what the user said to send, and what
+/// goes to a place they let it send to (<see cref="SendPlace"/>), and after someone else's words only their own: they named
+/// the assistant and the text is what they said, or they asked to have something passed on and the text is that, reworded
+/// (<see cref="IsUsersRequest"/>). The hard-block list is never affected. The same rules as <c>OutboundSendPolicy</c> on the Mac.
 /// </summary>
 public static class OutboundSendPolicy
 {
@@ -59,9 +59,22 @@ public static class OutboundSendPolicy
         "there", "here", "if", "then", "than", "as", "by", "up", "out", "into", "doing", "done"
     };
 
-    /// <summary>What the model is told when the user answered the question about a message with something else.</summary>
+    /// <summary>What the model is told when the user said something else before a message went.</summary>
     internal const string NotSentYetNote =
-        "NOT SENT: the message is still typed there. Benson asked the user whether to send it, and LIVE USER STEERING is their answer. If they are happy with it, press Send again. If they want it different, replace the whole text (in a terminal, ctrl+u clears the line), then press Send: Benson asks again.";
+        "NOT SENT: the message is still typed there, and LIVE USER STEERING is what the user said before it could go. If they go on with it, type only what is new, at its end, then press Send. If they want it different, replace the whole text (in a terminal, ctrl+u clears the line), then press Send. If they are happy with it, or it was not said to you, press Send again. Benson asks them each time.";
+
+    /// <summary>
+    /// What the user wants after they changed a message on its card. Their words come as the result of a step, like all text that
+    /// is no order.
+    /// </summary>
+    internal const string EditedOrder = "Change the message to what I wrote on your question, then send it.";
+    internal const string EditedNote =
+        "NOT SENT: the user rewrote your message on the question. What is typed there now is your old text, which they do not want. What they wrote is the text under NEW MESSAGE in LAST ACTION RESULTS. Replace all that is typed there with exactly that text (in a terminal, ctrl+u clears the line), word for word and with the same line breaks, then press Send. Change nothing in it.";
+    internal static string NewMessage(string words) => $"NEW MESSAGE:\n{words}";
+
+    /// <summary>The user went on talking while a message was being written.</summary>
+    internal const string StillTypedNote =
+        "STILL TYPED: what you wrote is in its field and not sent. If they go on with it, type only what is new, at its end. To change what is there, replace the whole text (in a terminal, ctrl+u clears the line). Never type it a second time behind itself.";
 
     /// <summary>Told by the field's own name, as a whole ("To:") or by its first word ("Search or start a new chat").</summary>
     public static MessageField Field(string? label, bool isSearchField)
@@ -185,6 +198,13 @@ public static class OutboundSendPolicy
         int at = words.FindIndex(w => w is "send" or "post");
         return words.Count <= 8 && at >= 0 && !SubmitPolicy.IsHeldBack(words, at) &&
                words.Skip(at + 1).All(w => w is "it" or "that" or "this" or "them" or "now" or "please" or "then" or "thanks" or "off" or "away" or "benson");
+    }
+
+    /// <summary>"Tell Claude that the tests pass. Send it.": the last sentence is the word to send what the others say.</summary>
+    internal static bool EndsWithSend(string? command)
+    {
+        var sentences = (command ?? string.Empty).Split(['.', '!', '?'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        return sentences.Length > 1 && Words(sentences[^1]) is [("send" or "post"), ..] && SaysSend(sentences[^1]);
     }
 
     /// <summary>

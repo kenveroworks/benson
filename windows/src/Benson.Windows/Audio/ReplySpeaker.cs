@@ -1,6 +1,9 @@
 using System.IO;
+using System.Threading.Channels;
 using Benson.Core.Abstractions;
+using Benson.Core.Audio;
 using Benson.Core.Audio.TalkOver;
+using Benson.Core.Live;
 using NAudio.Wave;
 using NAudio.Wave.SampleProviders;
 
@@ -8,9 +11,9 @@ namespace Benson.Windows.Audio;
 
 /// <summary>
 /// Plays Benson's sentences through one sound output, which stays open for a while after a reply: see
-/// <see cref="ReplyOutput"/>.
+/// <see cref="ReplyOutput"/>. The voice of a live talk has one of its own.
 /// </summary>
-internal sealed class ReplySpeaker : IDisposable
+internal sealed class ReplySpeaker : IPiecePlayer
 {
     /// <summary>From a sample being handed over to it being heard, at most.</summary>
     public const int LatencyMs = 80;
@@ -23,6 +26,7 @@ internal sealed class ReplySpeaker : IDisposable
     private WaveOutEvent? _device;
     private ReplyOutput? _output;
     private TaskCompletionSource<bool>? _playing;
+    private readonly PiecesUnderway _underway = new(LatencyMs);
     private bool _isSoft, _disposed;
 
     public ReplySpeaker(Func<IReplyListener?> listener, float volume)
@@ -46,6 +50,51 @@ internal sealed class ReplySpeaker : IDisposable
             Open().Add(samples, () => done.TrySetResult(true));
         }
         return done.Task;
+    }
+
+    /// <summary>The same for a sentence of Voxtral's, as it comes in.</summary>
+    public async Task<bool> PlayAsync(ChannelReader<short[]> pieces, CancellationToken ct)
+    {
+        var done = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (_lock)
+        {
+            if (_disposed) return false;
+            _playing?.TrySetResult(false);
+            _playing = done;
+        }
+        var faster = new Resampler(VoxtralVoice.Rate, ReplyOutput.Rate);
+        await foreach (short[] piece in pieces.ReadAllAsync(ct).ConfigureAwait(false))
+        {
+            float[] samples = faster.Samples(Array.ConvertAll(piece, static s => s / 32_768f));
+            lock (_lock)
+            {
+                if (!ReferenceEquals(_playing, done)) return false;
+                Open().Add(samples);
+            }
+        }
+        lock (_lock)
+        {
+            if (!ReferenceEquals(_playing, done)) return false;
+            Open().Add([], () => done.TrySetResult(true));
+        }
+        return await done.Task.ConfigureAwait(false);
+    }
+
+    public bool Add(float[] samples, Action heard)
+    {
+        lock (_lock)
+        {
+            if (_disposed) return false;
+            try { _underway.Add(Open(), samples, heard); }
+            catch { return false; }
+            return true;
+        }
+    }
+
+    public void Clear()
+    {
+        Stop();
+        _underway.Forget();
     }
 
     /// <summary>Much more softly, or as before again.</summary>
@@ -125,6 +174,7 @@ internal sealed class ReplySpeaker : IDisposable
         _output = null;
         _playing?.TrySetResult(false);
         _playing = null;
+        _underway.Lost();
         // Not on the output's own thread, which would wait for itself.
         if (device is not null) _ = Task.Run(() => { try { device.Dispose(); } catch { } });
     }

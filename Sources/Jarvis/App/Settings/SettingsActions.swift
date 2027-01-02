@@ -44,8 +44,10 @@ enum SettingsActions {
             hasOpenAIKey: appState.hasOpenAIKey,
             hasCustomKey: appState.hasCustomKey,
             hasOpenRouterKey: appState.hasOpenRouterKey,
+            hasPro: appState.hasPro,
             hasChatGPTSignIn: appState.hasChatGPTSignIn,
             hasDeepSeekKey: appState.hasDeepSeekKey,
+            hasGeminiKey: appState.hasGeminiKey,
             customBaseURL: appState.customBaseURL,
             customModelID: appState.customModelID,
             hasAccessibility: appState.permissions.accessibility,
@@ -61,8 +63,10 @@ enum SettingsActions {
             hasOpenAIKey: appState.hasOpenAIKey,
             hasCustomKey: appState.hasCustomKey,
             hasOpenRouterKey: appState.hasOpenRouterKey,
+            hasPro: appState.hasPro,
             hasChatGPTSignIn: appState.hasChatGPTSignIn,
             hasDeepSeekKey: appState.hasDeepSeekKey,
+            hasGeminiKey: appState.hasGeminiKey,
             customBaseURL: appState.customBaseURL,
             customModelID: appState.customModelID,
             hasAccessibility: true,
@@ -141,7 +145,7 @@ enum SettingsActions {
     /// (Earlybird is missing), or it transcribes a language the voice pack does not cover.
     static func needsSpeechPermission(_ appState: AppState) -> Bool {
         !appState.isEarlybirdAvailable || !appState.sttMode.usesEarlybirdTriggerWhenAvailable
-            || !SpeechLanguagePlan.current.usesVoicePack
+            || SpeechLanguagePlan.current.appleCommandLocale != nil
     }
 
     static func requestMicrophone(_ appState: AppState) {
@@ -250,19 +254,17 @@ enum SettingsActions {
 
     // MARK: Voice ID and echo cancellation models
 
-    static func downloadSpeakerModel(_ appState: AppState) {
-        Task { @MainActor in
-            appState.isSpeakerDownloading = true
-            let ok = await SpeakerVerifierController.shared.downloadModelIfNeeded { msg in
-                appState.speakerStatusNote = msg
-            }
-            let verifier = SpeakerVerifierController.shared
-            appState.isSpeakerDownloading = verifier.isDownloading
-            appState.isSpeakerModelInstalled = verifier.isModelInstalled
-            appState.isSpeakerEnrolled = verifier.isEnrolled
-            if ok && verifier.statusNote.isEmpty {
-                appState.speakerStatusNote = ""
-            }
+    static func downloadSpeakerModel(_ appState: AppState) async {
+        appState.isSpeakerDownloading = true
+        let ok = await SpeakerVerifierController.shared.downloadModelIfNeeded { msg in
+            appState.speakerStatusNote = msg
+        }
+        let verifier = SpeakerVerifierController.shared
+        appState.isSpeakerDownloading = verifier.isDownloading
+        appState.isSpeakerModelInstalled = verifier.isModelInstalled
+        appState.isSpeakerEnrolled = verifier.isEnrolled
+        if ok && verifier.statusNote.isEmpty {
+            appState.speakerStatusNote = ""
         }
     }
 

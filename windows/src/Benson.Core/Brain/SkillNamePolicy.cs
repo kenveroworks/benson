@@ -64,7 +64,7 @@ public static class SkillNamePolicy
         // Built-in instant commands.
         if (BuiltInPhrases.Contains(low) || BuiltInPhrases.Contains(plain) || VoiceCommandParsers.ShouldSkipCloudRefine(low)) return true;
         if (VoiceCommandParsers.ParsePageFindQuery(low) is not null || VoiceCommandParsers.ParseEffortVoiceCommand(low) is not null) return true;
-        if (DesktopCommand.Matches(low) || DesktopCommand.IsDesktopTarget(low) || SwitchBackCommand.Matches(low) || WatchOrder.IsStop(low)) return true;
+        if (SystemViews.Asked(low) is not null || SystemViews.Target(low) is not null || SwitchBackCommand.Matches(low) || WatchOrder.IsStop(low)) return true;
         if (JarvisMemoryStore.ParseVoiceCommand(low) is not null || VoiceShortcutStore.ParseVoiceCommand(low) is not null) return true;
         if (VoiceCommandParsers.ParseScreenRecordingCommand(low) is not null || VoiceCommandParsers.ParseLiveScroll(low)?.IsPureScroll == true) return true;
         if (SkillLanguage.Parse(low, [], wakeWord) is not null) return true;

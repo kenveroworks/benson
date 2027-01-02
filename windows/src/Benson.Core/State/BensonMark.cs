@@ -54,6 +54,11 @@ public static class BensonMark
     public const string MicrophonePath = "M 6,1 C 6.94,1 7.7,1.76 7.7,2.7 V 5.1 C 7.7,6.04 6.94,6.8 6,6.8 C 5.06,6.8 4.3,6.04 4.3,5.1 V 2.7 C 4.3,1.76 5.06,1 6,1 Z";
     public const string MicrophoneStandPath = "M 2.8,5.2 A 3.2,3.2 0 0 0 9.2,5.2 M 6,8.4 V 10.7 M 4.1,10.7 H 7.9";
     public const string MutedPath = "M 1.6,1.2 L 10.4,10.8";
+    /// <summary>In the bar while Benson takes notes, in lines: a pencil, and the crossed-out microphone while it is muted.</summary>
+    public const string PencilPath = "M 1.8,10.2 L 2.5,7.5 L 8.3,1.7 A 1.3,1.3 0 0 1 10.3,3.7 L 4.5,9.5 Z M 7.2,2.8 L 9.2,4.8";
+    /// <summary>A voice, while the user talks with Benson live.</summary>
+    public const string WavePath = "M 1.2,5 V 7 M 3.6,3.2 V 8.8 M 6,1.2 V 10.8 M 8.4,3.2 V 8.8 M 10.8,5 V 7";
+    public const string MutedMicrophonePath = MicrophonePath + " " + MicrophoneStandPath + " " + MutedPath;
     public const double PointerOutline = 1.5;
 
     /// <summary>The disc, then the rings from the outside in.</summary>

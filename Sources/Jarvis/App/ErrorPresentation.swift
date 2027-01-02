@@ -52,8 +52,10 @@ public enum ErrorPresenter {
         case .anthropic, .auto: return "Anthropic"
         case .openAI: return "OpenAI"
         case .openRouter: return "OpenRouter"
+        case .pro: return BensonPro.name
         case .chatGPT: return "ChatGPT"
         case .deepSeek: return "DeepSeek"
+        case .gemini: return "Gemini"
         case .custom: return "custom endpoint"
         }
     }
@@ -63,8 +65,10 @@ public enum ErrorPresenter {
         case .anthropic, .auto: return "https://console.anthropic.com/settings/billing"
         case .openAI: return "https://platform.openai.com/settings/organization/billing/overview"
         case .openRouter: return "https://openrouter.ai/credits"
+        case .pro: return BensonPro.place.account.absoluteString
         case .chatGPT: return ChatGPTOAuth.usageURL.absoluteString
         case .deepSeek: return DeepSeekCatalog.billingURL
+        case .gemini: return GeminiCatalog.billingURL
         case .custom: return nil
         }
     }
@@ -80,6 +84,25 @@ public enum ErrorPresenter {
         let digits = low[range.upperBound...].prefix(while: { $0.isNumber })
         guard digits.count == 3, let code = Int(digits) else { return nil }
         return code
+    }
+
+    /// A free key at Google runs out for a minute or a day, which no other provider has.
+    private static let geminiLimit = FriendlyError(
+        kind: .rateLimited, message: GeminiCatalog.limitReached, pillLabel: "Limit reached",
+        actionLabel: "Open Billing", action: .openURL(GeminiCatalog.billingURL)
+    )
+    private static let geminiUnavailable = FriendlyError(
+        kind: .modelUnavailable, message: GeminiCatalog.unavailableHere, pillLabel: "Not available",
+        actionLabel: "Open Settings", action: .openSettings
+    )
+
+    /// The plan has no key and no credits: it is signed in to, and what it holds can be used up.
+    private static func pro(_ problem: BensonPro.Problem) -> FriendlyError {
+        let isSignedOut = problem == .signedOut
+        return FriendlyError(
+            kind: isSignedOut ? .missingKey : .noCredits, message: problem.text, pillLabel: problem.label,
+            actionLabel: isSignedOut ? "Sign In" : "Open Account", action: isSignedOut ? .openSettings : .openURL(BensonPro.place.account.absoluteString)
+        )
     }
 
     /// OpenRouter found no provider that fits the routing settings: say which ones to turn off.
@@ -121,9 +144,15 @@ public enum ErrorPresenter {
            let error = ChatGPTPlanError.explained(LLMClientError.httpError(status, trimmed)) as? ChatGPTPlanError {
             return present(classification: LLMErrorClassifier.present(error, provider: name), provider: provider)
         }
+        if provider == .pro, let problem = BensonPro.problem(in: trimmed) { return pro(problem) }
         // Before the 503 "overloaded" and 404 "model" cases, which share these statuses.
         if (status == 404 || status == 503), OpenRouterRouting.isNoMatchingProviderError(trimmed) {
             return noMatchingProvider(message: OpenRouterRouting.noMatchingProviderMessage(routing: openRouterRouting))
+        }
+
+        if provider == .gemini {
+            if GeminiCatalog.isUnavailableHere(low) { return geminiUnavailable }
+            if status == 429 { return geminiLimit }
         }
 
         let creditCues = [
@@ -244,6 +273,14 @@ public enum ErrorPresenter {
             classifiedMessage.isEmpty ? fallback : classifiedMessage
         }
 
+        if provider == .gemini {
+            if classification.message == GeminiCatalog.unavailableHere { return geminiUnavailable }
+            if classification.kind == .rateLimited { return geminiLimit }
+        }
+        if provider == .pro {
+            if let problem = BensonPro.Problem.allCases.first(where: { $0.text == classification.message }) { return pro(problem) }
+            if classification.kind == .missingKey || classification.kind == .invalidKey { return pro(.signedOut) }
+        }
         switch classification.kind {
         case .missingKey:
             return FriendlyError(
@@ -428,6 +465,7 @@ public enum APIKeyValidator {
         case openAI
         case openRouter
         case deepSeek
+        case gemini
         case custom(baseURL: String)
     }
 
@@ -456,6 +494,10 @@ public enum APIKeyValidator {
             guard let url = URL(string: DeepSeekCatalog.baseURL + "/models") else { return nil }
             request = URLRequest(url: url)
             request.setValue("Bearer \(trimmedKey)", forHTTPHeaderField: "Authorization")
+        case .gemini:
+            guard let url = URL(string: GeminiCatalog.baseURL + "/models") else { return nil }
+            request = URLRequest(url: url)
+            request.setValue("Bearer \(trimmedKey)", forHTTPHeaderField: "Authorization")
         case .custom(let baseURL):
             // Same rule as the chat client: HTTPS anywhere, plain HTTP only to this Mac. A key is
             // never sent in plaintext across a network, not even to check it.
@@ -480,6 +522,10 @@ public enum APIKeyValidator {
     /// Maps the validation response to a result (pure).
     public static func interpret(statusCode: Int, body: String, provider: Provider? = nil) -> APIKeyCheckResult {
         let low = body.lowercased()
+        if provider == .gemini, statusCode == 400 {
+            if GeminiCatalog.isRejectedKey(body) { return .rejected }
+            if GeminiCatalog.isUnavailableHere(body) { return .inconclusive("Google doesn\u{2019}t offer Gemini where you are") }
+        }
         switch statusCode {
         case 200...299:
             return .valid

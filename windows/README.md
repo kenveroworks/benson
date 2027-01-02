@@ -17,10 +17,11 @@
 
 ## Features
 
-- **Fast & low cost (BYOK) with 4 main providers:**
+- **Fast & low cost (BYOK) with 5 main providers:**
   - **OpenRouter (Recommended):** **DeepSeek V4.1 Flash** works best with Benson overall. Sign in with your browser or paste a key, and new setups start with it. In Settings it is under "Quick pick". It runs only at American companies that OpenRouter lists as zero data retention. There is also a live, searchable picker of every model with vision and tool calling, native routing of `anthropic/*` models through OpenRouter's Anthropic Messages API, and secure key storage in Windows Credential Manager.
   - **Anthropic:** **Claude Haiku 5.5** is the second best choice, with prompt caching, three effort levels (Fast, Balanced, Thorough), and opt-in Anthropic web search.
-  - **OpenAI:** Supports the OpenAI Responses API (`gpt-6-luna`) plus optional OpenAI Terra routing for vision turns. **ChatGPT Plus or Pro (beta):** sign in with ChatGPT and Benson runs on that plan instead of a key ([how it works](../docs/guide.md#using-your-chatgpt-plan-instead-of-a-key-beta)).
+  - **OpenAI:** Supports the OpenAI Responses API (`gpt-6-luna`). **ChatGPT Plus or Pro (beta):** sign in with ChatGPT and Benson runs on that plan instead of a key ([how it works](../docs/guide.md#using-your-chatgpt-plan-instead-of-a-key-beta)).
+  - **Gemini:** Gemini 3.5 Flash-Lite or Gemini Helium with a key from Google AI Studio. With a free key, Google may use what you send to improve its products. With billing turned on there, it does not.
   - **DeepSeek:** V4.1 Flash or V4 Pro with a key from DeepSeek. What you send then goes straight to DeepSeek, which is not so with the quick pick on OpenRouter.
   - **Custom / Local (Advanced):** OpenAI-compatible endpoints (**Ollama**, **LM Studio**, **Vercel DeepSeek 1k/s**, and custom URLs) live under Advanced, with live API key validation on save and during onboarding.
 - **Hands-free local voice ($0) & microphone intelligence:**
@@ -31,10 +32,10 @@
   - **Local voice replies:** Two natural voices (Heart, American, and Fable, British, by Paradee) are bundled and run on this computer, with automatic fallback to Windows OneCore / SAPI TTS. Talk over a reply to interrupt it: Benson takes its own voice out of what the microphone hears, so no echo cancellation has to be set up.
   - **Headless voice regression harness:** Run `Benson.exe --voice-regression` against the bundled `resources/Shared/` lexicon and corpus.
 - **Accurate reading, clicking, and chat-safe typing:**
-  - **Window text reader:** Reads visible text via UI Automation (`TextPattern`, `ValuePattern`, reading-order tree walk) with Browser CDP fallback and full Privacy Shield filtering.
+  - **Window text reader:** Reads visible text via UI Automation (`TextPattern`, `ValuePattern`, reading-order tree walk) and full Privacy Shield filtering.
   - **Richer UI Automation & OCR:** Tracks element focus/enabled/selected/expanded state, refreshes live element bounds before clicking, extracts Windows OCR text targets in logical screen coordinates, and runs tight-ROI checks for small toggles.
   - **Chat-safe newlines:** Remaps `\n` to `Shift+Enter` in Slack, Discord, WhatsApp, Telegram, Microsoft Teams, ChatGPT, and browser chat/messaging tabs while preserving raw `Enter` in Mail and Notepad.
-- **Instant local commands ($0):** Open and close apps or websites (reusing exact-host browser tabs via CDP / UI Automation), live voice scrolling, live dictation, push-to-talk smart dictation, YouTube seeking, in-page find, switching to a window by a word of its title ("switch to the budget window", "switch back"), putting windows on a half, in a corner or side by side, dark mode toggle, media/volume/brightness keys, reminders and commands for later that can repeat and are kept when Benson closes ("every weekday at 9, open Slack", listed under **Schedule** in Settings), screen recording (`.mp4` via `ffmpeg` if available, `.avi` MJPEG fallback), personal memory (`memory.md`), and multi-step undo.
+- **Instant local commands ($0):** Open and close apps or websites (reusing exact-host browser tabs via UI Automation), live voice scrolling, live dictation, push-to-talk smart dictation, YouTube seeking, in-page find, switching to a window by a word of its title ("switch to the budget window", "switch back"), putting windows on a half, in a corner or side by side, dark mode toggle, media/volume/brightness keys, reminders and commands for later that can repeat and are kept when Benson closes ("every weekday at 9, open Slack", listed under **Schedule** in Settings), screen recording (`.mp4` via `ffmpeg` if available, `.avi` MJPEG fallback), personal memory (`memory.md`), and multi-step undo.
 - **Native Windows UI & controls:**
   - Floating status bar that never takes focus, **Pause / Resume** controls when you move the mouse during a task, concise dismissible error pill, draining open-mic countdown bar, Guide Mode controls, 4s Undo chip, Background CDP Mini-PiP preview, confirmation popover, and temporary click-dodge.
   - Per-monitor click-through transparent HUD overlay with hand-drawn, OCR-snapped annotations, interactive step-by-step Guide Mode, Pre-Flight amber spotlight, custom lockstep cursor, and adaptive light/dark streaming reply cards.
@@ -56,6 +57,7 @@
 | Emergency Stop / Abort | `Alt + Esc` or `Esc × 2` | Any keys, or none; `Esc × 2` always works |
 | Turn Benson on or off | `Ctrl + Alt + B` | Any keys, or none |
 | Mute the microphone while Benson is on | `Ctrl + Alt + M` | Any keys, or none |
+| Take notes of this call, and again for the summary | `Alt + Shift + N` | Any keys, or none |
 | Push-to-Talk | `Off` | `Right Ctrl + Alt`, `Right Alt`, `F13 / Copilot Key` |
 
 ## Build & Run (Windows 10/11)
@@ -83,7 +85,7 @@ dotnet run --project src/Benson.Windows/Benson.Windows.csproj -- --voice-regress
 
 ## Architecture
 
-- `src/Benson.Core` (`net9.0`): Cross-platform core shared with the Linux app in [`../linux`](../linux/): Earlybird-29M SIMD streaming decoder, Wake/STT controller, shared voice lexicon & regression harness, Privacy Shield, SafetyGate, Anthropic/OpenAI/OpenRouter/Custom/Jev/Gemini Decision clients, API key validator, SSE streaming action scanner, SSRF-hardened web search, 30-turn orchestrator, Tier-0 local commands, local scheduler, ActionJournal, memory store, watching a window, Guide Mode, and MCP server.
+- `src/Benson.Core` (`net9.0`): Cross-platform core shared with the Linux app in [`../linux`](../linux/): Earlybird-29M SIMD streaming decoder, Wake/STT controller, shared voice lexicon & regression harness, Privacy Shield, SafetyGate, Anthropic/OpenAI/OpenRouter/Custom/Jev clients, API key validator, SSE streaming action scanner, SSRF-hardened web search, 30-turn orchestrator, Tier-0 local commands, local scheduler, ActionJournal, memory store, watching a window, Guide Mode, and MCP server.
 - `src/Benson.Windows` (`net9.0-windows10.0.19041.0`): Native Windows backend & programmatic WPF UI: Win32 P/Invoke, Credential Manager, UI Automation, UIA + CDP window text reader, `SendInput` + `WH_KEYBOARD_LL`/`WH_MOUSE_LL` hooks, dynamic-FPS screen capture + `Windows.Media.Ocr` + WASAPI loopback audio ear, screen recorder, PowerShell/CDP/UIA browser tools, WASAPI capture & input device management, `sherpa-onnx` Parakeet + Silero VAD, Darian/OneCore/SAPI TTS, and all floating overlays.
 - `src/Benson.Tests` (`net9.0`): NUnit test suite covering security, privacy redaction, LLM clients, OpenRouter catalog, API key validation, streaming scanners, Earlybird-29M real-weight smoke test, STT accuracy helpers, voice regression & golden vectors, wake word & voice parsers, vision math, browser helpers, orchestrator logic, and MCP protocol.
 
@@ -94,6 +96,7 @@ dotnet run --project src/Benson.Windows/Benson.Windows.csproj -- --voice-regress
 - **Darian Voice / CMU Dict:** MIT + BSD-2-Clause (`resources/LICENSES/DARIAN-LICENSE.txt`)
 - **Paradee-8M** reply voices, by Sahil Mahendrakar: Apache License 2.0 (`resources/LICENSES/PARADEE-LICENSE.txt`)
 - **ONNX Runtime:** MIT License (`resources/LICENSES/ONNXRUNTIME-LICENSE.txt`)
+- **TinyASR** (`../third_party/tinyasr`) and its language files: Apache License 2.0 (`resources/LICENSES/TINYASR-LICENSE.txt`)
 - **sherpa-onnx:** Apache License 2.0 (`resources/LICENSES/SHERPA-ONNX-LICENSE.txt`)
 - **NAudio:** MIT License (`resources/LICENSES/NAUDIO-LICENSE.txt`)
 - **Bouncy Castle** (update signatures): MIT License (`resources/LICENSES/BOUNCYCASTLE-LICENSE.txt`)

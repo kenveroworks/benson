@@ -354,6 +354,27 @@ public sealed class WindowsScreenVisionEngine : IScreenVisionEngine
         }
     }
 
+    public byte[]? InGrey(byte[] jpeg, int width, int height)
+    {
+        try
+        {
+            using var file = new MemoryStream(jpeg, writable: false);
+            using var screen = new Drawing.Bitmap(file);
+            using var small = ResizeBitmap(screen, width, height);
+            var grey = new byte[width * height];
+            for (int i = 0; i < grey.Length; i++)
+            {
+                var dot = small.GetPixel(i % width, i / width);
+                grey[i] = (byte)((dot.R * 77 + dot.G * 150 + dot.B * 29) >> 8);
+            }
+            return grey;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     public async Task<CapturedFrame> CaptureActiveContextAsync(
         bool preferActiveWindow = false,
         int? frontmostPid = null,

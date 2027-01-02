@@ -26,12 +26,14 @@ internal sealed record WindowMatch(OpenWindow Window, string Name, AfterSwitch N
 
     public SpeculativeTarget Target => IsApp ? new(SpeculativeTargetKind.App, Window.App.AppName) : TheWindow;
 
-    public string Label => TheWindow.DisplayLabel;
+    public string Label => WindowSwitch.Label(TheWindow);
 }
 
 /// <summary>
 /// "Switch back to Claude" while Claude runs in a terminal window: which open window is meant, by the names in its title.
-/// "Open" and "go to" ask for the app or the site itself and are not looked at here. The same rules as on the Mac.
+/// "Open" and "go to" ask for the app or the site itself first. "Go to" is only looked at here when a program of that name
+/// runs in a terminal at that moment: then it is there already, and the site would be something else. The same rules as on
+/// the Mac.
 /// </summary>
 internal static partial class WindowSwitch
 {
@@ -46,21 +48,40 @@ internal static partial class WindowSwitch
 
     /// <summary>
     /// The words that follow "switch to", "go back to", "take me back to" at the start of <paramref name="words"/>. Null
-    /// when it starts with anything else.
+    /// when it starts with anything else. Runs: it was "go to", and what follows runs in a terminal.
     /// </summary>
-    private static (List<string> Words, bool Turns)? Following(List<string>? words)
+    private static (List<string> Words, bool Turns, bool Runs)? Following(List<string>? words)
     {
         for (int count = Math.Min(5, (words?.Count ?? 0) - 1); count >= 1; count--)
         {
             var way = words![..count];
             bool turns = SwitchBackCommand.Turning.Contains(way[0]);
-            if (!(turns || way.Contains("back") || way[0] == "return") || !DesktopCommand.Ways.Contains(string.Join(' ', way))) continue;
+            if (!DesktopCommand.Ways.Contains(string.Join(' ', way))) continue;
             var rest = words[count..];
             if (rest.Count > 1 && Articles.Contains(rest[0])) rest.RemoveAt(0);
-            return (rest, turns);
+            if (turns || way.Contains("back") || way[0] == "return") return (rest, turns, false);
+            if (RunsInATerminal(rest)) return (rest, true, true);
         }
         return null;
     }
+
+    private static bool RunsInATerminal(List<string> rest)
+    {
+        var said = Enumerable.Range(1, Math.Min(3, rest.Count)).Select(n => NameMatcher.Joined(string.Concat(rest.Take(n)))).Where(static s => s.Length >= FewestLetters).ToList();
+        return said.Count > 0 && Programs().Overlaps(said);
+    }
+
+    /// <summary>
+    /// The window as the model is told of it. A terminal rarely says which program runs in it, and the model then looks for
+    /// the site of that name although the right window is in front.
+    /// </summary>
+    public static string Label(SpeculativeTarget window) =>
+        window.Kind == SpeculativeTargetKind.Window && Security.SafetyGate.IsTerminalApp(window.App) && RunsInATerminal([.. window.Value.Split(' ', StringSplitOptions.RemoveEmptyEntries)])
+            ? $"{window.DisplayLabel}, in which {NameCatalog.Short(window.Value)} is running (this is the one the user means, also when nothing on screen says its name)"
+            : window.DisplayLabel;
+
+    /// <summary>What runs in terminals now (<see cref="TerminalPrograms"/>). Tests replace it.</summary>
+    internal static Func<IReadOnlySet<string>> Programs { get; set; } = TerminalPrograms.Names;
 
     public static bool Begins(string command) => Following(DesktopCommand.WithoutLeadIn(command)) is not null;
 
@@ -128,13 +149,16 @@ internal static partial class WindowSwitch
     {
         var asked = DesktopCommand.WithoutLeadIn(command);
         var words = (isOver ? DesktopCommand.BareWords(command) : null) ?? asked;
-        if (Following(words) is not (var rest, var turns)) return null;
+        if (Following(words) is not (var rest, var turns, var runs)) return null;
         int before = DesktopCommand.Split(command).Count - asked.Count + words.Count - rest.Count;
-        var windows = Behind(open, front, turns);
+        // Who is asked to go to it and is there already stays.
+        var windows = runs ? open.Where(static w => Security.SafetyGate.IsTerminalApp(w.App.AppName, w.App.ProcessName)).ToList() : Behind(open, front, turns);
         for (int length = Math.Min(LongestName, rest.Count); length >= 1; length--)
         {
             string name = string.Join(' ', rest.Take(length)), said = NameMatcher.Joined(name);
-            if (said.Length < FewestLetters || windows.FirstOrDefault(w => GoesBy(name, said, w)) is not { } window) continue;
+            if (said.Length < FewestLetters) continue;
+            // Some terminals show only what the program is busy with: then it is the one that was used last.
+            if ((windows.FirstOrDefault(w => GoesBy(name, said, w)) ?? (runs && RunsInATerminal([said]) ? windows.FirstOrDefault() : null)) is not { } window) continue;
             // The browser was used after any such window, and shows a page of that name: that one is meant. An app that is in
             // front already stays as it is.
             bool isApp = IsCalled(name, said, window);
@@ -175,7 +199,7 @@ internal static partial class WindowSwitch
     public static WindowMatch? Closest(string command, IReadOnlyList<OpenWindow> open, int front, IReadOnlyList<NamedThing> known)
     {
         var steps = SpokenPlaces.Steps(command);
-        if (steps.Count == 0 || Following(DesktopCommand.BareWords(steps[0])) is not (var rest, var turns) || rest.Count > 5 || rest.Any(Pages.Contains)) return null;
+        if (steps.Count == 0 || Following(DesktopCommand.BareWords(steps[0])) is not (var rest, var turns, _) || rest.Count > 5 || rest.Any(Pages.Contains)) return null;
         string heard = SpokenPlaces.WithoutKind(string.Join(' ', rest)), said = NameMatcher.Joined(heard);
         if (said.Length < FewestLetters || SpokenPlaces.IsKnownName(heard) || known.Any(k => NameMatcher.Joined(k.Name) == said)) return null;
         var sounds = SoundMatch.Pronunciations(heard);
@@ -209,7 +233,7 @@ internal static partial class WindowSwitch
     public static int? Tab(string command, WindowMatch match, IReadOnlyList<BrowserTab> tabs, SeenInFront seen)
     {
         var steps = SpokenPlaces.Steps(command);
-        if (match.IsApp || tabs.Count == 0 || steps.Count == 0 || Following(DesktopCommand.BareWords(steps[0]) ?? DesktopCommand.WithoutLeadIn(steps[0])) is not (var rest, _)) return null;
+        if (match.IsApp || tabs.Count == 0 || steps.Count == 0 || Following(DesktopCommand.BareWords(steps[0]) ?? DesktopCommand.WithoutLeadIn(steps[0])) is not (var rest, _, false)) return null;
         string heard = SpokenPlaces.WithoutKind(string.Join(' ', rest)), said = NameMatcher.Joined(heard), called = NameMatcher.Joined(match.Name);
         var sounds = SoundMatch.Pronunciations(heard);
         double enough = Math.Max(Needed, NameMatcher.Likeness(said, sounds, match.Name));

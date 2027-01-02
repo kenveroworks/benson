@@ -121,6 +121,35 @@ public enum OpenMicMediaPolicy {
         }
     }
 
+    // MARK: The rest of a command
+
+    /// What plays has to be this much quieter at the microphone than the command: it would have to get as much louder, all of a
+    /// sudden, as somebody else is quieter than the user, to be taken for them.
+    private static let playsFarBelowDb = SpeechLoudness.somebodyElseDb + SpeechLoudness.maybeDb
+
+    /// Whether the rest of a command counts while this plays (`whereUserGoesOn`).
+    static func playsFarBelow(played: Float, usual: Float) -> Bool {
+        played > SpeechLoudness.nothing && usual - played >= playsFarBelowDb
+    }
+
+    /// A command is taken at a short pause, and the user may go on after it. While something plays, that counts without the
+    /// name only when it cannot be what plays: that is much quieter at the microphone, and what is said now is as loud as the
+    /// command.
+    /// `after`: all that was heard since the command. `played`: how loud what plays was before it. `usual`: the command.
+    /// Where in `after` the user went on. Nil while nobody has, or when it may be what plays.
+    static func whereUserGoesOn(after: [Int16], played: Float, usual: Float, withinSeconds: Double) -> Int? {
+        let powers = SpeechLoudness.framePowers(after), tenth = 5, softBeginning = 10
+        let least = pow(10, Double(usual - SpeechLoudness.somebodyElseDb) / 10)
+        guard playsFarBelow(played: played, usual: usual), powers.count >= tenth,
+              let loud = (0...(powers.count - tenth)).first(where: { powers[$0..<($0 + tenth)].reduce(0, +) / Double(tenth) >= least }),
+              Double(loud * SpeechLoudness.frame) / 16_000 <= withinSeconds else { return nil }
+        let start = max(0, loud - softBeginning)
+        // What plays may have become louder since.
+        guard usual - SpeechLoudness.of(framePowers: Array(powers[..<start])) >= playsFarBelowDb else { return nil }
+        let said = SpeechLoudness.of(framePowers: Array(powers[loud...]))
+        return said > SpeechLoudness.nothing && SpeechLoudness.whoSpoke(said, usual: usual) == .user ? start * SpeechLoudness.frame : nil
+    }
+
     // MARK: Local commands
 
     /// The commands that still work without the wake word: playback, sound, the view, and moving between tabs, each
@@ -291,7 +320,7 @@ public final class MediaPlaybackMonitor: @unchecked Sendable {
                     h = PlaybackHistory()
                     return playing
                 }
-                if wasPlaying { self.hooks.withLock { $0.changed }?(false) }
+                if wasPlaying, !self.areNotesTaken { self.hooks.withLock { $0.changed }?(false) }
             }
         }
     }
@@ -299,14 +328,35 @@ public final class MediaPlaybackMonitor: @unchecked Sendable {
     func tick(now: Double = ProcessInfo.processInfo.systemUptime) {
         let sample = hooks.withLock { $0.look }()
         let didChange = history.withLock { $0.record(playing: sample.playing, app: sample.app, isLoud: sample.isLoud, isCall: sample.isCall, now: now) }
-        if didChange { hooks.withLock { $0.changed }?(sample.playing) }
+        if didChange, !areNotesTaken { hooks.withLock { $0.changed }?(sample.playing) }
     }
 
-    public var isPlaying: Bool { history.withLock { $0.isPlaying } }
-    /// The user is in a call: then only the name counts, not even "pause" or "next tab" without it.
-    var isInCall: Bool { history.withLock { $0.isPlaying && $0.intervals.last?.isCall == true } }
+    /// While Benson takes notes only its name counts, as in a call. What was said during them is judged so afterwards too.
+    private let notes = OSAllocatedUnfairLock<PlaybackInterval?>(initialState: nil)
+    private var areNotesTaken: Bool { notes.withLock { $0.map { $0.end == nil } ?? false } }
 
-    public func playback() -> [PlaybackInterval] { history.withLock { $0.intervals } }
+    func notesAreTaken(_ areTaken: Bool, now: Double = ProcessInfo.processInfo.systemUptime) {
+        guard areTaken != areNotesTaken else { return }
+        notes.withLock { notes in
+            if areTaken {
+                notes = PlaybackInterval(start: now)
+                notes?.isCall = true
+            } else {
+                notes?.end = now
+            }
+        }
+        if !history.withLock({ $0.isPlaying }) { hooks.withLock { $0 }.changed?(areTaken) }
+    }
+
+    public var isPlaying: Bool { areNotesTaken || history.withLock { $0.isPlaying } }
+    /// The user is in a call: then only the name counts, not even "pause" or "next tab" without it.
+    var isInCall: Bool { areNotesTaken || history.withLock { $0.isPlaying && $0.intervals.last?.isCall == true } }
+
+    public func playback() -> [PlaybackInterval] {
+        let played = history.withLock { $0.intervals }
+        guard let notes = notes.withLock({ $0 }), (notes.end ?? .infinity) > ProcessInfo.processInfo.systemUptime - 60 else { return played }
+        return notes.end == nil ? played + [notes] : [notes] + played
+    }
 }
 
 // MARK: - Core Audio
@@ -501,6 +551,12 @@ final class AudioOutputProbe: @unchecked Sendable {
     static func isSomethingPlaying() -> Bool {
         guard #available(macOS 14.2, *) else { return MediaPlaybackMonitor.shared.isPlaying }
         return isSomethingPlaying(runningOutputs(), ownPID: ProcessInfo.processInfo.processIdentifier)
+    }
+
+    /// Whether there is a call at this moment. Before macOS 14.2 nobody can say.
+    static func isInCall() -> Bool {
+        guard #available(macOS 14.2, *) else { return false }
+        return call(in: runningOutputs(), ownPID: ProcessInfo.processInfo.processIdentifier) != nil
     }
 
     /// An app that listens as well is in a call, and there "mute" means Benson, which hears the call.

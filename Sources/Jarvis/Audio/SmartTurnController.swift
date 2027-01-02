@@ -302,11 +302,16 @@ public final class SmartTurnController: @unchecked Sendable {
     /// shortens the wait; nothing here ever lengthens it. On the voice regression corpus a low verdict
     /// came on about one finished command in ten and made each wait about 0.6 s longer, while the
     /// mid-sentence cuts it prevented were few, so waiting longer is left to the text timing alone.
-    public static func targetSilenceMs(baseMs: Int, probability: Float, partial: String) -> Int {
+    /// `atLeastMs`: nothing is shortened further than this.
+    public static func targetSilenceMs(baseMs: Int, probability: Float, partial: String, atLeastMs: Int = 0) -> Int {
         guard judges(partial: partial) else { return baseMs }
         let adjusted = Int(adjustedSilenceMs(baseMs: Double(baseMs), probability: probability).rounded())
-        return min(baseMs, adjusted)
+        return min(baseMs, max(adjusted, atLeastMs))
     }
+
+    /// The least to wait when what is said after the pause could not be added any more. Between two words, and within one ("not
+    /// sheets"), it is quiet for up to a quarter of a second.
+    static let withoutARestMs = 340
 
     /// Maps a Smart Turn end-of-turn probability onto an adjusted silence endpoint threshold (ms).
     /// - High confidence finished (`>= 0.72`): fires quickly (`160 ms`) without waiting out the full timer.

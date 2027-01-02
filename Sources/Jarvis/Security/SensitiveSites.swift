@@ -24,7 +24,7 @@ public enum SensitiveSites {
     public static func refusal(for match: Match) -> String {
         switch match {
         case .builtIn: return "\(AssistantName.current) doesn't work on bank or password manager sites."
-        case .hiddenByUser: return "\(AssistantName.current) doesn't work on sites you hide in Privacy & Safety."
+        case .hiddenByUser: return "\(AssistantName.current) doesn't work on sites you hide in Privacy."
         }
     }
 

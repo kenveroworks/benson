@@ -41,6 +41,8 @@ internal interface IInputMonitor : IDisposable
     event Action<PointD>? HumanButtonPressed;
     /// <summary>A person turned the wheel. Not every desktop tells.</summary>
     event Action? HumanWheelTurned { add { } remove { } }
+    /// <summary>While the user shows Benson a task: everything a person does, in order. Null ends it. False on a desktop that does not tell.</summary>
+    bool WatchHands(Action<Benson.Core.Brain.HandMove>? tell) => false;
     /// <summary>When a key, a button, the wheel or the pointer last moved, by a person or a program, in the time of <see cref="Environment.TickCount64"/>. 0 when nothing was seen.</summary>
     long LastInputAt => 0;
     /// <summary>How many times something was put on the clipboard. Null when the desktop does not tell.</summary>

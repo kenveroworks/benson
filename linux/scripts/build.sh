@@ -24,6 +24,29 @@ if [[ "${GITHUB_REF_NAME:-}" =~ ^v([0-9]+\.[0-9]+(\.[0-9]+)?)$ ]]; then
   VERSION_ARGS+=("-p:Version=${BASH_REMATCH[1]}")
 fi
 
+# TinyASR understands the languages picked in Settings (Benson.Core/Audio/TinySpeech.cs). It is the only part that needs
+# Rust: without it Benson is built without that setting, but never released that way.
+TINYASR="$ROOT/../third_party/tinyasr"
+TINYASR_OUT="$TINYASR/target/benson/$RID"
+rm -rf "$TINYASR_OUT"
+case "$RID" in
+  linux-x64) RUST_TARGET=x86_64-unknown-linux-gnu; RUST_LINKER=x86_64-linux-gnu-gcc ;;
+  linux-arm64) RUST_TARGET=aarch64-unknown-linux-gnu; RUST_LINKER=aarch64-linux-gnu-gcc ;;
+esac
+[ "$(uname -m)" = "${RUST_TARGET%%-*}" ] && RUST_LINKER=cc
+if command -v cargo >/dev/null && command -v "$RUST_LINKER" >/dev/null; then
+  command -v rustup >/dev/null && rustup target add "$RUST_TARGET" >/dev/null 2>&1 || true
+  (cd "$TINYASR" && RUSTFLAGS="--remap-path-prefix=$(cd "$ROOT/.." && pwd)=benson --remap-path-prefix=$HOME=home -C strip=symbols -C linker=$RUST_LINKER" \
+    cargo rustc --release --locked --features c-api --lib --crate-type cdylib --target "$RUST_TARGET")
+  mkdir -p "$TINYASR_OUT"
+  cp "$TINYASR/target/$RUST_TARGET/release/libtinyasr.so" "$TINYASR_OUT/"
+elif [[ "${GITHUB_REF_NAME:-}" == v[0-9]* ]]; then
+  echo "A release needs Rust and $RUST_LINKER for third_party/tinyasr." >&2
+  exit 1
+else
+  echo "No Rust or no $RUST_LINKER here, so the setting \"Language you speak\" is left out." >&2
+fi
+
 OUT="$ROOT/dist/Benson-$RID"
 rm -rf "$OUT"
 dotnet publish src/Benson.Linux/Benson.Linux.csproj \

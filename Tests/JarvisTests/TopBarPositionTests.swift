@@ -331,10 +331,12 @@ final class TopBarPositionTests: XCTestCase {
         XCTAssertEqual(StatusPillController.fullBarWidth(mode: .working, notchWidth: 185, isPaused: false, isNotchWide: true), 185, "Listening and working: the same width")
         XCTAssertEqual(StatusPillController.fullBarWidth(mode: .undoChip, notchWidth: 185, isPaused: false, isNotchWide: true), 185, "Undo: the same width")
         XCTAssertEqual(StatusPillController.fullBarWidth(mode: .undoChip, notchWidth: 0, isPaused: false), 264)
+        XCTAssertEqual(StatusPillController.fullBarWidth(mode: .noting, notchWidth: 185, isPaused: false, isNotchWide: true), 185, "Taking notes and talking live: the same width")
+        XCTAssertEqual(StatusPillController.fullBarWidth(mode: .noting, notchWidth: 0, isPaused: false), 264)
         func fits(_ mode: UnifiedBarDisplayMode, paused: Bool = false, error: Bool = false, guiding: Bool = false) -> Bool {
             StatusPillController.fitsNotch(mode: mode, isPaused: paused, hasError: error, isGuiding: guiding)
         }
-        XCTAssertTrue(fits(.ready(isOpenMic: true)) && fits(.working) && fits(.undoChip))
+        XCTAssertTrue(fits(.ready(isOpenMic: true)) && fits(.working) && fits(.noting) && fits(.undoChip))
         XCTAssertFalse(fits(.working, paused: true) || fits(.working, error: true) || fits(.working, guiding: true) || fits(.typing(isSteering: false)))
         XCTAssertEqual(StatusPillController.fullBarWidth(mode: .typing(isSteering: false), notchWidth: 185, isPaused: false), NotchBarLayout.barWidth)
         XCTAssertEqual(StatusPillController.fullBarWidth(mode: .working, notchWidth: 0, isPaused: true), 344)

@@ -41,3 +41,4 @@ Library/
 # Speech recognition evaluation data and your own recordings (never committed)
 TestData/
 __pycache__/
+third_party/*/target/

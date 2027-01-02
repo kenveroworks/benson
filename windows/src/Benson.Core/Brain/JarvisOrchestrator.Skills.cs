@@ -79,7 +79,7 @@ public sealed partial class JarvisOrchestrator
     /// <returns>Whether that was all of it.</returns>
     private async Task<bool> AnsweredAboutSkillsAsync(string command, bool fromOpenSession, RunTracker run, CancellationToken ct)
     {
-        if (Skills is not { } skills || SkillIsRunning) return false;
+        if (Skills is not { } skills || SkillIsRunning || skills.IsLearning(command)) return false;
         string? app = IsFrontmostProtectedOrPrivacyBlocked(out var front, _state.ExcludedAppNameSet()) ? null : front.AppName;
         bool isHandedOver = false;
         _instantIsTold = false;
@@ -113,7 +113,7 @@ public sealed partial class JarvisOrchestrator
     private bool LeavesToSkillTalk(string command) => Skills is { } skills && !SkillIsRunning && skills.LeavesToModel(command, _state.WakeWord);
 
     /// <summary>What the model is told about skills in this turn. Nothing for words that nobody said.</summary>
-    private string? SkillNote(string? words) => words is null ? null : Skills?.NoteFor(words);
+    private string? SkillNote(string? words) => words is null ? null : Notes(Notes(Skills?.NoteFor(words), WatchingNote(words)), NotesHint(words));
 
     /// <summary>`save_skill`: the user described a skill, and the model wrote its steps.</summary>
     private async Task<SingleExecResult> SaveDescribedSkillAsync(ActionStep step)
@@ -126,6 +126,12 @@ public sealed partial class JarvisOrchestrator
             said = WordsThatCountLocked(TimeSpan.MaxValue);
         }
         if (Skills is not { } skills || !isTheirs || IsDoingSkillSteps) return new(false, "not saved: the user did not ask for a skill");
+        if (step.Text?.Trim() is "watch" && string.IsNullOrWhiteSpace(step.ArgumentsJson))
+        {
+            string watching = BeginShowing(said.LastOrDefault() ?? string.Empty, skills);
+            lock (_lock) _skillReply = watching;
+            return new(true, $"told the user: {watching}");
+        }
         var made = await skills.SaveDescribedAsync(step.Target ?? step.Label, step.ArgumentsJson, said, _tools.DefaultBrowserName(), _state.WakeWord, BrowserUrlHelpers.CanonicalAppName).ConfigureAwait(false);
         lock (_lock) _skillReply = made.Reply;
         return new(made.Reply is not null, made.Detail);
@@ -246,7 +252,7 @@ public sealed partial class JarvisOrchestrator
         lock (_lock) _skillTakeover = takeover;
         try
         {
-            await RunCommandPipelineAsync(run.TaskId, handoff.PlannerCommand, fromOpenSession: false, openWav: null, matchingDraft: null, skipTier0: false,
+            await RunCommandPipelineAsync(run.TaskId, handoff.PlannerCommand, fromOpenSession: false, matchingDraft: null, skipTier0: false,
                 shouldSettleScroll: false, address: null, startedNameCheck: null, run, ct, handoff: handoff).ConfigureAwait(false);
         }
         finally

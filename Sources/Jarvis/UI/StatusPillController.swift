@@ -39,6 +39,10 @@ public enum UnifiedBarDisplayMode: Equatable, Sendable {
     case typing(isSteering: Bool)
     case undoChip
     case working
+    /// Benson watches the user do a task. It says so all the while.
+    case showing
+    /// Benson takes notes, or the user talks with a live model: one line and one button.
+    case noting
 }
 
 /// Floating panel that stays non-activating and non-key while resting, listening, or working,
@@ -101,6 +105,11 @@ private final class UnifiedBarState: ObservableObject {
     @Published var isVisible: Bool = false
     @Published var isPresented: Bool = false
     @Published var isTyping: Bool = false
+    /// The to-do list is under the bar, and its line for a new one has the keyboard.
+    @Published var showsToDos: Bool = false
+    @Published var isWritingToDo: Bool = false
+    /// The line under the bar, and under the list while that shows.
+    @Published var tip: Tip?
     @Published var isSteeringMode: Bool = false
     @Published var inputText: String = ""
     @Published var placeholder: String = "Ask \(AssistantName.current) anything…"
@@ -183,6 +192,8 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
         let barRect: CGRect
         /// The confirmation card or background tab preview next to the bar, if one is showing.
         let cardRect: CGRect?
+        /// The to-do list, which goes on where the bar ends.
+        let listRect: CGRect?
         let opensAbove: Bool
         let form: TopBarForm
         /// Where the pointer counts as being on the bar (it keeps the full bar open).
@@ -228,8 +239,10 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
     private var pointer: PointerSession?
     private var mouseUpMonitor: Any?
     private var layout: BarLayout?
-    private var measuredConfirmCard: (pending: PendingConfirmation, reply: String?, canSay: Bool, height: CGFloat)?
+    private var measuredConfirmCard: (pending: PendingConfirmation, reply: String?, canSay: Bool, edited: String?, height: CGFloat)?
     private var measuredUpdateCard: (card: UpdateCard, height: CGFloat)?
+    private var measuredToDos: (content: ToDoCard.Content, height: CGFloat)?
+    private var measuredTip: (tip: Tip, width: CGFloat, height: CGFloat)?
     private var lastAnnouncedRestFrame: CGRect?
     private var previousApp: NSRunningApplication?
     private var commandHistory: [String] = []
@@ -439,11 +452,15 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
         pausedByUserTakeover: Bool,
         isGuideActive: Bool,
         isMuted: Bool = false,
-        note: String? = nil
+        note: String? = nil,
+        isBeingShown: Bool = false,
+        isNoting: Bool = false,
+        isListAskedFor: Bool = false
     ) -> UnifiedBarDisplayMode {
         if isTyping {
             return .typing(isSteering: isSteeringTyping)
         }
+        if isBeingShown || isNoting, !hasPendingConfirmation { return isBeingShown ? .showing : .noting }
         if showsUndoChipOnly(
             phase: phase,
             canUndoLastTask: canUndoLastTask,
@@ -479,8 +496,8 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
             return .ready(isOpenMic: true)
         }
         if note != nil || isMuted { return .ready(isOpenMic: false) }
-        // Off is off: the bar goes too.
-        return alwaysShowCommandBar && isListeningEnabled ? .ready(isOpenMic: false) : .hidden
+        // Off is off: the bar goes too, unless the user asks for the list under it.
+        return isListAskedFor || alwaysShowCommandBar && isListeningEnabled ? .ready(isOpenMic: false) : .hidden
     }
 
     /// Left edge of the panel for a placement on a given screen.
@@ -511,7 +528,8 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
         switch mode {
         case .typing: return NotchBarLayout.barWidth
         case .working where isPaused: return pausedRowWidth
-        case .working, .ready, .hidden, .undoChip: return isNotchWide ? notchWidth : resting
+        case .showing: return max(showingRowWidth, resting)
+        case .working, .noting, .ready, .hidden, .undoChip: return isNotchWide ? notchWidth : resting
         }
     }
 
@@ -519,11 +537,14 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
     /// more buttons.
     nonisolated static func fitsNotch(mode: UnifiedBarDisplayMode, isPaused: Bool, hasError: Bool, isGuiding: Bool) -> Bool {
         switch mode {
-        case .ready, .hidden, .undoChip: return true
+        case .noting, .ready, .hidden, .undoChip: return true
         case .working: return !isPaused && !hasError && !isGuiding
-        case .typing: return false
+        case .typing, .showing: return false
         }
     }
+
+    /// The dot, "Watching, 12 steps" and two buttons.
+    nonisolated static let showingRowWidth: CGFloat = 320
 
     /// The screen the user is working on: the one under the mouse, else the main one.
     public nonisolated static func screenFrameInUse(mouseLocation: NSPoint, screenFrames: [NSRect]) -> NSRect? {
@@ -538,6 +559,9 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
     public var isCommandBarVisible: Bool {
         barState.isTyping && (panel?.isVisible ?? false)
     }
+
+    /// The keyboard writes to Benson: in its bar, or in a window of its own.
+    var isTypedIn: Bool { isCommandBarVisible || NSApplication.shared.keyWindow != nil }
 
     public func start(appState: AppState) {
         cancellables.removeAll()
@@ -576,11 +600,40 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
             }
             .store(in: &cancellables)
 
+        MessageDraft.shared.$words
+            .removeDuplicates()
+            .dropFirst()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] words in self?.draftChanged(isOpen: words != nil) }
+            .store(in: &cancellables)
+
+        appState.$showing
+            .removeDuplicates()
+            .combineLatest(appState.$notes.removeDuplicates())
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _, _ in
+                self?.sync(appState: appState)
+            }
+            .store(in: &cancellables)
+
         BarDrop.shared.$items
             .combineLatest(BarDrop.shared.$isOver, BarDrop.shared.$inUse)
             .dropFirst()
             .receive(on: RunLoop.main)
             .sink { [weak self] _, _, _ in self?.sync(appState: appState) }
+            .store(in: &cancellables)
+
+        // The list changes first and tells afterwards, so this waits for the next turn.
+        ToDoList.shared.objectWillChange
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.sync(appState: appState) }
+            .store(in: &cancellables)
+
+        appState.$idea
+            .removeDuplicates()
+            .dropFirst()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.sync(appState: appState) }
             .store(in: &cancellables)
 
         // At once when the setup was done before, else at its end.
@@ -746,6 +799,7 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
         let now = ProcessInfo.processInfo.systemUptime
         var situation = TalkShortcut.Situation()
         situation.isTyping = isCommandBarVisible
+        situation.isBeingShown = ShowingDesk.shared.isOn
         situation.canListen = AudioInputDevices.defaultInputDeviceID() != nil
             && ![.denied, .restricted].contains(AVCaptureDevice.authorizationStatus(for: .audio))
         situation.isAsking = state.phase == .confirming || state.pendingConfirmation != nil
@@ -779,6 +833,8 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
 
     public func showCommandBar(preferredPreviousApp: NSRunningApplication? = nil) {
         let appState = AppState.shared
+        // The keyboard can only be in one of the two.
+        MessageDraft.shared.words = nil
         // Remember whatever app the user was working in BEFORE taking keyboard focus to type.
         if let preferredPreviousApp {
             previousApp = preferredPreviousApp
@@ -805,6 +861,7 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
         historyIndex = nil
         draftBeforeHistory = ""
         barState.isTyping = true
+        barState.isWritingToDo = false
         barState.focusTrigger += 1
 
         sync(appState: appState)
@@ -820,6 +877,7 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
     }
 
     private var lastShortcutPress = -Double.infinity
+    private var wasDraftOpen = false
 
     /// Set by the snapshot tests: typing opens without taking keyboard focus.
     var isRenderingSnapshot = false
@@ -847,8 +905,112 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
     }
 
     public func windowDidResignKey(_ notification: Notification) {
+        stopWritingToDo(restoreFocus: false)
         guard barState.isTyping else { return }
         hideCommandBar(restoreFocus: false)
+    }
+
+    // MARK: - The to-do list under the bar
+
+    /// Whether it shows now. A question, dropped files and news take its place.
+    private func showsToDos(_ appState: AppState) -> Bool {
+        ToDoList.shared.isShown && appState.questionOnScreen == nil && BarDrop.shared.shown.isEmpty && (appState.updateCard == nil || barState.isTyping)
+    }
+
+    private func toDoHeight(width: CGFloat) -> CGFloat {
+        let list = ToDoList.shared
+        let content = ToDoCard.Content(tasks: list.tasks, isFolded: list.isFolded, isWriting: barState.isWritingToDo, width: width)
+        if let measured = measuredToDos, measured.content == content { return measured.height }
+        let height = ToDoCard.height(content)
+        measuredToDos = (content, height)
+        return height
+    }
+
+    /// What it is to say now. A question, an answer, news and dropped files come first, and a task that waits for its user is no time to read.
+    private func tip(_ appState: AppState) -> Tip? {
+        appState.questionOnScreen == nil && appState.replyCardText == nil && appState.updateCard == nil && BarDrop.shared.shown.isEmpty && !appState.pausedByUserTakeover && !barState.isTyping
+            ? appState.idea : nil
+    }
+
+    /// How far it goes on from what is above it.
+    private func tipHeight(_ tip: Tip, width: CGFloat) -> CGFloat {
+        if let measured = measuredTip, measured.tip == tip, measured.width == width { return measured.height }
+        let height = TipLine.gap + TipLine.height(tip.text, button: tip.button, width: width)
+        measuredTip = (tip, width, height)
+        return height
+    }
+
+    fileprivate func toDoAction(_ action: ToDoCard.Action) {
+        if isCurrentEventSynthetic() { return triggerSyntheticClickBackoff() }
+        let list = ToDoList.shared
+        switch action {
+        case .toggle(let id): list.toggle(id)
+        case .delete(let id): list.remove(id)
+        case .fold(let isFolded):
+            stopWritingToDo(restoreFocus: true)
+            list.fold(isFolded)
+        case .startWriting: writeToDo()
+        case .add(let words):
+            // Return on an empty line ends the writing. After a line the next one can follow.
+            let isAdded = !words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && list.add(words).isFound
+            if !isAdded || list.open >= ToDoList.most { stopWritingToDo(restoreFocus: true) }
+        case .stopWriting: stopWritingToDo(restoreFocus: true)
+        }
+    }
+
+    /// The user clicked into the message on its card, writes there, or leaves it as it was.
+    fileprivate func messageEdit(_ edit: MessageEdit) {
+        let draft = MessageDraft.shared
+        switch edit {
+        case .begin:
+            // Benson's own clicks never change a message on its card.
+            if isCurrentEventSynthetic() { return triggerSyntheticClickBackoff() }
+            guard !draft.isOpen, let card = AppState.shared.pendingConfirmation, card.isMessage else { return }
+            if barState.isTyping { hideCommandBar(restoreFocus: false) }
+            if let front = NSWorkspace.shared.frontmostApplication, front.bundleIdentifier != Bundle.main.bundleIdentifier { previousApp = front }
+            draft.words = card.commandPreview
+            guard let panel, !isRenderingSnapshot else { return }
+            panel.allowsKeyFocus = true
+            NSApp.activate(ignoringOtherApps: true)
+            panel.comeForward(withKeyboard: true)
+        case .change(let words):
+            if draft.isOpen { draft.words = words }
+        case .leave:
+            draft.words = nil
+        }
+    }
+
+    /// The draft was opened, changed or closed, by whatever closed it: the card gets its new size, and after the end the app
+    /// with the message has the keyboard again.
+    private func draftChanged(isOpen: Bool) {
+        sync(appState: .shared)
+        defer { wasDraftOpen = isOpen }
+        guard wasDraftOpen, !isOpen, !barState.isTyping, !barState.isWritingToDo else { return }
+        let hadKeyboard = panel?.isKeyWindow == true
+        panel?.allowsKeyFocus = false
+        if hadKeyboard { restoreFocus(to: previousApp) }
+    }
+
+    private func writeToDo() {
+        guard !barState.isWritingToDo else { return }
+        if !barState.isTyping, let front = NSWorkspace.shared.frontmostApplication, front.bundleIdentifier != Bundle.main.bundleIdentifier {
+            previousApp = front
+        }
+        barState.isWritingToDo = true
+        sync(appState: .shared)
+        guard let panel, !barState.isTyping, !isRenderingSnapshot else { return }
+        panel.allowsKeyFocus = true
+        NSApp.activate(ignoringOtherApps: true)
+        panel.comeForward(withKeyboard: true)
+    }
+
+    private func stopWritingToDo(restoreFocus: Bool) {
+        guard barState.isWritingToDo else { return }
+        barState.isWritingToDo = false
+        sync(appState: .shared)
+        guard !barState.isTyping else { return }
+        panel?.allowsKeyFocus = false
+        if restoreFocus { self.restoreFocus(to: previousApp) }
     }
 
     private func restoreFocus(to app: NSRunningApplication?) {
@@ -974,7 +1136,7 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
             rect = panel.frame
         } else {
             // Just the bar and what lies on it, so clicks beside it never trigger needless dodges.
-            let shown = BarDrop.shared.shown.isEmpty ? layout.barRect : layout.barRect.union(layout.cardRect ?? layout.barRect)
+            let shown = (BarDrop.shared.shown.isEmpty ? layout.barRect : layout.barRect.union(layout.cardRect ?? layout.barRect)).union(layout.listRect ?? layout.barRect)
             rect = shown.insetBy(dx: -8, dy: -7)
         }
         return Self.cgRect(fromAppKit: rect, primaryHeight: primaryH)
@@ -1042,7 +1204,7 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
     public struct Anchor: Equatable, Sendable {
         /// The display, in AppKit screen coordinates.
         public let screenFrame: CGRect
-        /// The full bar at rest, in AppKit screen coordinates.
+        /// The full bar at rest and the to-do list at it, in AppKit screen coordinates.
         public let barFrame: CGRect
         /// The bar is in the lower half of its display, so cards open above it.
         public let opensAbove: Bool
@@ -1051,7 +1213,7 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
     /// The bar's place on the display it is on, or would appear on. Nil without displays.
     public func currentAnchor(appState: AppState = .shared) -> Anchor? {
         if let layout, panel?.isVisible == true {
-            return Anchor(screenFrame: layout.screen.frame, barFrame: layout.restFrame, opensAbove: layout.opensAbove)
+            return Anchor(screenFrame: layout.screen.frame, barFrame: layout.listRect.map(layout.restFrame.union) ?? layout.restFrame, opensAbove: layout.opensAbove)
         }
         guard let placement = resolvePlacement(appState: appState, adoptPinned: false) else { return nil }
         let rest = placement.restFrame
@@ -1126,7 +1288,10 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
             pausedByUserTakeover: appState.pausedByUserTakeover,
             isGuideActive: GuideModeController.shared.isActive,
             isMuted: appState.isMuted,
-            note: appState.barNote ?? appState.activeWatcherSummary ?? appState.updateCard?.title ?? BarDrop.shared.items.first?.name
+            note: appState.barNote ?? appState.activeWatcherSummary ?? appState.updateCard?.title ?? BarDrop.shared.items.first?.name,
+            isBeingShown: appState.showing != nil,
+            isNoting: appState.notes != nil || appState.live != nil,
+            isListAskedFor: ToDoList.shared.keepsBar
         )
     }
 
@@ -1147,7 +1312,7 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
     /// The confirmation card, what was dropped on the bar, the card about an update or the background tab preview, when one shows next to the bar.
     private func cardInfo(for appState: AppState) -> (width: CGFloat, extent: CGFloat)? {
         if let pending = appState.questionOnScreen {
-            return (ConfirmCard.width(for: pending), confirmCardHeight(for: pending) + Self.barFarPadding)
+            return (ConfirmCard.width, confirmCardHeight(for: pending) + Self.barFarPadding)
         }
         if !BarDrop.shared.shown.isEmpty {
             let tray = DropTray.size(BarDrop.shared.shown)
@@ -1171,17 +1336,19 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
 
     /// Measured once per question and answer.
     private func confirmCardHeight(for pending: PendingConfirmation) -> CGFloat {
-        let reply = AppState.shared.cardTalk.words, canSay = AppState.shared.hearsAnswers
-        if let measured = measuredConfirmCard, measured.pending == pending, measured.reply == reply, measured.canSay == canSay {
+        let reply = AppState.shared.cardTalk.words, canSay = AppState.shared.hearsAnswers, edited = pending.isMessage ? MessageDraft.shared.words : nil
+        if let measured = measuredConfirmCard, measured.pending == pending, measured.reply == reply, measured.canSay == canSay, measured.edited == edited {
             return measured.height
         }
         let height = ConfirmCard.height(
             copy: ConfirmCopy(pending),
             canSay: canSay,
             canAlwaysAllow: pending.canAlwaysAllow,
-            reply: reply
+            sendsTo: pending.sendsTo,
+            reply: reply,
+            edited: edited
         )
-        measuredConfirmCard = (pending, reply, canSay, height)
+        measuredConfirmCard = (pending, reply, canSay, edited, height)
         return height
     }
 
@@ -1557,7 +1724,8 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
             spot: placement.spot,
             hasNotch: placement.hasNotch
         )
-        formInputsBase.hasNote = appState.isMuted || appState.barNote != nil || appState.activeWatcherSummary != nil || appState.updateCard != nil
+        let hasToDos = showsToDos(appState), isListOpen = hasToDos && !ToDoList.shared.isFolded
+        formInputsBase.hasNote = isListOpen || appState.isMuted || appState.barNote != nil || appState.activeWatcherSummary != nil || appState.updateCard != nil
             || !BarDrop.shared.shown.isEmpty || BarDrop.shared.isOver
         let activeExpanded = TopBarFormPolicy.needsFullBar(formInputsBase)
         if wasActiveExpanded && !activeExpanded && !isPointerOverBar && collapseHoldTask == nil {
@@ -1579,7 +1747,7 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
         let isPaused = appState.pausedByUserTakeover
         let isResting = appState.phase == .sleeping && appState.pendingConfirmation == nil
         // On a screen with a notch it is as wide as the notch wherever it was moved to.
-        let isNotchWide = placement.hasNotch && Self.fitsNotch(
+        let isNotchWide = placement.hasNotch && !isListOpen && Self.fitsNotch(
             mode: mode, isPaused: isPaused,
             hasError: appState.errorPillLabel != nil && (isResting || appState.phase == .error),
             isGuiding: GuideModeController.shared.isActive && isResting
@@ -1587,6 +1755,12 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
         let fullWidth = Self.fullBarWidth(mode: mode, notchWidth: placement.notchWidth, isPaused: isPaused, isNotchWide: isNotchWide)
         let rowHeight = barState.isTyping ? Self.typingRowHeight : Self.floatingCompactRowHeight
         let card = cardInfo(for: appState)
+        // Part of the full bar: in its small forms the list is away too.
+        let ownListHeight = hasToDos && form == .full ? toDoHeight(width: fullWidth) : 0
+        let tip = form == .full && card == nil ? self.tip(appState) : nil
+        // The line with a tip ends what the bar begins: whatever comes next is after it.
+        let listHeight = ownListHeight + (tip.map { tipHeight($0, width: fullWidth) } ?? 0)
+        if !hasToDos, barState.isWritingToDo { Task { @MainActor [weak self] in self?.stopWritingToDo(restoreFocus: true) } }
 
         // Tucked into the notch at rest, the bar's window hangs from the very top of the screen,
         // and the full bar drops out of the notch to its usual place below the menu bar.
@@ -1607,12 +1781,13 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
                 x: rest.midX - size.width / 2,
                 y: opensAbove ? rest.minY : rest.maxY - size.height,
                 width: size.width,
-                height: size.height
+                height: size.height + listHeight
             )
+            if !opensAbove { content.origin.y -= listHeight }
             if let card {
                 content = content.union(CGRect(
                     x: rest.midX - card.width / 2,
-                    y: opensAbove ? rest.maxY : rest.minY - card.extent,
+                    y: opensAbove ? rest.maxY + listHeight : rest.minY - listHeight - card.extent,
                     width: card.width,
                     height: card.extent
                 ))
@@ -1678,29 +1853,31 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
                 panelHeight = shellSize.height + 4
             } else {
                 edgeInset = barTopInset
-                panelHeight = barTopInset + shellSize.height + Self.barFarPadding + (card.map { 6 + $0.extent } ?? 0)
+                panelHeight = barTopInset + shellSize.height + listHeight + Self.barFarPadding + (card.map { 6 + $0.extent } ?? 0)
             }
             originY = panelTop - panelHeight
             barRect = CGRect(x: barMidX - shellSize.width / 2, y: panelTop - edgeInset - shellSize.height,
                              width: shellSize.width, height: shellSize.height)
         } else if opensAbove {
             edgeInset = Self.barEdgePadding
-            panelHeight = edgeInset + shellSize.height + Self.barFarPadding + (card.map { 6 + $0.extent } ?? 0)
+            panelHeight = edgeInset + shellSize.height + listHeight + Self.barFarPadding + (card.map { 6 + $0.extent } ?? 0)
             originY = rest.minY - edgeInset
             barRect = CGRect(x: barMidX - shellSize.width / 2, y: rest.minY, width: shellSize.width, height: shellSize.height)
         } else {
             edgeInset = Self.barEdgePadding
-            panelHeight = edgeInset + shellSize.height + Self.barFarPadding + (card.map { 6 + $0.extent } ?? 0)
+            panelHeight = edgeInset + shellSize.height + listHeight + Self.barFarPadding + (card.map { 6 + $0.extent } ?? 0)
             originY = rest.maxY + edgeInset - panelHeight
             barRect = CGRect(x: barMidX - shellSize.width / 2, y: rest.maxY - shellSize.height, width: shellSize.width, height: shellSize.height)
         }
+        let listRect: CGRect? = listHeight == 0 ? nil
+            : CGRect(x: barRect.minX, y: opensAbove && !notchLayout ? barRect.maxY : barRect.minY - listHeight, width: barRect.width, height: listHeight)
         if let card {
             let cardMidX = rest.midX + cardOffset
             let cardW = min(card.width + 8, panelWidth)
             if opensAbove && !notchLayout {
-                cardRect = CGRect(x: cardMidX - cardW / 2, y: barRect.maxY + 6, width: cardW, height: max(80, card.extent - Self.barFarPadding))
+                cardRect = CGRect(x: cardMidX - cardW / 2, y: barRect.maxY + listHeight + 6, width: cardW, height: max(80, card.extent - Self.barFarPadding))
             } else {
-                let top = barRect.minY - 6
+                let top = barRect.minY - listHeight - 6
                 cardRect = CGRect(x: cardMidX - cardW / 2, y: top - max(80, card.extent - Self.barFarPadding), width: cardW, height: max(80, card.extent - Self.barFarPadding))
             }
         } else {
@@ -1713,6 +1890,7 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
         // out of, so the pointer resting on the notch does not shut the bar it just opened.
         var hoverZone = barRect
         if let cardRect { hoverZone = hoverZone.union(cardRect) }
+        if let listRect { hoverZone = hoverZone.union(listRect) }
         if notchLayout {
             let notchSize = TopBarFormPolicy.size(for: .notch, fullSize: .zero, notchWidth: placement.notchWidth,
                                                   notchHeight: placement.notchHeight, topBleed: placement.topBleed)
@@ -1730,6 +1908,8 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
         if barState.topBleed != placement.topBleed { barState.topBleed = placement.topBleed }
         if barState.isNotchWide != isNotchWide { barState.isNotchWide = isNotchWide }
         if barState.form != form { barState.form = form }
+        if barState.showsToDos != (ownListHeight > 0) { barState.showsToDos = ownListHeight > 0 }
+        if barState.tip != tip { barState.tip = tip }
         if barState.barEdgeInset != edgeInset { barState.barEdgeInset = edgeInset }
         if barState.opensAbove != opensAbove { barState.opensAbove = opensAbove }
         if barState.leftRoom != roundedLeft { barState.leftRoom = roundedLeft }
@@ -1743,6 +1923,7 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
             panelFrame: frame,
             barRect: barRect,
             cardRect: cardRect,
+            listRect: listRect,
             opensAbove: opensAbove,
             form: form,
             hoverZone: hoverZone
@@ -1784,10 +1965,12 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
         }
         syncConfirmationCardAccessibility(appState: appState)
 
-        if lastAnnouncedRestFrame != rest {
-            lastAnnouncedRestFrame = rest
+        let taken = listRect.map(rest.union) ?? rest
+        if lastAnnouncedRestFrame != taken {
+            lastAnnouncedRestFrame = taken
             HUDOverlayController.shared.topBarDidMove()
             ImageWindow.shared.barDidMove()
+            NoteWindow.shared.barDidMove()
         }
     }
 
@@ -1860,6 +2043,7 @@ public final class StatusPillController: NSObject, NSWindowDelegate {
     /// The bar as drawn and its cards, in screen coordinates, for the snapshot tests.
     var snapshotBarRect: CGRect? { layout?.barRect }
     var snapshotCardRect: CGRect? { layout?.cardRect }
+    var snapshotListRect: CGRect? { layout?.listRect }
 }
 
 // MARK: - Inline Voice Wave (Isolated from AppState)
@@ -1990,6 +2174,8 @@ private struct UnifiedTopBarView: View {
     @ObservedObject var barState: UnifiedBarState
     @ObservedObject var guideController: GuideModeController
     @ObservedObject private var drop = BarDrop.shared
+    @ObservedObject private var toDos = ToDoList.shared
+    @ObservedObject private var draft = MessageDraft.shared
 
     @FocusState private var isFieldFocused: Bool
     @State private var isHoveringReady: Bool = false
@@ -2014,7 +2200,10 @@ private struct UnifiedTopBarView: View {
             pausedByUserTakeover: appState.pausedByUserTakeover,
             isGuideActive: guideController.isActive,
             isMuted: appState.isMuted,
-            note: appState.barNote ?? appState.activeWatcherSummary ?? appState.updateCard?.title ?? BarDrop.shared.items.first?.name
+            note: appState.barNote ?? appState.activeWatcherSummary ?? appState.updateCard?.title ?? BarDrop.shared.items.first?.name,
+            isBeingShown: appState.showing != nil,
+            isNoting: appState.notes != nil || appState.live != nil,
+            isListAskedFor: toDos.keepsBar
         )
     }
 
@@ -2062,11 +2251,13 @@ private struct UnifiedTopBarView: View {
     /// meets the top of the screen like the notch does; elsewhere it is a rounded pill. The radii
     /// animate, so the notch shape morphs into the pill.
     private var barShape: UnevenRoundedRectangle {
-        let top: CGFloat = barState.form == .notch ? 0 : barCornerRadius
+        // The to-do list goes on where the bar ends: together they have the round corners.
+        let top: CGFloat = barState.form == .notch || (barState.showsToDos && barState.opensAbove) ? 0 : barCornerRadius
+        let bottom: CGFloat = barState.showsToDos && !barState.opensAbove ? 0 : barCornerRadius
         return UnevenRoundedRectangle(
             topLeadingRadius: top,
-            bottomLeadingRadius: barCornerRadius,
-            bottomTrailingRadius: barCornerRadius,
+            bottomLeadingRadius: bottom,
+            bottomTrailingRadius: bottom,
             topTrailingRadius: top,
             style: .continuous
         )
@@ -2194,12 +2385,25 @@ private struct UnifiedTopBarView: View {
                 if above {
                     barCards
                 }
-                unifiedBarShell
+                VStack(spacing: 0) {
+                    if above {
+                        tipLine
+                        toDoList
+                    }
+                    unifiedBarShell
+                    if !above {
+                        toDoList
+                        tipLine
+                    }
+                }
                     .offset(x: barOffsetX)
                     .padding(above ? .bottom : .top, barState.barEdgeInset)
                     .animation(barAnimation, value: displayMode)
                     .animation(barAnimation, value: barState.form)
                     .animation(barAnimation, value: barState.isNotchWide)
+                    .animation(barAnimation, value: toDoContent)
+                    .animation(barAnimation, value: barState.showsToDos)
+                    .animation(barAnimation, value: barState.tip)
                 if !above {
                     barCards
                 }
@@ -2242,7 +2446,9 @@ private struct UnifiedTopBarView: View {
             confirmReady = true
         }
         .onExitCommand {
-            if barState.isTyping {
+            if draft.isOpen {
+                StatusPillController.shared.messageEdit(.leave)
+            } else if barState.isTyping {
                 StatusPillController.shared.hideCommandBar(restoreFocus: true)
             }
         }
@@ -2255,7 +2461,7 @@ private struct UnifiedTopBarView: View {
         // SafetyGate Confirm popover unfolds cleanly next to the unified bar.
         if let pending = appState.questionOnScreen {
             confirmPill(pending)
-                .offset(x: barState.offset(forWidth: ConfirmCard.width(for: pending)))
+                .offset(x: barState.offset(forWidth: ConfirmCard.width))
         } else if !drop.shown.isEmpty {
             DropTray(items: drop.shown, isInUse: drop.items.isEmpty)
                 .offset(x: barState.offset(forWidth: DropTray.size(drop.shown).width))
@@ -2277,6 +2483,31 @@ private struct UnifiedTopBarView: View {
                 tabID: appState.backgroundPiPTabID
             )
             .offset(x: barState.offset(forWidth: StatusPillController.backgroundTabCardWidth))
+        }
+    }
+
+    private var toDoContent: ToDoCard.Content {
+        ToDoCard.Content(tasks: toDos.tasks, isFolded: toDos.isFolded, isWriting: barState.isWritingToDo, width: currentFullBarWidth)
+    }
+
+    @ViewBuilder
+    private var toDoList: some View {
+        if barState.showsToDos {
+            ToDoCard(content: toDoContent, radius: barCornerRadius, opensAbove: barState.opensAbove) { StatusPillController.shared.toDoAction($0) }
+                .gesture(barPointerGesture {})
+                .transition(.opacity)
+        }
+    }
+
+    @ViewBuilder
+    private var tipLine: some View {
+        if let tip = barState.tip {
+            TipLine(
+                text: tip.text, button: tip.button, width: currentFullBarWidth,
+                close: { AppState.shared.idea = nil }, press: { AppState.shared.followIdea() }, stopAll: { AppState.shared.showsTips = false }
+            )
+            .padding(barState.opensAbove ? .bottom : .top, TipLine.gap)
+            .transition(.opacity)
         }
     }
 
@@ -2326,6 +2557,8 @@ private struct UnifiedTopBarView: View {
         .overlay {
             barShape
                 .strokeBorder(borderStrokeColor.opacity(barState.form == .notch ? 0 : 1), lineWidth: appState.steeringNotedFlash ? 1.15 : 0.85)
+                // No line between the bar and its list: it lies outside and is cut off.
+                .padding(barState.showsToDos ? (barState.opensAbove ? .top : .bottom) : [], -2)
                 .allowsHitTesting(false)
         }
         .clipShape(barShape)
@@ -2379,6 +2612,10 @@ private struct UnifiedTopBarView: View {
             typingRow(isSteering: isSteering)
         case .undoChip:
             undoRow
+        case .showing:
+            showingRow(appState.showing ?? ShowingSign())
+        case .noting:
+            if let notes = appState.notes { notesRow(notes) } else { liveRow(appState.live ?? LiveSign()) }
         case .working:
             if guideController.isActive && appState.phase == .sleeping && appState.pendingConfirmation == nil && !isErrorState {
                 guideModeRow
@@ -2720,6 +2957,79 @@ private struct UnifiedTopBarView: View {
         .accessibilityLabel(appState.lastTaskUndoSummary.isEmpty ? "Undo last task" : "Undo: \(appState.lastTaskUndoSummary)")
     }
 
+    // MARK: - Benson Watches
+
+    private func showingRow(_ sign: ShowingSign) -> some View {
+        HStack(spacing: 8) {
+            Circle()
+                .fill(sign.isPaused ? Color.white.opacity(0.5) : Color(red: 1.0, green: 0.35, blue: 0.31))
+                .frame(width: 8, height: 8)
+                .accessibilityHidden(true)
+            Text(appState.barNote ?? sign.text)
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(Color.white.opacity(0.92))
+                .lineLimit(1)
+                .contentShape(Rectangle())
+                .onTapGesture { StatusPillController.shared.showCommandBar() }
+                .help("Click to type a remark")
+            Spacer(minLength: 6)
+            showingButton(sign.isPaused ? "Continue" : "Pause", isMain: false) { ShowingDesk.shared.tell(sign.isPaused ? .goOn : .pause) }
+            showingButton("Done", isMain: true) { ShowingDesk.shared.tell(.done) }
+        }
+        .padding(.horizontal, 14)
+        .frame(width: max(StatusPillController.showingRowWidth, StatusPillController.restingBarWidth(notchWidth: barState.notchWidth)))
+        .contextMenu { moveToTopCenterMenuItem }
+    }
+
+    /// The same line while Benson takes notes. Mute is their pause.
+    private func notesRow(_ sign: NoteSign) -> some View {
+        let isOn = !appState.isMuted || sign.isSummingUp
+        return notingRow(sign.text(isMuted: appState.isMuted), icon: BarIcon(isOn ? "pencil.line" : "mic.slash.fill", isOn: isOn)) {
+            if !sign.isSummingUp { showingButton("Done", isMain: true) { NotesDesk.shared.tell(.done) } }
+        }
+    }
+
+    /// The same line while the user talks with a live model.
+    private func liveRow(_ sign: LiveSign) -> some View {
+        let isOn = sign.phase != .connecting && !appState.isMuted
+        return notingRow(sign.text(isMuted: appState.isMuted, doing: appState.liveStatusText), icon: BarIcon(appState.isMuted ? "mic.slash.fill" : "waveform", isOn: isOn, isMoving: isOn)) {
+            showingButton("End", isMain: true) { LiveDesk.shared.end() }
+        }
+    }
+
+    /// As wide as the bar always is: the notch, or its usual width without one.
+    private func notingRow(_ words: String, icon: BarIcon, @ViewBuilder button: () -> some View) -> some View {
+        HStack(spacing: 7) {
+            icon
+            Text(appState.barNote ?? words)
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(Color.white.opacity(0.92))
+                .lineLimit(1)
+                .minimumScaleFactor(barState.isNotchWide ? 0.85 : 1)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+                .onTapGesture { StatusPillController.shared.showCommandBar() }
+                .help(appState.barNote ?? words)
+            button()
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, 8)
+        .frame(width: currentFullBarWidth)
+        .contextMenu { moveToTopCenterMenuItem }
+    }
+
+    private func showingButton(_ title: String, isMain: Bool, act: @escaping () -> Void) -> some View {
+        Button(action: act) {
+            Text(title)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(isMain ? Color.black : Color.white.opacity(0.86))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 3.5)
+                .background(isMain ? Color.white : Color.white.opacity(0.14), in: Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
     // MARK: - Mode 5: Guide Mode Row
 
     private var guideModeRow: some View {
@@ -2817,7 +3127,14 @@ private struct UnifiedTopBarView: View {
             reply: appState.cardTalk.words,
             onDeny: { SafetyGate.shared.answer(approved: false, with: "a click") },
             onAllow: { approveConfirmation(always: false) },
-            onAlwaysAllow: pending.canAlwaysAllow ? { approveConfirmation(always: true) } : nil
+            onAlwaysAllow: pending.canAlwaysAllow ? { approveConfirmation(always: true) } : nil,
+            sendsTo: pending.sendsTo,
+            onSendUnasked: { onlyToday in
+                guard confirmReady && isConfirmationCooldownElapsed() else { return }
+                SafetyGate.shared.sendUnasked(onlyToday: onlyToday)
+            },
+            edited: pending.isMessage && appState.pendingConfirmation != nil ? draft.words : nil,
+            onEdit: { StatusPillController.shared.messageEdit($0) }
         )
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isModal)

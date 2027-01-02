@@ -36,6 +36,8 @@ internal sealed class PortalShortcutsMonitor : IInputMonitor
     {
         ShortcutUse.OnOff => "on-off",
         ShortcutUse.Mute => "mute",
+        ShortcutUse.Notes => "notes",
+        ShortcutUse.VoiceId => "voice-id",
         ShortcutUse.Talk => "command-bar",
         _ => "stop"
     };
@@ -44,6 +46,8 @@ internal sealed class PortalShortcutsMonitor : IInputMonitor
     {
         ShortcutUse.OnOff => "Turn Benson on or off",
         ShortcutUse.Mute => "Mute the microphone",
+        ShortcutUse.Notes => "Take notes of this call, and again for the summary",
+        ShortcutUse.VoiceId => "Turn Voice ID on or off",
         ShortcutUse.Talk => "Talk to Benson (twice to type)",
         _ => "Stop Benson"
     };
@@ -167,7 +171,7 @@ internal sealed class PortalShortcutsMonitor : IInputMonitor
 }
 
 /// <summary>
-/// GNOME custom keyboard shortcuts that run "benson --talk", "--stop", "--on-off" and "--mute", with the keys the user chose.
+/// GNOME custom keyboard shortcuts that run "benson --talk", "--stop", "--on-off", "--mute", "--notes" and "--voice-id", with the keys the user chose.
 /// This is how the shortcuts work on GNOME releases without the GlobalShortcuts portal, and it works on X11 too.
 /// </summary>
 internal static class GnomeShortcuts
@@ -181,7 +185,9 @@ internal static class GnomeShortcuts
         ("benson-command-bar", "Benson: talk", "--talk", ShortcutUse.Talk),
         ("benson-stop", "Benson: stop", "--stop", ShortcutUse.Stop),
         ("benson-on-off", "Benson: turn on or off", "--on-off", ShortcutUse.OnOff),
-        ("benson-mute", "Benson: mute the microphone", "--mute", ShortcutUse.Mute)
+        ("benson-mute", "Benson: mute the microphone", "--mute", ShortcutUse.Mute),
+        ("benson-notes", "Benson: take notes", "--notes", ShortcutUse.Notes),
+        ("benson-voice-id", "Benson: turn Voice ID on or off", "--voice-id", ShortcutUse.VoiceId)
     ];
 
     /// <summary>"&lt;Control&gt;&lt;Alt&gt;b". Empty for what the user wants no key for.</summary>

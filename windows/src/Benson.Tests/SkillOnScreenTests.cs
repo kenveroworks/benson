@@ -56,6 +56,160 @@ public sealed class SkillOnScreenTests
         }
     }
 
+    // ---------------- shown by the user ----------------
+
+    private const string Shown = """[{"op":"press","label":"New invoice","role":"Button","app":"App"},{"op":"look","text":"choose the newest customer in the list"},{"op":"press","label":"Send","role":"Button","app":"App"}]""";
+
+    private static async Task Until(Func<bool> holds, Desk desk)
+    {
+        for (int i = 0; i < 500 && !holds(); i++) await Task.Delay(20);
+        Assert.That(holds(), Is.True, desk.Log());
+    }
+
+    /// <summary>The user presses something themselves.</summary>
+    private static void PressedByHand(Desk desk, params (string Name, int X)[] presses)
+    {
+        desk.On.App.OnTop = at => desk.On.App.Controls.Find(c => c.Frame.Contains(at)) is { } hit ? new(desk.On.App.Pid, desk.On.App.AppName, "app", hit.Role, hit.Title, hit.Frame, false) : null;
+        foreach (var (_, x) in presses) desk.On.Input.Watched!(new(HandMoveKind.Press, Environment.TickCount64, new(x + 5, 105)));
+    }
+
+    private static Desk DeskWithInvoices(Func<int, Piece[]> answer, bool saysYes = true)
+    {
+        var desk = new Desk(answer, saysYes);
+        desk.On.App.Set(Button("New invoice", 100, 100), Button("Anna", 200, 100), Button("Send", 300, 100));
+        return desk;
+    }
+
+    [Test, CancelAfter(60_000)]
+    public async Task ATaskThatIsShownBecomesASkill_OnceTheUserHasReadTheNotes()
+    {
+        using var desk = DeskWithInvoices(n => n switch
+        {
+            1 => [new(0, """{"say":"Is it always the newest customer, and what should I call it?","actions":[],"more_steps":false}""")],
+            2 => [new(0, $$"""{"actions":[{"op":"save_skill","target":"monthly invoice","arguments_json":{{System.Text.Json.JsonSerializer.Serialize(Shown)}}}],"more_steps":false}""")],
+            _ => [new(0, Finished)]
+        });
+        desk.On.Brain.HandleUserCommand("watch me do this", fromOpenSession: false);
+        await Until(() => desk.On.Input.Watched is not null, desk);
+        Assert.That(desk.On.State.Showing, Is.Not.Null);
+        PressedByHand(desk, ("New invoice", 100), ("Anna", 200));
+        // Written to Benson and not spoken: neither the letters nor Enter are part of the task.
+        desk.On.Bar.IsTyping = true;
+        desk.On.Input.Watched!(new(HandMoveKind.Typed, Environment.TickCount64));
+        desk.On.Input.Watched!(new(HandMoveKind.Keys, Environment.TickCount64, Keys: ["enter"]));
+        desk.On.Bar.IsTyping = false;
+        desk.On.Brain.HandleUserCommand("I always take the newest one", fromOpenSession: true);
+        PressedByHand(desk, ("Send", 300));
+        await Until(() => desk.On.State.Showing is { Steps: 3 }, desk);
+        Assert.That(desk.On.Model.Requests, Is.Zero);
+
+        var first = new TaskCompletionSource<TaskRunSummary>(TaskCreationOptions.RunContinuationsAsynchronously);
+        desk.On.Brain.TaskFinished += t => first.TrySetResult(t);
+        desk.On.Brain.HandleUserCommand("okay, done", fromOpenSession: true);
+        await first.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        Assert.That(desk.On.Input.Watched, Is.Null);
+        Assert.That(desk.On.State.Showing, Is.Null);
+        Assert.That(desk.On.Questions.Single(), Is.EqualTo("Learn this task?"));
+        Assert.That(desk.On.Shown.Single(), Does.Contain("New invoice").And.Contain("I always take the newest one"));
+        Assert.That(desk.On.Model.Asked(1), Does.Contain("shown_task").And.Contain("I always take the newest one"));
+
+        await desk.Say("yes the newest one, and call it monthly invoice");
+        Assert.That(desk.On.Model.Asked(2), Does.Contain("shown_task"), desk.Log());
+        var saved = desk.Store.Lookup("monthly invoice");
+        Assert.That(saved?.Steps.Select(static s => s.Op), Is.EqualTo(new[] { "press", "look", "press" }), desk.Log());
+        Assert.That(desk.On.Replies.Last(), Is.EqualTo("Saved \u201Cmonthly invoice\u201D. Want me to do it once now, while you watch?"), "the steps were on the card");
+        Assert.That(desk.On.Questions.Skip(1), Is.EqualTo(new[] { "Save the skill \u201Cmonthly invoice\u201D?" }), "what it learned is shown, whoever gave the name");
+
+        await desk.Say("open the settings of this app please");
+        Assert.That(desk.On.Model.Asked(desk.On.Model.Requests), Does.Not.Contain("I always take the newest one\\\""), "the notes are gone once the skill is saved");
+    }
+
+    [Test, CancelAfter(60_000)]
+    public async Task ASkillTheModelNamed_IsShownStepByStep_AndCanStillBeChanged()
+    {
+        using var desk = DeskWithInvoices(_ => [new(0, $$"""{"actions":[{"op":"save_skill","target":"newest customer","arguments_json":{{System.Text.Json.JsonSerializer.Serialize(Shown)}}}],"more_steps":false}""")]);
+        desk.Store.Save("bill somebody", [new("look") { Command = "take the row at the very top" }]);
+        desk.On.Brain.HandleUserCommand("watch me do this", fromOpenSession: false);
+        await Until(() => desk.On.Input.Watched is not null, desk);
+        PressedByHand(desk, ("New invoice", 100), ("Send", 300));
+        await Until(() => desk.On.State.Showing is { Steps: 2 }, desk);
+        desk.On.Brain.TellShowing(ShowingOrder.Done);
+        await Until(() => desk.On.Questions.Count == 2, desk);
+        Assert.That(desk.On.Model.Asked(1), Does.Contain("bill somebody").And.Not.Contain("at the very top"), "what an older skill does would get mixed up with what was shown");
+        Assert.That(desk.On.Questions.Last(), Is.EqualTo("Save the skill \u201Cnewest customer\u201D?"));
+        Assert.That(desk.On.Shown.Last().Split('\n'), Has.Length.EqualTo(3).And.One.EqualTo("2. Choose the newest customer in the list"));
+        await Until(() => desk.On.Replies.Any(static r => r.Contains("Want me to do it once now")), desk);
+
+        // The same again, and this time the user does not like it yet.
+        desk.On.Brain.HandleUserCommand("watch me do this", fromOpenSession: false);
+        await Until(() => desk.On.Input.Watched is not null, desk);
+        PressedByHand(desk, ("New invoice", 100), ("Send", 300));
+        await Until(() => desk.On.State.Showing is { Steps: 2 }, desk);
+        desk.On.WhenQuestion("Save the skill", yes: false);
+        desk.On.Brain.TellShowing(ShowingOrder.Done);
+        await Until(() => desk.On.Replies.Any(static r => r.Contains("Tell me what to change")), desk);
+        int before = desk.On.Model.Requests;
+        await desk.Say("leave out the first step");
+        Assert.That(desk.On.Model.Asked(before + 1), Does.Contain("shown_task"));
+    }
+
+    [Test, CancelAfter(60_000)]
+    public async Task TheNameOfASkillWithMoreAroundIt_BringsItsStepsToTheModel()
+    {
+        using var desk = new Desk();
+        desk.Store.Save("meeting note", [new("open_app") { App = "Notepad", Target = "Notepad" }, new("look") { Command = "write the name of the person" }]);
+        await desk.Say("write a meeting note for Tom");
+        Assert.That(desk.On.Model.Asked(1), Does.Contain("SAVED SKILL:").And.Contain("write the name of the person"));
+        await desk.Say("write a note for the meeting with Tom");
+        Assert.That(desk.On.Model.Asked(2), Does.Not.Contain("write the name of the person"));
+    }
+
+    [Test]
+    public void WhatWasSaidToStartASkill_IsThereForTheStepsThatNeedIt()
+    {
+        static string Planned(string said) => new SkillHandoff("meeting note", [new("look") { Command = "write the name of the person" }], 0, "it needs a look", said: said).PlannerCommand;
+        Assert.That(Planned("run the meeting note for Tom"), Does.Contain("\u201Crun the meeting note for Tom\u201D"));
+        Assert.That(Planned("run meeting note"), Does.Not.Contain("started it with"));
+    }
+
+    [Test, CancelAfter(60_000)]
+    public async Task ANoAtTheNotes_SendsNothingAnywhere()
+    {
+        using var desk = DeskWithInvoices(_ => [new(0, Finished)], saysYes: false);
+        desk.On.Brain.HandleUserCommand("let me show you how I do my invoices", fromOpenSession: false);
+        await Until(() => desk.On.Input.Watched is not null, desk);
+        PressedByHand(desk, ("New invoice", 100));
+        await Until(() => desk.On.State.Showing is { Steps: 1 }, desk);
+        desk.On.Brain.TellShowing(ShowingOrder.Done);
+        await Until(() => desk.On.Replies.Any(static r => r.Contains("threw the notes away")), desk);
+        Assert.That(desk.On.Model.Requests, Is.Zero);
+        Assert.That(desk.Store.All(), Is.Empty);
+    }
+
+    [Test, CancelAfter(60_000)]
+    public async Task OtherWordsForIt_AreLeftToTheModel_WhichStartsTheWatching()
+    {
+        using var desk = DeskWithInvoices(_ => [new(0, """{"actions":[{"op":"save_skill","text":"watch"}],"more_steps":false}""")]);
+        await desk.Say("remember what I am about to do so that you can repeat it");
+        Assert.That(desk.On.Model.Asked(1), Does.Contain("WATCHING:"));
+        Assert.That(desk.On.State.Showing, Is.Not.Null, desk.Log());
+        desk.On.Brain.HandleUserCommand("never mind", fromOpenSession: false);
+        await Until(() => desk.On.State.Showing is null, desk);
+        Assert.That(desk.On.Questions, Is.Empty);
+    }
+
+    [Test, CancelAfter(60_000)]
+    public async Task StopWhileItWatchesLosesNothing()
+    {
+        using var desk = DeskWithInvoices(_ => [new(0, Finished)]);
+        desk.On.Brain.HandleUserCommand("watch me", fromOpenSession: false);
+        await Until(() => desk.On.Input.Watched is not null, desk);
+        PressedByHand(desk, ("Send", 300));
+        await Until(() => desk.On.State.Showing is { Steps: 1 }, desk);
+        desk.On.Brain.EmergencyStop();
+        await Until(() => desk.On.Questions.Contains("Learn this task?"), desk);
+    }
+
     [Test, CancelAfter(30_000)]
     public async Task ItsNameRunsItWithoutTheModel_AndTheBarSaysWhichOne()
     {

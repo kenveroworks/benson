@@ -73,6 +73,9 @@ struct FinishGate {
     /// To be told what the steps of a reply have pressed or written into.
     mutating func pressed(_ controls: [AXNodeSnapshot]) { gate.pressed(controls) }
 
+    /// The controls that the last steps have brought and that no step of this task has used.
+    func brought(seen: ScreenDigest?, now: ScreenDigest?) -> [ScreenDigest.Item] { gate.brought(seen: seen, now: now) }
+
     /// To be told the steps of a reply that worked: what they wrote is no question of the app.
     mutating func took(_ story: [StepOutcome]) {
         gate.wrote(story.filter { $0.ok && StepExpectation.typeOps.contains($0.step.op) }.compactMap(\.step.text))

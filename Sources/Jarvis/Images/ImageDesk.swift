@@ -9,7 +9,7 @@ enum ImageSettings {
     /// Four hours: long enough to come back to one, and nothing piles up.
     static let keptDefault = 240
     /// 0 keeps them until the user deletes them.
-    static let kept: [(minutes: Int, name: String)] = [(5, "5 minutes"), (240, "4 hours"), (1_440, "1 day"), (0, "Until you delete them")]
+    static let kept: [(minutes: Int, name: String)] = [(5, "5 minutes"), (240, "4 hours"), (1_440, "1 day"), (0, "Never")]
 
     static func quality(_ defaults: UserDefaults = .standard) -> ImageQuality { defaults.string(forKey: qualityKey).flatMap(ImageQuality.init) ?? .automatic }
 
@@ -59,18 +59,18 @@ final class ImageDesk: ObservableObject {
             let state = AppState.shared
             return ImageModels.inUse(
                 picked: UserDefaults.standard.string(forKey: ImageSettings.modelKey), prefersOpenAI: state.providerChoice == .openAI,
-                hasOpenRouterKey: state.hasOpenRouterKey, hasOpenAIKey: state.hasOpenAIKey
+                hasOpenRouterKey: state.hasOpenRouterKey, hasOpenAIKey: state.hasOpenAIKey, isPro: state.usesPro
             )
         }
         var send: @MainActor (_ prompt: String, _ before: ImageRequest.Picture?, _ model: ImageModel) async throws -> ImageRequest.Picture = { prompt, before, model in
             let state = AppState.shared
-            guard let key = KeychainStore.load(model.provider == .openRouter ? .openRouter : .openAI), !key.isEmpty else { throw ImageRequest.Problem.noKey }
+            guard let key = KeychainStore.load(model.provider == .openAI ? .openAI : state.usesPro ? .pro : .openRouter), !key.isEmpty else { throw ImageRequest.Problem.noKey }
             guard !SpendingGuard.isOverDailyLimit(todaySpendUSD: state.todaySpendUSD, dailyLimitUSD: state.spendLimitTodayUSD) else { throw ImageRequest.Problem.dailyLimit }
             let clock = ContinuousClock.now
             let reply = try await ImageRequest(model: model, key: key, prompt: state.enablePrivacyShield ? PrivacyRedactor.redactText(prompt) : prompt, before: before, quality: ImageSettings.quality()).send()
             state.recordUsage(
                 inputTokens: reply.usage.inputTokens, cachedReadTokens: 0, outputTokens: reply.usage.outputTokens,
-                estimatedUSD: reply.usage.estimatedUSD, provider: model.provider.rawValue
+                estimatedUSD: reply.usage.estimatedUSD, provider: model.provider == .openRouter && state.usesPro ? BensonPro.name : model.provider.rawValue
             )
             state.appendLog("Image: \(reply.picture.data.count / 1_024) KB from \(model.name) in \(Int((ContinuousClock.now - clock).components.seconds)) s, \(SpendingGuard.formatUSD(reply.usage.estimatedUSD))")
             return reply.picture
@@ -123,6 +123,7 @@ final class ImageDesk: ObservableObject {
 
     /// Has an image made, or the one that shows changed. Asked for several, it makes one after the other.
     func make(_ words: String, isChange: Bool, fromWallpaper: Bool = false) {
+        Tips.shared.wasUsed(.image)
         problem = nil
         isShowing = true
         let order = Order(words: words, isChange: isChange && !fromWallpaper, isFromWallpaper: fromWallpaper), before = work.last
@@ -293,6 +294,12 @@ final class ImageDesk: ObservableObject {
     }
 
     // MARK: - Files
+
+    /// The ones that are not saved, in the Finder.
+    func showFolder() {
+        try? FileManager.default.createDirectory(at: means.folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        NSWorkspace.shared.open(means.folder)
+    }
 
     private func keep(_ made: ImageRequest.Picture, asked: String, from: Shown?, maker: String) -> Shown? {
         guard let image = NSImage(data: made.data), image.isValid else { return nil }

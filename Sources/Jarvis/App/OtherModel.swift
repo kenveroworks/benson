@@ -57,7 +57,7 @@ struct OtherModel: Equatable, Sendable {
     struct Setup: Equatable, Sendable {
         var provider: LLMProviderChoice
         var openRouterModelID = OpenRouterCatalog.defaultModel
-        var hasOpenRouterKey = false, hasAnthropicKey = false, hasOpenAIKey = false, hasChatGPTSignIn = false, hasDeepSeekKey = false, hasCustomKey = false
+        var hasOpenRouterKey = false, hasAnthropicKey = false, hasOpenAIKey = false, hasChatGPTSignIn = false, hasDeepSeekKey = false, hasGeminiKey = false, hasCustomKey = false
         /// A model on this computer is entered under Custom.
         var hasOwnComputer = false
     }
@@ -68,10 +68,14 @@ struct OtherModel: Equatable, Sendable {
         case .openRouter:
             guard setup.hasOpenRouterKey, !OpenRouterCatalog.isRecommended(setup.openRouterModelID) else { return nil }
             return OtherModel(kind: OpenRouterCatalog.isHaiku(setup.openRouterModelID) ? .haiku : .onOpenRouter)
+        case .pro:
+            return nil
         case .chatGPT:
             return setup.hasChatGPTSignIn ? OtherModel(kind: .chatGPTPlan, needsSignIn: !setup.hasOpenRouterKey) : nil
         case .deepSeek:
             return setup.hasDeepSeekKey ? OtherModel(kind: .deepSeekItself, needsSignIn: !setup.hasOpenRouterKey) : nil
+        case .gemini:
+            return setup.hasGeminiKey ? OtherModel(kind: .ownKey, needsSignIn: !setup.hasOpenRouterKey) : nil
         case .anthropic, .openAI, .custom, .auto:
             // One of these stands in for another that has no key.
             let hasKey = setup.hasAnthropicKey || setup.hasOpenAIKey
@@ -107,10 +111,10 @@ final class ModelSwitch {
         var text: String {
             switch self {
             case .done: "Benson now works with DeepSeek V4.1 Flash."
-            case .noSignIn: "The sign-in did not finish, so you keep your model. You can switch in Settings, under Model & Keys."
-            case .noCredit: "Your OpenRouter account has no credit yet, so you keep your model. Add some there, then switch in Settings, under Model & Keys."
-            case .keyRefused: "OpenRouter did not take your key, so you keep your model. You can sign in again in Settings, under Model & Keys."
-            case .noAnswer: "DeepSeek did not answer, so you keep your model. You can switch in Settings, under Model & Keys."
+            case .noSignIn: "The sign-in did not finish, so you keep your model. You can switch in Settings, under Model."
+            case .noCredit: "Your OpenRouter account has no credit yet, so you keep your model. Add some there, then switch in Settings, under Model."
+            case .keyRefused: "OpenRouter did not take your key, so you keep your model. You can sign in again in Settings, under Model."
+            case .noAnswer: "DeepSeek did not answer, so you keep your model. You can switch in Settings, under Model."
             }
         }
 

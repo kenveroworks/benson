@@ -21,7 +21,7 @@ public sealed partial class JarvisOrchestrator
         CancellationTokenSource? before;
         lock (_lock) (before, _cardTalkCts) = (_cardTalkCts, cts);
         try { before?.Cancel(); } catch (ObjectDisposedException) { }
-        _state.CardTalk = _state.CardTalk with { IsThinking = true };
+        _state.CardTalk = _state.CardTalk with { IsThinking = true, Note = null };
         _ = Task.Run(async () =>
         {
             CardTalk.Meaning? meaning = null;
@@ -41,8 +41,8 @@ public sealed partial class JarvisOrchestrator
                     string answer = meaning.Value.Words;
                     _state.AppendLog("Answered below the card, which stays");
                     _state.CardTalk = _state.CardTalk.With(said, answer);
-                    if (_state.VoiceReplyChoice != DarianVoiceChoice.Off && CardTalk.MaySayOutLoud(answer, VoiceLexicon.Active) && card.NamesNoButton(answer))
-                        _tts.Speak(answer, _state.VoiceReplyChoice, _setMicMuted);
+                    if (_state.SpeaksAloud && CardTalk.MaySayOutLoud(answer, VoiceLexicon.Active) && card.NamesNoButton(answer))
+                        _tts.Speak(answer, _state.SpokenVoice, _setMicMuted);
                     break;
                 case CardTalk.MeaningKind.SomethingElse:
                     DoInsteadOfCard(said);
@@ -120,7 +120,9 @@ public sealed partial class JarvisOrchestrator
             route.IsLocal,
             ToolChoiceAuto: route.PrimaryClient is AnthropicClient ? true : null,
             SwitchedOff: SwitchedOffActions(),
-            OnAskedAgain: LogAskedAgain), static _ => { }, limit.Token).ConfigureAwait(false);
+            OnAskedAgain: LogAskedAgain,
+            Command: _countedAs,
+            IsBeside: true), static _ => { }, limit.Token).ConfigureAwait(false);
         _state.RecordUsage(reply.Usage.InputTokens, reply.Usage.CachedReadTokens, reply.Usage.OutputTokens, reply.Usage.EstimatedUsd,
             RollingUsageLedger.Paid(route.Label, reply.ModelUsed));
         return CardTalk.MeaningOf(reply.Plan);

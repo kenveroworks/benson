@@ -349,8 +349,9 @@ public struct LLMErrorPresentation: Sendable, Equatable {
 public enum LLMErrorClassifier {
     /// Pulls `error.type` and `error.message` (plus `error.details.error_code` or `error.code`) out of a JSON error body.
     public static func parseErrorBody(_ body: String) -> (type: String?, message: String?, code: String?) {
-        guard let start = body.firstIndex(of: "{"),
-              let data = String(body[start...]).data(using: .utf8),
+        // Google wraps its errors in a list.
+        guard let start = body.firstIndex(of: "{"), let end = body.lastIndex(of: "}"), start < end,
+              let data = String(body[start...end]).data(using: .utf8),
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return (nil, nil, nil)
         }
@@ -367,6 +368,11 @@ public enum LLMErrorClassifier {
     static func isWorthAskingAgain(_ error: Error) -> Bool {
         if case .refusal(_, "reasoning_extraction")? = error as? LLMClientError { return true }
         return kind(of: error) == .invalidOutput
+    }
+
+    private static func isUnavailableHere(_ error: Error) -> Bool {
+        if case .httpError(_, let body)? = error as? LLMClientError { return GeminiCatalog.isUnavailableHere(body) }
+        return false
     }
 
     public static func kind(of error: Error) -> LLMErrorKind {
@@ -463,6 +469,9 @@ public enum LLMErrorClassifier {
     ) -> LLMErrorPresentation {
         let kind = kind(of: error)
         let name = provider.isEmpty ? "The model provider" : provider
+        if provider == BensonPro.name, let problem = BensonPro.problem(error) {
+            return LLMErrorPresentation(kind: kind, message: problem.text, actionLabel: "Open Settings", action: .openSettings)
+        }
         let retryLabel = actionsAlreadyRan ? "Continue" : "Retry"
         switch kind {
         case .missingKey:
@@ -489,7 +498,8 @@ public enum LLMErrorClassifier {
         case .permission:
             return LLMErrorPresentation(
                 kind: kind,
-                message: "Your \(name) key is not allowed to use this model. Check the key's permissions, or pick another provider in Settings.",
+                message: isUnavailableHere(error) ? GeminiCatalog.unavailableHere
+                    : "Your \(name) key is not allowed to use this model. Check the key's permissions, or pick another provider in Settings.",
                 actionLabel: "Open Settings",
                 action: .openSettings
             )
@@ -685,6 +695,8 @@ public struct LLMFallbackTarget: Sendable {
         copy.holdsHowTo = payload.holdsHowTo
         copy.moreRoom = payload.moreRoom
         copy.perception = payload.perception
+        copy.command = payload.command
+        copy.isBeside = payload.isBeside
         return copy
     }
 }

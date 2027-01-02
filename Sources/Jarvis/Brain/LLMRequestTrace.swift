@@ -216,6 +216,7 @@ public final class LLMRequestTrace: @unchecked Sendable {
     public static func providerLabel(for url: URL?) -> String {
         guard let host = url?.host?.lowercased(), !host.isEmpty else { return "unknown" }
         if host == "api.anthropic.com" { return "Anthropic" }
+        if BensonPro.isServer(url) { return BensonPro.name }
         if host == "openrouter.ai" || host.hasSuffix(".openrouter.ai") { return "OpenRouter" }
         if host == "api.openai.com" { return "OpenAI" }
         if host == "localhost" || host == "127.0.0.1" || host == "::1" { return "Local" }

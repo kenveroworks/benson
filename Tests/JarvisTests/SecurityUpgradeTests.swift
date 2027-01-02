@@ -124,6 +124,8 @@ final class SecurityUpgradeTests: XCTestCase {
                 excludedAppNames: []
             )
             XCTAssertEqual(risk?.hardBlocked, true, "Expected open_app hard block for \(target)")
+            // Benson itself is no danger to the task, so it goes on and says where its settings are.
+            XCTAssertEqual(risk?.isOwnWindow, target.lowercased().contains("benson"), target)
         }
 
         // Disabling privacyShieldEnabled lifts password-manager blocking, while system security stays hard-blocked.

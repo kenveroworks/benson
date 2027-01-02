@@ -386,6 +386,11 @@ final class VoiceTurnPolicyTests: XCTestCase {
             XCTAssertEqual(DarianTTSPlayer.resolvedEngine(for: choice, isDarianInstalled: none), .paradee(choice))
             XCTAssertNil(choice.helperBinaryName)
         }
+        for choice in [DarianVoiceChoice.oliver, .jane, .paul] {
+            XCTAssertEqual(DarianTTSPlayer.resolvedEngine(for: choice, isDarianInstalled: none), .voxtral(choice))
+            XCTAssertEqual(choice.nearestVoxtral, choice)
+        }
+        XCTAssertTrue(DarianVoiceChoice.allCases.allSatisfy { $0.nearestVoxtral.isVoxtral })
         XCTAssertEqual(DarianTTSPlayer.resolvedEngine(for: .nano, isDarianInstalled: onlyNano), .darian(.nano))
         XCTAssertEqual(DarianTTSPlayer.resolvedEngine(for: .clear, isDarianInstalled: onlyNano), .systemVoice)
 

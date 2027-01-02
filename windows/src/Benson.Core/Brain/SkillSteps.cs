@@ -61,6 +61,19 @@ public static class SkillStepBuilder
     /// <summary>What says where a window goes, in the words of <see cref="WindowArranger.Key"/>.</summary>
     private static string? Side(string? raw) => WindowArranger.LayoutOf(raw) is { } layout ? WindowArranger.Key(layout) : null;
 
+    /// <summary>"open the file ~/Orders/form.html": what to do for an address that is no page of the web. Null when it is one.</summary>
+    internal static string? Opening(string address)
+    {
+        int colon = address.IndexOf(":/", StringComparison.Ordinal);
+        if (colon <= 0 || address.AsSpan(0, colon).IndexOfAny('.', '/') >= 0) return null;
+        string kind = address[..colon].ToLowerInvariant();
+        if (kind is "http" or "https") return null;
+        if (kind != "file" || !Uri.TryCreate(address, UriKind.Absolute, out var file) || file.LocalPath.Length == 0) return $"open {SkillText.Short(address, 300)}";
+        string path = file.LocalPath, home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (home.Length > 1 && path.StartsWith(home, StringComparison.OrdinalIgnoreCase) && path.Length > home.Length && path[home.Length] is '/' or '\\') path = "~" + path[home.Length..];
+        return $"open the file {SkillText.Short(path, 300)}";
+    }
+
     public static Built Build(ActionStep action, Context? about = null)
     {
         var context = about ?? new();
@@ -75,6 +88,8 @@ public static class SkillStepBuilder
             case "open_url":
             {
                 if (Clean(action.Url ?? action.Target) is not { } url) return nothing;
+                // `open_url` only opens pages of the web. How to get to anything else is found out each time.
+                if (SkillSecrets.WithoutSecrets(url) is { } other && Opening(other) is { } words) return Step(new("look") { App = app, Command = words });
                 return SkillSecrets.WithoutSecrets(url) is { } safe
                     ? Step(new("open_url") { Url = safe, Expect = expect, Layout = Side(action.Layout), Asked = context.SiteWasAsked ? true : null })
                     : Look("the address it opened holds a private code");
@@ -373,6 +388,10 @@ public static class SkillText
             default: return step.Op.Replace('_', ' ');
         }
     }
+
+    /// <summary>All steps, one a line.</summary>
+    public static string List(IReadOnlyList<SemanticStep> steps) =>
+        string.Join('\n', steps.Where(static s => s.Op is not ("wait_for" or "scroll")).Select(static (s, i) => $"{i + 1}. {Short(Describe(s), LongestWords)}"));
 
     /// <summary>The first few steps in one line, for the reply after saving.</summary>
     public static string Summary(IReadOnlyList<SemanticStep> steps, int max = 4)

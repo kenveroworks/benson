@@ -1,14 +1,5 @@
 import SwiftUI
 
-/// The Schedule page: every reminder and timed command that is waiting.
-struct ScheduleSettingsPage: View {
-    var body: some View {
-        SettingsForm(page: .schedule) {
-            ScheduleSettingsView()
-        }
-    }
-}
-
 /// The list of reminders and timed commands, with a way to add, change, pause, run and delete them.
 struct ScheduleSettingsView: View {
     private let scheduler: LocalScheduler
@@ -37,7 +28,7 @@ struct ScheduleSettingsView: View {
         } header: {
             Text("Timed commands and reminders").settingAnchor(SettingsIndex.timedCommands)
         } footer: {
-            Text("They run while \(AssistantName.current) is open and your Mac is awake and unlocked. Risky steps still ask you first.")
+            SettingsFooter("They run while \(AssistantName.current) is open and your Mac is awake and unlocked. Risky steps still ask you first.")
                 .foregroundStyle(.secondary)
         }
         Section("Or say it") {

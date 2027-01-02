@@ -228,6 +228,16 @@ public static class VoiceCommandParsers
         "shut down ", "shut ", "kill ", "get rid of ", "leave "
     ];
 
+    private static readonly string[] PressPrefixes = ["click ", "press ", "tap ", "check ", "uncheck ", "toggle ", "focus "];
+
+    /// <summary>Something done at once by its very words, or "open", "click" and the like with a short name after it.</summary>
+    internal static bool IsPlainOrder(string text)
+    {
+        string low = text.ToLowerInvariant().Trim(EdgePunctChars);
+        return TrivialLocalCommands.Contains(low) || NavPrefixes.Concat(PressPrefixes).Any(prefix => low.StartsWith(prefix, StringComparison.Ordinal)
+            && low[prefix.Length..] is var name && !LooksLikeMultiStepGoal(name) && name.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length is > 0 and <= 4);
+    }
+
     private static readonly string[] SkipCloudNavPrefixes =
     [
         "open up ", "open ", "go onto ", "go on ", "go to ", "head to ",
@@ -1462,6 +1472,7 @@ public static class VoiceCommandParsers
         var trimmedPrimary = (primary ?? string.Empty).Trim();
         if (trimmedRefined.Length == 0) return (trimmedPrimary, false);
         if (trimmedPrimary.Length == 0) return (trimmedRefined, true);
+        if (primaryFits) trimmedRefined = WithBeginning(trimmedRefined, trimmedPrimary);
 
         int primaryWords = trimmedPrimary.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length;
         int refinedWords = trimmedRefined.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length;
@@ -1470,6 +1481,26 @@ public static class VoiceCommandParsers
             return (trimmedPrimary, false);
         }
         return (trimmedRefined, true);
+    }
+
+    /// <summary>
+    /// The first words of long speech can be missing in the final wording: the recording holds only so much. The live words say how
+    /// the command began: <paramref name="text"/> starts further on in them, so what is missing goes in front.
+    /// </summary>
+    internal static string WithBeginning(string text, string before)
+    {
+        const int same = 4, least = 3;
+        static string Plain(string word) => string.Concat(word.Where(char.IsLetterOrDigit)).ToLowerInvariant();
+        string[] heard = text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries), expected = before.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        if (expected.Length < 30 || heard.Length < 2 * same) return text;
+        string[] now = [.. heard.Take(2 * same).Select(Plain)], then = [.. expected.Select(Plain)];
+        for (int skipped = 0; skipped < same; skipped++)
+        {
+            int at = Enumerable.Range(0, then.Length - same + 1).FirstOrDefault(i => then.Skip(i).Take(same).SequenceEqual(now.Skip(skipped).Take(same)), -1);
+            if (at < 0) continue;
+            return at - skipped < least ? text : string.Join(' ', expected.Take(at).Concat(heard.Skip(skipped)));
+        }
+        return text;
     }
 
     public static bool ShouldSkipCloudRefine(string text)
@@ -1482,7 +1513,7 @@ public static class VoiceCommandParsers
         if (ParseLiveScroll(text)?.IsPureScroll == true) return true;
 
         var low = text.ToLowerInvariant().Trim(EdgePunctChars);
-        if (TrivialLocalCommands.Contains(low)) return true;
+        if (TrivialLocalCommands.Contains(low) || Brain.SystemViews.Asked(low) is not null) return true;
 
         foreach (var prefix in SkipCloudNavPrefixes)
         {

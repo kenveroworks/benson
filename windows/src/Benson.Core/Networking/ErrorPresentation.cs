@@ -65,6 +65,8 @@ public static class ErrorPresenter
         LLMProviderChoice.OpenRouter => "OpenRouter",
         LLMProviderChoice.ChatGPT => ChatGPTPlanClient.Label,
         LLMProviderChoice.DeepSeek => "DeepSeek",
+        LLMProviderChoice.Gemini => "Gemini",
+        LLMProviderChoice.Pro => BensonPro.Name,
         LLMProviderChoice.Custom => "custom endpoint",
         _ => "model provider"
     };
@@ -76,6 +78,8 @@ public static class ErrorPresenter
         LLMProviderChoice.OpenRouter => "https://openrouter.ai/credits",
         LLMProviderChoice.ChatGPT => ChatGPTOAuth.UsageUrl,
         LLMProviderChoice.DeepSeek => DeepSeekCatalog.BillingUrl,
+        LLMProviderChoice.Gemini => GeminiCatalog.BillingUrl,
+        LLMProviderChoice.Pro => BensonPro.Where.AccountPage.AbsoluteUri,
         LLMProviderChoice.Custom => null,
         _ => null
     };
@@ -134,9 +138,14 @@ public static class ErrorPresenter
         if (provider == LLMProviderChoice.ChatGPT && status is { } code
             && ChatGPTPlanException.Explained(LLMClientException.HttpError(code, trimmed)) is ChatGPTPlanException plan)
             return Present(LlmErrorClassifier.Present(plan, name), provider);
+        if (provider == LLMProviderChoice.Pro && BensonPro.ProblemIn(trimmed) is { } problem) return OfPro(problem);
         // Before the 503 "overloaded" and 404 "model" cases, which have the same numbers.
         if (status is 404 or 503 && OpenRouterRouting.IsNoMatchingProviderError(trimmed))
             return NoMatchingProvider(routing.NoMatchingProviderMessage);
+
+        // Before the credits: Google speaks of billing here as well.
+        if (provider == LLMProviderChoice.Gemini && status == 429)
+            return GeminiLimit(GeminiCatalog.LimitReached);
 
         string[] creditCues =
         [
@@ -158,6 +167,7 @@ public static class ErrorPresenter
             low.Contains("invalid x-api-key", StringComparison.Ordinal) ||
             low.Contains("invalid api key", StringComparison.Ordinal) ||
             low.Contains("incorrect api key", StringComparison.Ordinal) ||
+            GeminiCatalog.IsKeyProblem(status ?? 0, low) ||
             low.Contains("authentication_error", StringComparison.Ordinal))
         {
             return new FriendlyError(
@@ -266,6 +276,14 @@ public static class ErrorPresenter
             FriendlyErrorAction.OpenSettings());
     }
 
+    /// <summary>The plan has no key and no credits: it is signed in to, and what it holds can be used up.</summary>
+    private static FriendlyError OfPro(BensonPro.Problem problem) => problem == BensonPro.Problem.SignedOut
+        ? new(FriendlyErrorKind.MissingKey, BensonPro.Text(problem), BensonPro.Label(problem), "Sign In", FriendlyErrorAction.OpenSettings())
+        : new(FriendlyErrorKind.NoCredits, BensonPro.Text(problem), BensonPro.Label(problem), "Open Account", FriendlyErrorAction.OpenUrl(BensonPro.Where.AccountPage.AbsoluteUri));
+
+    private static FriendlyError GeminiLimit(string message) =>
+        new(FriendlyErrorKind.RateLimited, message, "Limit reached", "Open Billing", FriendlyErrorAction.OpenUrl(GeminiCatalog.BillingUrl));
+
     private static FriendlyError NoMatchingProvider(string message) =>
         new(FriendlyErrorKind.ModelUnavailable, message, "No provider", "Open Settings", FriendlyErrorAction.OpenSettings());
 
@@ -280,6 +298,13 @@ public static class ErrorPresenter
         string name = ProviderName(provider);
         string classifiedMessage = (classification.Message ?? string.Empty).Trim();
         string Message(string fallback) => classifiedMessage.Length == 0 ? fallback : classifiedMessage;
+
+        if (provider == LLMProviderChoice.Pro)
+        {
+            foreach (var problem in Enum.GetValues<BensonPro.Problem>())
+                if (classifiedMessage == BensonPro.Text(problem)) return OfPro(problem);
+            if (classification.Kind is LlmErrorKind.MissingKey or LlmErrorKind.InvalidKey) return OfPro(BensonPro.Problem.SignedOut);
+        }
 
         switch (classification.Kind)
         {
@@ -319,6 +344,9 @@ public static class ErrorPresenter
                     url is null ? null : "Open Billing",
                     url is null ? null : FriendlyErrorAction.OpenUrl(url));
             }
+
+            case LlmErrorKind.RateLimited when provider == LLMProviderChoice.Gemini:
+                return GeminiLimit(Message(GeminiCatalog.LimitReached));
 
             case LlmErrorKind.RateLimited:
                 return new FriendlyError(
@@ -457,6 +485,7 @@ public sealed record ApiKeyValidationTarget(LLMProviderChoice Provider, string? 
     public static ApiKeyValidationTarget OpenAI { get; } = new(LLMProviderChoice.OpenAI);
     public static ApiKeyValidationTarget OpenRouter { get; } = new(LLMProviderChoice.OpenRouter);
     public static ApiKeyValidationTarget DeepSeek { get; } = new(LLMProviderChoice.DeepSeek);
+    public static ApiKeyValidationTarget Gemini { get; } = new(LLMProviderChoice.Gemini);
     public static ApiKeyValidationTarget Custom(string baseUrl) => new(LLMProviderChoice.Custom, baseUrl);
 }
 
@@ -470,6 +499,7 @@ public static class ApiKeyValidator
     private const string OpenAIModelsUrl = "https://api.openai.com/v1/models";
     private const string OpenRouterKeyUrl = "https://openrouter.ai/api/v1/key";
     private const string DeepSeekModelsUrl = DeepSeekCatalog.BaseUrl + "/models";
+    private const string GeminiModelsUrl = GeminiCatalog.BaseUrl + "/models";
 
     /// <summary>
     /// Builds the read-only validation GET request, or <see langword="null"/> if the key or endpoint is invalid.
@@ -503,7 +533,8 @@ public static class ApiKeyValidator
                 break;
 
             case LLMProviderChoice.DeepSeek:
-                req = new HttpRequestMessage(HttpMethod.Get, DeepSeekModelsUrl);
+            case LLMProviderChoice.Gemini:
+                req = new HttpRequestMessage(HttpMethod.Get, target.Provider == LLMProviderChoice.Gemini ? GeminiModelsUrl : DeepSeekModelsUrl);
                 req.Headers.TryAddWithoutValidation("Authorization", $"Bearer {trimmedKey}");
                 break;
 
@@ -550,6 +581,7 @@ public static class ApiKeyValidator
             case >= 200 and <= 299:
                 return ApiKeyCheckResult.Valid;
             case 401:
+            case 400 when provider == LLMProviderChoice.Gemini && GeminiCatalog.IsKeyProblem(statusCode, body):
                 return ApiKeyCheckResult.Rejected;
             case 402:
                 return ApiKeyCheckResult.NoCredits;

@@ -21,7 +21,7 @@ internal sealed class SkillsPage : StackPanel
     private readonly StackPanel _list = new() { Spacing = 8 };
     private readonly StackPanel _editor = new() { Spacing = 8 };
     private readonly Border _editorCard;
-    private readonly TextBlock _footer = UiKit.Text(SkillSettingsText.Footer, 11, UiKit.Muted, wrap: true);
+    private readonly TextBlock _footer = UiKit.Words(SkillSettingsText.Footer, 11, UiKit.Muted, wrap: true);
     private readonly Button _new;
     private readonly HashSet<Guid> _open = [];
     private Guid? _asksToDelete;
@@ -41,7 +41,7 @@ internal sealed class SkillsPage : StackPanel
         _editorCard = UiKit.Section("New Skill", _editor);
         _suggests = UiKit.Toggle(state.SuggestsSkills, on => _state.SuggestsSkills = on);
         AutomationProperties.SetName(_suggests, SkillSettingsText.Suggests);
-        Children.Add(UiKit.Section(SkillSettingsText.PageTitle, row, UiKit.Row(SkillSettingsText.Suggests, _suggests, SkillSettingsText.SuggestsDetail)));
+        Children.Add(UiKit.Section(null, row, UiKit.Row(SkillSettingsText.Suggests, _suggests, SkillSettingsText.SuggestsDetail)));
         _all.Children.Add(UiKit.Section(SkillSettingsText.Heading, _list, _new, _footer));
         _all.Children.Add(_editorCard);
         _all.Children.Add(UiKit.Section(SkillSettingsText.TalkHeading, [.. SkillSettingsText.Examples.Select(static e => Line(e.Title, e.Detail))]));
@@ -76,7 +76,7 @@ internal sealed class SkillsPage : StackPanel
     private static StackPanel Line(string title, string detail) => new()
     {
         Spacing = 2,
-        Children = { UiKit.Text(title), UiKit.Text(detail, 11, UiKit.Muted, wrap: true) }
+        Children = { UiKit.Words(title), UiKit.Words(detail, 11, UiKit.Muted, wrap: true) }
     };
 
     private static StackPanel Buttons(params Button[] buttons)
@@ -115,7 +115,7 @@ internal sealed class SkillsPage : StackPanel
         if (!isOpen) return name;
 
         var steps = new StackPanel { Spacing = 6, Margin = new Thickness(12, 0, 0, 6) };
-        for (int i = 0; i < skill.Steps.Count; i++) steps.Children.Add(UiKit.Text($"{i + 1}. {SkillText.Describe(skill.Steps[i])}", 12, UiKit.Muted, wrap: true));
+        for (int i = 0; i < skill.Steps.Count; i++) steps.Children.Add(UiKit.Words($"{i + 1}. {SkillText.Describe(skill.Steps[i])}", 12, UiKit.Muted, wrap: true));
         var isAutomatic = UiKit.Toggle(skill.UseAutomatically, on => _skills.Store.SetUseAutomatically(skill.Name, on));
         AutomationProperties.SetName(isAutomatic, $"{skill.Name}: {SkillSettingsText.AutomaticTitle}");
         steps.Children.Add(UiKit.Row(SkillSettingsText.AutomaticTitle, isAutomatic, SkillSettingsText.AutomaticDetail));
@@ -177,8 +177,8 @@ internal sealed class SkillsPage : StackPanel
         add.IsEnabled = !draft.IsFull;
         add.HorizontalAlignment = HorizontalAlignment.Left;
         _editor.Children.Add(add);
-        _editor.Children.Add(UiKit.Text(SkillSettingsText.EditorFooter, 11, UiKit.Muted, wrap: true));
-        if (_problem is not null) _editor.Children.Add(UiKit.Text(_problem.Text, 12, UiKit.Amber, wrap: true));
+        _editor.Children.Add(UiKit.Words(SkillSettingsText.EditorFooter, 11, UiKit.Muted, wrap: true));
+        if (_problem is not null) _editor.Children.Add(UiKit.Words(_problem.Text, 12, UiKit.Amber, wrap: true));
         _editor.Children.Add(Buttons(UiKit.Button("Cancel", () => Edit(null)), UiKit.Button("Save", Save, primary: true)));
     }
 
@@ -194,7 +194,7 @@ internal sealed class SkillsPage : StackPanel
         var step = draft.Steps[index];
         int number = index + 1;
         var what = new StackPanel { Spacing = 4 };
-        if (step.Kind == SkillStepKind.Fixed && step.Saved is { } saved) what.Children.Add(UiKit.Text(SkillText.Describe(saved), wrap: true));
+        if (step.Kind == SkillStepKind.Fixed && step.Saved is { } saved) what.Children.Add(UiKit.Words(SkillText.Describe(saved), wrap: true));
         else
         {
             var kind = UiKit.Combo(step.Kinds.Select(static k => (k, k.Title())), step.Kind, v => Change(() => step.Become(v)));
@@ -214,7 +214,7 @@ internal sealed class SkillsPage : StackPanel
                 what.Children.Add(place);
             }
         }
-        if (app is not null) what.Children.Add(UiKit.Text($"in {app}", 11, UiKit.Muted));
+        if (app is not null) what.Children.Add(UiKit.Words($"in {app}", 11, UiKit.Muted));
 
         Button Sign(string sign, string name, Action onClick, bool isOn = true)
         {
@@ -233,7 +233,7 @@ internal sealed class SkillsPage : StackPanel
                 Sign("\u2212", $"Remove step {number}", () => Change(() => draft.Steps.RemoveAll(s => s.Id == step.Id)))
             }
         };
-        var label = UiKit.Text($"{number}", 12, _problem?.Step == step.Id ? UiKit.Amber : UiKit.Muted);
+        var label = UiKit.Words($"{number}", 12, _problem?.Step == step.Id ? UiKit.Amber : UiKit.Muted);
         label.VerticalAlignment = VerticalAlignment.Top;
         label.Margin = new Thickness(0, 6, 0, 0);
         var row = new Grid { ColumnDefinitions = new ColumnDefinitions("22,*,Auto") };

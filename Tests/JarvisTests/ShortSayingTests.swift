@@ -63,6 +63,22 @@ final class ShortSayingTests: XCTestCase {
         XCTAssertEqual(clips.last?.dropFirst(8_000).elementsEqual(window), true)
     }
 
+    /// "Benson, so" with only the name to be made out: Benson was called and listens on, until there are words behind the name.
+    func testACallIsStillACallUntilThereAreWordsBehindIt() async {
+        var call = silence(window(loud: 0.4))
+        call.isNameAlone = true
+        for answers in [["Oops.", "Uh."], ["", ""]] {
+            let still = await tryAgain(window(loud: 0.4), live: ["So"], answers, after: call, viaWakeWord: true).pass
+            XCTAssertTrue(still.isNameAlone)
+        }
+        let more = await tryAgain(window(loud: 0.4), live: ["So"], ["So."], after: call, viaWakeWord: true).pass
+        XCTAssertFalse(more.isNameAlone)
+        let hesitating = await tryAgain(window(loud: 0.4), live: ["Um"], ["Um."], after: call, viaWakeWord: true).pass
+        XCTAssertTrue(hesitating.isNameAlone)
+        XCTAssertTrue(["", " ", "Um,", "uh, hmm"].allSatisfy(CommandTranscriber.isOnlyHesitation))
+        XCTAssertFalse(["So", "Um, yes", "Okay."].contains(where: CommandTranscriber.isOnlyHesitation))
+    }
+
     func testSomethingElseIsStillNothing() async {
         let (other, clips) = await tryAgain(window(loud: 0.4), live: ["Yes"], ["Oops.", "Uh."])
         XCTAssertEqual(other, silence(window(loud: 0.4)))

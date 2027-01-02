@@ -1,5 +1,6 @@
 @preconcurrency import AVFoundation
 import Foundation
+import os
 @preconcurrency import Speech
 
 /// How Benson understands the language people speak to it. There is no speech engine setting: Earlybird hears
@@ -8,7 +9,8 @@ import Foundation
 /// Hindi, Turkish and others), so everyone is still understood.
 ///
 /// The speech language is the first preferred macOS language. The voice pack is English (v2) when that language
-/// is English, whatever else is listed, and Multilingual (Ultra) for the other languages it covers.
+/// is English, whatever else is listed, and Multilingual (Ultra) for the other languages it covers. Who isn't understood well
+/// that way picks their language in Settings (`SpokenLanguage`); then TinyASR transcribes the commands in it.
 public struct SpeechLanguagePlan: Sendable, Equatable {
     /// The first preferred language as macOS gives it ("ja-JP"), or "en-US" when there is none.
     public let language: String
@@ -19,6 +21,8 @@ public struct SpeechLanguagePlan: Sendable, Equatable {
     /// The Apple speech locale that transcribes commands because the voice pack does not cover the language, or
     /// nil when the voice pack covers it (or Apple has no recognizer for it either).
     public let appleCommandLocale: String?
+    /// The language picked in Settings, when its file is on this Mac.
+    public var picked: SpokenLanguages.Language?
 
     /// Languages Parakeet Ultra (multilingual) transcribes. Parakeet v2 is English only.
     public static let parakeetUltraLanguages: Set<String> = [
@@ -27,7 +31,7 @@ public struct SpeechLanguagePlan: Sendable, Equatable {
     ]
 
     /// True when the voice pack transcribes commands (the language is one Parakeet covers).
-    public var usesVoicePack: Bool { appleCommandLocale == nil }
+    public var usesVoicePack: Bool { appleCommandLocale == nil && picked == nil }
 
     /// The two-letter code of a BCP-47 identifier ("pt-BR" -> "pt", "zh-Hans-CN" -> "zh").
     public static func languageCode(of identifier: String) -> String {
@@ -76,20 +80,38 @@ public struct SpeechLanguagePlan: Sendable, Equatable {
 
     /// The language's name in English ("Japanese"), for Settings and diagnostics.
     public var languageName: String {
-        Locale(identifier: "en_US").localizedString(forLanguageCode: languageCode) ?? language
+        picked?.name ?? Locale(identifier: "en_US").localizedString(forLanguageCode: languageCode) ?? language
     }
 
     /// One line for diagnostics, without anything personal ("Earlybird + Parakeet", "Earlybird + Apple Speech (ja-JP)").
     public var summary: String {
+        if let picked { return "Earlybird + \(TinySpeech.label) (\(picked.code))" }
         if let appleCommandLocale { return "Earlybird + Apple Speech (\(appleCommandLocale))" }
         return "Earlybird + Parakeet"
     }
 
-    /// The plan for this Mac's preferred languages, worked out once per launch.
-    public static let current: SpeechLanguagePlan = resolve(
+    /// The plan for this Mac's preferred languages, worked out once per launch. The voice pack always follows it.
+    public static let ofTheMac: SpeechLanguagePlan = resolve(
         preferredLanguages: Locale.preferredLanguages,
         appleLocale: AppleSpeechCommandTranscriber.bestLocale(for:)
     )
+
+    /// The same with the language picked in Settings, if there is one.
+    func speaking(_ language: SpokenLanguages.Language?) -> SpeechLanguagePlan {
+        guard let language else { return self }
+        return SpeechLanguagePlan(language: language.code, languageCode: Self.languageCode(of: language.code), allEnglish: false,
+                                  appleCommandLocale: nil, picked: language)
+    }
+
+    private static let inUse = OSAllocatedUnfairLock(initialState: ofTheMac.speaking(SpokenLanguage.ready()))
+
+    /// How speech is understood right now.
+    public static var current: SpeechLanguagePlan { inUse.withLock { $0 } }
+
+    static func languageChanged() {
+        let plan = ofTheMac.speaking(SpokenLanguage.ready())
+        inUse.withLock { $0 = plan }
+    }
 }
 
 /// Transcribes the audio of one command with Apple's speech recognition in a given language, on this Mac when

@@ -29,6 +29,7 @@ final class VoiceIDSetup: ObservableObject, Identifiable {
 
     let wakePhrase: String
     private let tools: Tools
+    private let isNew: Bool
     private var startCursor: Int64 = 0
     private var meter: Task<Void, Never>?
     private var isClosed = false
@@ -37,6 +38,7 @@ final class VoiceIDSetup: ObservableObject, Identifiable {
     init(wakePhrase: String, adding: Bool, tools: Tools) {
         self.wakePhrase = wakePhrase
         self.tools = tools
+        isNew = !adding
         if !adding { tools.startOver() }
         count = tools.count()
     }
@@ -93,7 +95,7 @@ final class VoiceIDSetup: ObservableObject, Identifiable {
                 record()
             } else {
                 step = .finished
-                if total == needed { tools.finished() }
+                if total == needed, isNew { tools.finished() }
             }
         case .differentVoice:
             step = .problem("That didn\u{2019}t sound like you. Check that nobody else is talking, then try again.")

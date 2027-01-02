@@ -39,6 +39,18 @@ public class ImageLayoutTests
     public void BeforeThereIsAnImageTheCardHasRoomForOne() =>
         Assert.That(ImageLayout.Place(ImageForm.Small, null, Bar()).Picture, Is.EqualTo(new SizeD(400, 300)));
 
+    [Test]
+    public void TheToDoListComesFirst_ThenTheImage([Values(1, 1.5)] double scale, [Values] bool low)
+    {
+        var screen = new TopBarScreen("one", new RectD(0, 0, 1_920, 1_080), new RectD(0, 27, 1_920, 1_053), scale);
+        var alone = new TopBarPlace(screen, new RectD(800, low ? 900 : 40, 276 * scale, 36 * scale), low);
+        var under = alone with { ListHeight = 100 };
+        Assert.That(under.WithList.Height, Is.EqualTo(136 * scale));
+        Assert.That(low ? under.WithList.Bottom - alone.Bar.Bottom : under.WithList.Top - alone.Bar.Top, Is.Zero, "it goes on from the bar");
+        double Moved(TopBarPlace at) => ImageLayout.Place(ImageForm.Small, new SizeD(40, 30), at).Window.Y;
+        Assert.That(Moved(under) - Moved(alone), Is.EqualTo(low ? -100 * scale : 100 * scale).Within(0.01));
+    }
+
     [TestCase(0), TestCase(1_720)]
     public void SmallItStaysOnTheDisplay(double x)
     {

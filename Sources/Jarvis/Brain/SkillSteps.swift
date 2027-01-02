@@ -61,6 +61,15 @@ public enum SkillStepBuilder {
         role.map { fieldRoles.contains(TargetResolver.normalizedRole($0)) } ?? false
     }
 
+    /// "open the file ~/Orders/form.html": what to do for an address that is no page of the web. Nil when it is one.
+    static func opening(_ address: String) -> String? {
+        guard let colon = address.range(of: ":/"), !address[..<colon.lowerBound].contains(where: { $0 == "." || $0 == "/" }) else { return nil }
+        let kind = address[..<colon.lowerBound].lowercased()
+        if kind == "http" || kind == "https" { return nil }
+        guard kind == "file", let path = URL(string: address)?.path, !path.isEmpty else { return "open \(SkillText.short(address, 300))" }
+        return "open the file \(SkillText.short((path as NSString).abbreviatingWithTildeInPath, 300))"
+    }
+
     public static func build(_ action: ActionStep, context: Context = Context()) -> Build {
         func clean(_ s: String?) -> String? {
             guard let s = s?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty else { return nil }
@@ -77,6 +86,8 @@ public enum SkillStepBuilder {
         case "open_url":
             guard let url = clean(action.url ?? action.target) else { return .nothing }
             guard let safe = SkillSecrets.withoutSecrets(url: url) else { return .look("the address it opened holds a private code") }
+            // `open_url` only opens pages of the web. How to get to anything else is found out each time.
+            if let words = opening(safe) { return .step(SemanticStep(op: "look", app: app, command: words)) }
             let side = clean(action.layout).flatMap { WindowArranger.Layout($0)?.rawValue }
             return .step(SemanticStep(op: "open_url", url: safe, expect: expect, layout: side, asked: context.siteWasAsked ? true : nil))
 
@@ -363,6 +374,12 @@ public enum SkillText {
         }
     }
 
+    /// All steps, one a line.
+    public static func list(_ steps: [SemanticStep]) -> String {
+        steps.filter { $0.op != "wait_for" && $0.op != "scroll" }.enumerated()
+            .map { "\($0.offset + 1). \(short(describe($0.element), longestWords))" }.joined(separator: "\n")
+    }
+
     /// The first few steps in one line, for the reply after saving.
     public static func summary(_ steps: [SemanticStep], max: Int = 4) -> String {
         let shown = steps.filter { $0.op != "wait_for" && $0.op != "scroll" }
@@ -418,7 +435,7 @@ public enum SkillText {
         let names: [String: String] = [
             "cmd": "Command", "command": "Command", "ctrl": "Control", "control": "Control", "opt": "Option", "option": "Option",
             "alt": "Option", "shift": "Shift", "return": "Return", "enter": "Return", "escape": "Escape", "esc": "Escape",
-            "space": "Space", "tab": "Tab", "delete": "Delete", "backspace": "Delete"
+            "space": "Space", "tab": "Tab", "delete": "Delete", "backspace": "Delete", "forwarddelete": "Forward Delete"
         ]
         var out: [String] = []
         for part in keys.flatMap({ $0.split(separator: "+") }) {

@@ -59,7 +59,6 @@ public sealed class OrchestratorUpgradeTests
             tts: new StubTtsPlayer(),
             cues: cues,
             overlay: overlay,
-            consumeLatestWav: () => null,
             resetSttForConfirmation: () => { },
             markEmergencyStop: () => { },
             openMicStillInUse: () => { },
@@ -78,7 +77,7 @@ public sealed class OrchestratorUpgradeTests
             Assert.That(prompt.ReplaceLineEndings("\n").Length, Is.LessThanOrEqualTo(4500));
             Assert.That(prompt, Does.Contain(toggleRule));
             Assert.That(prompt, Does.Contain("set `more_steps: false` in this reply").And.Contain("add no step to wait or look, but `watch_screen` for others or slow things").And.Contain("Go one screen ahead at most"));
-            Assert.That(prompt, Does.Contain("never a guessed user name"));
+            Assert.That(prompt, Does.Contain("never a guessed user name").And.Contain("Only they change your settings (Benson menu)."));
             Assert.That(prompt, Does.Contain("Do things, do not explain them").And.Contain("An order is a yes, also to what cannot be undone, costs money or reaches others").And.Contain("A question is not: ask first."));
             Assert.That(prompt, Does.Contain("Never repeat text they can see, such as a draft.").And.Contain("Write no em dashes."));
             Assert.That(prompt, Does.Contain("Add no facts, promises, questions or offers").And.Contain("if they didn't say what to write, take no step and ask").And.Contain("a card asks first"));
@@ -190,7 +189,7 @@ public sealed class OrchestratorUpgradeTests
     }
 
     [Test]
-    public void OpenAiVisionRouting_RespectsUseOpenAITerraForVisionToggle()
+    public void OpenAiLooksAtScreenshotsWithLuna()
     {
         var (orch, state, secrets) = CreateOrchestrator();
         using var _ = orch;
@@ -199,16 +198,10 @@ public sealed class OrchestratorUpgradeTests
         state.ProviderChoice = LLMProviderChoice.OpenAI;
         state.RefreshSecretStatus();
 
-        state.UseOpenAITerraForVision = false;
         var lunaRoute = orch.ResolveProviderRoute();
         Assert.That(lunaRoute, Is.Not.Null);
         Assert.That(lunaRoute!.PrimaryClient, Is.InstanceOf<OpenAIClient>());
         Assert.That(lunaRoute.ModelIdFor(ModelTier.Vision), Is.EqualTo("gpt-6-luna"));
-
-        state.UseOpenAITerraForVision = true;
-        var terraRoute = orch.ResolveProviderRoute();
-        Assert.That(terraRoute, Is.Not.Null);
-        Assert.That(terraRoute!.ModelIdFor(ModelTier.Vision), Is.EqualTo("gpt-6.1-terra"));
     }
 
     [Test]

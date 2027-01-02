@@ -1,3 +1,4 @@
+using Benson.Core.Audio;
 using Benson.Core.State;
 using System.Globalization;
 using System.Text.Json;
@@ -22,6 +23,10 @@ public enum ShortcutUse
     OnOff,
     /// <summary>Benson's only while Benson is on, else other apps get the key.</summary>
     Mute,
+    /// <summary>Notes of the call there is, and again for the summary.</summary>
+    Notes,
+    /// <summary>Benson's only once Voice ID is set up, else other apps get the key.</summary>
+    VoiceId,
     Talk,
     Stop,
     /// <summary>The key to hold while talking. It is picked from a list of its own.</summary>
@@ -48,6 +53,9 @@ public sealed record KeyCombo(KeyModifiers Modifiers, string Key)
     {
         ShortcutUse.OnOff => new(KeyModifiers.Ctrl | KeyModifiers.Alt, "B"),
         ShortcutUse.Mute => new(KeyModifiers.Ctrl | KeyModifiers.Alt, "M"),
+        // Not Ctrl + Alt + N: with the right Alt key that types a letter on some keyboards ("\u0144").
+        ShortcutUse.Notes => new(KeyModifiers.Alt | KeyModifiers.Shift, "N"),
+        ShortcutUse.VoiceId => new(KeyModifiers.Alt | KeyModifiers.Shift, "V"),
         ShortcutUse.Talk => HostPlatform.IsLinux ? CtrlShiftSpace : AltSpace,
         ShortcutUse.Stop => HostPlatform.IsLinux ? CtrlEsc : AltEsc,
         _ => null
@@ -121,10 +129,13 @@ public sealed record KeyCombo(KeyModifiers Modifiers, string Key)
     private static bool IsFunction(string key) =>
         key.Length is 2 or 3 && key[0] is 'F' or 'f' && key[1] != '0' && int.TryParse(key.AsSpan(1), NumberStyles.None, CultureInfo.InvariantCulture, out int number) && number is >= 1 and <= 24;
 
-    /// <summary>In words: "Alt + J".</summary>
-    public string Name => string.Join(" + ", All.Where(m => Modifiers.HasFlag(m.One))
+    /// <summary>One by one, as they stand on the keyboard: "Alt", "J".</summary>
+    public IReadOnlyList<string> Caps => [.. All.Where(m => Modifiers.HasFlag(m.One))
         .Select(m => m.One == KeyModifiers.Win && HostPlatform.IsLinux ? "Super" : m.Name)
-        .Append(Array.Find(Named, n => n.Key == Key).Label ?? Key));
+        .Append(Array.Find(Named, n => n.Key == Key).Label ?? Key)];
+
+    /// <summary>In words: "Alt + J".</summary>
+    public string Name => string.Join(" + ", Caps);
 
     /// <summary>How to stop Benson. Esc twice always works.</summary>
     public static string StopName(KeyCombo? stop) => stop is null ? "Esc\u00d72" : $"{stop.Name} / Esc\u00d72";
@@ -155,6 +166,8 @@ public sealed record KeyCombo(KeyModifiers Modifiers, string Key)
     {
         ShortcutUse.OnOff => $"Turn {AssistantName.Current} on or off",
         ShortcutUse.Mute => "Mute the microphone",
+        ShortcutUse.Notes => "Take notes",
+        ShortcutUse.VoiceId => VoiceIdText.KeyTitle,
         ShortcutUse.Talk => $"Talk to {AssistantName.Current}",
         ShortcutUse.Stop => "Stop",
         _ => "Push to talk"

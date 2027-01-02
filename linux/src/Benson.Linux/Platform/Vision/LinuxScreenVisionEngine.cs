@@ -375,6 +375,20 @@ internal sealed class LinuxScreenVisionEngine : IScreenVisionEngine
         return screen.ExtractSubset(cut, area) ? Imaging.EncodeJpeg(cut, ScreenshotPolicy.StandardJpegQuality) : null;
     }
 
+    public byte[]? InGrey(byte[] jpeg, int width, int height)
+    {
+        using var screen = Imaging.Decode(jpeg);
+        if (screen is null) return null;
+        using var small = Imaging.Resize(screen, width, height);
+        var grey = new byte[width * height];
+        for (int i = 0; i < grey.Length; i++)
+        {
+            var dot = small.GetPixel(i % width, i / width);
+            grey[i] = (byte)((dot.Red * 77 + dot.Green * 150 + dot.Blue * 29) >> 8);
+        }
+        return grey;
+    }
+
     public async Task<CapturedFrame> CaptureActiveContextAsync(
         bool preferActiveWindow = false,
         int? frontmostPid = null,

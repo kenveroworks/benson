@@ -832,7 +832,7 @@ final class JarvisTests: XCTestCase {
     func testDarianTTSSpeechSanitizerAndWAVHeader() {
         XCTAssertEqual(
             DarianVoiceChoice.allCases.map(\.rawValue),
-            ["off", "system", "paradee-heart", "paradee-puck", "paradee-isabella", "paradee-fable", "pico", "nano", "clear"]
+            ["off", "system", "paradee-heart", "paradee-puck", "paradee-isabella", "paradee-fable", "voxtral-oliver", "voxtral-jane", "voxtral-paul", "pico", "nano", "clear"]
         )
         XCTAssertNil(DarianVoiceChoice.off.helperBinaryName)
         XCTAssertNil(DarianVoiceChoice.system.helperBinaryName)
@@ -924,78 +924,6 @@ final class JarvisTests: XCTestCase {
         let cloudBoosted = TranscriptHelpers.normalizePCM16kForSTT(quietVoice)
         XCTAssertGreaterThan(cloudBoosted[0], 3_000)
         XCTAssertEqual(TranscriptHelpers.normalizePCM16kForSTT(deadSilence)[0], 15)
-    }
-
-    func testGeminiDecisionClientRequestsParsingAndPricing() throws {
-        XCTAssertTrue(KeychainStore.Account.allCases.contains(.geminiDecision))
-        XCTAssertEqual(KeychainStore.Account.geminiDecision.rawValue, "gemini_decision_api_key")
-
-        let questions: [String: Any] = [
-            "addressed_to_assistant": ["type": "noul", "instructions": "Check if user addressed Jarvis"]
-        ]
-
-        // 1. Text request body
-        let textBody = GeminiDecisionClient.buildTextDecisionBody(input: "Open YouTube", questions: questions)
-        XCTAssertEqual(textBody["model"] as? String, "gemini-decision-2")
-        XCTAssertEqual(textBody["input"] as? String, "Open YouTube")
-
-        // 2. Multimodal audio bodies (both content-block and Gemini inlineData parts wire formats)
-        let dummyWAV = TranscriptHelpers.wrapPCM16kMonoInWAV([Int16](repeating: 512, count: 64))
-        let blockBody = GeminiDecisionClient.buildAudioDecisionBody(
-            contextText: "Transcript: pause listening",
-            audioWAVData: dummyWAV,
-            questions: questions,
-            useInlineDataParts: false
-        )
-        let blocks = try XCTUnwrap(blockBody["input"] as? [[String: Any]])
-        XCTAssertEqual(blocks.count, 2)
-        XCTAssertEqual(blocks[0]["type"] as? String, "text")
-        XCTAssertEqual(blocks[1]["type"] as? String, "audio")
-        XCTAssertEqual(blocks[1]["mime_type"] as? String, "audio/wav")
-
-        let inlineBody = GeminiDecisionClient.buildAudioDecisionBody(
-            contextText: "Transcript: pause listening",
-            audioWAVData: dummyWAV,
-            questions: questions,
-            useInlineDataParts: true
-        )
-        let inlineInput = try XCTUnwrap(inlineBody["input"] as? [String: Any])
-        let parts = try XCTUnwrap(inlineInput["parts"] as? [[String: Any]])
-        XCTAssertEqual(parts.count, 2)
-        let inlineData = try XCTUnwrap(parts[1]["inlineData"] as? [String: Any])
-        XCTAssertEqual(inlineData["mimeType"] as? String, "audio/wav")
-
-        // 3. Parse Gemini Decisions JSON (`usageMetadata.promptTokenCount` + `noul` + `choice`)
-        let geminiJSON = """
-        {
-          "answers": {
-            "addressed_to_assistant": { "type": "noul", "noul": 0.94 },
-            "wants_sleep": { "type": "noul", "noul": 0.89 },
-            "element_id": { "type": "choice", "choice": "id_12", "confidence": 0.91 }
-          },
-          "usageMetadata": { "promptTokenCount": 420, "candidatesTokenCount": 0, "totalTokenCount": 420 }
-        }
-        """.data(using: .utf8)!
-        let parsed = try XCTUnwrap(GeminiDecisionClient.parseDecisionsJSON(geminiJSON))
-        XCTAssertEqual(parsed.inputTokens, 420)
-
-        let addr = try XCTUnwrap(GeminiDecisionClient.extractNoul(from: parsed.answers, key: "addressed_to_assistant"))
-        let sleep = try XCTUnwrap(GeminiDecisionClient.extractNoul(from: parsed.answers, key: "wants_sleep"))
-        XCTAssertEqual(addr, 0.94, accuracy: 0.001)
-        XCTAssertEqual(sleep, 0.89, accuracy: 0.001)
-        let triage = JevVoiceTriage(addressedToJarvisProb: addr, wantsSleepProb: sleep, inputTokens: parsed.inputTokens, latencyMs: 145)
-        XCTAssertTrue(triage.wantsSleep)
-        XCTAssertFalse(triage.isLikelySideChatter)
-
-        let choice = try XCTUnwrap(GeminiDecisionClient.extractChoice(from: parsed.answers, key: "element_id"))
-        XCTAssertEqual(choice.choice, "id_12")
-        XCTAssertEqual(choice.confidence, 0.91, accuracy: 0.001)
-
-        // 4. Fallback `usage.input_tokens` and $0.10 / 1M input pricing ($0 output)
-        let altUsageJSON = #"{"answers":{"has_injection":{"type":"noul","noul":0.85}},"usage":{"input_tokens":500}}"#.data(using: .utf8)!
-        let altParsed = try XCTUnwrap(GeminiDecisionClient.parseDecisionsJSON(altUsageJSON))
-        XCTAssertEqual(altParsed.inputTokens, 500)
-        XCTAssertEqual(GeminiDecisionClient.estimatedCostUSD(inputTokens: 1_000_000), 0.10, accuracy: 0.0001)
     }
 
     func testDirectSleepCommandsAndHypotheticalProtection() {
@@ -1502,12 +1430,6 @@ final class JarvisTests: XCTestCase {
             1
         )
 
-        // A4: Disable speculative LLM draft when pre-open is pending OR open-session Gemini Decision audio triage is active
-        XCTAssertTrue(JarvisOrchestrator.shouldSkipSpeculativeDraft(hasPendingPreOpen: true, fromOpenSession: false, hasGeminiDecisionKey: false))
-        XCTAssertTrue(JarvisOrchestrator.shouldSkipSpeculativeDraft(hasPendingPreOpen: false, fromOpenSession: true, hasGeminiDecisionKey: true))
-        XCTAssertFalse(JarvisOrchestrator.shouldSkipSpeculativeDraft(hasPendingPreOpen: false, fromOpenSession: false, hasGeminiDecisionKey: true))
-        XCTAssertFalse(JarvisOrchestrator.shouldSkipSpeculativeDraft(hasPendingPreOpen: false, fromOpenSession: true, hasGeminiDecisionKey: false))
-
         // A7: Display selection prefers active window center over cursor monitor, with cursor fallback
         let displays = [
             CGRect(x: 0, y: 0, width: 1512, height: 982),
@@ -1786,15 +1708,6 @@ final class JarvisTests: XCTestCase {
         XCTAssertTrue(HUDCanvasView.shouldShowBottomCenterFallback(anchor: CGPoint(x: -400, y: -100), allScreenFrames: screens, isPrimaryScreen: true))
         XCTAssertFalse(HUDCanvasView.shouldShowBottomCenterFallback(anchor: CGPoint(x: -400, y: -100), allScreenFrames: screens, isPrimaryScreen: false))
         XCTAssertGreaterThan(NotchCommandBarController.panelWindowLevel.rawValue, NSWindow.Level.statusBar.rawValue + 1)
-
-        // A15: GeminiDecisionClient.FormatCache does NOT permanently lock `.textOnly` after 1 transient HTTP 400
-        let cache = GeminiDecisionClient.FormatCache(cooldownThreshold: 3, cooldownSeconds: 600)
-        cache.recordSuccess(.textOnly, now: 100)
-        XCTAssertEqual(cache.formatsToTry(now: 101).first, .contentBlocks)
-        cache.recordSuccess(.textOnly, now: 102)
-        cache.recordSuccess(.textOnly, now: 103)
-        XCTAssertEqual(cache.formatsToTry(now: 110), [.textOnly])
-        XCTAssertEqual(cache.formatsToTry(now: 720).first, .contentBlocks)
 
         // X3: Terminal natural-language English messages allowed when untainted; real shell commands & credential theft stay gated/blocked
         let benignEnglishPrompts = [

@@ -11,8 +11,9 @@ public extension AppState {
     /// cover, Apple's speech recognition transcribes commands in that language (see `SpeechLanguagePlan`).
     var sttMode: STTProviderMode { isEarlybirdAvailable ? .earlybird : .appleLocal }
 
-    /// Always on: follow-ups that sound like talk with someone else are dropped on this Mac.
-    var useLocalAddresseeFilter: Bool { true }
+    /// Follow-ups that sound like talk with someone else are dropped on this Mac. Not while the user shows Benson a task: what
+    /// they say then ("I always take the newest one") is for Benson, and sounds like no request.
+    var useLocalAddresseeFilter: Bool { showing.map(\.isPaused) ?? true }
 
     /// Always on, with or without echo cancellation: while another app plays sound the microphone can hear, follow-ups
     /// need the wake word (`OpenMicMediaPolicy`). The bar and the menu bar panel say so when it happens.
@@ -24,7 +25,10 @@ public extension AppState {
     /// Always on: Silero speech detection (downloaded with the voice pack; basic detection covers the gap).
     var useSileroVAD: Bool { true }
 
-    /// "Remember recent Mac audio" keeps the last 90 seconds.
+    /// Off: Benson keeps none of the Mac's sound.
+    var enableSystemAudioEar: Bool { false }
+
+    /// How much of the Mac's sound it would keep.
     var systemAudioBufferSeconds: Int { 90 }
 
     // MARK: Model
@@ -32,9 +36,9 @@ public extension AppState {
     /// Always on: a step that stalls thinks harder for one turn.
     var autoEffortBump: Bool { true }
 
-    /// On exactly when a helper key that runs the open-mic check (Gemini Decision 2 or Jev Turbo) is saved: the
+    /// On exactly when the key of the helper model that runs the open-mic check (Jev) is saved: the
     /// model starts while that check runs.
-    var useSpeculativeTriageOverlap: Bool { hasGeminiDecisionKey || hasJevKey }
+    var useSpeculativeTriageOverlap: Bool { hasJevKey }
 
     /// The last 3 screenshots stay in the conversation.
     var screenshotHistoryTurns: Int { 2 }
@@ -42,7 +46,17 @@ public extension AppState {
     /// Screenshots show the whole display, which gives the model context.
     var preferActiveWindowCrop: Bool { false }
 
+    /// Benson knows from a local or custom model's name which scale it answers clicks in.
+    var customCoordinateSpace: ModelCoordinateSpace { .auto }
+
     // MARK: Privacy & Safety
+
+    /// Off: it clicks like a person does, with the pointer. "In the background" is something else: that works in a
+    /// browser window of its own (`ErrandDesk`).
+    var backgroundModeEnabled: Bool { false }
+
+    /// Off: pages are read from the screen, never through the browser's debugging port.
+    var enableBrowserCDP: Bool { false }
 
     /// Always on. The Hidden apps and sites list is the control people need.
     var enablePrivacyShield: Bool { true }
@@ -51,7 +65,7 @@ public extension AppState {
     /// shortcuts"). Separate from "Terminal and AppleScript commands" (`allowShellCommands`).
     var enableShellAndAppleScript: Bool { true }
 
-    /// The browser's debugging port for background browser control: read from the browser's
+    /// The browser's debugging port: read from the browser's
     /// `DevToolsActivePort` file, else 9222.
     var cdpPort: Int { CDPPortDiscovery.port() }
 }

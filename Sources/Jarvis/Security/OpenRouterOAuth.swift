@@ -25,6 +25,18 @@ public enum OpenRouterOAuth {
     /// Codes expire 10 minutes after they are issued, so waiting longer cannot succeed.
     public static let defaultTimeout: TimeInterval = 600
 
+    /// Who is signed in to. Benson Pro is signed in to in the same way.
+    struct Service: Sendable {
+        let name: String
+        let authorizeURL: URL
+        let exchangeURL: URL
+        /// What its page is told as well.
+        var extra: [(String, String)] = []
+        var takesPastedKey = true
+
+        static let openRouter = Service(name: "OpenRouter", authorizeURL: OpenRouterOAuth.authorizeURL, exchangeURL: OpenRouterOAuth.exchangeURL, extra: [("key_label", keyLabel)])
+    }
+
     public struct PKCE: Sendable, Equatable {
         public let verifier: String
         public let challenge: String
@@ -103,15 +115,14 @@ public enum OpenRouterOAuth {
         URL(string: "http://localhost:\(port)\(callbackPath)")!
     }
 
-    public static func authorizationURL(callbackURL: URL, pkce: PKCE) -> URL {
+    static func authorizationURL(callbackURL: URL, pkce: PKCE, service: Service = .openRouter) -> URL {
         let items: [(String, String)] = [
             ("callback_url", callbackURL.absoluteString),
             ("code_challenge", pkce.challenge),
             ("code_challenge_method", "S256"),
-            ("state", pkce.state),
-            ("key_label", keyLabel)
-        ]
-        var components = URLComponents(url: authorizeURL, resolvingAgainstBaseURL: false)!
+            ("state", pkce.state)
+        ] + service.extra
+        var components = URLComponents(url: service.authorizeURL, resolvingAgainstBaseURL: false)!
         components.percentEncodedQuery = items.map { "\($0.0)=\(strictlyEncoded($0.1))" }.joined(separator: "&")
         return components.url!
     }
@@ -149,6 +160,10 @@ public enum OpenRouterOAuth {
         return String(parts[1])
     }
 
+    /// The page in the browser stands on its own: nothing on it is loaded from anywhere.
+    private static let pageStyle = ":root{--back:#fff;--ink:#0b0c0f;--soft:#5f6470;color-scheme:light dark}@media(prefers-color-scheme:dark){:root{--back:#111214;--ink:#f2f3f5;--soft:#a2a7b3}}body{margin:0;min-height:100vh;box-sizing:border-box;padding:24px;display:grid;place-content:center;justify-items:center;text-align:center;font:16px/1.5 -apple-system,system-ui,sans-serif;background:var(--back);color:var(--ink)}h1{font-size:28px;line-height:1.2;letter-spacing:-.02em;margin:22px 0 8px}p{margin:0;max-width:24em;color:var(--soft)}"
+    private static let pageIcon = "<svg width='72' height='72' viewBox='0 0 26 26' aria-hidden='true'><clipPath id='c'><rect width='26' height='26' rx='6'/></clipPath><g clip-path='url(#c)'><rect width='26' height='26' fill='#0552D6'/><circle cx='8.6' cy='8.6' r='17.5' fill='#0F74F5'/><circle cx='8.6' cy='8.6' r='12' fill='#3A9BFF'/><circle cx='8.6' cy='8.6' r='7' fill='#7CC2FF'/><path d='M2.2 30V16.2C2.2 9 7 5 13 5s10.8 4 10.8 11.2V30Z' fill='#fff'/><rect x='7.6' y='11' width='3.2' height='7.2' rx='1.6' fill='#0A2A6B'/><rect x='15.2' y='11' width='3.2' height='7.2' rx='1.6' fill='#0A2A6B'/></g></svg>"
+
     static func httpResponse<Grant>(for outcome: OAuthCallbackOutcome<Grant>) -> Data {
         let (status, title, text): (String, String, String)
         switch outcome {
@@ -162,8 +177,8 @@ public enum OpenRouterOAuth {
             (status, title, text) = ("404 Not Found", "Not found", "Nothing here.")
         }
         let html = """
-        <!doctype html><html><head><meta charset="utf-8"><title>\(title)</title></head>\
-        <body style="font: 15px -apple-system, sans-serif; margin: 3em;"><h2>\(title)</h2><p>\(text)</p></body></html>
+        <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>\(title)</title>\
+        <style>\(pageStyle)</style></head><body>\(pageIcon)<h1>\(title)</h1><p>\(text)</p></body></html>
         """
         let body = Data(html.utf8)
         let head = "HTTP/1.1 \(status)\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.count)\r\n"
@@ -173,8 +188,8 @@ public enum OpenRouterOAuth {
 
     // MARK: - Exchange
 
-    public static func exchangeRequest(code: String, verifier: String) -> URLRequest {
-        var req = URLRequest(url: exchangeURL)
+    static func exchangeRequest(code: String, verifier: String, service: Service = .openRouter) -> URLRequest {
+        var req = URLRequest(url: service.exchangeURL)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.timeoutInterval = 20
@@ -198,8 +213,8 @@ public enum OpenRouterOAuth {
         return key
     }
 
-    public static func exchange(code: String, verifier: String, session: URLSession) async throws -> String {
-        let (data, response) = try await session.data(for: exchangeRequest(code: code, verifier: verifier))
+    static func exchange(code: String, verifier: String, session: URLSession, service: Service = .openRouter) async throws -> String {
+        let (data, response) = try await session.data(for: exchangeRequest(code: code, verifier: verifier, service: service))
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         return try parseExchangeResponse(status: status, data: data)
     }
@@ -218,10 +233,35 @@ public enum OpenRouterOAuth {
 
     /// Runs the sign-in and returns the new key. `openURL` shows the authorization page (the default browser in the
     /// app) and returns false if it could not. Cancelling the calling task stops the wait.
-    public static func signIn(
+    static func signIn(
         session: URLSession,
+        service: Service = .openRouter,
         timeout: TimeInterval = defaultTimeout,
         openURL: @escaping @Sendable (URL) async -> Bool
+    ) async throws -> String {
+        do { return try await signedIn(session: session, service: service, timeout: timeout, openURL: openURL) } catch let error as SignInError {
+            // The words of the others are about OpenRouter and its keys.
+            if !service.takesPastedKey, let said = OtherSignInError(service: service.name, error: error) { throw said }
+            throw error
+        }
+    }
+
+    /// The same, said of a place where no key can be pasted.
+    struct OtherSignInError: LocalizedError {
+        let errorDescription: String?
+
+        init?(service: String, error: SignInError) {
+            switch error {
+            case .denied, .timedOut, .cancelled: return nil
+            case .browserUnavailable: errorDescription = "Benson could not open your browser. Try again."
+            case .listenerFailed: errorDescription = "Benson could not start sign-in on this Mac. Try again."
+            case .exchangeFailed, .invalidResponse: errorDescription = "\(service) could not finish sign-in. Try again."
+            }
+        }
+    }
+
+    private static func signedIn(
+        session: URLSession, service: Service, timeout: TimeInterval, openURL: @escaping @Sendable (URL) async -> Bool
     ) async throws -> String {
         let pkce = makePKCE()
         let listener: OAuthCallbackListener<String>
@@ -232,11 +272,11 @@ public enum OpenRouterOAuth {
         }
         defer { listener.stop() }
         let port = try await listener.start()
-        let url = authorizationURL(callbackURL: callbackURL(port: port), pkce: pkce)
+        let url = authorizationURL(callbackURL: callbackURL(port: port), pkce: pkce, service: service)
         guard await openURL(url) else { throw SignInError.browserUnavailable }
         let code = try await listener.waitForCode(timeout: timeout)
         try Task.checkCancellation()
-        return try await exchange(code: code, verifier: pkce.verifier, session: session)
+        return try await exchange(code: code, verifier: pkce.verifier, session: session, service: service)
     }
 }
 

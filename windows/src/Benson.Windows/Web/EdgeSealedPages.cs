@@ -115,13 +115,13 @@ internal sealed class EdgeSealedPage(CoreWebView2Environment environment, CoreWe
         shelf.Put(controller);
     }
 
-    public async Task LoadAsync(string html)
+    public async Task LoadAsync(string html, bool runsText = false)
     {
         await ui.InvokeAsync(() =>
         {
             if (_isGone) return;
             _given.Give();
-            controller.CoreWebView2.NavigateToString(MiniAppSeal.Sealed(html));
+            controller.CoreWebView2.NavigateToString(MiniAppSeal.Sealed(html, runsText));
         });
         await Task.WhenAny(_isThere.Task, Task.Delay(Longest)).ConfigureAwait(false);
     }
@@ -138,6 +138,17 @@ internal sealed class EdgeSealedPage(CoreWebView2Environment environment, CoreWe
 
     /// <summary>Runs a script as if the user had pressed something. Only the check of the seal does.</summary>
     public Task PressAsync(string script) => ui.InvokeAsync(() => _isGone ? Task.FromResult(string.Empty) : Edge.PressAsync(controller.CoreWebView2, script)).Task.Unwrap();
+
+    /// <summary>The page as a PDF, on the paper that is usual where the user is.</summary>
+    public Task<bool> PrintAsync(string path) => ui.InvokeAsync(async () =>
+    {
+        if (_isGone) return false;
+        var paper = environment.CreatePrintSettings();
+        (paper.PageWidth, paper.PageHeight) = System.Globalization.RegionInfo.CurrentRegion.IsMetric ? (8.27, 11.69) : (8.5, 11);
+        (paper.MarginTop, paper.MarginBottom, paper.MarginLeft, paper.MarginRight) = (0.8, 0.8, 0.75, 0.75);
+        paper.ShouldPrintHeaderAndFooter = false;
+        return await controller.CoreWebView2.PrintToPdfAsync(path, paper);
+    }).Task.Unwrap();
 
     public void PutIn(Wpf.Window window, RectD pixels) { if (!_isGone) Edge.Place(controller, window, pixels); }
 

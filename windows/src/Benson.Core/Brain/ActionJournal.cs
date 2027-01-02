@@ -13,7 +13,9 @@ public enum ReversibleEntryKind
     ReplacedSelection,
     ModifiedClipboard,
     /// <summary>Benson noticed a lasting fact by itself (<c>Forgetting.Notice</c>).</summary>
-    Remembered
+    Remembered,
+    /// <summary>The to-do list was changed. It is put back as it was.</summary>
+    ChangedList
 }
 
 public sealed record ReversibleEntry(
@@ -24,7 +26,8 @@ public sealed record ReversibleEntry(
     string? Url = null,
     int CharCount = 0,
     string? PreviousClipboard = null,
-    string Fact = "")
+    string Fact = "",
+    IReadOnlyList<ToDo>? List = null)
 {
     public static ReversibleEntry SwitchedFromApp(string processOrBundle, string appName, IntPtr hwnd = default) =>
         new(ReversibleEntryKind.SwitchedFromApp, ProcessOrBundle: processOrBundle, AppName: appName, WindowHandle: hwnd);
@@ -35,6 +38,7 @@ public sealed record ReversibleEntry(
         new(ReversibleEntryKind.ReplacedSelection, ProcessOrBundle: processOrBundle, AppName: appName, WindowHandle: hwnd, CharCount: charCount);
     public static ReversibleEntry ModifiedClipboard(string? previous) => new(ReversibleEntryKind.ModifiedClipboard, PreviousClipboard: previous);
     public static ReversibleEntry Remembered(string fact) => new(ReversibleEntryKind.Remembered, Fact: fact);
+    internal static ReversibleEntry ChangedList(IReadOnlyList<ToDo> before) => new(ReversibleEntryKind.ChangedList, List: before);
 }
 
 public sealed record TaskSnapshot(string Command, IReadOnlyList<ReversibleEntry> Entries, DateTimeOffset FinishedAt);
@@ -64,6 +68,7 @@ public sealed class ActionJournal
     public TaskSnapshot? LastCompletedTask { get; private set; }
     /// <summary>Takes a noticed fact out of the memory again.</summary>
     internal Action<string>? Forget { get; set; }
+    internal Action<IReadOnlyList<ToDo>>? PutListBack { get; set; }
 
     public void BeginTask(string command, string? priorProcessOrBundle, string? priorAppName, IntPtr priorHwnd = default)
     {
@@ -310,6 +315,9 @@ public sealed class ActionJournal
     internal static bool OnlyRemembered(IReadOnlyList<ReversibleEntry> entries) =>
         entries.Any(static e => e.Kind == ReversibleEntryKind.Remembered) && entries.All(static e => e.Kind is ReversibleEntryKind.Remembered or ReversibleEntryKind.SwitchedFromApp);
 
+    private static bool OnlyTheList(IReadOnlyList<ReversibleEntry> entries) =>
+        entries.Any(static e => e.Kind == ReversibleEntryKind.ChangedList) && entries.All(static e => e.Kind is ReversibleEntryKind.ChangedList or ReversibleEntryKind.SwitchedFromApp);
+
     public static string Summarize(IReadOnlyList<ReversibleEntry> entries)
     {
         var parts = new List<string>();
@@ -320,6 +328,7 @@ public sealed class ActionJournal
         if (urls > 0) parts.Add($"{urls} tab{(urls == 1 ? "" : "s")}");
         if (typed > 0) parts.Add("typed text");
         if (clip) parts.Add("clipboard");
+        if (entries.Any(static e => e.Kind == ReversibleEntryKind.ChangedList)) parts.Add("change to your list");
         // What was noticed is always named: that is how the user learns of it.
         parts.InsertRange(0, entries.Where(e => e.Kind == ReversibleEntryKind.Remembered).Select(static e => $"{RememberedStart}{e.Fact}"));
         return parts.Count == 0 ? "last action" : string.Join(", ", parts);
@@ -352,12 +361,15 @@ public sealed class ActionJournal
                 case ReversibleEntryKind.Remembered:
                     steps.Add($"forget:{e.Fact}");
                     break;
+                case ReversibleEntryKind.ChangedList:
+                    steps.Add("put_list_back");
+                    break;
                 case ReversibleEntryKind.SwitchedFromApp:
                     priorApp = e.ProcessOrBundle;
                     break;
             }
         }
-        if (priorApp is not null && !OnlyRemembered(entries)) steps.Add($"activate_app:{priorApp}");
+        if (priorApp is not null && !OnlyRemembered(entries) && !OnlyTheList(entries)) steps.Add($"activate_app:{priorApp}");
         return steps;
     }
 
@@ -381,6 +393,13 @@ public sealed class ActionJournal
         if (OnlyRemembered(snap.Entries)) return new($"Forgot: {string.Join(", ", forgotten)}", TookBack: true);
 
         var undone = forgotten.Select(static f => $"forgot \u201C{f}\u201D").ToList();
+        // The first note of a task holds the list as it was before any of its steps.
+        if (snap.Entries.FirstOrDefault(static e => e.Kind == ReversibleEntryKind.ChangedList) is { List: { } before })
+        {
+            PutListBack?.Invoke(before);
+            if (OnlyTheList(snap.Entries)) return new("Your list is as it was", TookBack: true);
+            undone.Add("put your list back");
+        }
         ReversibleEntry? priorApp = null;
         bool restoredClipboard = false;
 

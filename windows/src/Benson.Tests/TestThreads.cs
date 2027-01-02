@@ -9,4 +9,8 @@ public sealed class TestThreads
 {
     [OneTimeSetUp]
     public void EnoughForAll() => ThreadPool.SetMinThreads(256, 256);
+
+    /// <summary>Nothing runs in a terminal unless a test says so, whatever runs on the computer that tests.</summary>
+    [OneTimeSetUp]
+    public void NothingInTheTerminals() => Benson.Core.Brain.WindowSwitch.Programs = static () => new HashSet<string>();
 }

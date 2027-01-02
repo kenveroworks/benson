@@ -138,8 +138,10 @@ public sealed class HeadlessRunTests
         Assert.That(e1, Does.Contain("BENSON_API_KEY"));
         Assert.That(HeadlessEnvironment.TryRead(Env(new() { ["BENSON_API_KEY"] = "k", ["BENSON_EFFORT"] = "1" }), out _, out var e0), Is.False);
         Assert.That(e0, Does.Contain("BENSON_EFFORT"));
-        Assert.That(HeadlessEnvironment.TryRead(Env(new() { ["BENSON_API_KEY"] = "k", ["BENSON_PROVIDER"] = "gemini" }), out _, out var e2), Is.False);
+        Assert.That(HeadlessEnvironment.TryRead(Env(new() { ["BENSON_API_KEY"] = "k", ["BENSON_PROVIDER"] = "mistral" }), out _, out var e2), Is.False);
         Assert.That(e2, Does.Contain("BENSON_PROVIDER"));
+        foreach (var signedInTo in new[] { LLMProviderChoice.ChatGPT, LLMProviderChoice.Pro })
+            Assert.That(HeadlessEnvironment.TryRead(Env(new() { ["BENSON_API_KEY"] = "k", ["BENSON_PROVIDER"] = signedInTo.ToWireValue() }), out _, out _), Is.False, "it has no key of its own");
         Assert.That(HeadlessEnvironment.TryRead(Env(new() { ["BENSON_PROVIDER"] = "custom", ["BENSON_MODEL"] = "m" }), out _, out var e3), Is.False);
         Assert.That(e3, Does.Contain("BENSON_BASE_URL"));
         Assert.That(HeadlessEnvironment.TryRead(Env(new() { ["BENSON_PROVIDER"] = "custom", ["BENSON_BASE_URL"] = "https://example.com/v1", ["BENSON_MODEL"] = "m" }), out _, out var e4), Is.False);

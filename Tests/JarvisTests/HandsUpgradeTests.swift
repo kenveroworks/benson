@@ -308,6 +308,11 @@ final class HandsUpgradeTests: XCTestCase {
                 "Expected Shift+Return newline routing for chat app '\(app)'"
             )
         }
+        for app in ["Claude", "Gemini"] { XCTAssertTrue(InputInjector.shouldUseShiftReturnForNewline(frontmostAppName: app), app) }
+        for title in ["Claude", "ChatGPT", "Google Gemini"] {
+            XCTAssertTrue(InputInjector.shouldUseShiftReturnForNewline(frontmostAppName: "Google Chrome", windowTitle: title), title)
+        }
+        XCTAssertFalse(InputInjector.shouldUseShiftReturnForNewline(frontmostAppName: "Terminal", windowTitle: "work \u{2014} claude \u{2014} 90\u{00D7}41"), "typed as it is, and asked about")
         for app in ["Notes", "TextEdit", "Xcode", "Safari", "Mail", ""] {
             XCTAssertFalse(
                 InputInjector.shouldUseShiftReturnForNewline(frontmostAppName: app),

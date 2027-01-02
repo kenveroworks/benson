@@ -7,7 +7,7 @@ using NUnit.Framework;
 namespace Benson.Tests;
 
 /// <summary>"Switch back to …" with the name of something that runs in an open window.</summary>
-[TestFixture]
+[TestFixture, NonParallelizable]
 public sealed class WindowSwitchTests
 {
     internal static OpenWindow Window(int id, string app, string title) => new(title, new RunningAppInfo(PidOf(app), app, app.ToLowerInvariant(), id));
@@ -66,6 +66,110 @@ public sealed class WindowSwitchTests
     [TestCase("go back")]
     [TestCase("")]
     public void AnythingElseIsLeftAlone(string said) => Assert.That(Meant(said), Is.Null);
+
+    // ---------------- "go to" what runs in a terminal ----------------
+
+    private static void Running(string[] names, Action act)
+    {
+        var before = WindowSwitch.Programs;
+        var now = names.ToHashSet();
+        WindowSwitch.Programs = () => now;
+        try { act(); }
+        finally { WindowSwitch.Programs = before; }
+    }
+
+    [TestCase("go to Claude", 2)]
+    [TestCase("Go to Claude, please.", 2)]
+    [TestCase("take me to claude", 2)]
+    [TestCase("show me Claude", 2)]
+    [TestCase("go to Claude Code", 3)]
+    [TestCase("Benson, go to Claude and ask it to run the tests", 2)]
+    // The page is meant, or the app and the site.
+    [TestCase("go to the Claude tab", null)]
+    [TestCase("go to the claude website", null)]
+    [TestCase("go to Claude in the browser", null)]
+    [TestCase("open Claude", null)]
+    // "Atlas" and "recipes" are folders, and the garden plan is no program.
+    [TestCase("go to atlas", null)]
+    [TestCase("go to recipes", null)]
+    [TestCase("go to the garden plan", null)]
+    [TestCase("go to YouTube", null)]
+    public void GoToFindsWhatRunsInATerminal(string said, int? id) => Running(["claude", "vim", "zsh"], () => Assert.That(Meant(said), Is.EqualTo(id)));
+
+    [Test]
+    public void TheModelIsToldThatTheProgramRunsInThatWindow()
+    {
+        static string Label(string name, string app) => WindowSwitch.Label(new(SpeculativeTargetKind.Window, name) { App = app });
+        Running(["claude"], () => Assert.Multiple(() =>
+        {
+            Assert.That(Label("Claude Code", "Terminal"), Does.StartWith("the window \"Claude Code\" in Terminal, in which Claude Code is running"));
+            Assert.That(Label("atlas", "Terminal"), Is.EqualTo("the window \"atlas\" in Terminal"), "a folder");
+            Assert.That(Label("claude", "Notes"), Is.EqualTo("the window \"claude\" in Notes"));
+        }));
+        Assert.That(Label("claude", "Terminal"), Is.EqualTo("the window \"claude\" in Terminal"), "it only stands in the title");
+    }
+
+    [Test]
+    public void GoTo_WhileItIsBeingSaid_AndWhenItRunsNowhere()
+    {
+        Running(["claude"], () =>
+        {
+            Assert.That(Meant("go to claude", isOver: false), Is.Null, "it may go on");
+            Assert.That(Meant("go to claude and", isOver: false), Is.EqualTo(2));
+        });
+        Running(["vim", "zsh"], () => Assert.That(Meant("go to Claude"), Is.Null, "it runs nowhere, so the site is meant"));
+    }
+
+    [Test]
+    public void WhoIsThereAlreadyStays() => Running(["claude"], () =>
+    {
+        Assert.That(Meant("go to Claude", [Open[2], Open[0], Open[1]]), Is.EqualTo(3));
+        Assert.That(Meant("switch to Claude", [Open[2], Open[0], Open[1]]), Is.EqualTo(2), "the other one");
+    });
+
+    /// <summary>Some terminals show only what the program is busy with.</summary>
+    [Test]
+    public void ATitleWithoutTheName() => Running(["claude"], () =>
+    {
+        Assert.That(Meant("go to Claude", [Open[0], Window(8, "Ghostty", "✳ Faster search on the map"), Open[4], Open[3]]), Is.EqualTo(8));
+        Assert.That(Meant("go to Claude", [Open[0], Open[4]]), Is.Null, "no terminal is open");
+    });
+
+    [Test]
+    public void GoToWinsOverATabOfThatName() => Running(["claude"], () =>
+        Assert.That(WindowSwitch.Tab("go to Claude", Match("go to Claude")!, [new("Weather in Oslo", true), new("Claude", false)], new()), Is.Null));
+
+    /// <summary>The site is not opened while the words are still being said either.</summary>
+    [Test]
+    public void NothingOpensEarlyForIt() => Running(["claude"], () =>
+    {
+        var now = new WindowsNow(Open, Open[0].App);
+        Assert.That(SpokenPlaces.TargetToPreOpen("go to claude", now), Is.Null);
+        Assert.That(SpokenPlaces.TargetToPreOpen("go to claude and", now)?.Kind, Is.EqualTo(SpeculativeTargetKind.Window));
+    });
+
+    [TestCase("4711 (claude) S 4000 4711 4000 34817 4711 4194304", "claude")]
+    [TestCase("4711 (my (odd) name) S 4000 4711 4000 34817 4711", "my (odd) name")]
+    [TestCase("4711 (gnome-shell) S 1 4711 4711 0 -1 4194560", null)]
+    [TestCase("", null)]
+    public void AProgramWithATerminal(string stat, string? name) => Assert.That(TerminalPrograms.InTerminal(stat), Is.EqualTo(name));
+
+    [Test]
+    public void TheProgramThatARunnerWasStartedWith()
+    {
+        Assert.That(TerminalPrograms.Script(["node", "/opt/bin/codex", "--help"]), Is.EqualTo("codex"));
+        Assert.That(TerminalPrograms.Script(["python3", "-u", "tools/atlas.py"]), Is.EqualTo("atlas"));
+        Assert.That(TerminalPrograms.Script(["node"]), Is.Null);
+    }
+
+    /// <summary>Claude's own app has the same name on Windows, and is no program in a terminal.</summary>
+    [Test]
+    public void OnWindows_OnlyWhatAShellStarted()
+    {
+        TerminalPrograms.Running[] app = [new(4, 0, "System"), new(10, 4, "explorer"), new(20, 10, "Claude"), new(21, 20, "Claude"), new(30, 10, "WindowsTerminal"), new(31, 30, "powershell")];
+        Assert.That(TerminalPrograms.InShells(app), Is.EqualTo(new[] { "powershell" }));
+        Assert.That(TerminalPrograms.InShells([.. app, new(40, 31, "claude")]), Is.EqualTo(new[] { "powershell", "claude" }));
+    }
 
     [Test]
     public void TheWindowInFrontIsNotSwitchedTo()

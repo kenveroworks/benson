@@ -24,6 +24,43 @@ final class TipsTests: XCTestCase {
     private let lookedUp = TaskEnd(how: .done, seconds: 34, wasOnTheWeb: true)
     private func trouble(_ how: TaskEnd.How = .stopped, onFast: Bool = true) -> TaskEnd { TaskEnd(how: how, wasOnFast: onFast) }
 
+    // MARK: - While the user waits
+
+    func testOneThingADayThatTheUserDoesNotKnowYet() {
+        let tips = Tips(memory: memory), all = Set(Tip.allCases)
+        tips.wasUsed(.ramble)
+        var seen: [Tip] = []
+        for day in 0..<40 {
+            guard let idea = tips.idea(of: all, at: later(days: Double(day))) else { continue }
+            tips.wasShown(idea, at: later(days: Double(day)))
+            seen.append(idea)
+            XCTAssertNil(tips.idea(of: all, at: later(days: Double(day), minutes: 600)), "one a day")
+        }
+        XCTAssertFalse(seen.contains { [.ramble, .balanced, .background].contains($0) })
+        XCTAssertEqual(Set(seen.prefix(9)).count, 9, "each of them once before one comes again")
+        XCTAssertEqual(seen.count, 18, "and each twice at most")
+        XCTAssertNil(tips.idea(of: [.ramble], at: later(days: 60)))
+    }
+
+    func testAnotherSuggestionCountsAndNoMoreMeansNone() {
+        let tips = Tips(memory: memory), all = Set(Tip.allCases)
+        memory.set(start, forKey: NotesDesk.offeredKey)
+        XCTAssertNil(tips.idea(of: all, at: later(minutes: 600)), "notes were offered in a call today")
+        XCTAssertFalse(tips.mayShow(.background, at: later(minutes: 600)))
+        XCTAssertEqual(tips.idea(of: all, at: later(days: 1)), .ramble)
+        memory.set(false, forKey: Tips.isOnKey)
+        XCTAssertNil(tips.idea(of: all, at: later(days: 1)))
+        XCTAssertFalse(tips.mayShow(.balanced, at: later(days: 1)), "those under a reply as well")
+    }
+
+    func testTheLineIsAsWideAsTheBarAndAtMostThreeLinesHigh() {
+        for tip in Tip.allCases where tip.isIdea {
+            for width: CGFloat in [187, 264] {
+                XCTAssertLessThanOrEqual(TipLine.height(tip.text, button: tip.button, width: width), 60, tip.text)
+            }
+        }
+    }
+
     // MARK: - When
 
     func testTheCornerIsNamedOnceTheScreenWasTakenForLong() {
@@ -175,7 +212,11 @@ final class TipsTests: XCTestCase {
     func testTheTipsAreShortAndCallNothingByItsInnerName() {
         for tip in Tip.allCases {
             XCTAssertLessThanOrEqual(tip.text.count, 120, tip.text)
-            XCTAssertTrue(tip.text.hasPrefix("Tip: "), "so nobody takes it for a part of the answer")
+            if tip.isIdea {
+                XCTAssertLessThanOrEqual(tip.text.count, 62, "two lines under the bar")
+            } else {
+                XCTAssertTrue(tip.text.hasPrefix("Tip: "), "so nobody takes it for a part of the answer")
+            }
             XCTAssertFalse(tip.text.contains("\u{2014}"))
         }
     }

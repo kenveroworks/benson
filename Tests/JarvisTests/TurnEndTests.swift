@@ -1,8 +1,21 @@
+import AVFoundation
+import os
 import XCTest
 @testable import JarvisCore
 
 /// When a turn ends: the end of speech counted from the audio, and the fallback timer.
 final class TurnEndTests: XCTestCase {
+
+    /// Where the rest could not be added any more, the end of a sentence is judged less hastily, and still never more slowly
+    /// than by the words alone.
+    func testTheEndIsJudgedLessHastilyWhereTheRestWouldBeLost() {
+        func wait(_ base: Int, atLeast: Int) -> Int {
+            SmartTurnController.targetSilenceMs(baseMs: base, probability: 0.95, partial: "search youtube for lofi beats", atLeastMs: atLeast)
+        }
+        XCTAssertEqual(wait(460, atLeast: 340), 340)
+        XCTAssertEqual(wait(300, atLeast: 340), 300)
+        XCTAssertEqual(wait(460, atLeast: 0), 160)
+    }
 
     func testTheWindowsAndLinuxLexiconIsTheSame() throws {
         let windows = VoiceLexicon.repoSharedDirectory.deletingLastPathComponent().deletingLastPathComponent()
@@ -25,6 +38,61 @@ final class TurnEndTests: XCTestCase {
         XCTAssertNil(more(resumed: 900, text: 1_700), "a noise, not words")
         XCTAssertNil(more(pause: 200, heard: 20, text: 1_900), "sounds that come and go never hold a command for long")
         XCTAssertEqual(more(pause: 1_000, heard: 20, target: 2_200, text: 2_500, fallback: 850), 1_300, "words that must go on keep their wait")
+    }
+
+    func testWhoeverIsStillTalkingIsNotCutByTheTimer() {
+        func more(voice: Int?, text: Int = 850) -> Int? {
+            VoiceEndpointPolicy.fallbackExtensionMs(
+                pauseMs: 0, msSincePauseHeard: 9_999, targetMs: 460, msSinceResumed: nil, msSinceText: text, msSinceVoice: voice, fallbackMs: 850)
+        }
+        XCTAssertEqual(more(voice: 40), 200, "a word the live transcript does not get")
+        XCTAssertEqual(more(voice: 40, text: 3_000), 200)
+        XCTAssertNil(more(voice: 40, text: 5_000), "a noise that never stops")
+        XCTAssertNil(more(voice: 400), "a loud room in which nobody goes on")
+        XCTAssertNil(more(voice: nil))
+    }
+
+    func testARequestThatWentOnTwiceGetsMoreTimeAtItsNextPauses() {
+        func target(_ ms: Int = 460, pieces: Int, words: Int) -> Int {
+            VoiceEndpointPolicy.targetSilenceMs(ms, goesOnAfter: pieces, words: words)
+        }
+        XCTAssertEqual(target(pieces: 1, words: 30), 460)
+        XCTAssertEqual(target(pieces: 2, words: 12), 700)
+        XCTAssertEqual(target(pieces: 3, words: 8), 460, "short orders one after the other")
+        XCTAssertEqual(target(1_200, pieces: 3, words: 30), 1_200)
+    }
+
+    func testSomebodyWhoGetsStuckOnAWordIsNoLoop() {
+        XCTAssertFalse(WakeAndSTTManager.looksLikeASRHallucinationLoop("Write that I am speaking for all the cooks in in in in all the kitchens here"))
+        XCTAssertTrue(WakeAndSTTManager.looksLikeASRHallucinationLoop("so the the the the"))
+        XCTAssertTrue(WakeAndSTTManager.looksLikeASRHallucinationLoop("But I'm not. I'm not. I'm not. I'm not."))
+    }
+
+    /// The rest of a sentence is noticed at once, however short the pause was that Benson took for its end: the command that
+    /// was handed over there waits for it.
+    func testTheVoiceThatGoesOnAfterACommandIsNoticedAtOnce() async throws {
+        let onsets = OSAllocatedUnfairLock(initialState: 0), before = WakeAndSTTManager.voiceOnsetHook.withLock { $0 }
+        WakeAndSTTManager.voiceOnsetHook.withLock { $0 = { onsets.withLock { $0 += 1 } } }
+        defer { WakeAndSTTManager.voiceOnsetHook.withLock { $0 = before } }
+        let ears = AudioRequestBox(), format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1))
+        let nothing = AudioTapCallbacks(onLevel: { _ in }, onAcousticSilence: { _ in }, onSpeechResumed: {}, onEarlybirdIdleSilence: {})
+        func hear(_ sound: [Int16]) async throws {
+            for start in stride(from: 0, to: sound.count, by: 320) {
+                let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 320))
+                buffer.frameLength = 320
+                for i in 0..<320 { buffer.floatChannelData?[0][i] = Float(sound[start + i]) / 32_768 }
+                ears.append(buffer, at: ProcessInfo.processInfo.systemUptime, callbacks: nothing)
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
+        ears.beginRecording()
+        try await hear(SpeechLoudnessTests.speech(0.4, 6_000))
+        XCTAssertEqual(onsets.withLock { $0 }, 1)
+        ears.markCommandCommitted()
+        try await hear(SpeechLoudnessTests.speech(0.2, 0))
+        XCTAssertEqual(onsets.withLock { $0 }, 1, "a quiet room is nobody")
+        try await hear(SpeechLoudnessTests.speech(0.2, 6_000))
+        XCTAssertEqual(onsets.withLock { $0 }, 2)
     }
 
     // MARK: - Speech during the hand-over

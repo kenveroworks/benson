@@ -299,7 +299,7 @@ public sealed class HudOverlayManager : IDisposable
     /// <summary>The ink on the display at a point, unless the bar or a reply is there.</summary>
     private InkSheet? InkSheetAt(PointD p)
     {
-        if (_appState.TopBarPlace is { } place && place.Bar.Contains(p) || ImageRect()?.Contains(p) == true) return null;
+        if (_appState.TopBarPlace is { } place && place.WithList.Contains(p) || ImageRect()?.Contains(p) == true) return null;
         if (_overlays.FirstOrDefault(overlay => overlay.Screen.PhysicalBounds.Contains(p)) is not { } here) return null;
         double pad = ReplyShadowPad * here.Screen.DpiScale;
         if (_replyWindow.IsVisible && WpfHelpers.GetWindowPhysicalBounds(_replyWindow).InsetBy(pad, pad).Contains(p)) return null;
@@ -379,7 +379,7 @@ public sealed class HudOverlayManager : IDisposable
         double cardW = MaxReplyCardWidth;
         double cardH = Math.Clamp(_replyCard.Root.DesiredSize.Height, 36.0, MaxReplyCardHeight);
 
-        RectD? bar = statusActive && barPlace is { } place && place.Screen.Key == screen.Key ? screen.ToLocalDipRect(place.Bar) : null;
+        RectD? bar = statusActive && barPlace is { } place && place.Screen.Key == screen.Key ? screen.ToLocalDipRect(place.WithList) : null;
         var (localLeft, localTop) = ClampedReplyTopLeft(screen, drawings, anchor, avoidRect, cardW, cardH, bar, barPlace?.OpensAbove == true, barGap);
         // It is where people look for it, unless there is ink or an image.
         var ink = _overlays.FirstOrDefault(o => o.Screen.Key == screen.Key)?.InkAreas ?? [];
@@ -767,7 +767,7 @@ public sealed class HudOverlayManager : IDisposable
                 new RectD(bounds.X + r.X * scale, bounds.Y + r.Y * scale, r.Width * scale, r.Height * scale));
 
             _hasDrawings = here.Count > 0;
-            RectD? bar = _appState.TopBarPlace is { } place && place.Screen.Key == Screen.Key ? Screen.ToLocalDipRect(place.Bar) : null;
+            RectD? bar = _appState.TopBarPlace is { } place && place.Screen.Key == Screen.Key ? Screen.ToLocalDipRect(place.WithList) : null;
             if (_pages.Update(here, SizeOf(Screen), InkView.TextSize, Luminance, bar))
                 _ink.Show(_pages.Page, _pages.CameFrom, _appState.KeepsStill);
         }

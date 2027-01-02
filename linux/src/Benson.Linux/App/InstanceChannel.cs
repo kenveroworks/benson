@@ -10,7 +10,7 @@ namespace Benson.Linux.App;
 /// </summary>
 internal sealed class InstanceChannel : IDisposable
 {
-    public static readonly string[] Commands = ["show", "talk", "command-bar", "stop", "on-off", "mute", "settings", "toggle-listening", "quit"];
+    public static readonly string[] Commands = ["show", "talk", "command-bar", "stop", "on-off", "mute", "notes", "voice-id", "settings", "toggle-listening", "quit"];
 
     private readonly Socket _listener;
     private readonly CancellationTokenSource _cts = new();

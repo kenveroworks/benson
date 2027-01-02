@@ -19,7 +19,7 @@ internal sealed class SchedulePage : StackPanel
     private readonly StackPanel _list = new() { Spacing = 8 };
     private readonly StackPanel _editor = new() { Spacing = 8 };
     private readonly Border _editorCard;
-    private readonly TextBlock _problem = UiKit.Text(string.Empty, 12, UiKit.Amber, wrap: true);
+    private readonly TextBlock _problem = UiKit.Words(string.Empty, 12, UiKit.Amber, wrap: true);
     private readonly Button _new;
     private ScheduleDraft? _draft;
 
@@ -31,7 +31,7 @@ internal sealed class SchedulePage : StackPanel
         _new = UiKit.Button("New\u2026", () => Edit(new ScheduleDraft()));
         _new.HorizontalAlignment = HorizontalAlignment.Right;
         _editorCard = UiKit.Section("New", _editor);
-        Children.Add(UiKit.Section(ScheduleText.Title, _list, _new, UiKit.Text(ScheduleText.Footer, 11, UiKit.Muted, wrap: true)));
+        Children.Add(UiKit.Section(ScheduleText.Title, _list, _new, UiKit.Words(ScheduleText.Footer, 11, UiKit.Muted, wrap: true)));
         Children.Add(_editorCard);
         Children.Add(UiKit.Section(ScheduleText.SayItTitle, [.. ScheduleText.Examples.Select(e => Line(e.Title, e.Example))]));
         ShowList();
@@ -57,7 +57,7 @@ internal sealed class SchedulePage : StackPanel
     private static Control Line(string title, string detail) => new StackPanel
     {
         Spacing = 2,
-        Children = { UiKit.Text(title), UiKit.Text(detail, 11, UiKit.Muted, wrap: true) }
+        Children = { UiKit.Words(title), UiKit.Words(detail, 11, UiKit.Muted, wrap: true) }
     };
 
     private void ShowList()

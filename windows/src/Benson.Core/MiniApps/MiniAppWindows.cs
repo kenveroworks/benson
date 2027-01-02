@@ -14,8 +14,12 @@ public interface IMiniAppScreens
     /// <param name="others">How many are open already, so that no two lie on each other.</param>
     IMiniAppScreen Make(MiniAppWindow window, int others);
 
-    /// <summary>A web view with the whole seal and no window, for <see cref="MiniAppSealTrial"/>. Null when a part of the seal can't be set up.</summary>
-    Task<ISealedPage?> MakeSealedPageAsync();
+    /// <summary>
+    /// A web view with the whole seal and no window, to try something out of sight. What its page saves is not kept. Null when
+    /// a part of the seal can't be set up.
+    /// </summary>
+    /// <param name="saved">What the page finds that it saved before.</param>
+    Task<ISealedPage?> MakeSealedPageAsync(string? saved = null);
 
     /// <summary>The web view and its version. With another one the seal is tried again.</summary>
     string Engine { get; }
@@ -42,7 +46,8 @@ public interface IMiniAppScreen
 public interface ISealedPage : IDisposable
 {
     /// <summary>Done when the page is there, or after a few seconds if it never gets done.</summary>
-    Task LoadAsync(string html);
+    /// <param name="runsText">See <see cref="MiniAppSeal.Sealed"/>.</param>
+    Task LoadAsync(string html, bool runsText = false);
     /// <summary>The text that an expression gives in the page. Null when there is none.</summary>
     Task<string?> AskAsync(string expression);
     int Refused { get; }
@@ -75,6 +80,30 @@ public sealed class MiniAppWindows(MiniAppStore store, IMiniAppScreens? screens,
         if (!isTight) Volatile.Write(ref _isLeaky, true);
         return isTight;
     }
+
+    /// <summary>What stops the code of an app, tried out of sight, or null when it runs or can't be tried.</summary>
+    /// <param name="saved">What the app before the change had saved.</param>
+    internal async Task<string?> SlipsAsync(MiniApp app, string? saved, CancellationToken ct)
+    {
+        if (screens is null || !await IsTightAsync().ConfigureAwait(false)) return null;
+        if (await Try(MiniAppSeal.Listening + app.Html, MiniAppSeal.Slips).ConfigureAwait(false) is not (true, var told)) return null;
+        if (told is null) return Endless;
+        if (!told.StartsWith("Script error", StringComparison.Ordinal)) return told.Length == 0 ? null : told;
+        return (await Try(MiniAppSeal.Aloud(app.Html), MiniAppSeal.Words, runsText: true).ConfigureAwait(false)).Told ?? told;
+
+        async Task<(bool IsTried, string? Told)> Try(string html, string question, bool runsText = false)
+        {
+            if (await screens.MakeSealedPageAsync(saved).ConfigureAwait(false) is not { } page) return default;
+            using (page)
+            {
+                await page.LoadAsync(html, runsText).ConfigureAwait(false);
+                await Task.Delay(300, ct).ConfigureAwait(false);
+                return (true, await page.AskAsync(question).ConfigureAwait(false));
+            }
+        }
+    }
+
+    internal const string Endless = "The page does not answer: something in its code never ends.";
 
     // ---------------- finding one ----------------
 

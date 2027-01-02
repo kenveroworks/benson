@@ -1,0 +1,26 @@
+{
+  "about": "What one side seals, the other opens: the page, the Windows and Linux app, and the Mac app. Each key is the SHA-256 of the words in keyFrom.",
+  "seals": [
+    {
+      "about": "ask:pair",
+      "text": "",
+      "keyFrom": "made up for this test, one",
+      "nonce": "NisYgGRVK1PD9hIs",
+      "sealed": "NisYgGRVK1PD9hIsy65PxVyynBX-BamRPr6ljw"
+    },
+    {
+      "about": "ask:abc",
+      "text": "{\"op\":\"look\"}",
+      "keyFrom": "made up for this test, two",
+      "nonce": "GKg6xzuo5xt5p-Qp",
+      "sealed": "GKg6xzuo5xt5p-QpBiqBzlIsdS0ffYtcrb5H1vaa-LRK9Rm3UByHRKg"
+    },
+    {
+      "about": "answer:abc:17",
+      "text": "Grüße, 你好 👋 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "keyFrom": "made up for this test, three",
+      "nonce": "zmZgsE3T9yUZKJ1s",
+      "sealed": "zmZgsE3T9yUZKJ1sF4c9jLEMxuOoluNpUBzxTiAKgoVRkpbrQF9LzrybQRxM_BMXaDSSGqDEEvImjr552WXs1flI0o7eucSZFh5M-ckn_XfrTmwOv0IVGN63x3CTspjOtWAeFFVNhQEECUcY_nztqCMILDoG7ZtcoHsIgMR84bqhtwY1yjYM0COyXgWrDqGAXcz-GmyNVEr7TT21rS_41MvXmqt5FV75yUDHgW1_ap7-Icp9SF0UpuemAd80DqOI8TRIoIQjgK9pfoOJoX-g2nuVbZP0RgiZdTFstbMIDZY-VMgtVbW-u4z85gnFqvJGbOMqzMHD2Q1-"
+    }
+  ]
+}

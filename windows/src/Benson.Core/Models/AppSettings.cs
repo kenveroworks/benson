@@ -17,10 +17,8 @@ public sealed class AppSettings
     public const string TunedAnthropicModel = "claude-haiku-5-5";
 
     public LLMProviderChoice ProviderChoice { get; set; } = LLMProviderChoice.Anthropic;
-    /// <summary>Null until the user picks one: see <c>AppState.HelperModel</c>.</summary>
-    public HelperModelChoice? HelperModel { get; set; }
-    /// <summary>Fast, Balanced or Thorough (Lowest, Medium or High). A saved Low reads as Lowest and Max as High. Balanced until someone chooses.</summary>
-    public ReasoningEffortLevel ReasoningEffort { get; set; } = ReasoningEffortLevel.Medium;
+    /// <summary>Fast, Balanced or Thorough (Lowest, Medium or High). A saved Low reads as Lowest and Max as High. Fast until someone chooses.</summary>
+    public ReasoningEffortLevel ReasoningEffort { get; set; } = ReasoningEffortLevel.Lowest;
     public string WakeWord { get; set; } = "benson";
     /// <summary>How long Benson keeps listening after it was last used: see <c>OpenMicWindow</c>.</summary>
     public int OpenMicMinutes { get; set; } = 5;
@@ -34,8 +32,14 @@ public sealed class AppSettings
     public bool UsesMemory { get; set; } = true;
     /// <summary>"Remember things by itself". Off until someone turns it on.</summary>
     public bool LearnsFacts { get; set; }
+    /// <summary>The language picked because Benson did not understand it well. Empty: the computer's own (<c>SpokenLanguageSetup</c>).</summary>
+    public string SpokenLanguage { get; set; } = "";
+    /// <summary>The language Benson has asked about, once (<c>LanguageOffer</c>).</summary>
+    public string LanguageAskedAbout { get; set; } = "";
     /// <summary>Off until someone turns them on. A reminder sounds all the same (<c>ISoundCuePlayer.Play</c>).</summary>
     public bool EnableChimes { get; set; } = false;
+    /// <summary>Voice ID: only the voice that was set up is acted on.</summary>
+    public bool UseVoiceId { get; set; }
     /// <summary>Where the cards of the background tasks are (<c>ErrandSpot.Written</c>).</summary>
     public string BackgroundTaskCard { get; set; } = "";
     /// <summary>The web view whose seal was tried and held (<c>OwnWebViews</c>). Not a setting.</summary>
@@ -44,6 +48,8 @@ public sealed class AppSettings
     public bool IsMuted { get; set; }
     /// <summary>Which of the changes that are made once to saved settings have been made: see <see cref="SettingsStore"/>. Not a setting.</summary>
     public int SettingsVersion { get; set; } = 0;
+    /// <summary>These were last saved when Benson still had a Google helper model: its key goes, once (<c>AppState</c>).</summary>
+    [JsonIgnore] internal bool HasRetiredKeys { get; set; }
     /// <summary>
     /// "Update automatically": install new releases on quit or when idle. Off until the user says yes; Benson then only
     /// announces them.
@@ -57,24 +63,34 @@ public sealed class AppSettings
     public Benson.Core.Updates.UpdateCardMemory? UpdateCards { get; set; }
     /// <summary>What <c>Tips</c> keeps over a restart. Not a setting.</summary>
     public Dictionary<string, Benson.Core.State.TipMemory>? Tips { get; set; }
+    public bool ShowsTips { get; set; } = true;
     public DarianVoiceChoice VoiceReplyChoice { get; set; } = DarianVoiceChoice.Off;
     public ReplyVoiceSpeed ReplyVoiceSpeed { get; set; } = ReplyVoiceSpeed.Normal;
     /// <summary>The voice "voice on" brings back. Not a setting.</summary>
     public DarianVoiceChoice LastReplyVoice { get; set; } = DarianVoiceChoice.Off;
-    public bool BackgroundModeEnabled { get; set; } = false;
     /// <summary>The Hidden apps and sites list: app names and site hosts, comma separated.</summary>
     public string ExcludedPrivacyApps { get; set; } = DefaultExcludedApps;
-    public bool EnableBrowserCdp { get; set; } = false;
-    /// <summary>The browser's debugging port (Windows). Linux reads it from the browser instead.</summary>
-    public int CdpPort { get; set; } = 9222;
     /// <summary>Confirm before risky actions. Sending a message follows it too.</summary>
     public bool RequireVoiceConfirmation { get; set; } = true;
+    /// <summary>Where messages go without a question ("Don't ask again" on the card).</summary>
+    public List<Security.SendPermission> SendPermissions { get; set; } = [];
     public bool HasCompletedOnboarding { get; set; } = false;
     /// <summary>Setup finished before the voice pack did; the download resumes after a relaunch.</summary>
     public bool VoicePackPendingFromSetup { get; set; } = false;
     public PushToTalkTrigger PushToTalkTrigger { get; set; } = PushToTalkTrigger.Off;
     public PushToTalkMode PushToTalkMode { get; set; } = PushToTalkMode.Command;
-    public bool EnableSystemAudioEar { get; set; } = false;
+    /// <summary>Whether paired phones may use Benson, how they get here, and the port that is in their address.</summary>
+    public bool PhoneRemoteOn { get; set; }
+    /// <summary>Off until the user switches it on: the others in a call have to know.</summary>
+    public bool TakesNotesInCalls { get; set; }
+    /// <summary>While they are off, they are offered now and then in a call (<c>CallOffer</c>).</summary>
+    public bool SuggestsCallNotes { get; set; } = true;
+    public bool UsesLive { get; set; }
+    /// <summary>Who talks in Live, as OpenRouter names it. Null: the recommended one.</summary>
+    public string? LiveModel { get; set; }
+    public DateTimeOffset? CallNotesOfferedAt { get; set; }
+    public PhoneWay PhoneWay { get; set; }
+    public int PhonePort { get; set; }
     public bool StealthOnScreenShare { get; set; } = false;
     /// <summary>Keeps the conversation over a restart (<c>ConversationMemory</c>). Off deletes what was kept.</summary>
     public bool RemembersConversation { get; set; } = true;
@@ -86,6 +102,8 @@ public sealed class AppSettings
     [JsonConverter(typeof(SavedKeysConverter))] public string? AbortHotkey { get; set; }
     [JsonConverter(typeof(SavedKeysConverter))] public string? OnOffHotkey { get; set; }
     [JsonConverter(typeof(SavedKeysConverter))] public string? MuteHotkey { get; set; }
+    [JsonConverter(typeof(SavedKeysConverter))] public string? NotesHotkey { get; set; }
+    [JsonConverter(typeof(SavedKeysConverter))] public string? VoiceIdHotkey { get; set; }
 
     // The tuned Anthropic and OpenAI models: never read from or written to disk, so a model typed into an older
     // version can never replace them. A headless run may still set them for itself.
@@ -94,6 +112,9 @@ public sealed class AppSettings
     [JsonIgnore] public string AnthropicFastModel { get; set; } = TunedAnthropicModel;
     public string OpenRouterModelId { get; set; } = Networking.OpenRouterCatalog.DefaultModel;
     public string DeepSeekModelId { get; set; } = Networking.DeepSeekCatalog.DefaultModel;
+    public string GeminiModelId { get; set; } = Networking.GeminiCatalog.DefaultModel;
+    /// <summary>What Benson Pro's server said it works with.</summary>
+    public string? ProModelId { get; set; }
     /// <summary>How OpenAI was used last: on the ChatGPT plan, or with a key. Null: never yet.</summary>
     public bool? OpenAIUsesPlan { get; set; }
     public string ChatGPTModelId { get; set; } = Networking.ChatGPTPlanCatalog.PreferredModelId;
@@ -106,17 +127,12 @@ public sealed class AppSettings
     public bool ChatGPTWelcomed { get; set; }
     public string CustomBaseUrl { get; set; } = "https://openrouter.ai/api/v1";
     public string CustomModelId { get; set; } = "anthropic/claude-haiku-5-5";
-    public ModelCoordinateSpace CustomCoordinateSpace { get; set; } = ModelCoordinateSpace.Auto;
 
     /// <summary>
     /// "Terminal and script commands": PowerShell or bash commands and scripts the model runs. Benson's own instant
     /// app and tab shortcuts never depend on it.
     /// </summary>
     public bool AllowShellCommands { get; set; } = true;
-    /// <summary>OpenAI only: GPT-6 Terra for screenshot turns.</summary>
-    public bool UseOpenAITerraForVision { get; set; } = false;
-    /// <summary>Anthropic only: Claude's built-in web search.</summary>
-    public bool EnableAnthropicWebSearch { get; set; } = false;
     public string? SelectedAudioInputDeviceId { get; set; } = null;
     public bool ListeningEnabled { get; set; } = true;
     /// <summary>The bar's slot on every display that it was not moved on.</summary>
@@ -208,6 +224,10 @@ public static class BensonPaths
 
     public static string SettingsFilePath => Path.Combine(DataDirectory, "settings.json");
     public static string MemoryFilePath => Path.Combine(DataDirectory, "memory.md");
+    public static string ToDoFilePath => Path.Combine(DataDirectory, "to-do.json");
+    public static string PhonesFilePath => Path.Combine(DataDirectory, "phones.json");
+    /// <summary>What the user's voice is like, in numbers (<see cref="Audio.VoiceId"/>).</summary>
+    public static string VoiceIdFilePath => Path.Combine(DataDirectory, "voice-id.json");
     public static string ConversationFilePath => Path.Combine(DataDirectory, "conversation.json");
     public static string OpenedSitesFilePath => Path.Combine(DataDirectory, "opened_sites.json");
     public static string PersonaFilePath => Path.Combine(DataDirectory, "persona.md");
@@ -224,6 +244,7 @@ public static class BensonPaths
     public static string LogsDirectory => Path.Combine(DataDirectory, "Logs");
     public static string EventsLogPath => Path.Combine(LogsDirectory, "events.log");
     public static string ModelsDirectory => Path.Combine(DataDirectory, "Models");
+    public static string LanguagesDirectory => Path.Combine(ModelsDirectory, "languages");
     public static string VoiceModelPath => Path.Combine(ModelsDirectory, "voice-model", "wespeaker_resnet34_lm.onnx");
     public static string SileroVadModelPath => Path.Combine(ModelsDirectory, "silero-vad", "silero_vad.onnx");
     public static readonly string[] ParakeetRequiredFiles =
@@ -351,7 +372,7 @@ public static class SettingsStore
     }
 
     /// <summary>The same number as <c>SettingsMigration.currentVersion</c> on the Mac.</summary>
-    internal const int CurrentVersion = 2;
+    internal const int CurrentVersion = 4;
 
     private static AppSettings Fresh() => new() { SettingsVersion = CurrentVersion };
 
@@ -360,6 +381,7 @@ public static class SettingsStore
     {
         // Chimes were on until someone turned them off. They are off now, for everyone once: whoever likes them turns them on.
         if (s.SettingsVersion < 2) s.EnableChimes = false;
+        s.HasRetiredKeys = s.SettingsVersion < 4;
         s.SettingsVersion = Math.Max(s.SettingsVersion, CurrentVersion);
     }
 
@@ -368,13 +390,11 @@ public static class SettingsStore
         if (s.ProviderChoice == LLMProviderChoice.Auto || !Enum.IsDefined(s.ProviderChoice)) s.ProviderChoice = LLMProviderChoice.Anthropic;
         // Effort has three levels: Low (the same as Lowest) becomes Fast, Max becomes Thorough.
         s.ReasoningEffort = s.ReasoningEffort.Folded();
-        if (s.HelperModel is { } helper && !Enum.IsDefined(helper)) s.HelperModel = null;
-        if (!Enum.IsDefined(s.CustomCoordinateSpace)) s.CustomCoordinateSpace = ModelCoordinateSpace.Auto;
-        if (s.CdpPort is < 1024 or > 65535) s.CdpPort = 9222;
         if (string.IsNullOrWhiteSpace(s.WakeWord)) s.WakeWord = "benson";
         s.ExcludedPrivacyApps ??= AppSettings.DefaultExcludedApps;
         if (string.IsNullOrWhiteSpace(s.OpenRouterModelId)) s.OpenRouterModelId = Networking.OpenRouterCatalog.DefaultModel;
         if (string.IsNullOrWhiteSpace(s.DeepSeekModelId)) s.DeepSeekModelId = Networking.DeepSeekCatalog.DefaultModel;
+        if (string.IsNullOrWhiteSpace(s.GeminiModelId)) s.GeminiModelId = Networking.GeminiCatalog.DefaultModel;
         if (string.IsNullOrWhiteSpace(s.ChatGPTModelId)) s.ChatGPTModelId = Networking.ChatGPTPlanCatalog.PreferredModelId;
         s.ChatGPTModels = [.. (s.ChatGPTModels ?? []).Where(model => !string.IsNullOrWhiteSpace(model?.Id))];
         if (string.IsNullOrWhiteSpace(s.CustomBaseUrl)) s.CustomBaseUrl = "https://openrouter.ai/api/v1";

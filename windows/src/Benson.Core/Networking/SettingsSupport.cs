@@ -223,7 +223,10 @@ public static partial class DiagnosticsReport
         string? openAIModelId = null,
         bool hasChatGPTSignIn = false,
         bool hasDeepSeekKey = false,
-        string? deepSeekModelId = null)
+        string? deepSeekModelId = null,
+        bool hasGeminiKey = false,
+        string? geminiModelId = null,
+        bool hasPro = false)
     {
         return DiagnoseProvider(
             providerChoice,
@@ -238,7 +241,10 @@ public static partial class DiagnosticsReport
             openAIModelId,
             hasChatGPTSignIn,
             hasDeepSeekKey,
-            deepSeekModelId).Summary;
+            deepSeekModelId,
+            hasGeminiKey,
+            geminiModelId,
+            hasPro).Summary;
     }
 
     /// <summary>
@@ -258,7 +264,10 @@ public static partial class DiagnosticsReport
         string? openAIModelId = null,
         bool hasChatGPTSignIn = false,
         bool hasDeepSeekKey = false,
-        string? deepSeekModelId = null)
+        string? deepSeekModelId = null,
+        bool hasGeminiKey = false,
+        string? geminiModelId = null,
+        bool hasPro = false)
     {
         switch (providerChoice)
         {
@@ -287,6 +296,11 @@ public static partial class DiagnosticsReport
                 return hasChatGPTSignIn
                     ? new ProviderDiagnosticStatus(true, "ready")
                     : new ProviderDiagnosticStatus(false, "not signed in", "Sign in to ChatGPT in Settings.");
+
+            case LLMProviderChoice.Pro:
+                return hasPro
+                    ? new ProviderDiagnosticStatus(true, "ready")
+                    : new ProviderDiagnosticStatus(false, "not signed in", "Sign in to Benson Pro in Settings.");
 
             case LLMProviderChoice.OpenRouter:
             {
@@ -327,6 +341,11 @@ public static partial class DiagnosticsReport
                 }
                 return new ProviderDiagnosticStatus(true, $"ready ({model})");
             }
+
+            case LLMProviderChoice.Gemini:
+                return !hasGeminiKey ? new ProviderDiagnosticStatus(false, "missing key", "Add a Gemini API key in Settings to get started.")
+                    : (geminiModelId ?? string.Empty).Trim() is { Length: > 0 } gemini ? new ProviderDiagnosticStatus(true, $"ready ({gemini})")
+                    : new ProviderDiagnosticStatus(false, "missing model", "Choose a Gemini model in Settings.");
 
             case LLMProviderChoice.Custom:
             {
@@ -389,7 +408,10 @@ public static partial class DiagnosticsReport
         string? customModelId = null,
         bool hasChatGPTSignIn = false,
         bool hasDeepSeekKey = false,
-        string? deepSeekModelId = DeepSeekCatalog.DefaultModel)
+        string? deepSeekModelId = DeepSeekCatalog.DefaultModel,
+        bool hasGeminiKey = false,
+        string? geminiModelId = GeminiCatalog.DefaultModel,
+        bool hasPro = false)
     {
         return !DiagnoseProvider(
             providerChoice,
@@ -402,7 +424,10 @@ public static partial class DiagnosticsReport
             customModelId,
             hasChatGPTSignIn: hasChatGPTSignIn,
             hasDeepSeekKey: hasDeepSeekKey,
-            deepSeekModelId: deepSeekModelId).IsReady;
+            deepSeekModelId: deepSeekModelId,
+            hasGeminiKey: hasGeminiKey,
+            geminiModelId: geminiModelId,
+            hasPro: hasPro).IsReady;
     }
 
     /// <summary>
@@ -419,7 +444,9 @@ public static partial class DiagnosticsReport
         bool hasAccessibility = true,
         bool hasScreenRecording = true,
         bool hasChatGPTSignIn = false,
-        bool hasDeepSeekKey = false)
+        bool hasDeepSeekKey = false,
+        bool hasGeminiKey = false,
+        bool hasPro = false)
     {
         bool hasLocalCustomEndpoint = providerChoice == LLMProviderChoice.Custom
             && !string.IsNullOrWhiteSpace(customModelId)
@@ -431,6 +458,8 @@ public static partial class DiagnosticsReport
             LLMProviderChoice.OpenRouter => hasOpenRouterKey,
             LLMProviderChoice.ChatGPT => hasChatGPTSignIn,
             LLMProviderChoice.DeepSeek => hasDeepSeekKey,
+            LLMProviderChoice.Gemini => hasGeminiKey,
+            LLMProviderChoice.Pro => hasPro,
             _ => hasAnthropicKey || hasOpenAIKey || hasCustomKey || hasLocalCustomEndpoint
         };
 

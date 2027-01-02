@@ -6,6 +6,7 @@ using Benson.Core.Brain;
 using Benson.Core.Images;
 using Benson.Core.Models;
 using Benson.Core.Networking;
+using Benson.Core.Phone;
 using Benson.Core.Security;
 using Benson.Core.State;
 using Benson.Core.Updates;
@@ -13,6 +14,7 @@ using Benson.Windows.Audio;
 using Benson.Windows.Hands;
 using Benson.Windows.Native;
 using Benson.Windows.Security;
+using Benson.Windows.Web;
 using Microsoft.Win32;
 using Wpf = System.Windows;
 using WpfThreading = System.Windows.Threading;
@@ -33,6 +35,8 @@ public sealed partial class BensonApplication : IOverlayHost, IDisposable
 
     private readonly ISecretStore _secrets;
     private readonly AppState _state;
+    private readonly ToDoList _toDos = new();
+    private PhoneRemote? _phone;
     private readonly SafetyGate _safety;
     private readonly ActionJournal _journal;
     private readonly JarvisMemoryStore _memory;
@@ -63,6 +67,7 @@ public sealed partial class BensonApplication : IOverlayHost, IDisposable
     private readonly HudOverlayManager _hud;
     private readonly ImageDesk _images;
     private readonly ImageWindow _image;
+    private readonly NoteWindow _notes;
     private SettingsWindow _settings;
     private string _settingsName;
     private readonly TrayIconManager _tray;
@@ -100,7 +105,7 @@ public sealed partial class BensonApplication : IOverlayHost, IDisposable
         bool earlybirdOnDisk = EarlybirdLocalStt.IsAvailableOnDisk();
         _state = new AppState(_secrets, earlybirdAvailable: earlybirdOnDisk);
         AssistantName.Follow(_state);
-        _safety = new SafetyGate { SaidYes = _state.ShowYes, SaidNo = _state.ShowNo };
+        _safety = new SafetyGate { SaidYes = _state.ShowYes, SaidNo = _state.ShowNo, AgreedInWords = _state.ShowYesTo };
         _journal = new ActionJournal();
         _memory = new JarvisMemoryStore { IsOn = () => _state.UsesMemory, LearnsFacts = () => _state.LearnsFacts };
 
@@ -138,7 +143,8 @@ public sealed partial class BensonApplication : IOverlayHost, IDisposable
             hasRunningTask: () => _orchestrator is { HasRunningTask: true });
         _wakeStt.ConfigureInputDevice(_state.SelectedAudioInputDeviceId, _state.PreferBuiltInMicOverBluetooth);
         var calls = new CallWatch(WindowsAudioInputDevices.IsAnotherAppInCall);
-        _wakeStt.IsOpenMicHeldForMedia = () => calls.IsInCall() || _audioDevices.IsLikelyPlayingThroughSpeakers();
+        _wakeStt.IsOpenMicHeldForMedia = () => _orchestrator is { IsTakingNotes: true } || calls.IsInCall() || _audioDevices.IsLikelyPlayingThroughSpeakers();
+        _wakeStt.IsInCall = () => _orchestrator is { IsTakingNotes: true } || calls.IsInCall();
         _wakeStt.VoiceModel = _voiceModel;
         var everyday = new WindowsEverydayWords();
         var ownWords = _wakeStt.OwnWords = new OwnWords(() => _state.OwnWords, words => _state.OwnWords = words, everyday, _state.AppendLog);
@@ -163,7 +169,6 @@ public sealed partial class BensonApplication : IOverlayHost, IDisposable
             _tts,
             _cues,
             this,
-            _wakeStt.ConsumeLatestCommandWav,
             _wakeStt.ResetForConfirmation,
             _wakeStt.MarkEmergencyStop,
             _wakeStt.OpenMicStillInUse,
@@ -174,6 +179,7 @@ public sealed partial class BensonApplication : IOverlayHost, IDisposable
         _orchestrator.Conversation = new ConversationMemory(BensonPaths.ConversationFilePath, () => _state.RemembersConversation);
         _orchestrator.Shortcuts = new VoiceShortcutStore();
         _orchestrator.EverydayWords = everyday;
+        _orchestrator.ToDos = _toDos;
         _orchestrator.Skills = new(new SkillStore(BensonPaths.SkillsFilePath, () => _state.UsesSkills), new SkillRecorder(() => _state.UsesSkills))
         {
             Habits = new SkillHabits(BensonPaths.SkillHabitsFilePath, () => _state.SuggestsSkills)
@@ -185,6 +191,7 @@ public sealed partial class BensonApplication : IOverlayHost, IDisposable
         _orchestrator.TakeBackOpenMicUse = _wakeStt.TakeBackOpenMicUse;
         _orchestrator.IsScreenLocked = () => _isSessionLocked;
         _wakeStt.GetReadyWith(_orchestrator);
+        _orchestrator.Live.HasEcho = () => !_audioDevices.IsDefaultOutputHeadphonesOrBluetooth();
 
         _voicePackStay = new VoicePackResidency(LoadVoicePack, UnloadVoicePack);
         _liveScreen = new LiveScreenBuffer(
@@ -226,6 +233,16 @@ public sealed partial class BensonApplication : IOverlayHost, IDisposable
                 _orchestrator.PrewarmActiveProvider(forSpeech: false);
             },
             onStopWatching: () => _orchestrator.StopWatching());
+        _statusPill.ShowToDos(_toDos);
+        _state.Languages.Resume();
+        _ = _state.Languages.OfferOnceAsync();
+        _phone = new PhoneRemote(_state, _secrets, _orchestrator.HandsForPhone(words =>
+        {
+            _wakeStt.CancelPendingCaptureForExternalCommand();
+            ownWords.Typed(words);
+        }), BensonPaths.PhonesFilePath);
+        _phone.Start();
+        _state.PhoneSetting = (() => _phone.IsOn, () => CurrentSettings().ShowPhone());
 
         _onOff = new OnOff(_state, _wakeStt, _orchestrator, new OnOff.Surroundings
         {
@@ -245,11 +262,23 @@ public sealed partial class BensonApplication : IOverlayHost, IDisposable
         _orchestrator.Images = _images = new ImageDesk(_state, _secrets, DownloadsFolder.Find(), new WindowsWallpaper());
         _image = new ImageWindow(_state, _images, file => _ = _tools.ShowInFolderAsync(file)) { Moved = _hud.KeepOffImage };
         _hud.ImageRect = _image.ScreenRect;
+        _orchestrator.Microphone = _capture;
+        _orchestrator.HearsTheComputer = ComputerSound.Hear;
+        _orchestrator.Voices = _voiceModel;
+        _orchestrator.WatchCalls(calls.IsInCall);
+        _orchestrator.PrintsNotes = (card, path) => OwnWebView.PrintAsync(BensonPaths.WebFiltersDirectory, _dispatcher, NoteFile.Html(card), path);
+        _notes = new NoteWindow(_state, text => _tools.SetClipboard(text), _orchestrator.SaveNotes, file => _ = _tools.ShowInFolderAsync(file), _orchestrator.AnswerOffer) { IsImageThere = () => _images.IsShowing };
+        _images.Changed += () => _dispatcher.BeginInvoke(_notes.Sync);
         _hud.ImageUnderBar = _image.SmallRect;
 
         _settings = BuildSettings();
         _settingsName = AssistantName.Current;
 
+        _orchestrator.Away.Send = note =>
+        {
+            _tray?.Notify(note.Title, note.Body);
+            _state.AppendLog($"Notification, as nobody is at the computer: {note.Title}");
+        };
         _tray = new TrayIconManager(
             _state,
             onToggleSettings: () => CurrentSettings().ToggleWindow(),
@@ -259,6 +288,7 @@ public sealed partial class BensonApplication : IOverlayHost, IDisposable
                 _settings.HideWindow();
                 _statusPill.EnterTypingMode();
             },
+            onToggleLive: _orchestrator.Live.Toggle,
             onEmergencyStop: () => _orchestrator.EmergencyStop(),
             onNewSession: () =>
             {
@@ -266,11 +296,17 @@ public sealed partial class BensonApplication : IOverlayHost, IDisposable
                 _state.ShowBarNote(JarvisOrchestrator.NewSessionReply, 2);
             },
             onStopWatching: () => _orchestrator.StopWatching(),
+            onVoiceId: () =>
+            {
+                if (_state.VoiceId.IsReady) _state.ToggleVoiceId();
+                else CurrentSettings().ShowVoiceIdSetup();
+            },
             onShowUpdate: ShowUpdate,
             onRestartToUpdate: RestartToUpdate,
             onCopy: _tools.SetClipboard,
             onQuit: RequestQuit,
             dispatcher: _dispatcher);
+        _tray.NotificationClicked += () => _dispatcher.BeginInvoke(_orchestrator.ShowLastReplyAgain);
 
         _memoryPollTimer = new WpfThreading.DispatcherTimer(WpfThreading.DispatcherPriority.Background, _dispatcher)
         {
@@ -351,6 +387,7 @@ public sealed partial class BensonApplication : IOverlayHost, IDisposable
             OnAppThread = RunOnUiThread
         });
         _statusPill.News = _settings.News = _news;
+        _statusPill.OnShowing = _orchestrator.TellBar;
         _updateCheckTimer = new WpfThreading.DispatcherTimer(WpfThreading.DispatcherPriority.Background, _dispatcher)
         {
             Interval = TimeSpan.FromSeconds(30)
@@ -617,6 +654,7 @@ public sealed partial class BensonApplication : IOverlayHost, IDisposable
         _wakeStt.StopTtsRequested = null;
         _wakeStt.LiveDictationAcceptCheck = null;
         _wakeStt.IsOpenMicHeldForMedia = null;
+        _wakeStt.IsInCall = null;
 
         _wakeStt.CommandCommitted -= OnCommandCommitted;
         _wakeStt.SteeringNoteReceived -= OnSteeringNoteReceived;
@@ -705,6 +743,8 @@ public sealed partial class BensonApplication : IOverlayHost, IDisposable
     private void OnShortcutPressed(ShortcutUse use)
     {
         if (use == ShortcutUse.Talk) OnTalkShortcut();
+        else if (use == ShortcutUse.Notes) _ = _orchestrator.NotesKeyPressedAsync();
+        else if (use == ShortcutUse.VoiceId) RunOnUiThread(_state.ToggleVoiceId);
         else if (use is ShortcutUse.OnOff or ShortcutUse.Mute)
             RunOnUiThread(() =>
             {
@@ -753,7 +793,7 @@ public sealed partial class BensonApplication : IOverlayHost, IDisposable
     // AppState / System handlers
     private void OnReplySpeakRequested(string text, bool isFinal)
     {
-        var voice = _state.VoiceReplyChoice;
+        var voice = _state.SpokenVoice;
         if (voice == DarianVoiceChoice.Off) return;
         if (isFinal) _tts.FinishStreamingReply(text, voice, _wakeStt.SetOutputSpeechMuted);
         else _tts.SpeakStreamingSnapshot(text, voice, _wakeStt.SetOutputSpeechMuted);
@@ -970,7 +1010,7 @@ public sealed partial class BensonApplication : IOverlayHost, IDisposable
             case nameof(AppState.Phase):
                 _vision.SetActingHighFps(_state.Phase == JarvisPhase.Acting);
                 FullSpeed.Ask(_state.Phase != JarvisPhase.Sleeping);
-                if (_state.Phase == JarvisPhase.Thinking) _tts.WarmUp(_state.VoiceReplyChoice);
+                if (_state.Phase == JarvisPhase.Thinking) _tts.WarmUp(_state.SpokenVoice);
                 SyncLiveVisionBuffer();
                 _tray.UpdatePhase(_state.Phase, _state.IsWakeListeningEnabled && !_state.IsListeningPausedForLock, _state.IsSessionAwake);
                 break;
@@ -1009,16 +1049,12 @@ public sealed partial class BensonApplication : IOverlayHost, IDisposable
                 break;
             }
 
-            case nameof(AppState.EnableSystemAudioEar):
-                if (!_state.EnableSystemAudioEar)
-                    _vision.PurgeSystemAudio();
-                SyncLiveVisionBuffer();
-                break;
-
             case nameof(AppState.TalkKeys):
             case nameof(AppState.StopKeys):
             case nameof(AppState.OnOffKeys):
             case nameof(AppState.MuteKeys):
+            case nameof(AppState.NotesKeys):
+            case nameof(AppState.VoiceIdKeys):
             case nameof(AppState.PushToTalkTrigger):
                 _input.UpdateHotkeys(_state.Shortcuts, _state.PushToTalkTrigger);
                 _tray.RefreshMenuLabels();
@@ -1327,7 +1363,7 @@ public sealed partial class BensonApplication : IOverlayHost, IDisposable
         else _dispatcher.BeginInvoke(action);
     }
 
-    public void ShowSettingsWindow() => CurrentSettings().ShowWindow();
+    public void ShowSettingsWindow() => CurrentSettings().Open(_state.HasUsablePrimaryProvider ? SettingsTab.General : SettingsTab.Model);
 
     /// <summary>The window is made once and its words with it, so it is made again when Benson got another name.</summary>
     private SettingsWindow CurrentSettings()
@@ -1349,7 +1385,6 @@ public sealed partial class BensonApplication : IOverlayHost, IDisposable
         _tts,
         _vision,
         isEarlybirdAvailable: () => EarlybirdLocalStt.IsAvailableOnDisk(),
-        onOpenCommandBar: () => _statusPill.EnterTypingMode(),
         onToggleWakeListening: enabled =>
         {
             CancelUnlockRetry();
@@ -1375,7 +1410,10 @@ public sealed partial class BensonApplication : IOverlayHost, IDisposable
         audioInputDevices: _audioDevices,
         getMicFailureDetail: () => _wakeStt.LastMicFailureDetail,
         onRetryMicrophone: () => _wakeStt.RetryMicrophone(),
-        input: _input)
+        input: _input,
+        toDos: _toDos,
+        phone: _phone,
+        voiceId: VoiceIdSetup.Tools.For(_state, _wakeStt))
     {
         News = _news,
         MiniApps = () => _orchestrator.MiniApps,
@@ -1471,6 +1509,7 @@ public sealed partial class BensonApplication : IOverlayHost, IDisposable
         try { _memoryPollTimer.Stop(); } catch { }
         try { _drawingWatchTimer.Stop(); } catch { }
         try { _updateCheckTimer.Stop(); _updater.Dispose(); } catch { }
+        _phone?.Dispose();
         try { _siteGuardTimer.Stop(); } catch { }
         SensitiveSiteGuard.Shared.HiddenChanged -= OnSensitiveSiteHiddenChanged;
         SensitiveSiteGuard.Shared.MorePaintedOver -= OnMorePaintedOver;
@@ -1498,6 +1537,7 @@ public sealed partial class BensonApplication : IOverlayHost, IDisposable
 
         try { CloseWebViews(); } catch { }
         try { _image.End(); } catch { }
+        try { _notes.End(); } catch { }
         try { _images.Dispose(); } catch { }
         try { _tray.Dispose(); } catch { }
         try { _statusPill.HideImmediately(); _statusPill.Dispose(); } catch { }

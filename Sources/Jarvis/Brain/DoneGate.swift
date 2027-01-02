@@ -12,6 +12,8 @@ struct DoneGate {
     private var unpressed: [String] = []
     /// What the steps of the last reply have pressed or written into.
     private var used: [ScreenDigest.Item] = []
+    /// What any step of this task has pressed or written into, by name.
+    private var everUsed: Set<String> = []
     /// What the steps of this task have written, whole and line by line. On screen it is the user's own message and no question
     /// to them.
     private var written: Set<String> = []
@@ -35,6 +37,7 @@ struct DoneGate {
     mutating func pressed(_ controls: [AXNodeSnapshot]) {
         used = controls.map { ScreenDigest.Item(role: $0.role, title: $0.title, x: $0.x, y: $0.y, w: $0.w, h: $0.h, isControl: true) }
         let titles = Set(controls.map(\.title))
+        everUsed.formUnion(titles)
         unpressed.removeAll(where: titles.contains)
         known.formUnion(used.map(\.name))
     }
@@ -53,6 +56,12 @@ struct DoneGate {
         guard !left.isEmpty else { return nil }
         return "NOT DONE YET: your steps have brought a screen with " + left.prefix(4).map { "'\(Self.short($0, 60))'" }.joined(separator: ", ")
             + ", which nobody has pressed, and you ended without a word. Press it only if the request needs it. If the request is already complete, reply more_steps:false with no actions."
+    }
+
+    /// The controls with a name that the last steps have brought and that no step of this task has used. To be asked after `pressed`.
+    func brought(seen: ScreenDigest?, now: ScreenDigest?) -> [ScreenDigest.Item] {
+        guard let seen, let now, !now.isEmpty else { return [] }
+        return ScreenChange.between(seen, now).appeared.filter { !Self.trimmed($0.title).isEmpty && $0.title != "(unlabeled)" && $0.isEnabled && !everUsed.contains($0.title) }
     }
 
     /// Why the task is not finished, in words for the model, or nil when nothing speaks against it. What it quotes comes
@@ -161,7 +170,7 @@ struct DoneGate {
 
     // MARK: - Buttons
 
-    private static func isButton(_ item: ScreenDigest.Item) -> Bool { item.isControl && TargetResolver.isPlainButton(role: item.role) && item.title != "(unlabeled)" }
+    static func isButton(_ item: ScreenDigest.Item) -> Bool { item.isControl && TargetResolver.isPlainButton(role: item.role) && item.title != "(unlabeled)" }
 
     /// "Remove Garlic" under a "Remove Milk" that was there already: a new line in a list brings its own button, and that is
     /// no next step. `alsoNew`: the other line may have come just now as well.

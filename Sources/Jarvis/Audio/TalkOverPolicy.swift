@@ -105,6 +105,10 @@ enum TalkOverPolicy {
         // Before the first command it is not known how loud the user is.
         let below = context.usualLevel.map { $0 - heard.level }
         guard (below ?? 0) <= nearnessOfCommand, confidence >= clearWhenFar || (below ?? 0) <= nearness else { return no }
+        // "Sleep" and "mute" are as short as "stop". The open microphone hears them again, and decides.
+        if WakeAndSTTManager.isDirectSleepCommand(text, wakeWord: context.wakeWord) || MuteOrder(text, wakeWord: context.wakeWord) != nil {
+            return heard.isOver && confidence >= clear ? .takeOver : no
+        }
         if words.count == 1 {
             // One word may be the start of anything, and is easily misheard.
             return heard.isOver && confidence >= clear && VoiceEndpointPolicy.isCompleteInstantCommand(text) ? .takeOver : no

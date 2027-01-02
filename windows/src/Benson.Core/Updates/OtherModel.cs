@@ -66,10 +66,14 @@ public sealed record OtherModel(OtherModelKind Kind, bool NeedsSignIn = false)
             case LLMProviderChoice.OpenRouter:
                 return needsSignIn || OpenRouterCatalog.IsRecommended(state.OpenRouterModelId) ? null
                     : new(OpenRouterCatalog.IsHaiku(state.OpenRouterModelId) ? OtherModelKind.Haiku : OtherModelKind.OnOpenRouter);
+            case LLMProviderChoice.Pro:
+                return null;
             case LLMProviderChoice.ChatGPT:
                 return state.HasChatGPTSignIn ? new(OtherModelKind.ChatGPTPlan, needsSignIn) : null;
             case LLMProviderChoice.DeepSeek:
                 return state.HasDeepSeekKey ? new(OtherModelKind.DeepSeekItself, needsSignIn) : null;
+            case LLMProviderChoice.Gemini:
+                return state.HasGeminiKey ? new(OtherModelKind.OwnKey, needsSignIn) : null;
             default:
                 // One of these stands in for another that has no key.
                 bool hasKey = state.HasAnthropicKey || state.HasOpenAIKey;

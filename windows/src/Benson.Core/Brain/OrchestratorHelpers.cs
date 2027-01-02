@@ -54,8 +54,8 @@ public static class OrchestratorHelpers
         "minimize", "brighter", "dimmer"
     };
 
-    public static bool ShouldSkipSpeculativeDraft(bool hasPendingPreOpen, bool fromOpenSession, bool hasGeminiDecisionKey) =>
-        hasPendingPreOpen || (fromOpenSession && hasGeminiDecisionKey);
+    public static bool ShouldSkipSpeculativeDraft(bool hasPendingPreOpen, bool fromOpenSession, bool hasHelper) =>
+        hasPendingPreOpen || (fromOpenSession && hasHelper);
 
     public static bool ShouldReadSelectionContext(string command)
     {

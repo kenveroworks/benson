@@ -94,6 +94,7 @@ final class MiniAppWindows {
     /// Returns at once. The app comes when it is written.
     @discardableResult
     func make(name: String?, write: @escaping Write) -> Start {
+        Tips.shared.wasUsed(.miniApp)
         if let name, open.contains(where: { $0.isBuilding && Self.words($0.name) == Self.words(name) }) { return .stillBuilding }
         if let app = find(name) {
             show(app)
@@ -231,7 +232,7 @@ final class MiniAppWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, O
         view.allowsLinkPreview = false
         let seal = MiniAppGuard()
         await seal.load(app.html, in: view)
-        if let height = try? await view.evaluateJavaScript(Self.height) as? Double { size.height = min(800, max(120, height)) }
+        if let height: Double = await MiniAppSeal.answer(of: view, to: Self.height) { size.height = min(800, max(120, height)) }
         guard panel.delegate != nil, self.app?.html == app.html else { return }
         self.seal = seal
         web?.configuration.userContentController.removeAllScriptMessageHandlers()

@@ -651,6 +651,10 @@ public static class WakeWordMatcher
         return false;
     }
 
+    /// <summary>
+    /// A small speech model that hears nothing repeats itself ("But I'm not. I'm not. I'm not."). A loop is most of what was
+    /// heard: somebody who gets stuck on a word in the middle of a long sentence is no loop.
+    /// </summary>
     public static bool LooksLikeAsrHallucinationLoop(string text)
     {
         if (string.IsNullOrEmpty(text)) return false;
@@ -670,11 +674,9 @@ public static class WakeWordMatcher
 
         for (int gramLen = 1; gramLen <= 4; gramLen++)
         {
-            int needed = gramLen == 1 ? 4 : 3;
-            if (words.Count < gramLen * needed) continue;
-            for (int start = 0; start + gramLen * needed <= words.Count; start++)
+            int needed = gramLen * (gramLen == 1 ? 4 : 3);
+            for (int start = 0; start + needed <= words.Count; start++)
             {
-                int reps = 1;
                 int pos = start + gramLen;
                 while (pos + gramLen <= words.Count)
                 {
@@ -688,10 +690,9 @@ public static class WakeWordMatcher
                         }
                     }
                     if (!same) break;
-                    reps++;
                     pos += gramLen;
-                    if (reps >= needed) return true;
                 }
+                if (pos - start >= needed && (pos - start) * 2 >= words.Count) return true;
             }
         }
 

@@ -159,7 +159,7 @@ public struct TaskStateLedger: Sendable, Equatable {
         if resultLine.hasPrefix("OK ") || resultLine.hasPrefix("OK:") {
             return "OK"
         }
-        if resultLine == OutboundSendPolicy.notSentYetNote { return "SKIPPED" }
+        if [OutboundSendPolicy.notSentYetNote, OutboundSendPolicy.editedNote, OutboundSendPolicy.stillTypedNote].contains(resultLine) { return "SKIPPED" }
         let low = resultLine.lowercased()
         if resultLine.hasPrefix("ERR "), PressCheck.isUncertain(resultLine) {
             return "UNSURE"
@@ -185,6 +185,8 @@ public struct TaskStateLedger: Sendable, Equatable {
         PausePolicy.resumeNote,
         MovedPage.note,
         OutboundSendPolicy.notSentYetNote,
+        OutboundSendPolicy.editedNote,
+        OutboundSendPolicy.stillTypedNote,
         DeclinedStep.goOnNote,
         DeclinedStep.somethingElseNote,
         FinishGate.missedClickNote,
@@ -197,6 +199,7 @@ public struct TaskStateLedger: Sendable, Equatable {
         FinishGate.unsavedNote,
         FinishGate.othersWorkedNote,
         FinishGate.noStepsNote,
+        PartCheck.note,
         QuickAnswerPolicy.lookFirstNote,
         HowTo.note,
         TurnReasoningPolicy.cutOffNote,

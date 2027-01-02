@@ -1,16 +1,5 @@
 import SwiftUI
 
-/// The Skills page: what a skill is, and every saved one.
-struct SkillsSettingsPage: View {
-    @ObservedObject var appState: AppState
-
-    var body: some View {
-        SettingsForm(page: .skills) {
-            SkillsSettingsView(isOn: $appState.usesSkills, suggests: $appState.suggestsSkills)
-        }
-    }
-}
-
 /// Every saved skill with its steps in plain words, and a way to make, change and delete them, or let one start by itself.
 struct SkillsSettingsView: View {
     @Binding private var isOn: Bool
@@ -70,7 +59,7 @@ struct SkillsSettingsView: View {
                 Text("Your skills")
             } footer: {
                 if !skills.isEmpty {
-                    Text("Say a skill\u{2019}s name to run it, or say what to change. Skills stay on your Mac, and risky steps still ask you first.")
+                    SettingsFooter("Say a skill\u{2019}s name to run it, or say what to change. Skills stay on your Mac, and risky steps still ask you first.")
                         .foregroundStyle(.secondary)
                 }
             }
@@ -79,7 +68,10 @@ struct SkillsSettingsView: View {
                     title: "Describe it",
                     detail: "\u{201C}Make a skill called morning setup. Open Slack on the left and my calendar on the right.\u{201D}"
                 )
-                SettingLabel(title: "Or show it once", detail: "Do the task by voice, then say \u{201C}save that as a skill called morning setup\u{201D}.")
+                SettingLabel(
+                    title: "Or show it once",
+                    detail: "Say \u{201C}watch me do this\u{201D}, do the task yourself, then say \u{201C}done\u{201D}. Or let Benson do it and say \u{201C}save that as a skill called morning setup\u{201D}."
+                )
             }
         }
     }
@@ -120,6 +112,7 @@ private struct SkillSettingsRow: View {
                             .frame(minWidth: 18, alignment: .trailing)
                         Text(SkillText.describe(step))
                             .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     .accessibilityElement(children: .combine)
@@ -142,7 +135,7 @@ private struct SkillSettingsRow: View {
                 Button("Delete\u{2026}", role: .destructive) { asksToDelete = true }
             }
         } label: {
-            SettingLabel(title: skill.name, detail: detail, detailTint: skill.flaggedNeedsReview ? .orange : nil)
+            SettingLabel(title: skill.name, detail: detail, detailTint: skill.flaggedNeedsReview ? .orange : nil, isSelectable: false)
                 .accessibilityElement(children: .combine)
         }
         .confirmationDialog("Delete \u{201C}\(skill.name)\u{201D}?", isPresented: $asksToDelete) {

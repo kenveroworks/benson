@@ -73,7 +73,10 @@ internal static unsafe class PulseSimple
     }
 
     /// <summary>Plays signed 16-bit little-endian mono PCM and waits until it has been heard.</summary>
-    public static bool PlayPcm16(ReadOnlySpan<short> pcm, int sampleRate, string streamName, Func<bool>? cancelled = null)
+    public static bool PlayPcm16(short[] pcm, int sampleRate, string streamName, Func<bool>? cancelled = null) => PlayPcm16([pcm], sampleRate, streamName, cancelled);
+
+    /// <summary>The same for what comes in piece by piece.</summary>
+    public static bool PlayPcm16(IEnumerable<short[]> pieces, int sampleRate, string streamName, Func<bool>? cancelled = null)
     {
         var spec = new SampleSpec { format = SampleS16LE, rate = (uint)sampleRate, channels = 1 };
         var attr = new BufferAttr { maxlength = uint.MaxValue, tlength = (uint)(sampleRate / 10 * 2), prebuf = uint.MaxValue, minreq = uint.MaxValue, fragsize = uint.MaxValue };
@@ -90,20 +93,24 @@ internal static unsafe class PulseSimple
         try
         {
             int chunk = sampleRate / 20; // 50 ms
-            fixed (short* p = pcm)
+            foreach (short[] pcm in pieces)
             {
-                for (int off = 0; off < pcm.Length; off += chunk)
+                fixed (short* p = pcm)
                 {
-                    if (cancelled?.Invoke() == true)
+                    for (int off = 0; off < pcm.Length; off += chunk)
                     {
-                        pa_simple_flush(s, out _);
-                        return true;
+                        if (cancelled?.Invoke() == true)
+                        {
+                            pa_simple_flush(s, out _);
+                            return true;
+                        }
+                        int n = Math.Min(chunk, pcm.Length - off);
+                        if (pa_simple_write(s, (byte*)(p + off), (nuint)(n * 2), out _) < 0) return false;
                     }
-                    int n = Math.Min(chunk, pcm.Length - off);
-                    if (pa_simple_write(s, (byte*)(p + off), (nuint)(n * 2), out _) < 0) return false;
                 }
             }
-            pa_simple_drain(s, out _);
+            if (cancelled?.Invoke() == true) pa_simple_flush(s, out _);
+            else pa_simple_drain(s, out _);
             return true;
         }
         finally

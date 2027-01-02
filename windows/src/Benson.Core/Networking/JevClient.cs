@@ -14,7 +14,6 @@ namespace Benson.Core.Networking;
 public readonly struct JevAccess
 {
     private static readonly Uri TypeSafeEndpoint = new("https://api.typesafe.ai/v1/systemone");
-    private static readonly Uri OpenRouterEndpoint = new($"{OpenRouterCatalog.BaseUrl}/decisions");
 
     private JevAccess(string key, bool viaOpenRouter)
     {
@@ -24,18 +23,15 @@ public readonly struct JevAccess
 
     public string Key { get; }
     public bool ViaOpenRouter { get; }
-    public Uri Endpoint => ViaOpenRouter ? OpenRouterEndpoint : TypeSafeEndpoint;
+    public Uri Endpoint => ViaOpenRouter ? new($"{OpenRouterCatalog.BaseUrlFor(Key)}/decisions") : TypeSafeEndpoint;
 
     /// <summary>How a Jev key of its own is called where the cost is shown.</summary>
     internal const string OwnKey = "Jev";
-    internal string Provider => ViaOpenRouter ? "OpenRouter" : OwnKey;
+    internal string Provider => !ViaOpenRouter ? OwnKey : BensonPro.IsKey(Key) ? BensonPro.Name : "OpenRouter";
 
     public static JevAccess TypeSafe(string key) => new(key, viaOpenRouter: false);
     public static JevAccess OpenRouter(string key) => new(key, viaOpenRouter: true);
 }
-
-/// <summary>Whose key judges a sentence with Benson's name in it: one of the two is set.</summary>
-public readonly record struct NameJudge(JevAccess? Jev = null, string? GoogleKey = null);
 
 /// <summary>
 /// Optional TypeSafe AI Jev ("System One") accelerator client (<c>POST https://api.typesafe.ai/v1/systemone</c>):
@@ -46,7 +42,7 @@ public readonly record struct NameJudge(JevAccess? Jev = null, string? GoogleKey
 /// - Visual UI element bounding-box grounding (<c>box</c> via <c>jev-preview</c> with <c>TypeSafe-Danger-Zone-Images: true</c>)
 /// - Semantic UI Automation / accessibility node selection (<c>choice</c> via <c>jev-latest</c>)
 /// </summary>
-public sealed class JevClient
+public sealed partial class JevClient
 {
     /// <summary>
     /// Published TypeSafe Jev rate: $0.042 per 1M input tokens, $0.00 output tokens.
@@ -164,6 +160,25 @@ public sealed class JevClient
             ["questions"] = AddresseeQuestions(),
             ["provider"] = new JsonObject { ["data_collection"] = "deny", ["zdr"] = true }
         }.ToJsonString(LlmNetworking.JsonOptions);
+    }
+
+    private const string PartMissing = "part_missing";
+
+    /// <summary>The question of <see cref="Brain.PartCheck"/>, through OpenRouter. Only a place that stores nothing may answer.</summary>
+    internal static string BuildPartRequestJson(string question, string words) => new JsonObject
+    {
+        ["model"] = OpenRouterModelId,
+        ["state"] = words,
+        ["questions"] = new JsonObject { [PartMissing] = new JsonObject { ["type"] = "noul", ["instructions"] = question } },
+        ["provider"] = new JsonObject { ["data_collection"] = "deny", ["zdr"] = true }
+    }.ToJsonString(LlmNetworking.JsonOptions);
+
+    /// <summary>How likely it is that a part of the request was never done, from 0 to 1. Null when no answer came.</summary>
+    internal async Task<(double Likelihood, int InputTokens, double? CostUsd)?> PartMissingAsync(string question, string words, string openRouterKey, CancellationToken ct = default)
+    {
+        if (string.IsNullOrEmpty(openRouterKey)) return null;
+        var reply = await SendRawJsonAsync(BuildPartRequestJson(question, words), includeVisionHeader: false, JevAccess.OpenRouter(openRouterKey), ct).ConfigureAwait(false);
+        return reply is { } came && ExtractNoul(came.Answers, PartMissing) is { } likelihood ? (likelihood, came.InputTokens, came.CostUsd) : null;
     }
 
     /// <summary>

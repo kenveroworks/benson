@@ -19,7 +19,7 @@ final class QuestionAnswerTests: XCTestCase {
     }
 
     /// Goes through a second and a half in steps of 20 ms. `loud`: when there was speech. Gives back what happened, and when (ms).
-    private func steps(loud: [ClosedRange<Int>], live: (Int) -> String = { _ in "" }, isYes: (Int) -> Bool) -> [String] {
+    private func steps(loud: [ClosedRange<Int>], live: (Int) -> String = { _ in "" }, after: Int = AnswerPause.countMs, isYes: (Int) -> Bool) -> [String] {
         var pause = AnswerPause(after: 100), happened: [String] = []
         for ms in stride(from: 0, through: 1_500, by: 20) {
             let lastLoud = loud.filter { $0.lowerBound <= ms }.map { min($0.upperBound, ms) }.max()
@@ -27,7 +27,7 @@ final class QuestionAnswerTests: XCTestCase {
             case .wait: continue
             case .hear:
                 happened.append("hear \(ms)")
-                if isYes(ms) { pause.isYes() }
+                if isYes(ms) { pause.isYes(after: after) }
             case .wentOn: happened.append("went on \(ms)")
             case .count: happened.append("count \(ms)")
             case .countYes: happened.append("yes \(ms)")
@@ -46,6 +46,12 @@ final class QuestionAnswerTests: XCTestCase {
         XCTAssertEqual(steps(loud: [200...500, 700...720]) { _ in true }, ["hear 600", "hear 820", "yes 1080"])
         // Late live words: it is heard again before it counts.
         XCTAssertEqual(steps(loud: [200...500], live: { $0 < 700 ? "send" : "send it later" }) { $0 < 650 }, ["hear 600", "hear 700", "count 860"])
+    }
+
+    /// "Allow" at a message, first taken for another word: it shows at once, and waits longer for what may still go into the message.
+    func testAnAllowOfTheSecondHearingWaitsLongerAtAMessage() {
+        XCTAssertEqual(steps(loud: [200...500], after: AnswerPause.messageMs) { _ in true }, ["hear 600", "yes 1200"])
+        XCTAssertEqual(steps(loud: [200...500, 1_000...1_300], after: AnswerPause.messageMs) { $0 < 700 }, ["hear 600", "went on 1160", "hear 1400"], "it went on")
     }
 
     func testAFreshRecognizerSessionLosesNoAnswer() {

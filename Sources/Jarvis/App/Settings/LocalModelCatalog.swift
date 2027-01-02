@@ -58,15 +58,6 @@ enum LocalModelKind: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    /// Parakeet and Silero are one row on Local Models: the voice pack.
-    var searchEntry: SettingsSearchEntry {
-        switch self {
-        case .parakeetV2, .parakeetUltra, .silero: return SettingsIndex.localVoicePack
-        case .voiceID: return SettingsIndex.localVoiceID
-        case .echoCancellation: return SettingsIndex.localEchoCancellation
-        }
-    }
-
     /// The file or folder that holds the model, the same one its delete action removes.
     var location: URL? {
         switch self {

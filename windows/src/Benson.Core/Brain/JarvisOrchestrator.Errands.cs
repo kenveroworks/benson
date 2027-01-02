@@ -74,9 +74,11 @@ public sealed partial class JarvisOrchestrator
         // The first page is judged like any other that it opens.
         if (url is not null && rules.RiskOf(new ErrandStep("open") { Url = url.AbsoluteUri }, null, new ErrandRules.Place()) is not null) url = null;
         string task = own.Length == 0 || own == text ? text : $"{text}\n\nIn the user's own words: {own}";
+        // All that it asks is one command (Benson Pro).
+        string counted = Security.BensonPro.NewCommand();
         var started = desk.Begin(step.Label, task, url, rules, new ErrandDesk.Means
         {
-            Ask = AskForErrandAsync,
+            Ask = (turns, end) => AskForErrandAsync(turns, counted, end),
             Refusal = address => ErrandRules.Refusal(address, IsHiddenSite),
             Limit = () => SpendingGuard.IsOverDailyLimit(_state.TodaySpendUsd, _state.SpendLimitTodayUsd) ? MiniAppException.TextOf(MiniAppProblem.DailyLimit) : null,
             Log = _state.AppendLog
@@ -94,10 +96,10 @@ public sealed partial class JarvisOrchestrator
         }
     }
 
-    private async Task<string> AskForErrandAsync(IReadOnlyList<SideRequest.Turn> turns, CancellationToken ct)
+    private async Task<string> AskForErrandAsync(IReadOnlyList<SideRequest.Turn> turns, string counted, CancellationToken ct)
     {
         if (SideRoute(ModelTier.Fast) is not { } route) throw LLMClientException.MissingApiKey();
-        var request = new SideRequest(route, ErrandPlan.Instructions, [.. turns.Select(t => t with { Text = RedactIfEnabled(t.Text) })]);
+        var request = new SideRequest(route, ErrandPlan.Instructions, [.. turns.Select(t => t with { Text = RedactIfEnabled(t.Text) })]) { Command = counted };
         // Its answers are short. A model on the user's own computer may need longer to read a page.
         bool isOwnComputer = route.Api == SideRequest.Api.Chat && CustomOpenAIClient.ResolvedEndpointUrl(route.BaseUrl) is { } url && CustomOpenAIClient.IsLocalEndpoint(url);
         var reply = await SideRequest.PatientlyAsync(again => AskAside(request, again), isOwnComputer ? null : TimeSpan.FromSeconds(40), [TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(3)], ct).ConfigureAwait(false);
@@ -113,15 +115,18 @@ public sealed partial class JarvisOrchestrator
     {
         _state.AppendLog($"Background task: {errand.StateName}");
         if (errand.State.Is == ErrandState.Kind.Stopped) return;
+        var told = errand.State;
+        Away.ErrandHasNews(errand.Name, errand.Words, errand.IsAsking, () => errand.State == told);
         _cues.Play(errand.IsAsking ? SoundCue.Confirm : SoundCue.Done, isAwaited: true);
-        if (_state.VoiceReplyChoice == DarianVoiceChoice.Off || HasRunningTask || _state.Phase != JarvisPhase.Sleeping || _state.PendingConfirmation is not null) return;
-        _tts.Speak($"{errand.Name}. {errand.Words}", _state.VoiceReplyChoice, _setMicMuted);
+        if (HasRunningTask || _state.Phase != JarvisPhase.Sleeping || _state.PendingConfirmation is not null) return;
+        string news = $"{errand.Name}. {errand.Words}";
+        if (!Live.Tells(news) && _state.SpeaksAloud) _tts.Speak(news, _state.SpokenVoice, _setMicMuted);
     }
 
     /// <summary>What is planned, open or going on beside the conversation.</summary>
     /// <param name="said">The user's own words, null when they are somebody else's.</param>
     private string? Besides(string? said) =>
-        string.Join('\n', new[] { Scheduler.Note(), MiniApps?.Note(), Errands?.Note(), WatchOrder.Note(_desk.Orders), _guide.Note(), Images?.Note(IsItTheImage()), said is null ? null : Images?.WallpaperNote(said) }.Where(static note => note is not null)) is { Length: > 0 } notes ? notes : null;
+        string.Join('\n', new[] { Scheduler.Note(), ToDoNote(), CardNote(), MiniApps?.Note(), Errands?.Note(), WatchOrder.Note(_desk.Orders), _guide.Note(), Images?.Note(IsItTheImage()), said is null ? null : Images?.WallpaperNote(said) }.Where(static note => note is not null)) is { Length: > 0 } notes ? notes : null;
 
     /// <summary>Ends the watching and the background tasks that are still at work. What it says about it, null when there were none.</summary>
     private string? EndWhatGoesOn()

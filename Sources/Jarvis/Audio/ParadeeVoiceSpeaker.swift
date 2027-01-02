@@ -217,7 +217,7 @@ extension DarianVoiceChoice {
     /// The Paradee voice behind this choice, if it is one.
     var paradeeVoice: ParadeeVoice? {
         switch self {
-        case .off, .system, .pico, .nano, .clear: return nil
+        case .off, .system, .pico, .nano, .clear, .oliver, .jane, .paul: return nil
         case .heart: return .afHeart
         case .puck: return .amPuck
         case .isabella: return .bfIsabella

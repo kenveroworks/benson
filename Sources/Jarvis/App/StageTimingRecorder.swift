@@ -123,6 +123,11 @@ public final class StageTimingRecorder: @unchecked Sendable {
         }
     }
 
+    /// When the user stopped speaking the command that is being done, in seconds since the Mac started. Nil for a typed one.
+    var stoppedSpeakingAt: Double? {
+        state.withLock { st in st.active.flatMap { $0.source == "typed" ? nil : st.activeStart } }
+    }
+
     /// Records the first occurrence of `stage` for the active turn. Later marks of the same stage are ignored.
     public func mark(_ stage: Stage, backend: String? = nil, wordCount: Int? = nil) {
         let t = now()

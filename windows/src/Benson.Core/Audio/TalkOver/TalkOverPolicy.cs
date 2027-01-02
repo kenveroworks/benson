@@ -99,6 +99,9 @@ internal static class TalkOverPolicy
         // Before the first command it is not known how loud the user is.
         float? below = context.UsualLevel - heard.Level;
         if (below > NearnessOfCommand || (below > Nearness && confidence < ClearWhenFar)) return no;
+        // "Sleep" and "mute" are as short as "stop". The open microphone hears them again, and decides.
+        if (VoiceTurnPolicy.IsDirectSleepCommand(text, context.WakeWord) || MuteOrders.Read(text, context.WakeWord) is not null)
+            return heard.IsOver && confidence >= Clear ? TalkOverVerdict.TakeOver : no;
         // One word may be the start of anything, and is easily misheard.
         if (words.Count == 1)
             return heard.IsOver && confidence >= Clear && VoiceEndpointPolicy.IsCompleteInstantCommand(text) ? TalkOverVerdict.TakeOver : no;

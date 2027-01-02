@@ -39,7 +39,7 @@ public static class SkillSettingsText
     public static readonly IReadOnlyList<(string Title, string Detail)> Examples =
     [
         ("Describe it", "\u201CMake a skill called morning setup. Open Slack on the left and my calendar on the right.\u201D"),
-        ("Or show it once", "Do the task by voice, then say \u201Csave that as a skill called morning setup\u201D.")
+        ("Or show it once", "Say \u201Cwatch me do this\u201D, do the task yourself, then say \u201Cdone\u201D.")
     ];
 
     public const string AutomaticTitle = "Start by itself";

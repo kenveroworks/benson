@@ -40,3 +40,12 @@ Use the same executable and argument in any local client that supports stdio MCP
 ```
 
 If the tools are missing, check that the client is running the server on the Mac, that the command points to the executable rather than the `.app` folder, and that `--mcp` is a separate argument. If tools are listed but desktop reads or screenshots fail, check the macOS permissions. Start with a check that only reads before you ask the agent to click or type.
+
+## Whole tasks
+
+Besides the single steps (`benson_click`, `benson_type` and so on), a client can hand over a whole task:
+
+- **`benson_run`** does a task on the screen with the model you set up in Benson, and returns what it did. It is usually quicker than the client going click by click, because Benson looks, decides and acts without a round trip to the client. It uses your pointer, keyboard and front window. Nobody is asked anything meanwhile: a step that needs your yes is skipped and reported, so the client can ask you. The same from a terminal: `/Applications/Benson.app/Contents/MacOS/Benson --run "open Calendar"`.
+- **`benson_background`** does a task on websites in a small browser of Benson's own, in the corner of the screen, while you go on working. `start` returns at once and `status` gives the result; up to three run at a time. This browser isn't signed in anywhere and keeps nothing when the client ends. Click its card to sign in by hand. Whatever sends, pays or posts waits for your yes on the card, and the client can't give it. It can't use your apps or upload files.
+
+Both use the AI model set up in Benson, and count towards its daily limit.

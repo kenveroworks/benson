@@ -749,13 +749,13 @@ final class JarvisTests: XCTestCase {
         let initRes = try XCTUnwrap(initObj["result"] as? [String: Any])
         XCTAssertEqual(initRes["protocolVersion"] as? String, JarvisMCPServer.protocolVersion)
 
-        // 2. tools/list exposes all 10 Jarvis macOS tools
+        // 2. tools/list exposes all 12 Jarvis macOS tools
         let listReq = #"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#.data(using: .utf8)!
         let listRaw = await JarvisMCPServer.handleJSONRPCRequest(listReq)
         let listRespData = try XCTUnwrap(listRaw)
         let listObj = try XCTUnwrap(try JSONSerialization.jsonObject(with: listRespData) as? [String: Any])
         let tools = try XCTUnwrap((listObj["result"] as? [String: Any])?["tools"] as? [[String: Any]])
-        XCTAssertEqual(tools.count, 10)
+        XCTAssertEqual(tools.count, 12)
 
         // 3. tools/call enforces SafetyGate (blocks arbitrary /tmp app launch & secret search)
         let evilAppReq = #"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"jarvis_open_app","arguments":{"app":"/tmp/evil.app"}}}"#.data(using: .utf8)!

@@ -44,9 +44,11 @@ final class Tier2Tests: XCTestCase {
             "benson_open_app",
             "benson_open_url",
             "benson_web_search",
-            "benson_fetch_url"
+            "benson_fetch_url",
+            "benson_run",
+            "benson_background"
         ]
-        XCTAssertEqual(names.count, 10)
+        XCTAssertEqual(names.count, 12)
         XCTAssertEqual(Set(names), expected)
         XCTAssertTrue(names.allSatisfy { !$0.hasPrefix("jarvis_") })
     }
@@ -59,7 +61,9 @@ final class Tier2Tests: XCTestCase {
             ("open_app", "Missing `app`"),
             ("open_url", "Missing `url`"),
             ("web_search", "Missing `query`"),
-            ("fetch_url", "Missing `url`")
+            ("fetch_url", "Missing `url`"),
+            ("run", "Missing `prompt`"),
+            ("background", "Missing `task`")
         ]
 
         var nextID = 10

@@ -2350,6 +2350,11 @@ public final class SafetyGate {
         return confirmationsEnabled || risk.ignoresGlobalToggle
     }
 
+    /// When true (headless MCP `benson_run` or CLI `--run`), actions requiring interactive confirmation
+    /// are denied immediately and recorded here instead of blocking on a GUI prompt.
+    public var headlessMode: Bool = false
+    public var headlessDeniedConfirmations: [String] = []
+
     /// Pauses hands-free and waits for "allow" or "deny", said or clicked.
     /// `spokenPrompt` replaces the card's question when it should be said differently.
     public func requestVerbalConfirmation(for risk: SafetyRisk, spokenPrompt: String? = nil) async -> Bool {
@@ -2411,6 +2416,12 @@ public final class SafetyGate {
             state.appendLog("SafetyGate: \"\(control)\" goes on with what you allowed (\(allowed.name))")
             allowedChoice = choice(control: allowed.name, at: risk.targetRect, in: frontApp, covered: allowed.covered + 1)
             return true
+        }
+        if headlessMode {
+            let note = "\(risk.summary) — \(risk.reason)"
+            headlessDeniedConfirmations.append(note)
+            state.appendLog("SafetyGate (headless): confirmation required, skipped (\(risk.summary))")
+            return false
         }
         state.appendLog(Self.eventLogLine("asking to confirm", risk: risk))
 

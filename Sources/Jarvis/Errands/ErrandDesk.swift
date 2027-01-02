@@ -4,7 +4,19 @@ import WebKit
 /// The tasks that Benson does in its own browser while the user goes on with something else.
 @MainActor
 final class ErrandDesk: ObservableObject {
-    static let shared = ErrandDesk()
+    static let shared = CommandLine.arguments.contains("--mcp") ? forMCP() : ErrandDesk()
+
+    /// For a coding agent (`--mcp`), which runs in a process beside the app. Two processes can't share one browser's files, and
+    /// an agent from outside has no business where the user signed in for Benson. So this one is kept in memory: the user can
+    /// sign in by hand in its window, and that ends with the client.
+    static func forMCP(agent: @escaping () -> String? = { ErrandPage.agent() }) -> ErrandDesk {
+        let store = WKWebsiteDataStore.nonPersistent()
+        let desk = ErrandDesk(defaults: nil, agent: agent, store: { store })
+        // The client reads how it went. Only a question is for the user, and then they have to look at the card.
+        desk.tell = { if $0.isAsking { JarvisOrchestrator.shared.backgroundTaskHasNews($0) } }
+        return desk
+    }
+
     /// Each has a web page open, which takes memory.
     static let maxWorking = 3
     static let maxShown = 5
@@ -20,7 +32,9 @@ final class ErrandDesk: ObservableObject {
     /// The one whose page the user has open in a window.
     @Published private(set) var openID: UUID?
 
-    private let defaults: UserDefaults
+    /// Nil: the personal hosts are only kept in memory.
+    private let defaults: UserDefaults?
+    private var personalInMemory: [String] = []
     private let agent: () -> String?
     private let store: @MainActor () -> WKWebsiteDataStore
     /// Shows and hides the cards. Nil in tests.
@@ -28,7 +42,7 @@ final class ErrandDesk: ObservableObject {
     /// It asks something, or is over.
     var tell: (@MainActor (Errand) -> Void)? = { JarvisOrchestrator.shared.backgroundTaskHasNews($0) }
 
-    init(defaults: UserDefaults = .standard, agent: @escaping () -> String? = { ErrandPage.agent() },
+    init(defaults: UserDefaults? = .standard, agent: @escaping () -> String? = { ErrandPage.agent() },
          store: @escaping @MainActor () -> WKWebsiteDataStore = { WKWebsiteDataStore(forIdentifier: ErrandPage.storeID) }) {
         (self.defaults, self.agent, self.store) = (defaults, agent, store)
     }
@@ -174,8 +188,8 @@ final class ErrandDesk: ObservableObject {
         isInHand = false
     }
 
-    private var personal: [String] { defaults.stringArray(forKey: Self.personalKey) ?? [] }
-    private var older: [String] { defaults.stringArray(forKey: Self.olderKey) ?? [] }
+    private var personal: [String] { defaults.map { $0.stringArray(forKey: Self.personalKey) ?? [] } ?? personalInMemory }
+    private var older: [String] { defaults?.stringArray(forKey: Self.olderKey) ?? [] }
     var hasPersonal: Bool { !personal.isEmpty || !older.isEmpty }
 
     /// Nil when the user never did anything there, else the host that what it shows may go to, with all below it. A sign-in
@@ -189,14 +203,16 @@ final class ErrandDesk: ObservableObject {
 
     private func isPersonalNow(_ url: URL) {
         guard let host = url.host.map(RequestedSitePolicy.canonical), !host.isEmpty, !personal.contains(where: { ErrandRules.isPart(host, of: $0) }) else { return }
-        defaults.set((personal + [host]).sorted(), forKey: Self.personalKey)
+        let hosts = (personal + [host]).sorted()
+        if let defaults { defaults.set(hosts, forKey: Self.personalKey) } else { personalInMemory = hosts }
     }
 
     /// Signs out everywhere: its cookies and all that pages have kept.
     func clear() async {
         for errand in errands { close(errand) }
         await store().removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
-        for key in [Self.personalKey, Self.olderKey] { defaults.removeObject(forKey: key) }
+        for key in [Self.personalKey, Self.olderKey] { defaults?.removeObject(forKey: key) }
+        personalInMemory = []
         objectWillChange.send()
     }
 }

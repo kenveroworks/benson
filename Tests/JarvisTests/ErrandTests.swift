@@ -14,6 +14,42 @@ final class ErrandTests: XCTestCase {
             .appendingPathComponent("browser-extension/extension/content.js"), encoding: .utf8
     )
 
+    // MARK: - For a coding agent
+
+    private func mcp(_ arguments: String) async throws -> (isError: Bool, text: String) {
+        let request = Data(#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"benson_background","arguments":\#(arguments)}}"#.utf8)
+        let reply = await JarvisMCPServer.handleJSONRPCRequest(request)
+        let result = try XCTUnwrap((JSONSerialization.jsonObject(with: XCTUnwrap(reply)) as? [String: Any])?["result"] as? [String: Any])
+        return (result["isError"] as? Bool ?? false, (result["content"] as? [[String: Any]])?.first?["text"] as? String ?? "")
+    }
+
+    func testAnAgentIsToldWhatIsWrongWithItsOrder() async throws {
+        for (arguments, words) in [(#"{"action":"start"}"#, "Missing `task`"), (#"{"task":"look","url":"file:///etc/passwd"}"#, "no web address"), (#"{"action":"answer","task":"yes"}"#, "start, status or stop"), (#"{"action":"stop","name":"nothing"}"#, "No background task")] {
+            let said = try await mcp(arguments)
+            XCTAssertTrue(said.isError, arguments)
+            XCTAssertTrue(said.text.contains(words), said.text)
+        }
+        let status = try await mcp(#"{"action":"status"}"#)
+        XCTAssertFalse(status.isError, "that there is none answers the question")
+    }
+
+    /// What the user does by hand in an agent's browser is theirs there too, and leaves nothing behind in Benson's settings.
+    func testTheBrowserOfAnAgentKeepsNothing() throws {
+        let agent = try XCTUnwrap(Self.agent), before = UserDefaults.standard.stringArray(forKey: "backgroundBrowserPersonalHosts")
+        let desk = ErrandDesk.forMCP(agent: { agent })
+        desk.show = nil
+        XCTAssertEqual(desk.start(name: "Mine", task: "look", url: nil, rules: ErrandRules(isTainted: true), means: .init(ask: { _ in try await Task.sleep(for: .seconds(60)); return "" }, refusal: { _ in nil })), .started("Mine"))
+        let errand = try XCTUnwrap(desk.find("Mine"))
+        XCTAssertFalse(errand.page.view.configuration.websiteDataStore.isPersistent)
+        XCTAssertTrue(JarvisMCPServer.report(errand).hasPrefix("Mine: working"))
+        desk.open(errand)
+        errand.page.view.loadHTMLString("<p>Hello</p>", baseURL: URL(string: "https://mail.example.com/"))
+        desk.userDidSomething()
+        XCTAssertEqual(desk.isPersonal("mail.example.com"), errand.page.view.url != nil)
+        XCTAssertEqual(UserDefaults.standard.stringArray(forKey: "backgroundBrowserPersonalHosts"), before)
+        desk.close(errand)
+    }
+
     // MARK: - What the AI answers
 
     func testAPlanIsReadHoweverItIsWrapped() {

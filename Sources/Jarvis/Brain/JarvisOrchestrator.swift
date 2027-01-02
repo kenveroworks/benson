@@ -2987,6 +2987,96 @@ public final class JarvisOrchestrator {
         return true
     }
 
+    /// Captured final `plan.say` during headless `benson_run` / `--run` even when HUD reply card is hidden.
+    private var lastHeadlessSay: String? = nil
+
+    public struct HeadlessRunResult: Sendable {
+        public let ok: Bool
+        public let reply: String
+        public let actions: [String]
+        public let elapsedMs: Int
+        public let needsConfirmation: [String]
+    }
+
+    /// Runs a full natural-language command through Benson's native fast agent pipeline and awaits completion.
+    /// Used by the `benson_run` MCP tool and `--run` CLI flag so external agents delegate whole desktop tasks
+    /// directly to Benson instead of stepping through screenshots one click at a time.
+    public func runHeadlessCommand(_ command: String, resetSession: Bool = true) async -> HeadlessRunResult {
+        let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return HeadlessRunResult(ok: false, reply: "Empty prompt.", actions: [], elapsedMs: 0, needsConfirmation: [])
+        }
+        let started = ContinuousClock().now
+        let state = AppState.shared
+        if resetSession {
+            clearSession(showConfirmation: false)
+        } else {
+            cancelActiveWork()
+        }
+        state.replyText = nil
+        state.lastReplyText = nil
+        state.errorPillLabel = nil
+        lastHeadlessSay = nil
+        let logStart = state.recentLog.count
+        SafetyGate.shared.headlessDeniedConfirmations.removeAll()
+        SafetyGate.shared.headlessMode = true
+        defer { SafetyGate.shared.headlessMode = false }
+
+        if AccessibilityEngine.shared.isTrusted(prompt: false) {
+            InputInjector.shared.startHardwareMonitor()
+        }
+        allowedWebHosts.formUnion(Self.extractHosts(from: trimmed))
+
+        let taskID = UUID()
+        activeTaskID = taskID
+        let runner = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if self.activeTaskID == taskID {
+                    self.activeTask = nil
+                    self.activeStreamRunner = nil
+                }
+            }
+            await self.runCommandPipeline(
+                trimmed,
+                taskID: taskID,
+                fromOpenSession: false,
+                untrustedOrigin: false,
+                matchingDraft: nil,
+                warmPerceptionTask: nil,
+                warmPerceptionMeta: nil,
+                shouldSettleScroll: false
+            )
+        }
+        activeTask = runner
+        await runner.value
+
+        let elapsed = started.duration(to: ContinuousClock().now)
+        let elapsedMs = Int(elapsed.components.seconds * 1000) + Int(elapsed.components.attoseconds / 1_000_000_000_000_000)
+        let newLogs: [String]
+        if state.recentLog.count > logStart {
+            newLogs = Array(state.recentLog[logStart...])
+        } else if state.recentLog.count < logStart {
+            newLogs = state.recentLog
+        } else {
+            newLogs = []
+        }
+        let finalReply = (state.replyText ?? state.lastReplyText ?? lastHeadlessSay ?? state.lastErrorSummary ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let denied = SafetyGate.shared.headlessDeniedConfirmations
+        let isError = (state.phase == .error) || !denied.isEmpty && finalReply.isEmpty
+        return HeadlessRunResult(
+            ok: !isError,
+            reply: finalReply.isEmpty ? "Done." : finalReply,
+            actions: newLogs,
+            elapsedMs: elapsedMs,
+            needsConfirmation: denied
+        )
+    }
+
+    public func cancelHeadlessRun() {
+        cancelActiveWork()
+    }
+
     /// Inject a live mid-task voice clarification or redirection WITHOUT killing or restarting the active job.
     /// - If `fromOpenSession` and a Jev key is saved, checks for side chatter in the background
     ///   while the current job keeps running uninterrupted.
@@ -6733,6 +6823,7 @@ public final class JarvisOrchestrator {
                             offerTip(after: stalledOut ? .stuck : .done, seconds: Double(totalMs) / 1000)
                         }
                     } else {
+                        if let say = plan.say?.trimmingCharacters(in: .whitespacesAndNewlines), !say.isEmpty { lastHeadlessSay = say }
                         if !sayWasAsked, let say = plan.say?.trimmingCharacters(in: .whitespacesAndNewlines), !say.isEmpty {
                             state.appendLog("Jarvis (hidden): \(Self.trimDrawingLabel(say, maxLength: 120))")
                         }
@@ -12995,8 +13086,37 @@ public final class JarvisOrchestrator {
         // The first page is judged like any other that it opens.
         if let address = url, rules.risk(of: ErrandStep(op: "open", url: address.absoluteString), on: nil, at: .init()) != nil { url = nil }
         let task = own.isEmpty || own == text ? text : "\(text)\n\nIn the user's own words: \(own)"
+        switch startErrand(name: a.label, task: task, url: url, rules: rules) {
+        case .started(let name):
+            state.appendLog("Background task started")
+            Tips.shared.wasUsed(.background)
+            return SingleExecResult("\(name) is running in its own browser, in the corner of the screen. That is all: tell the user it is on its way")
+        case .tooMany: return SingleExecResult("\(ErrandDesk.maxWorking) background tasks are running: one has to end first", failed: true)
+        case .unavailable: return SingleExecResult("the background browser is missing in this copy of Benson", failed: true)
+        }
+    }
+
+    /// Starts a background task for a coding agent, or says why not. The words are the agent's, so nothing in them counts as
+    /// said by the user, and it may have read something of somebody else's before.
+    func startErrandForMCP(name: String?, task: String, url: URL?) -> Result<String, MCPErrandRefusal> {
+        guard sideRoute() != nil else { return .failure(.init(why: "No AI model is set up in Benson. Add a key in its settings first.")) }
+        let rules = ErrandRules(isTainted: true)
+        if let url, let risk = rules.risk(of: ErrandStep(op: "open", url: url.absoluteString), on: nil, at: .init()) {
+            return .failure(.init(why: "Not opened: \(risk.why)" + (risk.instead.map { ". Instead, \($0)" } ?? "")))
+        }
+        switch startErrand(name: name, task: task, url: url, rules: rules) {
+        case .started(let name): return .success(name)
+        case .tooMany: return .failure(.init(why: "\(ErrandDesk.maxWorking) background tasks are running: one has to end first"))
+        case .unavailable: return .failure(.init(why: "The background browser is missing in this copy of Benson"))
+        }
+    }
+
+    struct MCPErrandRefusal: Error { let why: String }
+
+    private func startErrand(name: String?, task: String, url: URL?, rules: ErrandRules) -> ErrandDesk.Start {
+        let state = AppState.shared
         let counted = BensonPro.newCommand()
-        let started = desk.start(name: a.label, task: task, url: url, rules: rules, means: .init(
+        return ErrandDesk.shared.start(name: name, task: task, url: url, rules: rules, means: .init(
             ask: { [weak self] turns in
                 guard let route = self?.sideRoute() else { throw LLMClientError.missingAPIKey }
                 let sent = state.enablePrivacyShield ? turns.map { SideRequest.Turn(isUser: $0.isUser, text: PrivacyRedactor.redactText($0.text)) } : turns
@@ -13015,14 +13135,6 @@ public final class JarvisOrchestrator {
             },
             log: { state.appendLog($0) }
         ))
-        switch started {
-        case .started(let name):
-            state.appendLog("Background task started")
-            Tips.shared.wasUsed(.background)
-            return SingleExecResult("\(name) is running in its own browser, in the corner of the screen. That is all: tell the user it is on its way")
-        case .tooMany: return SingleExecResult("\(ErrandDesk.maxWorking) background tasks are running: one has to end first", failed: true)
-        case .unavailable: return SingleExecResult("the background browser is missing in this copy of Benson", failed: true)
-        }
     }
 
     /// A background task is done, or needs the user. Its card says it, and the voice does when nothing else is going on.

@@ -41,7 +41,7 @@
   <sub><a href="https://github.com/kenveroworks/benson/issues/1">@ribeck18</a> on GitHub</sub>
 </p>
 
-https://github.com/user-attachments/assets/aab81c47-60fa-4bdb-8581-06cbf427992c
+https://github.com/user-attachments/assets/7bc2758d-f914-447b-a8b3-ad5c188aceae
 
 <p align="center">
   <strong>"I've been experimenting with a lot of the Skydive alternatives today, this is the best I've tried so far"</strong><br/>

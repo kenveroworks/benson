@@ -13357,7 +13357,7 @@ public final class JarvisOrchestrator {
         let openRouterKey = usingRouter ? KeychainStore.load(.openRouter) : nil
         let customKey = usingRouter ? nil : KeychainStore.load(.custom)
 
-        let anthropicPrimary = ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-sonnet-5-6"].contains(state.anthropicFastModel)
+        let anthropicPrimary = (AnthropicCatalog.models + ["claude-sonnet-5-5", "claude-sonnet-5-6"]).contains(state.anthropicFastModel)
             ? state.anthropicFastModel
             : "claude-haiku-5-5"
         let anthropicRoute: ProviderRoute? = anKey.map {

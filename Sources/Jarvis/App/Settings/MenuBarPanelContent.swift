@@ -488,9 +488,9 @@ struct MenuBarPanelContent: Equatable {
         let customReady = customEndpoint != nil && !customModel.isEmpty && (customIsLocal || input.hasCustomKey)
 
         func anthropic(_ status: Model.Status) -> Model {
-            let name = displayName(forModelID: input.anthropicModelID)
+            let name = AnthropicCatalog.displayName(input.anthropicModelID)
             return Model(name: name, place: "Anthropic", title: "\(name) \u{00B7} Anthropic", provider: .anthropic, status: status,
-                         choices: [Model.Choice(id: input.anthropicModelID, name: name, isCurrent: true)])
+                         choices: AnthropicCatalog.models.map { Model.Choice(id: $0, name: AnthropicCatalog.displayName($0), isCurrent: $0 == input.anthropicModelID) })
         }
         func openAI(_ status: Model.Status) -> Model {
             let name = displayName(forModelID: input.openAIModelID)

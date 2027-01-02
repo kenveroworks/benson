@@ -1849,7 +1849,8 @@ public enum JarvisPrompts {
         cachedRead: Int,
         cacheWrite: Int = 0,
         output: Int,
-        isLocalEndpoint: Bool = false
+        isLocalEndpoint: Bool = false,
+        isFast: Bool = false
     ) -> Double {
         if isLocalEndpoint { return 0.0 }
         if let own = DeepSeekCatalog.price(modelID, at: Date()) {
@@ -1868,6 +1869,10 @@ public enum JarvisPrompts {
             inPerM = 0.10; cacheReadPerM = 0.01; cacheWritePerM = 0.125; outPerM = 0.50
         } else if m.contains("sonnet") {
             inPerM = 2.00; cacheReadPerM = 0.20; cacheWritePerM = 2.50; outPerM = 10.00
+        } else if m.contains("opus-5-5") || m.contains("opus-5.5") || m.contains("opus-5-6") || m.contains("opus-5.6") {
+            // Fast mode costs twice as much.
+            let times: Double = isFast ? 2 : 1
+            inPerM = 4.00 * times; cacheReadPerM = 0.20 * times; cacheWritePerM = 5.00 * times; outPerM = 20.00 * times
         } else if m.contains("luna") {
             inPerM = 0.10; cacheReadPerM = 0.01; cacheWritePerM = 0.10; outPerM = 0.50
         } else if m.contains("terra") {

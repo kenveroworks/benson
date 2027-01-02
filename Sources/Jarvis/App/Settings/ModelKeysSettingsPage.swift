@@ -168,7 +168,10 @@ struct ModelKeysSettingsPage: View {
             guard !id.isEmpty else { return [] }
             return [ModelPick(id: id, name: id, detail: "Your own model.", isChosen: true) { openAdvanced() }]
         case .anthropic, .auto:
-            return [ModelPick(id: appState.anthropicFastModel, name: MenuBarPanelContent.displayName(forModelID: appState.anthropicFastModel), detail: "Straight from Anthropic.", isChosen: true) {}]
+            return AnthropicCatalog.models.map { id in
+                ModelPick(id: id, name: AnthropicCatalog.displayName(id), detail: AnthropicCatalog.modelNote(id),
+                          isChosen: appState.anthropicFastModel == id) { appState.anthropicFastModel = id }
+            }
         }
     }
 

@@ -1432,7 +1432,7 @@ public final class AppState: ObservableObject {
         self.openAIFastModel = "gpt-6-luna"
         self.openAIVisionModel = "gpt-6-luna"
         self.openAIDeepModel = "gpt-6.1-sol"
-        self.anthropicFastModel = "claude-haiku-5-5"
+        self.anthropicFastModel = AnthropicCatalog.startingModel(saved: defaults.string(forKey: "jarvis.anthropic.fast"))
         self.anthropicDeepModel = "claude-sonnet-5-6"
         let routerModel = OpenRouterCatalog.startingModel(
             saved: defaults.string(forKey: "jarvis.openRouter.modelID"),

@@ -234,7 +234,10 @@ final class MenuBarPanelTests: XCTestCase {
 
     func testModelMenuChoices() {
         let anthropic = model()
-        XCTAssertEqual(anthropic.choices, [.init(id: "claude-haiku-5-5", name: "Claude Haiku 5.5", isCurrent: true)])
+        XCTAssertEqual(anthropic.choices, [
+            .init(id: "claude-haiku-5-5", name: "Claude Haiku 5.5", isCurrent: true),
+            .init(id: "claude-opus-5-5", name: "Claude Opus 5.5 Fast", isCurrent: false)
+        ])
 
         let router = model {
             $0.providerChoice = .openRouter

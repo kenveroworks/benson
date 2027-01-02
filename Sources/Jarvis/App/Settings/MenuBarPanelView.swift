@@ -297,6 +297,7 @@ public struct MenuBarPanelView: View {
                 case .chatGPT: appState.chatGPTModelID = choice.id
                 case .deepSeek: appState.deepSeekModelID = choice.id
                 case .gemini: appState.geminiModelID = choice.id
+                case .anthropic: appState.anthropicFastModel = choice.id
                 default: break
                 }
             }

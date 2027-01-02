@@ -49,11 +49,14 @@ public final class AnthropicClient: JarvisLLMClient, @unchecked Sendable {
         var forceAutoToolChoice: Bool = false
         /// Offer the server-side web search tool when the payload asked for it.
         var includeServerWebSearch: Bool = true
+        /// Ask for fast mode where the model has it. Off after the API refused it or its own rate limit was reached.
+        var fastMode: Bool = true
     }
 
     private struct RuntimeFlags {
         var perMessageEffortDisabled = false
         var serverWebSearchDisabled = false
+        var fastModeDisabled = false
         var forcedToolChoiceRejectedModels: Set<String> = []
     }
 
@@ -73,6 +76,24 @@ public final class AnthropicClient: JarvisLLMClient, @unchecked Sendable {
     static func usesServerWebSearch(_ payload: LLMRequestPayload, options: RequestOptions) -> Bool {
         let isDirectAnthropic = (payload.customBaseURL?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
         return isDirectAnthropic && payload.serverWebSearch && options.includeServerWebSearch && !serverWebSearchDisabled
+    }
+
+    /// Fast mode, only at Anthropic itself: other endpoints have their own ways to ask for it.
+    static func usesFastMode(_ payload: LLMRequestPayload, options: RequestOptions) -> Bool {
+        let isDirectAnthropic = (payload.customBaseURL?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        return isDirectAnthropic && options.fastMode && AnthropicCatalog.offersFastMode(payload.modelID)
+            && !runtimeFlags.withLock { $0.fastModeDisabled }
+    }
+
+    /// Whether the same request is worth sending at normal speed: fast mode has a rate limit of its own (429), and an account
+    /// may not have it (400, remembered so that it is not asked for again).
+    static func shouldDropFastMode(status: Int, body: String, payload: LLMRequestPayload, options: RequestOptions) -> Bool {
+        guard usesFastMode(payload, options: options) else { return false }
+        if status == 429 { return !LLMRetryPolicy.bodySaysDoNotRetry(body) }
+        let low = body.lowercased()
+        guard status == 400, low.contains("speed") || low.contains("fast mode") || low.contains("fast-mode") else { return false }
+        runtimeFlags.withLock { $0.fastModeDisabled = true }
+        return true
     }
 
     static func bodyRejectsServerWebSearch(_ body: String) -> Bool {
@@ -273,6 +294,10 @@ public final class AnthropicClient: JarvisLLMClient, @unchecked Sendable {
             }
             let errText = LLMNetworking.scrubErrorBody(String(decoding: data, as: UTF8.self), secretKey: payload.apiKey)
             trace.finish(error: LLMClientError.httpError(status, ""))
+            if Self.shouldDropFastMode(status: status, body: errText, payload: payload, options: options) {
+                options.fastMode = false
+                continue
+            }
             if status == 400, case .retry(let next) = nextFallback(after: errText, payload: payload, options: options, tried: &tried) {
                 options = next
                 continue
@@ -368,6 +393,10 @@ public final class AnthropicClient: JarvisLLMClient, @unchecked Sendable {
                 )
                 noteSuccess(options: options, tried: tried)
                 return result
+            } catch LLMClientError.httpError(let status, let errText)
+                where Self.shouldDropFastMode(status: status, body: errText, payload: payload, options: options) {
+                options.fastMode = false
+                continue
             } catch LLMClientError.httpError(400, let errText) {
                 // A 400 arrives before any event, so nothing has been emitted and the request is safe to reshape.
                 if case .retry(let next) = nextFallback(after: errText, payload: payload, options: options, tried: &tried) {
@@ -509,6 +538,7 @@ public final class AnthropicClient: JarvisLLMClient, @unchecked Sendable {
         var cacheWrite = 0
         var outputTokens = 0
         var sawUsage = false
+        var ranFast = false
         var reportedUSD: Double?
 
         func handleSSEPayload(_ data: Data) throws {
@@ -523,6 +553,7 @@ public final class AnthropicClient: JarvisLLMClient, @unchecked Sendable {
                 if let message = event["message"] as? [String: Any],
                    let u = message["usage"] as? [String: Any] {
                     sawUsage = true
+                    ranFast = u["speed"] as? String == "fast"
                     uncachedIn = (u["input_tokens"] as? NSNumber)?.intValue ?? uncachedIn
                     cacheRead = (u["cache_read_input_tokens"] as? NSNumber)?.intValue ?? cacheRead
                     cacheWrite = (u["cache_creation_input_tokens"] as? NSNumber)?.intValue ?? cacheWrite
@@ -679,7 +710,8 @@ public final class AnthropicClient: JarvisLLMClient, @unchecked Sendable {
                 uncachedInput: uncachedIn,
                 cachedRead: cacheRead,
                 cacheWrite: cacheWrite,
-                output: outputTokens
+                output: outputTokens,
+                isFast: ranFast
             ) + Double(totalSearches) * Self.serverWebSearchUSDPerSearch
         ) : nil
 
@@ -848,6 +880,7 @@ public final class AnthropicClient: JarvisLLMClient, @unchecked Sendable {
             "tool_choice": toolChoice,
             "messages": apiMessages
         ]
+        if Self.usesFastMode(payload, options: options) { body["speed"] = "fast" }
         // OpenRouter's Messages route takes the same `provider` object as Chat Completions.
         if let provider = payload.openRouterRouting.providerObject(
             endpointURL: Self.resolvedEndpointURL(from: payload.customBaseURL)
@@ -965,7 +998,8 @@ public final class AnthropicClient: JarvisLLMClient, @unchecked Sendable {
             uncachedInput: uncachedIn,
             cachedRead: cacheRead,
             cacheWrite: cacheWrite,
-            output: output
+            output: output,
+            isFast: u["speed"] as? String == "fast"
         ) + Double(searches) * serverWebSearchUSDPerSearch
         return LLMTokenUsage(
             inputTokens: uncachedIn + cacheWrite,
